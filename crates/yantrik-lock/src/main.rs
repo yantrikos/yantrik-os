@@ -224,6 +224,8 @@ impl Platform for Headless {
 }
 
 struct App {
+    /// What is held down: Shift, Ctrl, Super and the rest, as the compositor last said.
+    held: Modifiers,
     conn: Connection,
     qh: QueueHandle<App>,
     compositor: CompositorState,
@@ -327,6 +329,7 @@ fn main() {
         last_frame: None,
         ask,
         entry: String::new(),
+        held: Modifiers::default(),
         error: String::new(),
         locked: false,
         announced: false,
@@ -559,10 +562,13 @@ impl App {
     fn key(&mut self, event: &KeyEvent) {
         match event.keysym {
             Keysym::Return | Keysym::KP_Enter => self.ask_shell(),
+            // Ctrl+Backspace, as everywhere: all of it, since a password has no words.
+            Keysym::BackSpace if self.held.ctrl => self.entry.clear(),
             Keysym::BackSpace => {
                 self.entry.pop();
             }
             Keysym::Escape => self.entry.clear(),
+            _ if is_shortcut(&self.held) => return,
             _ => {
                 if let Some(text) = &event.utf8 {
                     for c in text.chars().filter(|c| self.ask.takes(*c)) {
@@ -651,7 +657,9 @@ impl KeyboardHandler for App {
         }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, held: Modifiers, _: RawModifiers, _: u32) {
+        self.held = held;
+    }
     fn update_repeat_info(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: RepeatInfo) {}
     fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: Keymap<'_>) {}
 }
@@ -745,9 +753,31 @@ delegate_pointer!(App);
 delegate_registry!(App);
 wayland_client::delegate_noop!(App: ignore wl_buffer::WlBuffer);
 
+/// Whether a key pressed with these held is a shortcut and no part of a password. Super+K out of habit on a locked screen left a "k" in
+/// the field, and the right password typed after it was refused (#2093). AltGr is none of these: it makes letters (level 3), and Shift
+/// and Caps Lock do too.
+fn is_shortcut(held: &Modifiers) -> bool {
+    held.logo || held.ctrl || held.alt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_is_no_part_of_the_password() {
+        let held = |f: fn(&mut Modifiers)| {
+            let mut m = Modifiers::default();
+            f(&mut m);
+            m
+        };
+        for shortcut in [held(|m| m.logo = true), held(|m| m.ctrl = true), held(|m| m.alt = true), held(|m| (m.logo, m.shift) = (true, true))] {
+            assert!(is_shortcut(&shortcut), "{shortcut:?}");
+        }
+        for letter in [held(|_| ()), held(|m| m.shift = true), held(|m| m.caps_lock = true), held(|m| m.num_lock = true)] {
+            assert!(!is_shortcut(&letter), "{letter:?}");
+        }
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
