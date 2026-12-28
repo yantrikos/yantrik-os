@@ -1453,6 +1453,10 @@ pub fn agent_of(id: &str) -> Option<String> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.verified.agent.clone())
 }
 
+pub(crate) fn raised_at(id: &str) -> Option<Instant> {
+    locked().records.iter().find(|r| r.id == id).map(|r| r.created)
+}
+
 /// How a request came out, as the pane of the agent that asked says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

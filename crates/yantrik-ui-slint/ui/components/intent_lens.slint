@@ -95,6 +95,12 @@ export struct ApprovalRequest {
     // (`summary_of`), so it is the app's own words and not a third name for the action. Empty
     // when the app publishes nothing; the card then hides this row rather than inventing one.
     summary: string,
+    question: string,
+    question-context: string,
+    compact-source: bool,
+    show-source: bool,
+    action-label: string,
+    earlier-count: int,
     purpose: string,        // the action's own published description — never the caller's
     // What the CALLER says the call is for: nothing checks it. Its own block, under its own
     // label, after the app's sentence — never joined to it (re-review of #504: joined and cut
@@ -184,10 +190,106 @@ export struct ApprovalRequest {
 // worth keeping: never ask a bare Rectangle how tall it would like to be when everything in it
 // is behind an `if`.
 //
-// Keyboard: there is deliberately NO default action. Both buttons are TouchAreas, which take no
-// keyboard focus in Slint, so Enter cannot reach either of them. A person allowing something
-// has to move the pointer and press the word Allow. That is the entire mechanism by which a
-// grant exists, and it should cost a deliberate movement.
+// Identity never folds away when the short question would omit a required fact.
+component ApprovalSource inherits VerticalLayout {
+    in property <ApprovalRequest> data;
+    spacing: Theme.sp-2;
+    if root.data.agent != "" : Rectangle {
+        height: agent-text.preferred-height;
+        if root.data.caller-confirmed && root.data.agent != "" : YBrandMark {
+            kind: "agent";
+            id: root.data.agent;
+            size: Theme.fs-body;
+            x: 0px;
+            y: 0px;
+        }
+        agent-text := Text {
+            x: root.data.caller-confirmed ? Theme.fs-body + Theme.sp-1 : 0px;
+            width: parent.width - self.x;
+            text: "Agent  " + (root.data.on-behalf == "" ? "" : root.data.on-behalf + " · ") + root.data.agent;
+            font-size: Theme.fs-body;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        spacing: Theme.sp-2;
+        Text {
+            text: (root.data.window-label == "" ? "Target" : root.data.window-label) + "  ·";
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.data.app + "." + root.data.action;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    Rectangle { height: 1px; background: Theme.chat-border; }
+    VerticalLayout {
+        spacing: Theme.sp-1;
+        Text {
+            text: root.data.identity + (root.data.identity-tag == "" ? "" : " · " + root.data.identity-tag);
+            color: Theme.text-primary;
+            font-size: Theme.fs-caption;
+            font-weight: Theme.fw-body-strong;
+            wrap: word-wrap;
+        }
+        if root.data.claim != "" : Text {
+            text: root.data.claim + " · not verified";
+            color: Theme.role-needs-you;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+        }
+        // Measure against the space beside the rule. Measuring the full
+        // width can lose the wrapped final word, including the grade.
+        for said in root.data.discrepancies : Rectangle {
+            height: discrepancy.preferred-height;
+            Rectangle { x: 0px; width: 3px; background: Theme.color-danger; }
+            discrepancy := Text {
+                x: 3px + Theme.sp-2;
+                width: parent.width - 3px - Theme.sp-2;
+                text: said;
+                color: Theme.color-danger;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Tab reaches each decision to read it and scroll. There is no keyboard, default
+// action or focus-on-open path from this stop to the button's pointer callback.
+component ReviewStop inherits FocusScope {
+    callback scroll(int, bool);
+    height: Theme.h-regular;
+    horizontal-stretch: 1;
+    key-pressed(e) => {
+        if e.text == Key.DownArrow || e.text == Key.PageDown {
+            root.scroll(1, e.text == Key.PageDown);
+            return accept;
+        }
+        if e.text == Key.UpArrow || e.text == Key.PageUp {
+            root.scroll(-1, e.text == Key.PageUp);
+            return accept;
+        }
+        if e.text == "\n" || e.text == " " { return accept; }
+        reject
+    }
+    @children
+    if root.has-focus : Rectangle {
+        x: -2px; y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: Theme.r-md + 2px;
+        border-width: Theme.focus-ring-width;
+        border-color: Theme.focus-ring;
+    }
+}
+
 export component ApprovalCard inherits Rectangle {
     in property <ApprovalRequest> data;
     callback allow();
@@ -196,6 +298,7 @@ export component ApprovalCard inherits Rectangle {
     // The resolved line's "View action": the run of the agent that asked.
     callback view-action();
 
+    in property <bool> folded: false;
     // How many more requests are queued behind this one (#1906). Said as the card's own last line,
     // on its own ground, so the note cannot be drawn bare over whatever is behind the card (the
     // Lens's chat text, when a card from another mind is in the corner over an open Lens). 0: no
@@ -223,9 +326,8 @@ export component ApprovalCard inherits Rectangle {
     // scrolls as one and both grants wait for its end (#218, #639).
     in property <length> height-limit: 10000px;
 
-    // Details and source: closed by default for a sensitive request, open for a dangerous one
-    // (sign-off item 4). A press is remembered for the request it was made on, so a card that
-    // takes this one's place starts at its own grade's default.
+    // Details open when the caller or the binding needs attention (sign-off item 4).
+    // A press is remembered only for the request it was made on.
     // The request whose whole content has been in view: set when the section above the buttons,
     // having had to scroll, reaches its end. Allow waits for it (see `allow-ready`). Per request
     // id, like the disclosure below, so the next card in this place starts over.
@@ -236,7 +338,7 @@ export component ApprovalCard inherits Rectangle {
     property <string> toggled-id: "";
     property <bool> toggled-open: false;
     property <bool> details-open: root.toggled-id == root.data.id ? root.toggled-open
-        : root.data.grade == "dangerous";
+        : root.data.show-source || root.data.grade == "dangerous";
     // The type size under Details: 13px, secondary (the sign-off's floor is 12px).
     property <length> details-type: 13px;
 
@@ -261,7 +363,7 @@ export component ApprovalCard inherits Rectangle {
     // afterwards. "Approved" is what the person did, not what happened next: whether the action
     // then ran is the run's business, and "View action" opens the run where it is recorded. The
     // whole record sentence stays one hover away as the line's accessible description.
-    if !root.waiting : HorizontalLayout {
+    if !root.waiting && !root.folded : HorizontalLayout {
         padding-left: Theme.sp-4;
         padding-right: Theme.sp-4;
         padding-top: Theme.sp-1;
@@ -293,7 +395,7 @@ export component ApprovalCard inherits Rectangle {
         // a rule still stood or what it covered (review of #580). The end of the line is what
         // gets elided in a narrow panel, never these facts: they are the line's own stretch.
         if root.data.decision != "expired" && root.data.app != "" : Text {
-            text: "\u{00b7} " + root.data.app + "." + root.data.action
+            text: "\u{00b7} " + (root.data.action-label != "" ? root.data.action-label : root.data.app + "." + root.data.action)
                 + (root.data.decision == "allowed" ? (root.data.session ? " (this session)" : " (once)") : "");
             color: Theme.chat-text-2;
             font-size: Theme.fs-caption;
@@ -366,10 +468,23 @@ export component ApprovalCard inherits Rectangle {
         // A command's own box holds Allow until its whole command has been in view (`CommandBox`).
         property <bool> allow-ready: (!self.overflowing || root.read-id == root.data.id)
             && (!root.data.open-ended || root.cmd-ready-id == root.data.id);
-        // A new request in this card starts at its top, however far the last one was scrolled.
+        function scroll-by-key(direction: int, page: bool) {
+            if self.overflowing {
+                above-flick.viewport-y = clamp(above-flick.viewport-y - direction *
+                    (page ? above-flick.height * 0.85 : min(36px, above-flick.height * 0.85)),
+                    min(0px, above-flick.height - above-flick.viewport-height), 0px);
+            } else {
+                details-flick.viewport-y = clamp(details-flick.viewport-y - direction *
+                    (page ? details-flick.height * 0.85 : min(36px, details-flick.height * 0.85)),
+                    min(0px, details-flick.height - details-flick.viewport-height), 0px);
+            }
+        }
+        // Each new request starts at the top, regardless of how the last one was read.
         property <string> card-id: root.data.id;
         changed card-id => {
             root.read-id = "";
+            root.purpose-open = false;
+            root.caller-open = false;
             above-flick.viewport-y = 0px;
             details-flick.viewport-y = 0px;
         }
@@ -443,78 +558,20 @@ export component ApprovalCard inherits Rectangle {
             pinned-floor := VerticalLayout {
                 spacing: Theme.sp-2;
                 Text {
-                    text: root.data.summary != "" ? root.data.summary
+                    text: root.data.question != "" ? root.data.question : root.data.summary != "" ? root.data.summary
                         : "The app publishes no description of this action.";
                     color: Theme.text-primary;
                     font-size: Theme.fs-title-1;
                     font-weight: Theme.fw-body-strong;
                     wrap: word-wrap;
                 }
-                if root.data.agent != "" : Rectangle {
-                    height: agent-text.preferred-height;
-                    if root.data.caller-confirmed && root.data.agent != "" : YBrandMark {
-                        kind: "agent";
-                        id: root.data.agent;
-                        size: Theme.fs-body;
-                        x: 0px;
-                        y: 0px;
-                    }
-                    agent-text := Text {
-                        x: root.data.caller-confirmed ? Theme.fs-body + Theme.sp-1 : 0px;
-                        width: parent.width - self.x;
-                        text: "Agent  " + (root.data.on-behalf == "" ? "" : root.data.on-behalf + " · ") + root.data.agent;
-                        font-size: Theme.fs-body;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
-                    }
+                if root.data.question-context != "" : Text {
+                    text: (root.data.on-behalf == "" ? "" : root.data.on-behalf + " · ") + root.data.question-context;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
                 }
-                HorizontalLayout {
-                    spacing: Theme.sp-2;
-                    Text {
-                        text: (root.data.window-label == "" ? "Target" : root.data.window-label) + "  ·";
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-caption;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: root.data.app + "." + root.data.action;
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-caption;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.chat-border; }
-                VerticalLayout {
-                    spacing: Theme.sp-1;
-                    Text {
-                        text: root.data.identity + (root.data.identity-tag == "" ? "" : " · " + root.data.identity-tag);
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-caption;
-                        font-weight: Theme.fw-body-strong;
-                        wrap: word-wrap;
-                    }
-                    if root.data.claim != "" : Text {
-                        text: root.data.claim + " · not verified";
-                        color: Theme.role-needs-you;
-                        font-size: Theme.fs-caption;
-                        wrap: word-wrap;
-                    }
-                    // Measure against the space beside the rule. Measuring the full
-                    // width can lose the wrapped final word, including the grade.
-                    for said in root.data.discrepancies : Rectangle {
-                        height: discrepancy.preferred-height;
-                        Rectangle { x: 0px; width: 3px; background: Theme.color-danger; }
-                        discrepancy := Text {
-                            x: 3px + Theme.sp-2;
-                            width: parent.width - 3px - Theme.sp-2;
-                            text: said;
-                            color: Theme.color-danger;
-                            font-size: Theme.fs-caption;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+                if !root.data.compact-source : ApprovalSource { data: root.data; }
             }
 
             Rectangle {
@@ -549,10 +606,8 @@ export component ApprovalCard inherits Rectangle {
             // ── Details and source ──
             //
             // Where each line came from, and the app's and the caller's words in full (sign-off
-            // item 4). Closed by default for a sensitive request, open for a dangerous one. A
-            // TouchArea, like every hit area on this card: nothing here takes keyboard focus.
-            // The open state is kept per request id, so a card that replaces the one a person
-            // closed starts in its own grade's default rather than inheriting the last one's.
+            // item 4). Only a complete question with a confirmed source can start closed.
+            // This disclosure leaves keyboard focus on the current review stop.
             details-hit := TouchArea {
                 height: 22px;
                 mouse-cursor: pointer;
@@ -574,6 +629,8 @@ export component ApprovalCard inherits Rectangle {
 
             if root.details-open : VerticalLayout {
                 spacing: Theme.sp-2;
+
+                if root.data.compact-source : ApprovalSource { data: root.data; }
 
                 // The provenance labels the rows above used to carry, each beside what it says.
                 Text {
@@ -599,7 +656,7 @@ export component ApprovalCard inherits Rectangle {
                 VerticalLayout {
                     spacing: 0px;
                     Text {
-                        text: "What the app says about the action (its own first sentence is the line above):";
+                        text: "How the app describes this action";
                         color: Theme.text-secondary;
                         font-size: root.details-type;
                         wrap: word-wrap;
@@ -769,7 +826,7 @@ export component ApprovalCard inherits Rectangle {
                     visible: root.data.what != "";
                     height: root.data.what != "" ? self.preferred-height : 0px;
                 }
-                if root.data.exactly != "" && (root.data.target != "" || what-line.preferred-width > what-line.width) : Text {
+                if root.data.what != "" && root.data.exactly != "" && (root.data.target != "" || what-line.preferred-width > what-line.width) : Text {
                     width: parent.width;
                     text: "Exactly: " + root.data.exactly;
                     color: Theme.text-primary;
@@ -843,7 +900,7 @@ export component ApprovalCard inherits Rectangle {
             // says the action in words from the app's published action, never the caller's purpose
             // (approval_wording::confirm_label); else "Allow once" on the neutral primary fill.
             //
-            // Both are `pointer-only`: neither takes keyboard focus, so Tab cannot land on them and
+            // The focus stops only navigate. Both buttons are pointer-only, so
             // Enter or Space can never press either. A click is the only way to answer. The press
             // guard in card_watch.rs and the tests in control_approvals.rs still apply.
             if root.data.can-session && root.data.open-ended : SessionAllowRow {
@@ -855,25 +912,31 @@ export component ApprovalCard inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.sp-2;
 
-                YButton {
-                    label: root.data.decline-label != "" ? root.data.decline-label : "Decline";
-                    variant: 1;
-                    pointer-only: true;
-                    horizontal-stretch: 1;
-                    clicked => { root.deny(); }
+                ReviewStop {
+                    scroll(direction, page) => { card.scroll-by-key(direction, page); }
+                    YButton {
+                        label: root.data.decline-label != "" ? root.data.decline-label : "Decline";
+                        variant: 1;
+                        pointer-only: true;
+                        width: parent.width;
+                        clicked => { root.deny(); }
+                    }
                 }
 
                 // Disabled — dimmed, and pressing it does nothing — while the request has had to
                 // scroll and its end has not yet been in view (`allow-ready`, fourth review of
                 // #639). Decline never is.
-                YButton {
-                    label: root.data.confirm-label != "" ? root.data.confirm-label : "Allow once";
-                    variant: root.data.destructive ? 3 : 0;
-                    pointer-only: true;
-                    disabled: !card.allow-ready;
-                    tooltip: card.allow-ready ? "" : "Scroll to read the whole request first";
-                    horizontal-stretch: 1;
-                    clicked => { root.allow(); }
+                ReviewStop {
+                    scroll(direction, page) => { card.scroll-by-key(direction, page); }
+                    YButton {
+                        label: root.data.confirm-label != "" ? root.data.confirm-label : "Allow once";
+                        variant: root.data.destructive ? 3 : 0;
+                        pointer-only: true;
+                        disabled: !card.allow-ready;
+                        tooltip: card.allow-ready ? "" : "Scroll to read the whole request first";
+                        width: parent.width;
+                        clicked => { root.allow(); }
+                    }
                 }
             }
 
@@ -1283,6 +1346,10 @@ export component IntentLens inherits Rectangle {
     // cards_for_screen puts records first and at most one pending request last.
     // Keep the transcript in the remaining space. Its usual minimum would push
     // the composer below the bottom of a 600px screen while deciding.
+    property <bool> earlier-open: false;
+    property <int> earlier: root.approvals.length > 0 ? root.approvals[0].earlier-count : 0;
+    property <string> newest: root.approvals.length > 0 ? root.approvals[root.approvals.length - 1].id : "";
+    changed newest => { root.earlier-open = false; }
     property <bool> deciding: root.approvals.length > 0 && root.approvals[root.approvals.length - 1].decision == "";
     property <length> transcript-min: root.deciding ? 0px : root.approvals.length > 0
         || (InboxState.expanded && InboxState.cards.length > 0) ? 96px : 200px;
@@ -2294,8 +2361,22 @@ export component IntentLens inherits Rectangle {
                     padding-left: Theme.sp-2;
                     padding-right: Theme.sp-2;
 
+                    if root.earlier > 0 : earlier-hit := TouchArea {
+                        height: 24px;
+                        mouse-cursor: pointer;
+                        clicked => { root.earlier-open = !root.earlier-open; }
+                        Text {
+                            x: Theme.sp-3;
+                            text: (root.earlier-open ? "▾ " : "▸ ") + root.earlier
+                                + (root.earlier == 1 ? " earlier decision" : " earlier decisions");
+                            color: earlier-hit.has-hover ? Theme.chat-text : Theme.chat-text-2;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                    }
                     for item[idx] in root.approvals : ApprovalCard {
                         data: item;
+                        folded: idx < root.earlier && !root.earlier-open;
                         // The tallest the card may be and still leave the panel showing
                         // everything else it owes: the header, the transcript sliver below and
                         // the question line and reply box under that — the reply box was what went off the
@@ -2314,7 +2395,8 @@ export component IntentLens inherits Rectangle {
                         height-limit: max(240px, root.panel-height - Theme.chat-header-height
                             - (root.deciding ? composer.compact-height-max : composer.bar-height-max)
                             - Theme.chat-strip-height - root.transcript-min - 40px
-                            - 32px * (root.approvals.length - 1));
+                            - 32px * (root.approvals.length - 1 - (root.earlier-open ? 0 : root.earlier))
+                            - (root.earlier > 0 ? 28px : 0px));
                         allow => { root.approval-allow(item.id); }
                         allow-session => { root.approval-allow-session(item.id); }
                         deny => { root.approval-deny(item.id); }
