@@ -3748,7 +3748,7 @@ def report_unasked(audit, outcome):
 # code, output and exit status. Nothing else does (#1882, round 2): not a mind's own `os_describe` or
 # `os_apps` (they were in this process under one lock with no limit, #41, and a slow one stood in front of
 # the guard), not the act, not a card, a poll or a record. Those run as programs, as on main, and a program
-# is also what a timeout can end.
+# is also what a timeout can end. What an app is called (`app_id`) is looked up here too: files only, no app asked.
 #
 # `yos` is loaded only when it is a module that can be imported safely: its source must guard
 # its entry point with `if __name__ == "__main__":` and dispatch through `COMMANDS`. Anything

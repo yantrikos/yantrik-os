@@ -4344,7 +4344,6 @@ with tempfile.TemporaryDirectory() as d:
         listing, listing_failed = module.run_tool(module.BY_NAME["os_apps"], {})
         described, describe_failed = module.run_tool(module.BY_NAME["os_describe"], {"app": "harness"})
         in_process_took = time.monotonic() - started
-        ran_in_process = bool(module._YOS_MODULE) and module._YOS_MODULE[0] is not None
         started = time.monotonic()
         module.run_tool(module.BY_NAME["os_apps"], {})
         module.run_tool(module.BY_NAME["os_describe"], {"app": "harness"})
@@ -4374,9 +4373,9 @@ with tempfile.TemporaryDirectory() as d:
     # #1882 round 2, B1.1: a mind's own reads are programs, as the guard's polls and records are. They had run
     # in this process under one lock with no limit (#41), where a slow one stood in front of every question of
     # an act's guard; only the guard's own questions run in this process now (`yos-mcp-selftest-fast-guard.py`).
+    # `yos` is loaded here all the same, for what an app is called (`app_id_of`): that asks no app and runs no command.
     check("the reading tools run yos as a program each, and never in this process",
-          not ran_in_process and module._COUNT["in_process"] == 0 and module._COUNT["processes"] >= 2,
-          (ran_in_process, module._COUNT))
+          module._COUNT["in_process"] == 0 and module._COUNT["processes"] >= 2, module._COUNT)
     check("and answer exactly what the process answers",
           as_process == ((listing, listing_failed), (described, describe_failed)),
           (as_process, listing, described))
