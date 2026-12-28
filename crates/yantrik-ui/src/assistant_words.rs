@@ -111,6 +111,11 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     } else {
         doing.to_string()
     };
+    // An act that was allowed and then failed (`yos-mcp` `app_said_no`: "the app answered with an error"): the app's own
+    // sentence, before any word in it that means something else here. "It wasn't allowed" stays for a ceiling, a rule, Plan mode.
+    if let Some(said) = app_error(reason) {
+        return said;
+    }
     // The bridge's own words (`yos-mcp`), by what happened, before any word in them that means something else: a card that
     // was never shown is not a no, and "private state" in a refusal is a conversation that read some, not Private mode.
     if r.contains("grant could not be spent") {
@@ -142,6 +147,30 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     } else {
         format!("It wasn\u{2019}t allowed, so it didn\u{2019}t {doing}.")
     }
+}
+
+/// The app's own sentence of an act that ran and failed: what follows "refused:" in the bridge's "the app answered with an
+/// error" line, on one line, bounded, with its capital and full stop. `None` for any other refusal or an empty reason.
+fn app_error(reason: &str) -> Option<String> {
+    const MOST: usize = 240;
+    if !reason.to_ascii_lowercase().contains("the app answered with an error") {
+        return None;
+    }
+    let (_, why) = reason.split_once("refused:")?;
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = why.strip_prefix("Error:").unwrap_or(&why).trim();
+    if why.is_empty() {
+        return None;
+    }
+    let mut chars = why.chars();
+    let first: String = chars.next().into_iter().flat_map(char::to_uppercase).collect();
+    let mut said: String = first + chars.as_str();
+    if said.chars().count() > MOST {
+        said = said.chars().take(MOST - 1).collect::<String>().trim_end().to_string() + "\u{2026}";
+    } else if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
+    }
+    Some(said)
 }
 
 /// A refused step as one sentence, from the action it carried: `target` is the step's tool or
@@ -251,6 +280,7 @@ mod tests {
         "expired: nobody answered",
         "private mode is on",
         "the grant had already been spent",
+        "REFUSED \u{2014} the app answered with an error. It may have begun: read its state before you repeat it. refused: Error: the page asked for a bot check",
         "something nobody planned for",
         "",
     ];
@@ -302,6 +332,26 @@ mod tests {
         assert_eq!(refusal_sentence(held, "use web search"), "Not asked again: you said no a moment ago.");
         let asked = "the person said no to this search. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.";
         assert_eq!(refusal_sentence(asked, "use web search"), "You said no, so it didn\u{2019}t use web search.");
+    }
+
+    /// An act that was allowed and then failed is not one that was not allowed: the app's own sentence is said (for every app).
+    #[test]
+    fn an_allowed_act_that_failed_says_what_the_app_said_and_not_that_it_was_not_allowed() {
+        let lead = "REFUSED \u{2014} the app answered with an error. It may have begun: read its state before you repeat it. refused: ";
+        let bot = format!("{lead}Error: The search could not run: DuckDuckGo asked for a bot check, and Google asked for a bot check.");
+        let said = refused_step(&bot, "act", "shell.web_search");
+        assert_eq!(said, "The search could not run: DuckDuckGo asked for a bot check, and Google asked for a bot check.");
+        assert!(!said.contains("allowed"), "{said}");
+        // Any app, and a word in its error that means something else in a refusal ("denied", "private") stays its own.
+        let notes = refused_step(&format!("{lead}the note is private and its folder was denied by the disk"), "act", "notes.new_note");
+        assert_eq!(notes, "The note is private and its folder was denied by the disk.");
+        // A line of the app's, bounded and on one line.
+        let long = refused_step(&format!("{lead}{}", "x ".repeat(400)), "act", "notes.new_note");
+        assert!(long.chars().count() <= 260 && !long.contains('\n'), "{long}");
+        // Nothing said after "refused:": the old sentence. A ceiling, a rule, Plan mode keep their own words.
+        assert_eq!(refused_step(&format!("{lead}"), "act", "browser.go"), "It wasn\u{2019}t allowed, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step("REFUSED \u{2014} not done. refused: something nobody planned for", "act", "browser.go"), "It wasn\u{2019}t allowed, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step("REFUSED: denied", "act", "browser.go"), "You said no, so it didn\u{2019}t open a web page.");
     }
 
     #[test]
