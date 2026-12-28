@@ -84,7 +84,11 @@ class Hold:
         self._state = "open" if asked else "words"   # words, holding, to_end, open; a person who asked for JSON is given it as it comes
 
     def feed(self, piece: str) -> str:
-        """The piece, with what was held before it, when they may be shown now; "" when they are held."""
+        """What may be shown now, of the piece and of what was held before it. A piece of several lines is read line by line, so that it
+        makes no difference how a reply is cut."""
+        return "".join(self._line(line) for line in piece.splitlines(keepends=True))
+
+    def _line(self, piece: str) -> str:
         if self._state == "open":
             return piece
         self._held += piece
