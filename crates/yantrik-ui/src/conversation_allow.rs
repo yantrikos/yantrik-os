@@ -95,6 +95,17 @@ fn active_turn(harness: &str) -> Option<String> {
     active_turn_in(harness, &rows, || taint_scope::current(harness).id)
 }
 
+/// [`active_turn`] for an Allow: the turn of `main` only. A turn that is only the helpers' rows has no key to answer for.
+fn allow_turn(harness: &str) -> Option<String> {
+    let rows = crate::wire::harness::host()?.agents();
+    allow_turn_in(harness, &rows, || taint_scope::current(harness).id)
+}
+
+/// [`allow_turn`] from the host's rows: `None` when only helpers are at work, however many (#2049, round 4).
+pub fn allow_turn_in(harness: &str, rows: &[yantrik_harness::AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
+    crate::gateway_turn::main_key_in(harness, rows, lens_scope)
+}
+
 /// [`active_turn`] from the host's rows (`gateway_turn`): the row of `main` when a turn of it is open, and when none is, the rows
 /// of the helpers at work (#2049).
 pub fn active_turn_in(harness: &str, rows: &[yantrik_harness::AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
@@ -109,9 +120,16 @@ fn lens_harness(key: &str) -> Option<&str> {
     key.split_once(":main@").map(|(harness, _)| harness)
 }
 
-/// The calling agent's conversation key, from its believed token. `None` for a caller the shell
-/// cannot place: no token, a token it does not believe, or a gateway between turns.
+/// The calling agent's conversation key for an Allow, from its believed token. `None` for a caller the shell cannot place: no
+/// token, a token it does not believe, a gateway between turns, or a gateway whose turn is only its helpers'.
 pub fn caller_key() -> Option<String> {
+    let Some(Ok(agent)) = crate::control_agent_terminal::calling_agent() else { return None };
+    let harness = agent.harness().to_string();
+    key_for(&harness, agent.conversation(), || taint_scope::current(&harness).id, || allow_turn(&harness))
+}
+
+/// The calling agent's conversation key for marks: [`caller_key`], and for a gateway with only helpers at work, their shared key.
+pub fn marks_key() -> Option<String> {
     let Some(Ok(agent)) = crate::control_agent_terminal::calling_agent() else { return None };
     let harness = agent.harness().to_string();
     key_for(&harness, agent.conversation(), || taint_scope::current(&harness).id, || active_turn(&harness))
@@ -308,7 +326,7 @@ pub enum Outside {
 }
 
 pub fn outside_of_caller() -> Outside {
-    caller_key().map_or(Outside::Nowhere, |key| outside_of(&key))
+    marks_key().map_or(Outside::Nowhere, |key| outside_of(&key))
 }
 
 /// Where the conversation named by `key` keeps what it took in from outside: the Lens scope for the chat's key, its own for a turn's.
@@ -337,7 +355,7 @@ impl Outside {
 
 /// Has the caller's conversation taken in text from outside, by the shell's own record?
 pub fn caller_has_outside_text() -> bool {
-    let Some(key) = caller_key() else { return false };
+    let Some(key) = marks_key() else { return false };
     match lens_harness(&key) {
         Some(harness) => {
             fold_turns(harness);
@@ -349,7 +367,7 @@ pub fn caller_has_outside_text() -> bool {
 
 /// The shell's own record, for a gateway caller in a turn: has this turn read private state?
 pub fn caller_turn_has_read_private() -> bool {
-    caller_key().is_some_and(|key| key_has_read(&key))
+    marks_key().is_some_and(|key| key_has_read(&key))
 }
 
 /// Has the conversation named by `key` read private state, by its own record?
@@ -376,7 +394,7 @@ pub fn own_answer(why: &str, mark: Option<&str>) -> serde_json::Value {
     if agent.conversation() != crate::agents::AgentId::GATEWAY {
         return serde_json::json!({ "follows": false, "said": why, "conversation_allowed": allowed });
     }
-    match caller_key() {
+    match marks_key() {
         Some(key) => followed(agent.harness(), &key, mark, allowed),
         None => serde_json::json!({ "follows": "unclear", "said": BETWEEN_TURNS, "conversation_allowed": false }),
     }

@@ -81,3 +81,22 @@ fn nothing_open_is_nowhere() {
     assert_eq!(key_in(H, &[row("hermes:c-a", AgentState::Queued, 2, 500, None)], scope), None, "not yet taken");
     assert!(helpers_in(H, &[working("hermes:gateway", 1), working("hermes:main", 1)]).is_empty(), "main and the bridge are not helpers");
 }
+
+/// Round 4: the helpers' shared key is for marks. An Allow is bound to the turn of `main` alone, so two helpers at work (one key)
+/// never share one: with only helpers open there is no key for an Allow, however many there are.
+#[test]
+fn an_allow_has_no_key_in_a_turn_that_is_only_the_helpers() {
+    let two = [idle("hermes:main"), working("hermes:c-a", 500), working("hermes:c-b", 600)];
+    assert!(key_in(H, &two, scope).is_some(), "the marks still have their shared key");
+    assert_eq!(main_key_in(H, &two, scope), None, "an Allow has none");
+    let one = [idle("hermes:main"), working("hermes:c-a", 500)];
+    assert_eq!(main_key_in(H, &one, scope), None, "one helper alone: nothing to remember an Allow for either");
+}
+
+/// With `main` in the person's chat, the Allow's key is the chat's and the marks' key the same, helpers or none.
+#[test]
+fn an_allow_in_the_chat_keeps_the_chats_key_with_helpers_at_work() {
+    let rows = [working("hermes:main", 400), working("hermes:c-a", 500), working("hermes:c-b", 600)];
+    assert_eq!(main_key_in(H, &rows, scope).as_deref(), Some("hermes:main@scope-1"));
+    assert_eq!(main_key_in(H, &rows, scope), key_in(H, &rows, scope));
+}
