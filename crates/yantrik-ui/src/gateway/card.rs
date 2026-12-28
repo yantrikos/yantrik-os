@@ -7,12 +7,12 @@
 use std::time::Duration;
 
 use yantrik_gateway::cards::{Card, Choice, Why};
-use yantrik_gateway::spent::first_auto;
+use yantrik_gateway::spent::{first_auto, Kind, SpentOption};
 
 /// The card's request id in the Lens, `quota-<card id>`: how an answer is told from a mind's.
 pub(crate) const PREFIX: &str = "quota-";
 /// The most characters of a button's label (the Lens clips a mind's the same).
-const LABEL_CHARS: usize = 40;
+const LABEL_CHARS: usize = 64;
 /// The most models offered as buttons, beside the two buttons that are not models.
 const MOST_MODELS: usize = 3;
 
@@ -58,6 +58,15 @@ fn wait_label(card: &Card, resets_at: &str) -> String {
     if card.named { clip(&format!("Wait until {resets_at}")) } else { "Not now".to_string() }
 }
 
+/// A model's button: its account, its name, where it runs, and when it may cost the person more
+/// (a key they typed in, not one of our free rows nor a model on their own computer).
+fn model_label(o: &SpentOption) -> String {
+    let name = o.id.split_once('/').map_or(o.id.as_str(), |(_, m)| m);
+    let place = if o.local { "stays here" } else { "leaves this computer" };
+    let cost = if o.kind == Kind::Paid && !o.local { " · may cost more" } else { "" };
+    clip(&format!("{} · {name} · {place}{cost}", o.provider))
+}
+
 /// The buttons, in the order they are drawn, each with its label and what it does: the ranked
 /// models, then the wait, then (when the first switch that may be automatic exists) the automatic one.
 pub(crate) fn buttons(card: &Card, resets_at: &str) -> Vec<(String, Press)> {
@@ -65,21 +74,41 @@ pub(crate) fn buttons(card: &Card, resets_at: &str) -> Vec<(String, Press)> {
         .options
         .iter()
         .take(MOST_MODELS)
-        .map(|o| {
-            let place = if o.local { "stays here" } else { "leaves this computer" };
-            (clip(&format!("{} · {place}", o.provider)), Press::Switch { model: o.id.clone(), auto: false })
-        })
+        .map(|o| (model_label(o), Press::Switch { model: o.id.clone(), auto: false }))
         .collect();
     out.push((wait_label(card, resets_at), Press::Wait));
     if let Some(o) = first_auto(card.from_local, &card.options) {
         out.push((clip("Switch automatically from now on"), Press::Switch { model: o.id.clone(), auto: true }));
     }
+    // No two buttons read the same, so a label alone names one press.
+    let mut seen: Vec<String> = Vec::new();
+    for (label, _) in out.iter_mut() {
+        let mut n = 1;
+        let base = label.clone();
+        while seen.contains(label) {
+            n += 1;
+            *label = format!("{base} ({n})");
+        }
+        seen.push(label.clone());
+    }
     out
 }
 
-/// What pressing `label` on `card` does; `None` for a label the card does not have.
+/// What pressing `label` on `card` does; `None` for a label the card does not have. Labels are
+/// told apart by [`buttons`], so the one found is the one drawn.
 pub(crate) fn press_of(card: &Card, resets_at: &str, label: &str) -> Option<Press> {
     buttons(card, resets_at).into_iter().find(|(l, _)| l == label).map(|(_, p)| p)
+}
+
+/// The press of the button in place `slot` among a For you card's four (the models 0 to 2, the
+/// wait 3): by position, never by what the button says.
+pub(crate) fn press_at(card: &Card, resets_at: &str, slot: usize) -> Option<Press> {
+    let all = buttons(card, resets_at);
+    if slot == 3 {
+        all.into_iter().map(|(_, p)| p).find(|p| *p == Press::Wait)
+    } else {
+        all.into_iter().map(|(_, p)| p).filter(|p| matches!(p, Press::Switch { auto: false, .. })).nth(slot)
+    }
 }
 
 fn now() -> i64 {
@@ -144,17 +173,28 @@ pub(crate) fn for_you_cards(active: &str, lens_open: bool) -> Vec<crate::NoticeC
 pub(crate) fn pressed_in_for_you(id: &str, slot: usize) -> bool {
     let Some(n) = id.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok()) else { return false };
     if let Some(card) = super::pending_cards().into_iter().find(|c| c.id == n) {
-        let all = buttons(&card, &clock_words(now(), card.resets_in));
-        let label = if slot == 3 {
-            all.iter().find(|(_, p)| *p == Press::Wait)
-        } else {
-            all.iter().filter(|(_, p)| matches!(p, Press::Switch { auto: false, .. })).nth(slot)
-        };
-        if let Some((label, _)) = label {
-            answered("", id, label);
+        if let Some(press) = press_at(&card, &clock_words(now(), card.resets_in), slot) {
+            settle(&card, press);
         }
     }
     true
+}
+
+/// Give the person's choice on `card` back to the held call.
+fn settle(card: &Card, press: Press) {
+    let choice = match &press {
+        Press::Switch { model, auto } => Choice::Switch { model: model.clone(), auto: *auto },
+        Press::Wait => Choice::Wait,
+    };
+    match super::choose_card(card.id, choice) {
+        Ok(()) => {
+            if let Press::Switch { auto: true, .. } = press {
+                super::auto::set(&card.harness, true);
+            }
+            tracing::info!(harness = %card.harness, wait = press == Press::Wait, "the person answered the spent-quota card");
+        }
+        Err(why) => tracing::info!(why, "the spent-quota card was not answered"),
+    }
 }
 
 /// A press on a card's button. `true` when `request` was a spent-quota card's, answered or not.
@@ -169,19 +209,7 @@ pub(crate) fn answered(agent: &str, request: &str, label: &str) -> bool {
     let Some(card) = super::pending_cards().into_iter().find(|c| c.id == id) else { return true };
     let at = clock_words(now(), card.resets_in);
     let Some(press) = press_of(&card, &at, label.trim()) else { return true };
-    let choice = match &press {
-        Press::Switch { model, auto } => Choice::Switch { model: model.clone(), auto: *auto },
-        Press::Wait => Choice::Wait,
-    };
-    match super::choose_card(id, choice) {
-        Ok(()) => {
-            if let Press::Switch { auto: true, .. } = press {
-                super::auto::set(&card.harness, true);
-            }
-            tracing::info!(harness = %card.harness, wait = press == Press::Wait, "the person answered the spent-quota card");
-        }
-        Err(why) => tracing::info!(why, "the spent-quota card was not answered"),
-    }
+    settle(&card, press);
     true
 }
 
@@ -215,7 +243,7 @@ mod tests {
         let labels: Vec<String> = buttons(&c, "7:00 pm").into_iter().map(|(l, _)| l).collect();
         assert_eq!(
             labels,
-            ["AIG · stays here", "OVHcloud (free) · leaves this computer", "Wait until 7:00 pm", "Switch automatically from now on"]
+            ["AIG · m · stays here", "OVHcloud (free) · m · leaves this computer", "Wait until 7:00 pm", "Switch automatically from now on"]
         );
         for l in &labels {
             assert!(l.chars().count() <= LABEL_CHARS && !l.contains("http") && !l.contains("sk-") && !l.contains("429"), "{l}");
@@ -264,8 +292,52 @@ mod tests {
     fn a_label_is_matched_to_what_it_does_and_an_unknown_one_to_nothing() {
         let c = card(false);
         assert_eq!(press_of(&c, "7:00 pm", "Wait until 7:00 pm"), Some(Press::Wait));
-        assert_eq!(press_of(&c, "7:00 pm", "AIG · stays here"), Some(Press::Switch { model: "aig/m".into(), auto: false }));
+        assert_eq!(press_of(&c, "7:00 pm", "AIG · m · stays here"), Some(Press::Switch { model: "aig/m".into(), auto: false }));
         assert_eq!(press_of(&c, "7:00 pm", "Delete everything"), None);
+    }
+
+    fn two_models_of_one_account() -> Card {
+        let mut c = card(false);
+        c.provider = "Groq".into();
+        c.why = Why::Day;
+        c.options = vec![option("cloud/gpt-oss-20b", "Groq", Kind::Paid, false), option("cloud/gpt-oss-120b", "Groq", Kind::Paid, false)];
+        c
+    }
+
+    #[test]
+    fn models_of_one_account_are_told_apart_by_their_names_and_the_second_is_the_second() {
+        let c = two_models_of_one_account();
+        let b = buttons(&c, "7:00 pm");
+        assert_eq!(b[0].0, "Groq · gpt-oss-20b · leaves this computer · may cost more");
+        assert_eq!(b[1].0, "Groq · gpt-oss-120b · leaves this computer · may cost more");
+        assert_eq!(press_of(&c, "7:00 pm", &b[1].0), Some(Press::Switch { model: "cloud/gpt-oss-120b".into(), auto: false }));
+        assert_eq!(press_of(&c, "7:00 pm", &b[0].0), Some(Press::Switch { model: "cloud/gpt-oss-20b".into(), auto: false }));
+        assert_eq!(press_at(&c, "7:00 pm", 1), Some(Press::Switch { model: "cloud/gpt-oss-120b".into(), auto: false }));
+        assert_eq!(press_at(&c, "7:00 pm", 0), Some(Press::Switch { model: "cloud/gpt-oss-20b".into(), auto: false }));
+        assert_eq!(press_at(&c, "7:00 pm", 3), Some(Press::Wait));
+        assert_eq!(press_at(&c, "7:00 pm", 2), None, "no third model");
+    }
+
+    #[test]
+    fn two_accounts_whose_labels_would_be_equal_still_press_what_they_show() {
+        let mut c = two_models_of_one_account();
+        c.options = vec![option("a/m", "Groq", Kind::Paid, false), option("b/m", "Groq", Kind::Paid, false)];
+        let b = buttons(&c, "7:00 pm");
+        let labels: Vec<&String> = b.iter().map(|(l, _)| l).collect();
+        for (i, l) in labels.iter().enumerate() {
+            assert!(!labels[..i].contains(l), "{labels:?}");
+        }
+        assert_eq!(press_of(&c, "7:00 pm", &b[0].0), Some(Press::Switch { model: "a/m".into(), auto: false }));
+        assert_eq!(press_of(&c, "7:00 pm", &b[1].0), Some(Press::Switch { model: "b/m".into(), auto: false }));
+        assert_eq!(press_at(&c, "7:00 pm", 1), Some(Press::Switch { model: "b/m".into(), auto: false }));
+    }
+
+    #[test]
+    fn a_model_that_may_cost_more_says_so_and_a_free_or_own_one_does_not() {
+        let c = card(false);
+        assert!(buttons(&c, "7:00 pm").iter().all(|(l, _)| !l.contains("may cost more")));
+        let paid = two_models_of_one_account();
+        assert!(buttons(&paid, "7:00 pm").iter().take(2).all(|(l, _)| l.contains("may cost more")));
     }
 
     #[test]

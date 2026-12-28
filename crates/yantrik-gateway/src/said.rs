@@ -91,13 +91,18 @@ pub fn read(body: &str, retry_after: Option<Duration>) -> Option<Said> {
     Some(Said { counted, limit: number_after(sentence, "Limit "), used: number_after(sentence, "Used "), wait })
 }
 
-/// Whether a refusal says the account has no credit (not a busy minute, not a day).
+/// Whether a refusal says the account has no credit (not a busy minute, not a day). The code
+/// `insufficient_quota` decides alone. The words ("You exceeded your current quota, please check
+/// your plan and billing details") are also a busy minute's on Google, so they count only where
+/// the answer names no wait, no free-tier metric, no minute and no day.
 pub fn no_credit(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
-    // The code first; where a provider gives none, its words ("You exceeded your current quota,
-    // please check your plan and billing details"). A day or a minute named is not this.
-    ["insufficient_quota", "exceeded your current quota", "insufficient credit", "insufficient balance", "out of credit", "credit balance is too low"].iter().any(|k| lower.contains(k))
-        && read(body, None).is_none()
+    if lower.contains("insufficient_quota") {
+        return true;
+    }
+    let words = ["exceeded your current quota", "insufficient credit", "insufficient balance", "out of credit", "credit balance is too low"].iter().any(|k| lower.contains(k));
+    let busy = ["free_tier", "retry in", "try again in", "retry-after", "per minute", "per-minute", "per day", "per-day", "(tpm)", "(rpm)", "(tpd)", "(rpd)"].iter().any(|k| lower.contains(k));
+    words && !busy && read(body, None).is_none()
 }
 
 /// The words for an account that has no credit.
@@ -186,20 +191,40 @@ struct Entry {
     counted: Counted,
     limit: Option<u64>,
     left: u64,
+    /// The person's message the answer was for when it was said: an account with no credit is
+    /// tried once for each new one.
+    turn: u64,
 }
 
 /// The spent days refusals have said, by `<account>/<model>`: in memory, bounded, numbers only.
 pub struct SaidDays {
     clock: Arc<dyn Clock>,
     days: Mutex<HashMap<String, Entry>>,
+    /// The message of the person each model's latest call answers, as a number.
+    turns: Mutex<HashMap<String, u64>>,
 }
 
 impl SaidDays {
     pub fn new(clock: Arc<dyn Clock>) -> SaidDays {
-        SaidDays { clock, days: Mutex::new(HashMap::new()) }
+        SaidDays { clock, days: Mutex::new(HashMap::new()), turns: Mutex::new(HashMap::new()) }
+    }
+
+    /// The call now being made on `key` answers the person's message numbered `turn`.
+    fn begin(&self, key: &str, turn: u64) {
+        if let Ok(mut turns) = self.turns.lock() {
+            if turns.len() >= MAX_KEPT && !turns.contains_key(key) {
+                turns.clear();
+            }
+            turns.insert(key.to_string(), turn);
+        }
+    }
+
+    fn turn_of(&self, key: &str) -> u64 {
+        self.turns.lock().ok().and_then(|t| t.get(key).copied()).unwrap_or(0)
     }
 
     fn remember(&self, key: &str, mark: u64, said: &Said) {
+        let turn = self.turn_of(key);
         let now = self.clock.now();
         let until = now + said.wait.unwrap_or(KEPT_UNNAMED).min(MOST_KEPT);
         let frees = said.wait.map(|w| now + w);
@@ -212,7 +237,7 @@ impl SaidDays {
         if days.len() >= MAX_KEPT && !days.contains_key(key) {
             return;
         }
-        days.insert(key.to_string(), Entry { until, frees, mark, at: now, counted: said.counted, limit: said.limit, left });
+        days.insert(key.to_string(), Entry { until, frees, mark, at: now, counted: said.counted, limit: said.limit, left, turn });
     }
 
     /// The day remembered for `key` and this key's `mark`; a different key's is forgotten.
@@ -220,7 +245,9 @@ impl SaidDays {
         let now = self.clock.now();
         let mut days = self.days.lock().ok()?;
         let e = days.get(key)?;
-        if e.until <= now || e.mark != mark {
+        // No credit is held for the answer it was said to, not for the person's next message.
+        let new_message = e.counted == Counted::Credit && e.turn != self.turn_of(key);
+        if e.until <= now || e.mark != mark || new_message {
             days.remove(key);
             return None;
         }
@@ -241,6 +268,14 @@ impl SaidDays {
 /// provider counts both), the least of which is not forced as it is for a known day.
 fn need_of(body: &Value) -> u64 {
     estimate(body).saturating_add(answer_asked(body).min(crate::day::MIN_ANSWER))
+}
+
+/// The person's latest message as a number, to tell one answer's calls from the next message's.
+fn turn_of(body: &Value) -> u64 {
+    let last = body["messages"].as_array().and_then(|m| m.iter().rev().find(|m| m["role"] == "user"));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    last.map(|m| m["content"].to_string()).hash(&mut h);
+    h.finish()
 }
 
 /// A stand-in for the key, to tell one key from another: never kept beyond this process.
@@ -298,6 +333,10 @@ impl Gateway {
     /// other models on the card, else the refusal, before a byte is sent on. A call that
     /// needs no more than is left goes where it was going.
     pub(crate) fn said_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &mut Call) -> Result<Option<(String, Target)>, Refusal> {
+        // Only the person's own messages are new turns, never the companion's calls by itself.
+        if call.asked.is_none() {
+            self.holds.said.begin(&Self::said_key(target), turn_of(body));
+        }
         let Some(st) = self.said_standing(target) else { return Ok(None) };
         let need = need_of(body);
         if st.takes(need) {
