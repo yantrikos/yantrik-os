@@ -646,6 +646,8 @@ fn a_refusal_for_the_requests_does_not_cost_the_account_its_word() {
     *r.up.refuse_once.lock().unwrap() = Some(2);
     let (status, row) = ask(&r, 3_000);
     assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("refusal")), "waited as it named, and sent again");
+    // The answer said nothing of its tokens (it may have been stopped): the call sent again is counted all the same.
+    assert!((4_990..=5_000).contains(&r.g.holds.used_last_minute(KEY)), "{}", r.g.holds.used_last_minute(KEY));
     let mut waits = Vec::new();
     for _ in 0..6 {
         r.clock.advance(ms(500));

@@ -222,10 +222,10 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             Some(Reset::PacificMidnight) => DayEnd::PacificMidnight,
             _ => DayEnd::UtcMidnight,
         };
+        let day = day_of(tier, crate::gateway::learned_day(account, model));
         Daily {
-            tokens: tokens.map(|l| l.amount),
-            // The account's own word stands before the row's: a paid key given to the free row says 1,000 and more.
-            requests: requests.map(|l| said_or_row(tier, crate::gateway::learned_day(account, model), l.amount)),
+            tokens: day.0,
+            requests: day.1,
             per_account: [tokens, requests].into_iter().flatten().any(|l| l.scope == Scope::PerAccount),
             end,
         }
@@ -341,8 +341,10 @@ mod tests {
     fn a_free_rows_day_is_what_the_account_says_when_its_header_counts_it() {
         use yantrik_ml::provider::pool::tiers::tier;
         let (groq, other) = (tier("groq").unwrap(), tier("openrouter").unwrap());
-        assert_eq!((said_or_row(groq, None, 100), said_or_row(groq, Some(14_400), 100), said_or_row(groq, Some(50), 100)), (100, 14_400, 50));
-        assert_eq!(said_or_row(other, Some(14_400), 50), 50, "nobody knows what its header counts");
+        assert_eq!(day_of(groq, None), (Some(200_000), Some(100)));
+        assert_eq!(day_of(groq, Some(14_400)), (None, Some(14_400)), "not the row's plan: its tokens a day are not known");
+        assert_eq!(day_of(groq, Some(50)), (Some(200_000), Some(50)));
+        assert_eq!(day_of(other, Some(14_400)).1, Some(50), "nobody knows what its header counts");
     }
 }
 
@@ -362,17 +364,26 @@ pub(crate) fn learn_minute(account: &str, model: &str, limit: u64) {
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
     // What was learned of an account that was removed, or pointed at another address, is forgotten. Not before the accounts
-    // were read: at every start of the shell the list is empty for a moment, and everything learned was gone.
-    if ai_accounts::read() {
+    // were read, the free ones from the vault too: at every start of the shell the list is empty for a moment, and without the
+    // free ones until the vault is open, and everything learned was gone.
+    if ai_accounts::read() && crate::wire::free_ai::kept_known() {
         super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
         crate::gateway::learned_keep_only(&accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
     }
     accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
 }
 
-/// The requests a day of a free tier's account: what it said itself, when its row says that its header counts the day.
-fn said_or_row(tier: &yantrik_ml::provider::pool::tiers::FreeTier, said: Option<u64>, row: u64) -> u64 {
-    said.filter(|_| tier.requests_header == yantrik_ml::provider::pool::tiers::RequestsHeader::Day).unwrap_or(row)
+/// What a free tier's account takes a day, (tokens, requests): its row's, but the requests it said itself when the row says
+/// that its header counts the day. One that says more than the row is on another plan (a paid key in the free row says 1,000
+/// and more), whose tokens nobody has told us: the row's are left out, and a refusal by the account still says it.
+fn day_of(tier: &yantrik_ml::provider::pool::tiers::FreeTier, said: Option<u64>) -> (Option<u64>, Option<u64>) {
+    use yantrik_ml::provider::pool::tiers::{Counts, RequestsHeader};
+    let row = |counts| tier.per_day(counts).map(|l| l.amount);
+    let (tokens, requests) = (row(Counts::Tokens), row(Counts::Requests));
+    match said.filter(|_| requests.is_some() && tier.requests_header == RequestsHeader::Day) {
+        Some(day) => (tokens.filter(|_| Some(day) <= requests), Some(day)),
+        None => (tokens, requests),
+    }
 }
 
 /// The same, for an account already in hand (pure: what the picker marks "too small" is decided by this).
