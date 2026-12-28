@@ -508,6 +508,10 @@ fn the_installed_private_list_is_closed_too() {
     assert!(closed_in(&private, "extra-app", "Extra-App"));
     assert!(closed_in(&private, "calendar", "extra-app"));
     assert!(!closed_in(&private, "calendar", "yantrik-calendar"));
+    assert!(closed_in(&private, "email.i2", "yantrik-email.i2"), "a number takes nobody off the list");
+    assert!(crate::ask_window_card::is_terminal("yantrik-terminal.i2"), "and a terminal is one with a number too");
+    assert_eq!(surface_name("yantrik-terminal.i2"), surface_name("yantrik-terminal"));
+    assert!(surface_name("yantrik-terminal.i2").is_some());
     assert!(
         closed_in(&[], "calendar", "yantrik-calendar"),
         "no list, all closed"

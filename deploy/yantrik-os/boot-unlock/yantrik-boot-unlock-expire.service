@@ -1,8 +1,12 @@
 # The typed-unlock marker is good for five minutes (consume's WINDOW). This waits out what is left
-# of them and deletes it, so a marker no shell asked for never outlives its window.
+# of them and deletes it, and the vault's key beside it (#2065), so a marker no shell asked for never
+# outlives its window. It starts when the marker is there or only the key is (or one a killed consume
+# took): the conditions with a `|` are alternatives.
 [Unit]
 Description=Yantrik OS: forget an unused typed-unlock marker once its five minutes are over
-ConditionPathExists=/run/yantrik-unlock/typed
+ConditionPathExists=|/run/yantrik-unlock/typed
+ConditionPathExists=|/run/yantrik-unlock/key
+ConditionPathExistsGlob=|/run/yantrik-unlock/key.taken.*
 
 [Service]
 Type=exec

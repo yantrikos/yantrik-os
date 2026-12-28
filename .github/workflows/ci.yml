@@ -564,14 +564,29 @@ jobs:
       # signs the person in. Stubs first (keyscript, marker, the root helper's one-shot answer,
       # enrolment), then a real initramfs built with the hook, in graphical, text-fallback and
       # untouched shapes. The live system's shutdown leaves an internal installer partition alone.
+      # boot-key (#2065) is a Rust program of the initramfs: the selftest builds the test build of it (with
+      # the stalls and deaths the tests inject), the initramfs check gets the release build, the one an image carries.
+      - name: boot-key is built for the selftest and the initramfs check
+        run: |
+          rustup toolchain install && rustc --version
+          cargo build -p yantrik-boot-key --features fault-injection --locked
+          cargo build --release -p yantrik-boot-key --locked
       - name: The pre-boot unlock asks, falls back to text, and marks only a typed unlock
         run: sh deploy/yantrik-os/boot-unlock/selftest
+      # The same scripts under busybox's sh, the shell of the initramfs. Only the sections on the key: the
+      # splash and session sections after them have failed under busybox since before #2065.
+      - name: The pre-boot unlock's key sections run under busybox's sh
+        run: |
+          bash .github/apt-update.sh
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq busybox-static > /dev/null
+          busybox | head -n1
+          SH="busybox sh" YANTRIK_SELFTEST_KEY_ONLY=1 sh deploy/yantrik-os/boot-unlock/selftest
       - name: The pre-boot unlock builds into a real initramfs with its theme and keymap
         run: |
           bash .github/apt-update.sh
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq initramfs-tools cryptsetup-initramfs \
             plymouth plymouth-label console-setup busybox fonts-dejavu-core kbd xkb-data jq > /dev/null
-          sudo sh deploy/yantrik-os/boot-unlock/initramfs-check.sh --scratch-system
+          sudo env YANTRIK_BOOT_KEY_BIN="$PWD/target/release/boot-key" sh deploy/yantrik-os/boot-unlock/initramfs-check.sh --scratch-system
       # The boot menu's theme (stage-grub-theme.sh). GRUB's built-in font draws ASCII and nothing
       # else, so the stock menu's box lines and the dash in an entry's name were missing-glyph
       # boxes on the first thing a newcomer sees (13 Oct 2026). The fonts are made from DejaVu

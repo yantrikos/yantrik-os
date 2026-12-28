@@ -73,6 +73,50 @@ pub fn by_id(id: &str) -> Option<&'static FrameworkApp> {
     FRAMEWORK_APPS.iter().find(|a| a.id == id)
 }
 
+/// The first number a Mind's window has: 1 is the person's.
+pub const FIRST_INSTANCE: u32 = 2;
+
+/// The number in a Mind's window spelling, as `terminal#2` and `terminal.i2` both carry it: ASCII
+/// digits only, no sign, no leading zero, `2..=9999`. The one rule everywhere a window is named.
+pub fn window_number(digits: &str) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    (FIRST_INSTANCE..=9999).contains(&n).then_some(n)
+}
+
+/// The Wayland app id of the windows of `app` run under `profile`: its program, and for a Mind's numbered instance the
+/// number behind it (`yantrik-terminal.i2`). With the program alone two Terminals could not be told apart, and the
+/// wrong one came forward (#2083). An app that can show a secret keeps its plain id: the compositor's `private=` list
+/// names it by that.
+pub fn window_id(app: &FrameworkApp, profile: &str) -> String {
+    match profile.strip_prefix('i').and_then(window_number) {
+        Some(n) if !app.takes_secret => format!("{}.i{n}", app.program),
+        _ => app.program.to_string(),
+    }
+}
+
+/// The instance a window that declares `declared` belongs to, as the shell registers it (`terminal.i2`): the other way
+/// round of [`window_id`]. `None` for every other window.
+pub fn instance_of_window(declared: &str) -> Option<String> {
+    let declared = declared.trim().to_lowercase();
+    let (program, n) = declared.rsplit_once(".i")?;
+    let app = FRAMEWORK_APPS.iter().find(|a| a.program == program)?;
+    window_number(n).map(|n| format!("{}.i{n}", app.id))
+}
+
+/// The app behind a numbered instance, by whichever name `id` is: `yantrik-terminal` for the window's `yantrik-terminal.i2`,
+/// `terminal` for the shell's `terminal.i2`. Any other id is itself. For every question about what the app IS (its icon, what
+/// it may show, whether it is one of ours): the number says whose it is, and nothing else.
+pub fn without_instance(id: &str) -> &str {
+    match id.rsplit_once(['.']) {
+        Some((app, n)) if n.strip_prefix(['i', 'I']).and_then(window_number).is_some()
+            && FRAMEWORK_APPS.iter().any(|a| a.program.eq_ignore_ascii_case(app.trim()) || a.id.eq_ignore_ascii_case(app.trim())) => app,
+        _ => id,
+    }
+}
+
 /// What a Mind's describe is told while the app is starting. Word for word; the apps that say it
 /// themselves (Email's first describe) build it from here.
 pub fn describe_while_starting(name: &str) -> String {
@@ -139,5 +183,43 @@ mod private_list_tests {
         }
         assert!(!private.contains(&"yantrik-calendar"));
         assert!(super::private_list("<x/>").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod window_id_tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_instance_says_so_and_is_read_back() {
+        let of = |id: &str, profile: &str| window_id(by_id(id).unwrap(), profile);
+        assert_eq!(of("terminal", "i2"), "yantrik-terminal.i2");
+        assert_eq!(instance_of_window("yantrik-terminal.i2").as_deref(), Some("terminal.i2"));
+        assert_eq!(instance_of_window("Yantrik-Terminal.I17").as_deref(), Some("terminal.i17"));
+        for plain in ["default", "work", "i1", "i02", "i", "i99999", "i-3"] {
+            assert_eq!(of("terminal", plain), "yantrik-terminal", "{plain}");
+        }
+        for other in ["yantrik-terminal", "yantrik-terminal.i1", "terminal.i2", "foot.i2", ".i2", ""] {
+            assert_eq!(instance_of_window(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_app_behind_a_number_is_named_either_way_and_nobody_elses_id_is_cut() {
+        assert_eq!(without_instance("yantrik-terminal.i2"), "yantrik-terminal");
+        assert_eq!(without_instance("Yantrik-Terminal.I2"), "Yantrik-Terminal");
+        assert_eq!(without_instance("terminal.i2"), "terminal");
+        for other in ["yantrik-terminal", "terminal.i1", "org.gnome.i3", "foot.i2", "yantrik-terminal.x2", "", ".i2"] {
+            assert_eq!(without_instance(other), other);
+        }
+    }
+
+    /// `private=` in the compositor's rc.xml names a program: with a number behind it, its window would be pictured.
+    #[test]
+    fn an_app_that_can_show_a_secret_never_leaves_the_private_list() {
+        let private = private_programs();
+        for app in FRAMEWORK_APPS.iter().filter(|a| a.takes_secret) {
+            assert!(private.contains(&window_id(app, "i2").as_str()), "{}", app.id);
+        }
     }
 }

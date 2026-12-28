@@ -34,22 +34,16 @@ pub struct Record {
     pub since_unix: u64,
 }
 
-/// The first number a Mind's window has: 1 is the person's.
-pub const FIRST_INSTANCE: u32 = 2;
-
-/// The number in a Mind's window spelling, as `terminal#2` and `terminal.i2` both carry it: ASCII
-/// digits only, no sign, no leading zero, `2..=9999`. The one rule everywhere a window is named.
-pub fn window_number(digits: &str) -> Option<u32> {
-    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: u32 = digits.parse().ok()?;
-    (FIRST_INSTANCE..=9999).contains(&n).then_some(n)
-}
+pub use yantrik_ipc_contracts::framework_apps::{window_number, FIRST_INSTANCE};
 
 /// The number of the Mind-window instance `app_id` (`<framework_id>.i<N>`), or `None`.
 pub fn instance_number(app_id: &str, framework_id: &str) -> Option<u32> {
     window_number(app_id.strip_prefix(framework_id)?.strip_prefix(".i")?)
+}
+
+/// Whether `app_id` names a mind's own instance of one of our apps ("terminal.i2").
+pub fn is_instance(app_id: &str) -> bool {
+    app_id.rsplit_once(".i").is_some_and(|(app, n)| framework::by_id(app).is_some() && window_number(n).is_some())
 }
 
 /// The shell's account of what it launched.
@@ -107,9 +101,18 @@ impl Seats {
         report: impl Fn(&str) -> Option<Report>,
     ) -> Vec<Record> {
         let mut out = self.records(alive);
-        out.retain(|a| match framework::by_program(&a.binary).and(report(&a.binary)) {
-            Some(r) => r.person > 0,
-            None => !in_mind_view.contains(&a.pid),
+        out.retain(|a| {
+            // Drawn in Mind View's compositor: named there and nowhere else, whatever any report says.
+            if in_mind_view.contains(&a.pid) {
+                return false;
+            }
+            let app = framework::by_program(&a.binary);
+            // The report is the default instance's. A numbered instance (`terminal.i3`) is its own
+            // process, on the desktop since Mind View does not have it: the launch pid's account.
+            if app.is_some_and(|f| instance_number(&a.app_id, f.id).is_some()) {
+                return true;
+            }
+            app.and(report(&a.binary)).is_none_or(|r| r.person > 0)
         });
         out
     }
@@ -174,3 +177,7 @@ fn ours(_meta: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 #[path = "seats_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "seats_displays_tests.rs"]
+mod displays_tests;

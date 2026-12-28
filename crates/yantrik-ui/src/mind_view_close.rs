@@ -34,6 +34,7 @@ pub(crate) fn resolve(lines: &[String], want: &str, registry: Option<(&str, &str
             .filter(|w| {
                 w.app_id == want_l
                     || (!w.wayland_app_id.is_empty() && w.wayland_app_id.to_lowercase() == want_l)
+                    || (!w.wayland_app_id.is_empty() && yantrik_ipc_contracts::framework_apps::without_instance(&w.wayland_app_id).eq_ignore_ascii_case(&want_l))
                     || registry.is_some_and(|(id, binary)| {
                         w.app_id == id.to_lowercase() || crate::windows::same_program(binary, &w.wayland_app_id)
                     })
@@ -170,6 +171,11 @@ mod tests {
     fn a_mind_closes_its_app_by_its_title_as_it_is_now() {
         let (selector, title) = resolve(&lines(), "new tab - chromium", None).unwrap();
         assert_eq!((selector.as_str(), title.as_str()), ("title:New Tab - Chromium", "New Tab - Chromium"));
+        // A numbered window by its program, its number and its title.
+        let numbered = vec!["yantrik-terminal.i2: Terminal".to_string()];
+        for want in ["yantrik-terminal", "terminal.i2", "Terminal"] {
+            assert_eq!(resolve(&numbered, want, None).unwrap().1, "Terminal", "{want}");
+        }
         // By the declared app id too.
         assert_eq!(resolve(&lines(), "chromium", None).unwrap().1, "New Tab - Chromium");
     }

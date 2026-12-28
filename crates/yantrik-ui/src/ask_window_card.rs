@@ -75,7 +75,7 @@ pub(crate) fn is_terminal(app: &str) -> bool {
         "mate-terminal", "lxterminal", "qterminal", "sakura", "terminology", "guake", "tilda",
         "yakuake", "cool-retro-term", "contour", "rio", "deepin-terminal",
     ];
-    let app = app.trim().to_lowercase();
+    let app = yantrik_ipc_contracts::framework_apps::without_instance(app.trim()).to_lowercase();
     let last = app.rsplit('.').next().unwrap_or(&app);
     TERMINALS.iter().any(|t| last == *t || last.strip_prefix(t).is_some_and(|rest| rest.starts_with('-')))
 }

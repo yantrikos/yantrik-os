@@ -1,0 +1,208 @@
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# selftest-key-answer — local-bottom and consume with the key (#2065), sourced by selftest after
+# selftest-key (whose scene, stubs and boot-key it uses).
+# ═══════════════════════════════════════════════════════════════════════════════════════
+KEY1=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+RUNU="$T/run/yantrik-unlock"
+
+# ── local-bottom: key.new becomes key only where typed is written, and is deleted everywhere else ──
+bkbottom() { # [NAME=value...]
+    env YANTRIK_UNLOCK_RUN="$RUNU" YANTRIK_UNLOCK_INITRD="$T/initrd" YANTRIK_UNLOCK_MAPPER="$T/mapper" "$@" $SH "$HERE/local-bottom"
+}
+bottom_scene() { # crypttab-line: asked, root open, a finished key.new
+    initrd "$1"; : > "$RUNU/asked"; chmod 700 "$RUNU"
+    (umask 077; printf '%s\n' "$KEY1" > "$RUNU/key.new")
+}
+nokey() { [ ! -e "$RUNU/key.new" ] && [ ! -e "$RUNU/key" ]; }
+
+bottom_scene "$GOOD"; bkbottom
+check "a typed unlock: key.new becomes key, root's and 0600, and typed is there" '[ "$(cat "$RUNU/key")" = "$KEY1" ] && [ "$(stat -c %a "$RUNU/key")" = 600 ] && [ ! -e "$RUNU/key.new" ] && [ -f "$RUNU/typed" ]'
+bottom_scene "$GOOD"; rm -f "$RUNU/asked"; bkbottom
+check "nobody was asked (asked missing): key.new is deleted, there is no key and no typed" 'nokey && [ ! -e "$RUNU/typed" ]'
+bottom_scene "$GOOD"; rm -f "$T/mapper"; bkbottom
+check "the root is not open: key.new is deleted, there is no key" 'nokey'
+bottom_scene "yantrik-root UUID=0f0e none luks,initramfs,keyscript=/lib/cryptsetup/scripts/decrypt_keyctl"; bkbottom
+check "crypttab names another keyscript: key.new is deleted, there is no key" 'nokey'
+bottom_scene "$GOOD"; mkdir -p "$T/initrd/usr/sbin"; : > "$T/initrd/usr/sbin/dropbear"; bkbottom
+check "an SSH server in the initramfs: key.new is deleted, there is no key" 'nokey'
+for bad in "short" "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef" "${KEY1}00"; do
+    bottom_scene "$GOOD"; (umask 077; printf '%s\n' "$bad" > "$RUNU/key.new"); bkbottom
+    check "a key.new that is not 64 lower-case hex digits and a line end ($bad): no key, deleted" 'nokey'
+done
+bottom_scene "$GOOD"; chmod 644 "$RUNU/key.new"; bkbottom
+check "a key.new that others may read: no key" 'nokey'
+bottom_scene "$GOOD"; rm "$RUNU/key.new"; ln -s "$T/uptime" "$RUNU/key.new"; bkbottom
+check "a key.new that is a link: no key, and the link is gone" 'nokey && [ ! -L "$RUNU/key.new" ]'
+
+# It waits up to 3 s for a child that is still working, then ends the child whatever it is doing.
+cp "$(command -v sleep)" "$T/bin/boot-key"
+slow_child() { # seconds until key.new is made (99: never)
+    "$T/bin/boot-key" 60 & CHILD=$!
+    echo "$CHILD" > "$RUNU/child.pid"
+    rm -f "$RUNU/key.new"
+    WRITER=""
+    if [ "$1" != 99 ]; then (sleep "$1"; umask 077; printf '%s\n' "$KEY1" > "$RUNU/key.new") 2>/dev/null & WRITER=$!; fi
+}
+bottom_scene "$GOOD"; slow_child 1; start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
+check "a child that makes the key within 3 s is waited for ($took ms)" '[ "$(cat "$RUNU/key" 2>/dev/null)" = "$KEY1" ] && [ "$took" -lt 3000 ]'
+kill "$CHILD" $WRITER 2>/dev/null
+bottom_scene "$GOOD"; slow_child 99; start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
+check "one that does not: 3 s and no more ($took ms), the child is ended, typed is there and no key" '[ "$took" -ge 2800 ] && [ "$took" -lt 4500 ] && ! alive "$CHILD" && [ ! -e "$RUNU/key" ] && [ -f "$RUNU/typed" ]'
+kill "$CHILD" 2>/dev/null
+bottom_scene "$GOOD"; slow_child 99; echo $$ > "$RUNU/child.pid"; bkbottom
+check "a pid file that names some other program: that program is left alone" 'alive "$$"'
+kill "$CHILD" 2>/dev/null
+bottom_scene "$GOOD"; rm -f "$RUNU/key.new"; start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
+check "no child and no key.new (boot-key not used): nothing is waited for ($took ms)" '[ "$took" -lt 1000 ] && [ -f "$RUNU/typed" ] && [ ! -e "$RUNU/key" ]'
+# A child that has died holds the start up no longer: gone, or dead with nobody to take notice of it.
+bottom_scene "$GOOD"; rm "$RUNU/key.new"; "$T/bin/boot-key" 0 & GONE=$!; wait "$GONE"; echo "$GONE" > "$RUNU/child.pid"
+start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
+check "a child that is gone is not waited for ($took ms), and there is no key" '[ "$took" -lt 1500 ] && nokey && [ -f "$RUNU/typed" ]'
+bottom_scene "$GOOD"; rm "$RUNU/key.new"
+sh -c '"$1" 0 & echo $! > "$2"; exec sleep 20' sh "$T/bin/boot-key" "$RUNU/child.pid" & KEEPER=$!
+sleep 1; DEAD="$(sed -n 's/^.*) \([A-Za-z]\) .*$/\1/p' "/proc/$(cat "$RUNU/child.pid")/stat" 2>/dev/null)"
+start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start )); kill "$KEEPER" 2>/dev/null; wait "$KEEPER" 2>/dev/null
+check "nor one that died and was not reaped (state $DEAD, $took ms)" '[ "$DEAD" = Z ] && [ "$took" -lt 1500 ] && nokey'
+bottom_scene "$GOOD"; : > "$RUNU/boot-key.try"; echo 1 > "$RUNU/child.pid"; bkbottom
+check "nothing of this outlives the initramfs: no mark, no pid file" '[ ! -e "$RUNU/boot-key.try" ] && [ ! -e "$RUNU/child.pid" ]'
+
+# ── consume ──
+SHARE="$T/opt/yantrik/share"
+READS="$SHARE/reads-boot-key"
+reads_file() {
+    rm -rf "${T:?}/opt"; mkdir -p "$SHARE"; chmod 755 "$T/opt" "$T/opt/yantrik" "$SHARE"
+    printf 'reads typed <user> <key>\n' > "$READS"; chmod 644 "$READS"
+}
+# The helper (boot-key --peer): exits STUB_PEER, after STUB_NAP seconds, and logs what it was asked.
+printf '#!/bin/sh\necho "$*" > "$STUB_LOG/helper-args"\n[ -z "${STUB_NAP:-}" ] || sleep "$STUB_NAP"\nexit "${STUB_PEER:-0}"\n' > "$T/bin/helper"
+# systemctl and cryptsetup, slowed by STUB_NAP the same way.
+printf '#!/bin/sh\n[ -z "${STUB_NAP:-}" ] || sleep "$STUB_NAP"\nexec "%s/systemctl-fast" "$@"\n' "$T/bin" > "$T/bin/systemctl-slow"
+printf '#!/bin/sh\nnap="${STUB_NAP_LUKS:-${STUB_NAP:-}}"\n[ -z "$nap" ] || sleep "$nap"\nexec "%s/cryptsetup-fast" "$@"\n' "$T/bin" > "$T/bin/cryptsetup-slow"
+cp "$T/bin/systemctl" "$T/bin/systemctl-fast"; cp "$T/bin/cryptsetup" "$T/bin/cryptsetup-fast"
+cp "$T/bin/systemctl-slow" "$T/bin/systemctl"; cp "$T/bin/cryptsetup-slow" "$T/bin/cryptsetup"
+chmod +x "$T/bin/helper" "$T/bin/systemctl" "$T/bin/cryptsetup" "$T/bin/systemctl-fast" "$T/bin/cryptsetup-fast"
+HELPER="$T/bin/helper"
+SWAPS="$T/swaps"
+no_swap() { printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "$SWAPS"; }
+keyscene() { # [hex]: the usual marker, and a key beside it
+    seed 20 45 "$HASH"; reads_file; no_swap
+    (umask 077; printf '%s\n' "${1-$KEY1}" > "$RUNU/key")
+    STUB_PEER=0; STUB_NAP=""; HELPER="$T/bin/helper"
+}
+kconsume() { # [instance] [NAME=value...]
+    inst="${1-$PEER}"; [ "$#" -gt 0 ] && shift
+    env PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_LUKS_DEV="$LUKS_DEV" STUB_REAL_CRYPTSETUP="$REAL_CRYPTSETUP" \
+        STUB_MAINPID="${STUB_MAINPID-}" STUB_PEER="${STUB_PEER-0}" STUB_NAP="${STUB_NAP-}" YANTRIK_UNLOCK_PROC="$T/proc" \
+        YANTRIK_UNLOCK_RUN="$RUNU" YANTRIK_UNLOCK_CONF="$T/etc/boot-unlock.conf" \
+        YANTRIK_UNLOCK_SHADOW="$T/etc/shadow" YANTRIK_UNLOCK_PASSWD="$T/etc/passwd" \
+        YANTRIK_UNLOCK_UPTIME="$T/uptime" YANTRIK_UNLOCK_BOOT_ID="$T/boot_id" \
+        YANTRIK_UNLOCK_SLEEP="$T/bin/sleep-stub" YANTRIK_UNLOCK_ROOT_UID="$me" \
+        YANTRIK_UNLOCK_READS="$READS" YANTRIK_UNLOCK_SHARE_TOP="$T" YANTRIK_UNLOCK_SWAPS="$SWAPS" \
+        YANTRIK_UNLOCK_BOOT_KEY="$HELPER" "$@" $SH "$HERE/consume" "$inst"
+}
+left() { ls "$RUNU" | grep -E '^key|^typed' | tr '\n' ' '; }
+SHORT="typed pranab"
+LONG="typed pranab $KEY1"
+
+keyscene
+check "typed <user> <key> when all of today's conditions hold and the desktop reads it" '[ "$(kconsume)" = "$LONG" ]'
+check "and it is once: key and marker are gone, the second question is no" '[ -z "$(left)" ] && [ "$(kconsume)" = no ]'
+keyscene; rm -f "$READS" "$RUNU/key"; HELPER="$T/bin/none"
+check "an updated machine (no boot-key, no reads-boot-key, no key): today's answer exactly, and today's no" '[ "$(kconsume)" = "$SHORT" ] && [ "$(kconsume)" = no ] && [ -z "$(left)" ]'
+keyscene; rm -f "$READS"
+check "no reads-boot-key in the desktop's share/ (a rollback): the short line, and no key is left" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ]'
+keyscene; chmod 664 "$READS"
+check "reads-boot-key that others may write: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; rm "$READS"; ln -s "$T/uptime" "$READS"
+check "reads-boot-key that is a link: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; chmod 775 "$SHARE"
+check "a folder above it that others may write: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; chmod 777 "$T/opt"
+check "and one further up: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; mv "$T/opt/yantrik" "$T/opt/real"; ln -s real "$T/opt/yantrik"
+check "a folder above it that is a link: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; rm -f "$RUNU/key"
+check "no key (boot-key did not make one): the short line" '[ "$(kconsume)" = "$SHORT" ]'
+for bad in "${KEY1%?}" "$(printf '%s' "$KEY1" | tr a-f A-F)" "${KEY1}0" "zz"; do
+    keyscene "$bad"
+    check "a key file that is not 64 lower-case hex digits ($bad): the short line, and it is deleted" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ]'
+done
+keyscene; chmod 644 "$RUNU/key"
+check "a key file others may read: the short line, deleted" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ]'
+keyscene; rm "$RUNU/key"; ln -s "$T/uptime" "$RUNU/key"
+check "a key file that is a link: the short line, the link is deleted and not what it points at" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ] && [ -e "$T/uptime" ]'
+keyscene; rm "$RUNU/typed"
+check "key only with typed: no marker, no answer, and the key is left for expire" '[ "$(kconsume)" = no ] && [ -f "$RUNU/key" ]'
+keyscene
+check "not for another account: no, and typed and key are left for the shell" '[ "$(kconsume 3-4242-1001)" = no ] && [ -f "$RUNU/key" ] && [ -f "$RUNU/typed" ]'
+keyscene; session_proc 5001 /system.slice/yantrik-session.service /usr/bin/python3
+check "not for another program: no, key and typed left" '[ "$(kconsume 3-5001-1000)" = no ] && [ -f "$RUNU/key" ] && [ -f "$RUNU/typed" ]'
+keyscene; seed 20 400 "$HASH"; reads_file; (umask 077; printf '%s\n' "$KEY1" > "$RUNU/key")
+check "not after the window: no, and key is deleted" '[ "$(kconsume)" = no ] && [ -z "$(left)" ]'
+keyscene; LUKS_DEV="$T/luks-added.json"
+check "not with a changed header: no, and key is deleted" '[ "$(kconsume)" = no ] && [ -z "$(left)" ]'
+keyscene; sed -i "s/^pranab:[^:]*:/pranab:\$y\$j9T\$other\$changed:/" "$T/etc/shadow"
+check "not after the password changed: no, and key is deleted" '[ "$(kconsume)" = no ] && [ -z "$(left)" ]'
+keyscene; printf '/dev/sda2 partition 2097148 0 -2\n' >> "$SWAPS"
+check "swap on a plain device: the short line, key deleted" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ]'
+keyscene; printf '/swapfile file 2097148 0 -2\n' >> "$SWAPS"
+check "swap in a file on the root: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; printf '/dev/mapper/yantrik-root partition 2097148 0 -2\n' >> "$SWAPS"
+check "swap on the open root's device: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; printf '/dev/zram0 partition 2097148 0 100\n/dev/sda2 partition 1 0 -2\n' >> "$SWAPS"
+check "zram and a plain device: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; printf '/dev/zram0 partition 2097148 0 100\n' >> "$SWAPS"
+check "zram only: the key goes" '[ "$(kconsume)" = "$LONG" ]'
+keyscene; rm -f "$SWAPS"
+check "swaps that cannot be read: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene; STUB_PEER=1
+check "the helper says another process or gone: no, and nothing is left" '[ "$(kconsume)" = no ] && [ -z "$(left)" ]'
+keyscene; STUB_PEER=2
+check "the helper cannot tell: the short line" '[ "$(kconsume)" = "$SHORT" ] && [ -z "$(left)" ]'
+keyscene; HELPER="$T/bin/none"
+check "no helper: the short line" '[ "$(kconsume)" = "$SHORT" ]'
+keyscene
+check "the helper is asked with the pid of the instance name, and on the connection" '[ "$(kconsume)" = "$LONG" ] && [ "$(cat "$T/log/helper-args")" = "--peer 4242" ]'
+
+# The key is never in a trace or a variable.
+keyscene
+env PATH="$T/bin:$PATH" STUB_LOG="$T/log" STUB_LUKS_DEV="$LUKS_DEV" STUB_REAL_CRYPTSETUP="$REAL_CRYPTSETUP" STUB_MAINPID=900 STUB_PEER=0 \
+    YANTRIK_UNLOCK_PROC="$T/proc" YANTRIK_UNLOCK_RUN="$RUNU" YANTRIK_UNLOCK_CONF="$T/etc/boot-unlock.conf" YANTRIK_UNLOCK_SHADOW="$T/etc/shadow" \
+    YANTRIK_UNLOCK_PASSWD="$T/etc/passwd" YANTRIK_UNLOCK_UPTIME="$T/uptime" YANTRIK_UNLOCK_BOOT_ID="$T/boot_id" YANTRIK_UNLOCK_ROOT_UID="$me" \
+    YANTRIK_UNLOCK_READS="$READS" YANTRIK_UNLOCK_SHARE_TOP="$T" YANTRIK_UNLOCK_SWAPS="$SWAPS" YANTRIK_UNLOCK_BOOT_KEY="$HELPER" \
+    $SH -x "$HERE/consume" "$PEER" > "$T/out-x" 2> "$T/trace-x"
+check "under set -x the answer carries the key and the trace never does" 'grep -qxF "$LONG" "$T/out-x" && ! grep -qF "$KEY1" "$T/trace-x"'
+check "the key is never put in a variable or an argument (the source)" '! grep -nE "(key|KEY)=|\\$\\((cat|head|sed|tr)[^)]*key" "$HERE/consume"'
+
+# It is stopped half way: no key is left.
+keyscene
+kconsume "$PEER" STUB_NAP_LUKS=2 >/dev/null 2>&1 &
+cpid=$!
+sleep 0.8; pkill -TERM -f "boot-unlock/consume $PEER"; wait "$cpid"; sleep 0.3
+check "consume stopped half way (TERM, after it took the marker and the key) leaves no key and no taken key" '[ -z "$(ls "$RUNU" | grep -E "^key|^typed")" ]'
+STUB_NAP=""
+
+# expire: also with only key left.
+keyscene; rm -f "$RUNU/typed"; expire
+check "expire with only key left deletes it at once" '[ ! -e "$RUNU/key" ] && [ ! -e "$T/log/slept" ]'
+keyscene; expire
+check "expire with typed and key waits out the window and deletes both" '[ "$(cat "$T/log/slept")" = 275 ] && [ -z "$(left)" ]'
+keyscene; rm -f "$RUNU/typed" "$RUNU/key"; (umask 077; : > "$RUNU/key.taken.123"); expire
+check "and a taken key a killed consume left" '[ -z "$(left)" ]'
+check "the unit starts when typed or key is there" 'grep -qx "ConditionPathExists=|/run/yantrik-unlock/typed" "$HERE/yantrik-boot-unlock-expire.service" && grep -qx "ConditionPathExists=|/run/yantrik-unlock/key" "$HERE/yantrik-boot-unlock-expire.service" && grep -qx "ConditionPathExistsGlob=|/run/yantrik-unlock/key.taken.*" "$HERE/yantrik-boot-unlock-expire.service"'
+
+# The whole answer within the shell's 3 s, with a slow systemctl, cryptsetup and helper.
+keyscene; STUB_NAP=0.4; start="$(NOW_MS)"; out="$(kconsume)"; took=$(( $(NOW_MS) - start )); STUB_NAP=""
+check "the whole answer comes within 3 s with systemctl, cryptsetup (2 calls) and the helper each 0.4 s slow: $took ms, $((3000 - took)) ms left" '[ "$out" = "$LONG" ] && [ "$took" -lt 3000 ]'
+
+# ── end to end: a prompt types the password; askpass, local-bottom, consume: the key is the crate's ──
+keyscene
+# One scene for all three: the initramfs's run directory is the one consume reads.
+initrd "yantrik-root UUID=$BK_UUID none luks,initramfs,keyscript=/usr/lib/yantrik/boot-unlock/askpass"
+try up 0 "$PW" >/dev/null; wait_key
+bkbottom
+cp /proc/uptime "$T/uptime"; cp /proc/sys/kernel/random/boot_id "$T/boot_id"
+check "askpass, then local-bottom, then consume: the answer carries the crate's derive of the password and the disk's uuid" '[ "$(kconsume)" = "typed pranab $PW_KEY" ] && [ -z "$(left)" ]'
+
+# Whoever asks `consume` first in the session gets the key: nothing but these two starts before the shell.
+check "the session's autostart starts the system's two programs and nothing else"     '[ "$(grep -v "^#" "$HERE/../../../config/labwc/autostart" | grep "&$" | grep -oE "(swaybg|lxpolkit) .*&$|[^ ]+ &$" | awk "{ print \$1 }" | tr "\n" " ")" = "swaybg lxpolkit " ] && [ "$(grep -cvE "^#|^$|^SPLASH=" "$HERE/../../../config/labwc/autostart")" = 2 ]'
