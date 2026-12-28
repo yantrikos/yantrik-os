@@ -63,6 +63,8 @@ type Wake = Box<dyn Fn() + Send + Sync>;
 pub struct Now {
     turns: Mutex<HashMap<String, u32>>,
     on_close: Mutex<Vec<Wake>>,
+    /// The waits of open turns ([`crate::waiting`]).
+    pub(crate) waits: crate::waiting::Waits,
 }
 
 /// An open turn. Dropping it closes the turn and wakes what was waiting, once.

@@ -14,19 +14,19 @@ use crate::vault_unlock::{Op as VaultOp, Outcome, TEST_SERIAL};
 /// Not a real key: a fixed string the tests can look for.
 const FAKE_KEY: &str = "gsk_FAKE0000000000000000000000000000000000000000000000";
 const FAKE_PASSPHRASE: &str = "fake passphrase for a test";
-const PROMPT: Duration = Duration::from_secs(5);
+pub(super) const PROMPT: Duration = Duration::from_secs(5);
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
     TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A real memory-store file in WAL mode with the vault's tables, as the worker makes it.
-struct Store {
+pub(super) struct Store {
     path: PathBuf,
 }
 
 impl Store {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!("yantrik-lane-{}-{nanos}-{tag}.db", std::process::id()));
         let conn = Connection::open(&path).expect("open the store");
@@ -36,13 +36,13 @@ impl Store {
     }
 
     /// The companion worker's own connection to the store.
-    fn connect(&self) -> Connection {
+    pub(super) fn connect(&self) -> Connection {
         let conn = Connection::open(&self.path).expect("open the store");
         conn.busy_timeout(Duration::from_secs(5)).unwrap();
         conn
     }
 
-    fn path(&self) -> &str {
+    pub(super) fn path(&self) -> &str {
         self.path.to_str().unwrap()
     }
 }

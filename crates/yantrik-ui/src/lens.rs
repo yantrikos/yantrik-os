@@ -62,13 +62,6 @@ pub fn answer_result(
     }
 }
 
-/// Known apps (fallback when no .desktop files found).
-pub const KNOWN_APPS: &[(&str, &str, &str)] = &[
-    ("terminal", "foot", "Open terminal emulator"),
-    ("browser", "firefox-esr", "Open web browser"),
-    ("files", "thunar", "Open file manager"),
-];
-
 /// What the main event loop should do when a Lens result is selected.
 pub enum LensAction {
     /// Launch an app by command string (may include args).
@@ -142,13 +135,8 @@ pub fn resolve_action(action_id: &str, installed_apps: &[DesktopEntry]) -> LensA
                 return LensAction::Launch(entry.exec.clone());
             }
         }
-        // Fallback to hardcoded KNOWN_APPS
-        for (_id, cmd, _) in KNOWN_APPS {
-            if app_id == *_id {
-                return LensAction::Launch(cmd.to_string());
-            }
-        }
-        LensAction::Noop
+        // The names the dock opens ("terminal", "browser") are its own to resolve, and its own to say no to.
+        LensAction::LaunchBuiltin(app_id.to_string())
     } else if action_id.starts_with("exec:") {
         // Direct exec command from .desktop entry
         LensAction::Launch(action_id[5..].to_string())
@@ -232,15 +220,6 @@ pub fn build_results(
                 } else {
                     entry.comment.clone()
                 }), &entry.icon_char, SharedString::from(format!("exec:{}", entry.exec))));
-        }
-    }
-
-    // Fallback: hardcoded KNOWN_APPS (when no .desktop files available)
-    if installed_apps.is_empty() {
-        for (app_id, _cmd, desc) in KNOWN_APPS {
-            if app_id.contains(&lower) || lower.contains(app_id) || lower.contains("open") {
-                results.push(lr("do", SharedString::from(format!("Open {}", capitalize(app_id))), SharedString::from(*desc), "▶", SharedString::from(format!("launch:{}", app_id))));
-            }
         }
     }
 
@@ -589,7 +568,6 @@ pub fn build_context_suggestions(
     snapshot: &yantrik_os::SystemSnapshot,
     unread_notifications: usize,
     companion_online: bool,
-    running_processes: &[yantrik_os::ProcessInfo],
     has_history: bool,
 ) -> Vec<LensResult> {
     let mut results = Vec::new();
@@ -656,26 +634,7 @@ pub fn build_context_suggestions(
         results.push(lr("context", msg, "Tap to check", "🔔", "navigate:notifications"));
     }
 
-    // 6. Running apps as "switch to" suggestions
-    // Look for known GUI apps in the process list
-    let gui_apps: &[(&str, &str)] = &[
-        ("firefox", "Firefox"), ("chromium", "Chromium"), ("foot", "Terminal"),
-        ("thunar", "Files"), ("code", "VS Code"), ("mpv", "Media Player"),
-        ("gimp", "GIMP"), ("libreoffice", "LibreOffice"),
-    ];
-    for (proc_name, label) in gui_apps {
-        if running_processes.iter().any(|p| p.name.contains(proc_name)) {
-            results.push(lr(
-                "context",
-                format!("Switch to {}", label),
-                "Running",
-                "↗",
-                format!("window:{}", proc_name),
-            ));
-        }
-    }
-
-    // 7. Always offer to ask the AI (if online)
+    // 6. Always offer to ask the AI (if online)
     if companion_online && results.is_empty() {
         results.push(lr(
             "context", "What can I help with?", "Ask me anything", "✦",
@@ -1409,7 +1368,7 @@ fn match_tool_intents(lower: &str, original: &str) -> Vec<LensResult> {
             (&["open my terminal", "command line", "open terminal", "open shell", "open a terminal"],
              "Open Terminal", "Launch terminal emulator", "launch:terminal"),
             (&["play music", "music player", "media player", "play video", "play media"],
-             "Open Media Player", "Launch media app", "exec:mpv"),
+             "Open Music", "Play what is in your music folders", "launch:music"),
             (&["edit code", "code editor", "open editor", "text editor"],
              "Open Editor", "Launch text editor", "launch:editor"),
         ];
@@ -1590,7 +1549,7 @@ mod first_task_tests {
     use super::*;
 
     fn titles(has_history: bool) -> Vec<String> {
-        build_context_suggestions(&yantrik_os::SystemSnapshot::default(), 0, true, &[], has_history)
+        build_context_suggestions(&yantrik_os::SystemSnapshot::default(), 0, true, has_history)
             .into_iter()
             .map(|r| r.title.to_string())
             .collect()
@@ -1607,7 +1566,7 @@ mod first_task_tests {
         }
         let seasoned = titles(true);
         assert!(!seasoned.iter().any(|t| FIRST_TASKS.contains(&t.as_str())), "the first tasks are for a new machine");
-        let actions: Vec<String> = build_context_suggestions(&yantrik_os::SystemSnapshot::default(), 0, true, &[], false)
+        let actions: Vec<String> = build_context_suggestions(&yantrik_os::SystemSnapshot::default(), 0, true, false)
             .into_iter()
             .map(|r| r.action_id.to_string())
             .collect();

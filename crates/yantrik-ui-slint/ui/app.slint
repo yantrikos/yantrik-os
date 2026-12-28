@@ -243,6 +243,8 @@ export component App inherits Window {
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();
+    /// The person pressed the closed reply box: the card is to be seen, whatever stands over it (wire/vault.rs).
+    callback vault-card-wanted();
     /// Counts up when the chat hands the cursor to the card.
     property <int> vault-cursor-wanted: 0;
     /// The cursor is in the card's field. The card cannot say so any more once it is gone.
@@ -467,6 +469,11 @@ export component App inherits Window {
 
     // Intent Lens state
     in-out property <bool> lens-open: false;
+    in-out property <length> chat-width: Theme.chat-panel-width;
+    out property <length> chat-inset: root.current-screen == 1 && root.lens-open && root.lens-chat-mode
+        ? root.chat-width + 2 * Theme.chat-panel-gap : 0px;
+    callback chat-inset-changed(length);
+    changed chat-inset => { root.chat-inset-changed(root.chat-inset); }
     /// What is typed in the Lens, readable and writable from outside the window.
     ///
     /// The Lens owned this string privately, so the shell's control surface could open the ask
@@ -475,7 +482,7 @@ export component App inherits Window {
     /// DesktopScreen to here so `describe` can read the field and an agent can prefill it.
     in-out property <string> lens-input-text: "";
     in property <[LensResult]> lens-results: [];
-    in property <bool> lens-chat-mode: false;
+    in property <bool> lens-chat-mode: true;
     // Where words typed in the chat go, under the composer: "Yantrik Mind · deepseek-v4.1-flash ·
     // online, via Ollama Cloud". From runs_on (wire/runs_on_card.rs); "" when it is not known.
     in property <string> lens-destination: "";
@@ -1499,7 +1506,9 @@ export component App inherits Window {
     callback fr-look-nearby();
     in property <string> fr-connect-status: "";
     in property <string> fr-connect-words: "";
+    in property <string> fr-room-note: "";
     in property <[FirstRunModel]> fr-models: [];
+    in property <[FirstRunModel]> fr-more-models: [];
     in-out property <string> fr-chosen-model: "";
     in property <string> fr-chosen-key-placeholder: "";
     in property <bool> fr-chosen-browser-sign-in: false;
@@ -1532,6 +1541,7 @@ export component App inherits Window {
     callback fr-text-scale-changed(float);
     callback fr-read-aloud(string);
     callback fr-choose-provider(string);
+    callback fr-cancel-connect();
     callback fr-sign-in-browser(string);
     callback fr-show-key-help(string);
     callback fr-submit-key(string, string);
@@ -1735,7 +1745,9 @@ export component App inherits Window {
             look-nearby => { root.fr-look-nearby(); }
             connect-status: root.fr-connect-status;
             connect-words: root.fr-connect-words;
+            room-note: root.fr-room-note;
             models: root.fr-models;
+            more-models: root.fr-more-models;
             chosen-model <=> root.fr-chosen-model;
             chosen-key-placeholder: root.fr-chosen-key-placeholder;
             chosen-browser-sign-in: root.fr-chosen-browser-sign-in;
@@ -1753,6 +1765,7 @@ export component App inherits Window {
             text-scale-changed(f) => { root.fr-text-scale-changed(f); }
             read-aloud(t) => { root.fr-read-aloud(t); }
             choose-provider(id) => { root.fr-choose-provider(id); }
+            cancel-connect => { root.fr-cancel-connect(); }
             sign-in-browser(id) => { root.fr-sign-in-browser(id); }
             show-key-help(id) => { root.fr-show-key-help(id); }
             submit-key(id, key) => { root.fr-submit-key(id, key); }
@@ -1949,12 +1962,13 @@ export component App inherits Window {
             active-project: root.active-project;
             // Intent Lens
             lens-open <=> root.lens-open;
+            chat-width <=> root.chat-width;
             lens-input-text <=> root.lens-input-text;
             lens-results: root.lens-results;
             lens-chat-mode: root.lens-chat-mode;
             password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
             password-typing: root.vault-card-up && root.vault-cursor-here;
-            password-wanted => { root.vault-cursor-wanted += 1; }
+            password-wanted => { root.vault-cursor-wanted += 1; root.vault-card-wanted(); }
             chat-cursor-asked: root.chat-cursor-asked;
             lens-destination: root.lens-destination;
             lens-suggestions: root.lens-suggestions;
@@ -2077,7 +2091,6 @@ export component App inherits Window {
                 root.navigate(screen);
             }
             lens-query(text) => { root.lens-query(text); }
-            lens-submit(text) => { root.lens-submit(text); }
             lens-result-selected(id) => { root.lens-result-selected(id); }
             open-lens => { root.open-lens(); }
             minds-peek-opened => { root.ordinary-overlay-opened("minds-peek"); }
@@ -2294,6 +2307,7 @@ export component App inherits Window {
                 theme-id <=> root.settings-theme;
                 themes: root.theme-cards;
                 choose-theme(id) => { root.choose-theme(id); }
+                text-scale-changed(f) => { root.fr-text-scale-changed(f); }
                 toggle-dark-mode => { root.toggle-dark-mode(); }
                 agent-mode: root.agent-mode;
                 set-agent-mode(value) => { root.set-agent-mode(value); }

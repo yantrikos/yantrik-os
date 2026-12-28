@@ -393,7 +393,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -529,6 +529,8 @@ impl Gateway {
         }
         // What the companion started by itself is not sent to an account kept for what is asked.
         call.asked = crate::asked::mark(req).map(str::to_string);
+        // An account that said its day is a small one is held back from the companion's own calls.
+        target.tight = target.tight || self.learned_tight(&target);
         call.class = Some(self.holds.now.class_of(&grant.harness, grant.harness == crate::asked::COMPANION, call.asked.is_some()).as_str().into());
         if let Some(refusal) = crate::asked::kept_for_asked(grant, call.asked.as_deref(), &target)
             .or_else(|| crate::asked::held_for_asked(grant, call.asked.as_deref(), &target, &self.holds))
@@ -788,6 +790,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
     if let Some((p, c)) = usage(&tail) {
         call.prompt_tokens = p;
         call.completion_tokens = c;
+        call.cached_tokens = crate::usage::cached(&tail);
     }
 }
 

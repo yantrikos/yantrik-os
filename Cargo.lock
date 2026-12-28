@@ -412,6 +412,7 @@ dependencies = [
  "blake2",
  "cpufeatures",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -11249,6 +11250,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-boot-key"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "sha2",
+]
+
+[[package]]
 name = "yantrik-brain"
 version = "0.1.0"
 dependencies = [
@@ -11614,6 +11623,7 @@ dependencies = [
  "sha2",
  "tracing",
  "ureq 3.2.0",
+ "yantrik-invisible",
  "yantrik-ml",
  "yantrik-offline",
  "yantrik-shown-address",
@@ -12344,6 +12354,7 @@ dependencies = [
  "yantrik-agent-terminal",
  "yantrik-app-runtime",
  "yantrik-bench",
+ "yantrik-boot-key",
  "yantrik-browser-ports",
  "yantrik-chat",
  "yantrik-companion",
@@ -12477,7 +12488,7 @@ dependencies = [
 [[package]]
 name = "yantrikdb"
 version = "0.23.1"
-source = "git+https://github.com/yantrikos/yantrikdb?rev=9aa589921da244ba07358674986f0bf30f87a198#9aa589921da244ba07358674986f0bf30f87a198"
+source = "git+https://github.com/yantrikos/yantrikdb?rev=2f17e61acf6626341ae9eed7719163608a0bb79c#2f17e61acf6626341ae9eed7719163608a0bb79c"
 dependencies = [
  "aes-gcm",
  "arc-swap",

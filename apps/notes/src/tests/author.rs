@@ -121,9 +121,11 @@ fn an_agents_write_marks_the_sidecar_and_the_persons_does_not() {
 
     // The person at the surface (`yos`), not an agent.
     act(&app, "new_note", json!({ "title": "By me", "text": "hello" })).unwrap();
+    assert!(app.model(|m| m.pane.preview), "a filled note from the plain lane opens as a page");
     assert_eq!(sidecar(&path_of("By me")), "", "no author for the person's note");
 
     as_agent(&app, "new_note", json!({ "title": "By Y", "text": "drafted" }));
+    assert!(app.model(|m| m.pane.preview), "a mind's note opens as a page");
     let meta = sidecar(&path_of("By Y"));
     assert!(meta.contains("author:y\n") && meta.contains("written:"), "{meta}");
 

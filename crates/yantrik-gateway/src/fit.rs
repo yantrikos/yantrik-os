@@ -255,13 +255,11 @@ impl Gateway {
                 return Err(refusal);
             }
         }
-        if let Some(per_minute) = room.per_minute {
-            if tokens > per_minute {
-                // A call larger than a whole minute never fits one: it is sent, not waited for.
-                self.holds.spend(&key, call.rid, tokens);
-            } else {
-                self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?;
-            }
+        match room.per_minute.filter(|most| tokens <= *most) {
+            Some(per_minute) => self.room_in_the_minute(grant, asked, target, &key, tokens, per_minute, room.refill == Refill::Steady, call)?,
+            // A call larger than a whole minute never fits one: it is sent, not waited for. So is one to an account whose
+            // minute is not known yet; it is counted all the same, for the answer may say it.
+            None => self.holds.spend(&key, call.rid, tokens),
         }
         self.holds.note_request(&key);
         // The answer length fitted to the day and the context, and the call counted against the day.
@@ -270,10 +268,12 @@ impl Gateway {
     }
 
     /// The reply's real prompt tokens, once they are known, in place of the estimate in the
-    /// minute's ledger.
+    /// minute's ledger, and what the whole answer took in the account's own count ([`crate::pace`]).
     pub(crate) fn learn_spent(&self, target: &Target, call: &Call) {
         if call.prompt_tokens > 0 {
-            self.holds.correct(&format!("{}/{}", target.account, target.model), call.rid, call.prompt_tokens);
+            let key = format!("{}/{}", target.account, target.model);
+            self.holds.correct(&key, call.rid, call.prompt_tokens);
+            self.holds.heard.settle(&key, call.rid, call.cached_tokens.min(call.prompt_tokens), call.completion_tokens);
         }
     }
 

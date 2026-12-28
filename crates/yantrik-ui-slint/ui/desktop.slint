@@ -88,11 +88,12 @@ export component DesktopScreen inherits Rectangle {
 
     // Intent Lens state
     in-out property <bool> lens-open: false;
+    in-out property <length> chat-width: Theme.chat-panel-width;
     /// What is typed in the Lens. Carried up to the App so the shell's control surface can
     /// prefill the ask bar and report back what is actually in it.
     in-out property <string> lens-input-text: "";
     in property <[LensResult]> lens-results: [];
-    in property <bool> lens-chat-mode: false;
+    in property <bool> lens-chat-mode: true;
     /// A card over the desktop asks for the person's password (app.slint).
     in property <bool> password-asked: false;
     in property <bool> password-typing: false;
@@ -279,7 +280,6 @@ export component DesktopScreen inherits Rectangle {
 
     callback navigate-to(int);
     callback lens-query(string);
-    callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
     callback minds-peek-opened();
@@ -681,6 +681,7 @@ export component DesktopScreen inherits Rectangle {
 
     // ── Layer 3: Intent Lens overlay ──
     lens := IntentLens {
+        panel-width <=> root.chat-width;
         is-open: root.lens-open;
         input-text <=> root.lens-input-text;
         is-thinking: root.is-thinking && root.personal-retry-key == "";
@@ -734,7 +735,6 @@ export component DesktopScreen inherits Rectangle {
         personal-retry-line: root.personal-retry-line;
         personal-retry(key) => { root.personal-retry(key); }
         query-changed(text) => { root.lens-query(text); }
-        submit-query(text) => { root.lens-submit(text); }
         result-selected(id) => { root.lens-result-selected(id); }
         close-lens => {
             root.lens-open = false;

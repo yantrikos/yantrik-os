@@ -15,7 +15,7 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_WINDOW: Duration = Duration::from_secs(300);
 const MAX_ACCOUNTS: usize = 64;
 /// The window a per-minute allowance is counted in.
-const MINUTE: Duration = Duration::from_secs(60);
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
 
 pub struct Holds {
     pub(crate) active: crate::interrupt::Active,
@@ -43,6 +43,8 @@ pub struct Holds {
     pub cuts: crate::quiet::Cuts,
     /// Ownership of prior thinking lives only as long as this gateway.
     pub(crate) history: Arc<crate::history::History>,
+    /// What the accounts' own answers taught about their day ([`crate::learned`]).
+    pub learned: Arc<crate::learned::Learned>,
 }
 
 /// The tokens of `calls`. A provider's count is any number it likes, so the sum stops at the largest.
@@ -62,12 +64,18 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), taking: Mutex::new(()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default() }
+        Holds { active: Default::default(), clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), taking: Mutex::new(()), heard: Default::default(), day, now: Arc::default(), cards: Default::default(), cuts: Default::default(), history: Arc::default(), learned: Arc::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.
     pub fn with_state(path: std::path::PathBuf) -> Holds {
         Holds { now: crate::now::shared(), ..Holds::with_budget(Arc::new(crate::health::RealClock::new()), crate::budget::Budget::at(path)) }
+    }
+
+    /// These holds, with what the accounts taught kept in the file at `path` across a restart.
+    pub fn with_learned(mut self, path: std::path::PathBuf) -> Holds {
+        self.learned = Arc::new(crate::learned::Learned::with_state(path));
+        self
     }
 
     /// These holds, with the spent-quota cards held for `cards`' bound.
@@ -161,12 +169,26 @@ impl Holds {
         spent.get(key)?.iter().find(|(_, _, id)| *id == rid).map(|(at, t, _)| (*at, *t))
     }
 
-    /// The tokens sent to `key` in the last minute after `began`: the calls an answer sent at `began`
-    /// has not counted.
+    /// Call `rid`, sent to `key` before and refused, is sent again now, counted as `tokens`.
+    pub(crate) fn resent(&self, key: &str, rid: u64, tokens: u64) {
+        let now = self.clock.now();
+        let Ok(mut spent) = self.spent.lock() else { return };
+        // Its row may be gone: it waited a minute, and another call cleaned up meanwhile.
+        if spent.len() < MAX_ACCOUNTS || spent.contains_key(key) {
+            let q = spent.entry(key.to_string()).or_default();
+            q.retain(|(_, _, id)| *id != rid);
+            q.push_back((now, tokens, rid));
+        }
+    }
+
+    /// The tokens sent to `key` in the last minute after `began`, each with the room its answer is held: the calls an answer
+    /// sent at `began` has not counted.
     pub(crate) fn sent_after(&self, key: &str, began: Duration) -> u64 {
         let now = self.clock.now();
         let Ok(spent) = self.spent.lock() else { return 0 };
-        spent.get(key).map_or(0, |q| total(q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE)))
+        let after: Vec<_> = spent.get(key).map_or(Vec::new(), |q| q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE).collect());
+        let held = crate::pace::ANSWER_HELD * after.iter().filter(|(_, t, _)| *t > 0).count() as u64;
+        total(after.into_iter()).saturating_add(held)
     }
 
     /// The real prompt tokens of call `rid`, sent to `key`, in place of its own estimate: found by

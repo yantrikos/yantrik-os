@@ -118,11 +118,15 @@ pub fn new_note(m: &mut Model, fx: &mut Effects<Notes>, title: &str, body: &str,
     show_note(m, fx, Some(note));
     m.pane.folder = "all".into();
     m.pane.query.clear();
-    m.pane.preview = false;
+    // A mind or the plain lane has already written this note. Show the finished page,
+    // leaving a person's own empty New note ready for typing.
+    m.pane.preview = agent || !body.is_empty();
     fx.changed(CHROME);
     show(m, fx);
-    m.pane.cues.push(Cue::CaretAt(caret));
-    fx.changed(CUES);
+    if !m.pane.preview {
+        m.pane.cues.push(Cue::CaretAt(caret));
+        fx.changed(CUES);
+    }
     saving::save(m, fx, saving::How::Asked);
     Ok(id)
 }

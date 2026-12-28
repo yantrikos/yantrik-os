@@ -16,7 +16,7 @@ use crate::fit::Room;
 use crate::health::Clock;
 use crate::hold::Holds;
 use crate::log::{Call, CallLog};
-use crate::pace::Decided;
+use crate::pace::{Decided, ANSWER_HELD};
 use crate::policy::{Refusal, Target};
 use crate::server::{Accounts, Gateway, ModelInfo};
 use crate::tests::{answer, request, Fake};
@@ -134,7 +134,7 @@ fn two_calls_in_flight_do_not_both_take_the_same_room() {
     h.spend(KEY, 2, 3_000);
     let next = h.pace(KEY, 3_000, LIMIT, true);
     assert_eq!(next.decided, Decided::Account);
-    assert!(next.wait > ms(6_000) && next.wait < ms(6_300), "{:?}", next.wait);
+    assert!(next.wait > ms(9_900) && next.wait < ms(10_000), "room for both, and for both answers: {:?}", next.wait);
     assert!(next.left.is_some_and(|n| n < 3_000), "{:?}", next.left);
 }
 
@@ -151,7 +151,7 @@ fn an_answer_that_comes_later_but_was_sent_earlier_does_not_replace_a_newer_one(
     h.hear(KEY, 1, &said(7_000, LIMIT, 7.5));
     let pace = h.pace(KEY, 7_000, LIMIT, true);
     assert_eq!(pace.decided, Decided::Account);
-    assert!(pace.wait > s(40) && pace.wait < s(45), "believed 1,000, not 7,000: {:?}", pace.wait);
+    assert!(pace.wait > s(45) && pace.wait < s(47), "believed 1,000, not 7,000: {:?}", pace.wait);
     // And the other way round: a newer answer replaces an older one.
     h.spend(KEY, 3, 100);
     h.hear(KEY, 3, &said(7_800, LIMIT, 1.5));
@@ -171,7 +171,7 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
             assert_eq!((pace.wait, pace.decided, pace.left), (h.until_room(KEY, 3_000, LIMIT), Decided::Ledger, None), "{theirs:?} after {sent}");
         }
     }
-    // One that fills steadily may wait less than the ledger, never longer.
+    // The count of one that fills steadily decides, less than the ledger's or more: it knows what another machine sent.
     let (h, clock) = holds();
     call(&h, 1, 7_000, &said(7_000, LIMIT, 30.0));
     clock.advance(s(1));
@@ -182,7 +182,12 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
     call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
     clock.advance(s(5));
     let pace = h.pace(KEY, 3_000, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided), (Duration::ZERO, Decided::Ledger));
+    assert_eq!((pace.wait, pace.decided), (ms(11_536), Decided::Account), "500 of 8,000 and 45 s to a full one: 3,256 after 16.5 s, five of them gone");
+    // Never longer than a minute, whatever it says.
+    let (h, clock) = holds();
+    call(&h, 1, 1_000, &said(0, LIMIT, 61.0));
+    clock.advance(ms(1));
+    assert_eq!(h.pace(KEY, 8_000, LIMIT, true).wait, s(60));
 }
 
 #[test]
@@ -214,7 +219,7 @@ fn a_count_near_the_largest_number_does_not_wrap() {
 fn numbers_that_make_no_sense_are_not_believed() {
     let table = [
         ("more left than the limit", said(9_000, LIMIT, 20.0)),
-        ("a reset past ten minutes", said(500, LIMIT, 601.0)),
+        ("a reset past the minute it is about", said(500, LIMIT, 62.0)),
         ("a limit under what a call that worked had", said(500, 900, 20.0)),
         ("no limit at all", said(500, 0, 20.0)),
         ("no reset at all", said(500, LIMIT, 0.0)),
@@ -236,15 +241,36 @@ fn numbers_that_make_no_sense_are_not_believed() {
     assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
 }
 
+/// Past its reset everything is there again: the count was dropped at that moment, and the ledger, which holds the whole last
+/// minute, made a person wait 14 s and every step of an agent 56 s before an account that was full (review of #2081).
 #[test]
-fn an_answer_older_than_its_own_reset_is_not_believed() {
+fn an_account_that_is_full_again_is_believed_for_a_minute() {
     let (h, clock) = holds();
-    call(&h, 1, 1_000, &said(500, LIMIT, 30.0));
-    clock.advance(s(29));
-    assert_eq!(h.pace(KEY, 7_500, LIMIT, true).decided, Decided::Account);
-    clock.advance(s(1));
-    let pace = h.pace(KEY, 7_500, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided, pace.left), (s(30), Decided::Ledger, None));
+    call(&h, 1, 7_800, &said(200, LIMIT, 58.5));
+    h.heard.settle(KEY, 1, 7_700, 20);
+    clock.advance(s(10));
+    assert_eq!(h.until_room(KEY, 5_000, LIMIT), s(50), "by the ledger");
+    let pace = h.pace(KEY, 5_000, LIMIT, true);
+    assert_eq!((pace.wait, pace.left, pace.decided), (Duration::ZERO, Some(LIMIT), Decided::Account));
+    // Full, less what was sent since: never more than the limit, however long ago.
+    h.spend(KEY, 2, 5_000);
+    clock.advance(s(40));
+    let pace = h.pace(KEY, 1_000, LIMIT, true);
+    assert_eq!((pace.left, pace.decided), (Some(LIMIT - 5_000 - ANSWER_HELD), Decided::Account));
+    clock.advance(s(10));
+    assert_eq!(h.pace(KEY, 100, LIMIT, true).decided, Decided::Ledger, "a minute after the answer nothing is known any more");
+}
+
+#[test]
+fn a_call_sent_again_is_counted_though_its_row_is_gone() {
+    let (h, clock) = holds();
+    h.spend(KEY, 1, 3_000);
+    clock.advance(s(61));
+    h.spend("cloud/other", 2, 10);
+    assert_eq!(h.sent(KEY, 1), None);
+    h.resent(KEY, 1, 3_000);
+    h.resent(KEY, 1, 3_000);
+    assert_eq!((h.used_last_minute(KEY), h.sent(KEY, 1)), (3_000, Some((clock.now(), 3_000))));
 }
 
 #[test]
@@ -301,6 +327,8 @@ struct Metered {
     inner: Fake,
     refill: Refill,
     paused: Arc<AtomicBool>,
+    /// The minute as it is known: ours, or what the account said.
+    minute: Mutex<Option<u64>>,
 }
 
 impl Accounts for Metered {
@@ -314,55 +342,78 @@ impl Accounts for Metered {
         self.paused.load(Ordering::SeqCst)
     }
     fn room(&self, _account: &str, _model: &str) -> Room {
-        Room { per_minute: Some(LIMIT), refill: self.refill, ..Room::default() }
+        Room { per_minute: *self.minute.lock().unwrap(), refill: self.refill, ..Room::default() }
+    }
+    fn learn_minute(&self, _account: &str, _model: &str, limit: u64) {
+        *self.minute.lock().unwrap() = Some(limit);
     }
 }
 
 /// An account that counts what it is sent in a bucket, says what is left when `headers` is set,
 /// and answers 429 when the bucket is short (or `refuse` is set). A wait moves the clock.
-struct Account {
-    clock: Arc<Manual>,
+pub(crate) struct Account {
+    pub(crate) clock: Arc<Manual>,
     bucket: Mutex<Bucket>,
     headers: bool,
-    refuse: AtomicBool,
-    waits: Mutex<Vec<Duration>>,
+    pub(crate) refuse: AtomicBool,
+    /// Refuse the next call only, naming this many seconds.
+    pub(crate) refuse_once: Mutex<Option<u64>>,
+    /// That one refusal is for the requests: it says how many tokens there are.
+    has_tokens: AtomicBool,
+    /// The limit it says it has, in place of its own.
+    claims: Mutex<Option<u64>>,
+    pub(crate) waits: Mutex<Vec<Duration>>,
     sent: Mutex<Vec<u64>>,
+    /// Looked at while a wait is waited.
+    pub(crate) watch: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Upstream for Account {
     fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         let tokens = (body.len() as u64).div_ceil(4);
         self.sent.lock().unwrap().push(tokens);
-        let taken = if self.refuse.load(Ordering::SeqCst) { None } else { self.bucket.lock().unwrap().take(self.clock.now(), tokens) };
+        let once = self.refuse_once.lock().unwrap().take();
+        let taken = if once.is_some() || self.refuse.load(Ordering::SeqCst) { None } else { self.bucket.lock().unwrap().take(self.clock.now(), tokens) };
         let (status, text, retry_after) = match &taken {
             Some(_) => (200, json!({"choices": [{"message": {"content": "hello"}}]}), None),
-            None => (429, json!({"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}), Some(s(2))),
+            None => (429, json!({"error": {"message": "Rate limit reached on tokens per minute (TPM)"}}), Some(s(once.unwrap_or(2)))),
         };
-        let observed = taken.filter(|_| self.headers).unwrap_or_default();
+        let mut observed = taken.filter(|_| self.headers).unwrap_or_default();
+        if let Some(limit) = *self.claims.lock().unwrap() {
+            observed.limit_tokens = Some(limit);
+        }
+        if once.is_some() && self.has_tokens.load(Ordering::SeqCst) {
+            let mut bucket = self.bucket.lock().unwrap();
+            bucket.fill(self.clock.now());
+            observed = said(bucket.level as u64, LIMIT, (LIMIT as f64 - bucket.level) * 60.0 / LIMIT as f64 + 0.001);
+        }
         Ok(Reply { status, content_type: "application/json".into(), retry_after, observed, body: Box::new(Cursor::new(text.to_string().into_bytes())) })
     }
     fn wait(&self, d: Duration) {
         self.waits.lock().unwrap().push(d);
+        if let Some(watch) = &*self.watch.lock().unwrap() {
+            watch();
+        }
         self.clock.advance(d);
     }
 }
 
-struct Rig {
-    g: Gateway,
-    up: Arc<Account>,
-    clock: Arc<Manual>,
-    pi: String,
+pub(crate) struct Rig {
+    pub(crate) g: Gateway,
+    pub(crate) up: Arc<Account>,
+    pub(crate) clock: Arc<Manual>,
+    pub(crate) pi: String,
 }
 
-fn rig(headers: bool, refill: Refill) -> Rig {
+pub(crate) fn rig(headers: bool, refill: Refill) -> Rig {
     let tokens = Arc::new(Tokens::in_memory());
     let pi = mint().unwrap();
     tokens.register(&pi, Grant { harness: "pi".into(), private_context: false }).unwrap();
     let clock = Arc::new(Manual::default());
-    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), waits: Mutex::default(), sent: Mutex::default() });
+    let up = Arc::new(Account { clock: clock.clone(), bucket: Mutex::new(Bucket::new()), headers, refuse: AtomicBool::new(false), refuse_once: Mutex::default(), has_tokens: AtomicBool::new(false), claims: Mutex::default(), waits: Mutex::default(), sent: Mutex::default(), watch: Mutex::default() });
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default() }),
+        accounts: Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default(), minute: Mutex::new(Some(LIMIT)) }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
@@ -375,7 +426,7 @@ fn rig(headers: bool, refill: Refill) -> Rig {
 }
 
 /// A call of about `tokens` tokens: the page it carries is padded to that.
-fn ask(r: &Rig, tokens: u64) -> (u16, Call) {
+pub(crate) fn ask(r: &Rig, tokens: u64) -> (u16, Call) {
     let body = |pad: usize| json!({"model": KEY, "messages": [{"role": "user", "content": "x".repeat(pad)}]});
     let overhead = crate::fit::estimate(&body(0));
     let (status, _) = answer(&r.g, &request("POST", "/v1/chat/completions", Some(&r.pi), body(((tokens - overhead) * 4) as usize)));
@@ -418,7 +469,7 @@ fn the_log_row_says_what_the_account_said_was_left_and_which_reckoning_decided()
     assert_eq!(first.paced.as_ref().map(|p| (p.decided.as_str(), p.left)), Some(("ledger", None)), "nothing said yet");
     r.clock.advance(ms(500));
     let (_, second) = ask(&r, 3_063);
-    assert_eq!(second.paced.as_ref().map(|p| (p.decided.as_str(), p.left.is_some())), Some(("ledger", true)), "room for it by both counts: the ledger's word");
+    assert_eq!(second.paced.as_ref().map(|p| (p.decided.as_str(), p.left.is_some())), Some(("account", true)), "its own count, once it has said one");
     r.clock.advance(ms(500));
     let (_, second) = ask(&r, 3_749);
     let paced = second.paced.clone().unwrap();
@@ -534,14 +585,13 @@ fn a_call_that_never_finds_room_goes_when_its_time_is_used_up() {
     r.clock.advance(ms(500));
     let busy = Busy { account: r.up.clone(), holds: r.g.holds.clone(), rid: 1_000.into() };
     let r = Rig { g: Gateway { upstream: Arc::new(busy), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
-    r.up.refuse.store(true, Ordering::SeqCst);
+    *r.up.refuse_once.lock().unwrap() = Some(2);
     let begun = r.clock.now();
     let (status, row) = ask(&r, 3_749);
-    assert_eq!(status, 429);
+    assert_eq!(status, 200, "sent again after the wait the refusal named");
     assert!(r.clock.now() - begun < s(75), "the minute's budget and the 429's own waits: {:?}", r.clock.now() - begun);
     assert_eq!(row.paced.as_ref().map(|p| p.decided.as_str()), Some("refusal"));
     // Not doubted: the next answer is believed again.
-    r.up.refuse.store(false, Ordering::SeqCst);
     r.clock.advance(s(61));
     ask(&r, 100);
     let (_, row) = ask(&r, 100);
@@ -573,7 +623,7 @@ fn a_call_that_ends_in_its_wait_is_not_counted() {
         let r = rig(true, Refill::Steady);
         ask(&r, 2_953);
         ask(&r, 3_063);
-        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone() });
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: paused.clone(), minute: Mutex::new(Some(LIMIT)) });
         let r = Rig { g: Gateway { accounts, upstream: Arc::new(Ends { account: r.up.clone(), by }), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
         let (_client, server) = crate::interrupt_tests::pair();
         let _scope = r.g.register_call(&server).unwrap();
@@ -582,4 +632,103 @@ fn a_call_that_ends_in_its_wait_is_not_counted() {
         assert_eq!(r.up.sent.lock().unwrap().len(), 2, "{what}: nothing was sent");
         assert_eq!((r.g.holds.sent(KEY, row.rid), r.g.holds.requests_last_minute(KEY)), (None, 2), "{what}: nor counted");
     }
+}
+
+/// A key somebody typed in, on the first run or after a restart: nothing is known of its minute. Its first answer says it,
+/// and the third request waits by the account's count, not until the account refuses it.
+#[test]
+fn an_account_whose_minute_is_not_known_says_it_with_its_first_answer() {
+    for (refill, learned) in [(Refill::Steady, Some(LIMIT)), (Refill::Fixed, None)] {
+        let r = rig(true, refill);
+        let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill, paused: Default::default(), minute: Mutex::default() });
+        let r = Rig { g: Gateway { accounts: accounts.clone(), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+        let (_, first) = ask(&r, 2_953);
+        assert_eq!(first.paced, None, "nothing to reckon with yet");
+        assert_eq!(*accounts.minute.lock().unwrap(), learned, "{refill:?}: only a server whose headers were measured is believed");
+        r.clock.advance(ms(500));
+        ask(&r, 3_063);
+        r.clock.advance(ms(500));
+        let (status, third) = ask(&r, 3_749);
+        assert_eq!(status, if learned.is_some() { 200 } else { 429 }, "{refill:?}");
+        let decided = third.paced.map(|p| p.decided);
+        assert_eq!(decided.as_deref(), Some(if learned.is_some() { "account" } else { "refusal" }), "{refill:?}");
+    }
+}
+
+/// Groq takes ten requests a minute as well. A refusal for that says that the tokens are there: the account's count is
+/// believed as before, where it cost five minutes of waits by the ledger (review of #2081: 59 s for every second call).
+#[test]
+fn a_refusal_for_the_requests_does_not_cost_the_account_its_word() {
+    let r = rig(true, Refill::Steady);
+    ask(&r, 2_000);
+    r.clock.advance(ms(500));
+    r.up.has_tokens.store(true, Ordering::SeqCst);
+    *r.up.refuse_once.lock().unwrap() = Some(2);
+    let (status, row) = ask(&r, 3_000);
+    assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("refusal")), "waited as it named, and sent again");
+    // The answer said nothing of its tokens (it may have been stopped): the call sent again is counted all the same.
+    assert!((4_990..=5_000).contains(&r.g.holds.used_last_minute(KEY)), "{}", r.g.holds.used_last_minute(KEY));
+    let mut waits = Vec::new();
+    for _ in 0..6 {
+        r.clock.advance(ms(500));
+        let before = r.clock.now();
+        let (status, row) = ask(&r, 3_000);
+        assert_eq!((status, row.paced.map(|p| p.decided)), (200, Some("account".to_string())));
+        waits.push(r.clock.now() - before);
+    }
+    assert!(waits.iter().all(|w| *w < s(25)), "{waits:?}");
+}
+
+#[test]
+fn a_minute_smaller_than_the_call_it_answered_is_not_learned() {
+    let r = rig(true, Refill::Steady);
+    let accounts = Arc::new(Metered { inner: Fake { private_mode: false, cloud: crate::policy::Sharing::Share, lane: None }, refill: Refill::Steady, paused: Default::default(), minute: Mutex::default() });
+    let r = Rig { g: Gateway { accounts: accounts.clone(), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
+    r.up.claims.lock().unwrap().replace(1_000);
+    ask(&r, 5_560);
+    assert_eq!(*accounts.minute.lock().unwrap(), None, "the answer itself disproves it");
+    ask(&r, 900);
+    assert_eq!(*accounts.minute.lock().unwrap(), Some(1_000), "nothing speaks against it now");
+}
+
+/// Measured with a real free Groq key: with 4,025 left a call of 3,858 was refused, because the account holds room for the
+/// answer as well. And that one refusal cost five minutes by the ledger, 57 s for the next answer.
+#[test]
+fn the_room_for_the_answer_is_counted_and_a_narrow_refusal_is_forgiven() {
+    let (h, clock) = holds();
+    call(&h, 1, 2_993, &said(4_025, LIMIT, 29.8));
+    clock.advance(ms(1));
+    let pace = h.pace(KEY, 3_858, LIMIT, true);
+    assert!(pace.wait > ms(600) && pace.wait < ms(700), "{pace:?}");
+    // A call as large as the whole minute is not asked for more than there can be.
+    assert!(h.pace(KEY, LIMIT, LIMIT, true).wait <= s(60));
+
+    let r = rig(true, Refill::Steady);
+    ask(&r, 2_953);
+    r.clock.advance(ms(500));
+    *r.up.refuse_once.lock().unwrap() = Some(2);
+    let (status, row) = ask(&r, 3_063);
+    assert_eq!((status, row.paced.map(|p| p.decided)), (200, Some("refusal".to_string())));
+    r.clock.advance(ms(500));
+    let (status, row) = ask(&r, 3_749);
+    assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("account")), "the answer to the call sent again is heard");
+    assert!(row.waited_ms < 15_000, "{row:?}");
+}
+
+#[test]
+fn what_came_from_the_cache_is_given_back_and_a_long_answer_took_more() {
+    let left = |cached, completion| {
+        let (h, _clock) = holds();
+        call(&h, 1, 4_000, &said(3_000, LIMIT, 37.5));
+        h.heard.settle(KEY, 1, cached, completion);
+        h.heard.settle(KEY, 2, 9_999, 0);
+        let pace = h.pace(KEY, 7_000, LIMIT, true);
+        (pace.left.unwrap(), pace.wait.as_millis() as u64)
+    };
+    // 7,256 needed, 8,000 a minute: 133.3 a second, whatever was given back.
+    assert_eq!(left(0, 40), (3_000, 31_920));
+    assert_eq!(left(1_536, 40), (4_536, 20_400));
+    assert_eq!(left(0, 1_256), (2_000, 39_420));
+    assert_eq!(left(0, 99_999).0, 0);
+    assert_eq!(left(99_999, 0).0, LIMIT - 1);
 }

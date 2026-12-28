@@ -15,14 +15,14 @@
 //!   mode with a busy timeout, so this connection reads beside the worker's and its writes take
 //!   turns with the worker's; neither waits for a turn, only for another statement.
 //! - **The unlock state stays one thing.** The unwrapped key is the engine's process-wide
-//!   `vault::UNLOCKED`, not a field of any connection or thread. Locking (`vault::lock()`, on the
-//!   screen lock) is a call on that static, from any thread, and takes effect for the very next
-//!   operation on every lane, the companion's own vault tools included.
-//! - **One key, however many connections.** The data key is made by one atomic statement
-//!   (`yantrik_companion::tools::vault_key`) that the worker runs at start, that this lane runs
-//!   when it opens, and that every key-using call runs first. `Adopt` and `Rewrap` run inside
-//!   `BEGIN IMMEDIATE`, so a passphrase change is all-or-nothing and nothing can mint a key in
-//!   the middle of it (review of #1032).
+//!   `vault::UNLOCKED`, not a field of any connection or thread; it holds one key per vault, under
+//!   the salt that vault was sealed with. Locking (`vault::lock()`, on the screen lock) is a call on
+//!   that static, from any thread, and takes effect for the very next operation on every lane, the
+//!   companion's own vault tools included.
+//! - **One key, however many connections.** The engine makes the data key by one atomic statement
+//!   (`vault_encryption`), whichever connection asks first, and never replaces a key it could not
+//!   read. `Adopt` (when it protects) and `Rewrap` run inside `BEGIN IMMEDIATE`, so a passphrase change
+//!   is all-or-nothing and nothing can mint a key in the middle of it (review of #1032).
 //! - **It comes back.** A panic is caught, the request that caused it is dropped (its caller is
 //!   told at once), and the lane starts again after a wait that doubles to a cap.
 //! - **Nothing else asks the worker.** The worker has no vault command at all
@@ -180,7 +180,7 @@ fn run_vault_while(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() ->
     if opens && locked() {
         return failed(conn, LOCKED_SCREEN);
     }
-    let reply = run_vault_unlocked(conn, op);
+    let reply = run_vault_unlocked(conn, op, locked);
     if opens && locked() {
         yantrikdb_core::vault::lock();
         if reply.outcome.as_ref().is_some_and(Outcome::opened) {
@@ -190,23 +190,37 @@ fn run_vault_while(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() ->
     reply
 }
 
-/// A vault operation. Those that write (protecting, re-wrapping) run in one `BEGIN IMMEDIATE`
+/// A vault operation. Those that write (protecting, re-wrapping, making the second wrapping) run in one `BEGIN IMMEDIATE`
 /// transaction: the engine makes five separate writes, and a busy time-out between them left a
 /// clear key beside a vault that said it was protected. All of them land, or none do and the vault
-/// is shut again. Opening an already protected vault writes nothing and needs no transaction.
-fn run_vault_unlocked(conn: &Connection, op: vault_unlock::Op) -> vault_unlock::Reply {
+/// is shut again. Opening an already protected vault writes nothing and needs no transaction;
+/// `AdoptAndWrap` is its `Adopt`, exactly as main runs it, with that call's outcome and message; the second wrapping comes after,
+/// in a write of its own (`boot_key::wrap_after`), so that it can cost the wrapping and never the opening: a store another
+/// writer holds, or a full disk, ends an unlock with the vault open and no wrapping, as without a key.
+fn run_vault_unlocked(conn: &Connection, op: vault_unlock::Op, locked: &dyn Fn() -> bool) -> vault_unlock::Reply {
+    let op = match op {
+        vault_unlock::Op::AdoptAndWrap(password, key) => {
+            let reply = run_vault_unlocked(conn, vault_unlock::Op::Adopt(password), locked);
+            if let Some(outcome) = &reply.outcome {
+                crate::boot_key::wrap_after(conn, outcome, key.as_ref(), locked);
+            }
+            return reply;
+        }
+        other => other,
+    };
     let writes = match &op {
         vault_unlock::Op::Adopt(_) => !yantrikdb_core::vault::is_protected(conn),
         vault_unlock::Op::Rewrap { .. } => true,
-        vault_unlock::Op::Open(_) | vault_unlock::Op::Read => false,
+        // `AdoptAndWrap` was taken apart above.
+        vault_unlock::Op::Open(_) | vault_unlock::Op::OpenWith(_) | vault_unlock::Op::Read | vault_unlock::Op::AdoptAndWrap(..) => false,
     };
     if !writes {
-        return vault_unlock::run(conn, op);
+        return vault_unlock::run_while(conn, op, locked);
     }
     if conn.execute_batch("BEGIN IMMEDIATE").is_err() {
         return failed(conn, "the vault is busy, try again");
     }
-    let reply = vault_unlock::run(conn, op);
+    let reply = vault_unlock::run_while(conn, op, locked);
     if reply.outcome.as_ref().is_some_and(Outcome::opened) {
         if conn.execute_batch("COMMIT").is_ok() {
             return reply;
@@ -237,9 +251,12 @@ fn open(path: &Path) -> Option<Connection> {
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;").ok()?;
     // Idempotent, and the worker makes the same tables at its start.
     yantrikdb_core::vault::init_tables(&conn);
-    yantrik_companion::tools::vault_key::ensure(&conn);
     Some(conn)
 }
 
+#[cfg(test)]
+mod same_key_tests;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

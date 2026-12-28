@@ -248,9 +248,10 @@ fn a_provider_removed_during_a_migration_leaves_no_key_in_the_vault() {
 
 #[test]
 fn every_place_the_vault_is_opened_runs_what_waited_for_it() {
-    // The sign-in, the unlock card, and the PIN that unlocks the screen each open the vault; what
-    // waited for it (saved providers' keys, the companion's reload) runs only if they say so.
-    let places = [("/wire/login.rs", 2), ("/wire/vault.rs", 1), ("/wire/callbacks.rs", 1)];
+    // The sign-in (with the password, and at the start with the key the disk's password made), the unlock card, and the PIN
+    // that unlocks the screen each open the vault; what waited for it (saved providers' keys, the companion's reload) runs
+    // only if they say so.
+    let places = [("/wire/login.rs", 3), ("/wire/vault.rs", 1), ("/wire/callbacks.rs", 1)];
     let all = sources();
     for (file, arms) in places {
         let (_, text) = all.iter().find(|(n, _)| n.ends_with(file)).unwrap_or_else(|| panic!("{file} is gone"));

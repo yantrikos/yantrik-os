@@ -1,0 +1,9 @@
+[package]
+name = "yantrik-boot-key"
+version = "0.1.0"
+edition = "2021"
+description = "The key the disk's password makes for the vault: one derivation, used by the initramfs and by the shell"
+
+[dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+sha2 = { workspace = true }

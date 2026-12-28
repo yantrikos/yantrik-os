@@ -439,6 +439,8 @@ fn usage_is_read_from_a_body_or_the_end_of_a_stream() {
     assert_eq!(usage(br#"{"usage":{"prompt_tokens":7,"completion_tokens":2}}"#), Some((7, 2)));
     assert_eq!(usage(b"data: {\"x\":1}\n\ndata: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":9}}\n\ndata: [DONE]\n"), Some((1, 9)));
     assert_eq!(usage(b"data: {\"x\":1}\n"), None);
+    let cached = br#"data: {"usage":{"prompt_tokens":1614,"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":1536}}}"#;
+    assert_eq!((usage(cached), crate::usage::cached(cached), crate::usage::cached(b"{}")), (Some((1614, 8)), 1536, 0));
 }
 
 #[test]

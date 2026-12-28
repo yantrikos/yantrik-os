@@ -293,6 +293,31 @@ class MindFront(PlainLoop):
     def _system(self) -> str:
         return self._system_text
 
+    def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
+        # The first run uses a separate conversation. Report the results of this turn's
+        # authenticated tool discovery, never the model's claims or any personal data.
+        if turn.context != "first-run-check":
+            return
+        names = {s.get("function", {}).get("name") for s in schemas}
+        # MindTools returns a fresh list per turn. The arithmetic question needs
+        # no tools, and there is nobody here to approve a command.
+        schemas.clear()
+        if "memory_remember" in names:
+            turn.status("Memory offered to save a note")
+        if "os_describe" in names:
+            # os_apps also returns an empty list offline. Ask for just the
+            # action signature, never state. A refusal can itself mention open_app.
+            try:
+                reply, failed = self.tools.call("os_describe", {"app": "shell", "actions": "open_app"}, timeout=5.0)
+            except Exception as exc:
+                if isinstance(exc, TimeoutError) or "did not answer within" in str(exc):
+                    turn.status("Desktop timed out")
+                return
+            if re.search(r"timed out|did not answer within|deadline exceeded|desktop is busy", reply, re.I):
+                turn.status("Desktop timed out")
+            elif not failed and "REFUSED" not in reply and re.search(r"^ *act: open_app\(", reply, re.M):
+                turn.status("Desktop described open_app")
+
     def request_headers(self) -> Dict[str, str]:
         # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read
         # it while the person types (`yantrik_gateway::ahead`). Never say this of a text that holds anything of theirs.

@@ -4,7 +4,7 @@
 
 import { BridgeThumb } from "components/desk_bridge.slint";
 import { AppHeader } from "components/app_header.slint";
-import { Theme, AccentPreset } from "theme.slint";
+import { Theme, AccentPreset, TextScale } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { SkillStore, SkillData } from "skill_store.slint";
 import { YButton, YIconButton } from "components/y_button.slint";
@@ -414,6 +414,7 @@ export component SettingsScreen inherits Rectangle {
     in property <[ThemeCardData]> themes;
     in-out property <string> theme-id: "lake";
     callback choose-theme(string);
+    callback text-scale-changed(float);
     callback toggle-dark-mode();
     in property <bool> agent-mode: false;
     callback set-agent-mode(bool);
@@ -804,6 +805,26 @@ export component SettingsScreen inherits Rectangle {
 
                         Text { text: "Appearance"; color: Theme.text-primary; font-size: 28px; font-weight: 600; }
                         Text { text: "A workspace that feels like you. Native apps pick up appearance changes when reopened."; color: Theme.text-secondary; font-size: 13px; wrap:word-wrap; }
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            Text {
+                                text: "Text size";
+                                color: Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            for percent in [100, 125, 150] : YButton {
+                                label: percent + "%";
+                                variant: TextScale.factor == percent / 100.0 ? 0 : 1;
+                                accessible-label: "Text size " + percent + "%";
+                                accessible-checked: TextScale.factor == percent / 100.0;
+                                clicked => {
+                                    TextScale.factor = percent / 100.0;
+                                    root.text-scale-changed(TextScale.factor);
+                                }
+                            }
+                        }
                         // Themes: a place sets the colours, the accent and the wallpaper together,
                         // and reaches the window frames, the terminal and the lock screen. The
                         // light and dark choice, accent and wallpaper below still work on top.
@@ -2702,7 +2723,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                         background: h.active ? Theme.accent
                                                   : root.harness-state-tint(h.state);
                                         pill-text := Text {
-                                            text: h.state;
+                                            text: h.builtin && h.state == "attached" ? "ready" : h.state;
                                             color: h.active ? Theme.text-on-accent
                                                  : root.harness-state-color(h.state);
                                             font-size: Theme.fs-caption;
@@ -2713,8 +2734,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                     }
                                 }
 
-                                // The one thing to do next. A file path at most — never anything
-                                // that is in the file.
+                                // The one thing to do next. Commands and paths belong in Details.
                                 if h.need != "" : Text {
                                     text: h.need;
                                     color: root.harness-state-color(h.state);
@@ -2722,10 +2742,11 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                     wrap: word-wrap;
                                 }
 
-                                if h.provider-line != "" : Text {
+                                if hcard.details-open && h.provider-line != "" : Text {
                                     text: h.provider-line;
                                     color: Theme.text-secondary;
                                     font-size: Theme.fs-caption;
+                                    wrap: word-wrap;
                                 }
 
                                 // Which saved provider: one button each. Nothing is written until
@@ -2776,7 +2797,7 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                                 }
 
                                 // What the install, or the unit that gave up, actually said.
-                                if h.log != "" : Text {
+                                if hcard.details-open && h.log != "" : Text {
                                     text: h.log;
                                     color: Theme.text-dim;
                                     font-size: Theme.fs-micro;
