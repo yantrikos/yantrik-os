@@ -423,7 +423,11 @@ pub fn take_over_orphans(ui: &App) {
 /// later in the same boot (a crash, an update, Alt+SysRq+K at a locked screen) is told `no` and
 /// locks. A key file, a TPM or any unlock without a person typing leaves no marker, and a
 /// password changed since install no longer matches its enrolment, so both lock as before.
-pub fn lock_at_start(ui: &App) {
+///
+/// The answer may carry the key the initramfs made from that password (`boot_unlock`). Only a start
+/// that signs in uses it, to open the vault (`wire::login::open_with_boot_key`); every other way out
+/// of here lets go of it at once.
+pub fn lock_at_start(ui: &App, bridge: &std::sync::Arc<crate::bridge::CompanionBridge>) {
     // A developer's start screen, in a debug build only. In a shipped one the file that names it
     // (the session environment) could once be written by a mind, which could say "start on the desktop".
     if cfg!(debug_assertions) && std::env::var_os("YANTRIK_START_SCREEN").is_some() {
@@ -436,30 +440,37 @@ pub fn lock_at_start(ui: &App) {
     // A machine its administrator declared open at boot (the live instance: a screen meant to be
     // watched). Only a root-owned marker counts; see lock::declared_open_at_boot.
     if crate::lock::declared_open_at_boot() {
+        drop(typed);
         tracing::warn!(marker = crate::lock::START_OPEN_MARKER, "This machine is declared open at boot; the desktop starts unlocked");
         starts_open();
         return;
     }
     if crate::lock::account_says_no_password() {
+        drop(typed);
         tracing::warn!("This account has no password; the desktop starts open. Set one to lock it at boot");
         starts_open();
         return;
     }
     // Already locked by the takeover of an earlier shell's lock.
     if ui.get_current_screen() == 3 {
+        drop(typed);
         return;
     }
     if crate::boot_unlock::signs_in(&typed, crate::lock::account_name().as_deref()) {
-        // The vault is not handed this password: it never reached this process. It opens at the
-        // next screen unlock, or asks with its own card when something needs it.
+        // The password itself never reached this process. What did, when the helper had it, is the key made from it: it opens the
+        // vault now. Without one the vault opens at the next screen unlock, or asks with its own card when something needs it.
         crate::vault_unlock::note_signed_in_at_boot();
         tracing::info!("Starting signed in: this account's password opened the disk at the pre-boot screen in this boot");
+        if let Some(key) = typed.into_key() {
+            crate::wire::login::open_with_boot_key(bridge, key);
+        }
         starts_open();
         return;
     }
-    if let crate::boot_unlock::Answer::Typed(other) = &typed {
+    if let crate::boot_unlock::Answer::Typed { user: other, .. } = &typed {
         tracing::warn!(account = %other, "The disk was opened with another account's password; starting locked");
     }
+    drop(typed);
     tracing::info!("Starting locked: the account's password opens the desktop");
     ui.invoke_lock_screen();
 }
@@ -750,6 +761,24 @@ mod tests {
         }
         let (slept, asked, said) = (open.find("sleep(settle)").unwrap(), open.find("!crate::session_lock::is_locked()").unwrap(), open.find("say();").unwrap());
         assert!(slept < asked && asked < said, "looked at after the wait: a notice behind the lock is a notice nobody saw");
+    }
+
+    /// The key the root helper hands over opens the vault for the start that signs in, and for no other: every way out of
+    /// `lock_at_start` before it lets go of the answer, and the ones after it do too.
+    #[test]
+    fn only_a_start_that_signs_in_uses_the_key() {
+        let start = include_str!("session_lock.rs").split_once("pub fn lock_at_start(").unwrap().1.split_once("\n}\n").unwrap().0;
+        let (before, from_signing_in) = start.split_once("boot_unlock::signs_in(").unwrap();
+        assert!(!before.contains("into_key"), "the key is taken only by the start that signs in");
+        for way in ["declared_open_at_boot()", "account_says_no_password()", "get_current_screen() == 3"] {
+            let after = start.split_once(way).unwrap_or_else(|| panic!("{way}")).1;
+            let until = &after[..after.find("return;").expect("it returns")];
+            assert!(until.contains("drop(typed);"), "{way}: the answer is let go of");
+        }
+        let (signing_in, rest) = from_signing_in.split_once("return;").unwrap();
+        assert_eq!(signing_in.matches("into_key()").count(), 1);
+        assert!(signing_in.contains("open_with_boot_key("), "and it opens the vault");
+        assert!(!rest.contains("into_key") && rest.contains("drop(typed);"), "another account's answer, or no answer: let go of");
     }
 
     #[test]
