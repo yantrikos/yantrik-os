@@ -99,6 +99,7 @@ fn question(text: &str) -> Option<Found> {
     if matches!(
         words.as_str(),
         "light" | "dark" | "background" | "agent" | "name"
+            | "lock" | "usage" | "subscriptions" | "username" | "history" | "storage" | "login"
     ) {
         return None;
     }
@@ -223,6 +224,10 @@ fn program_can_point(target: i32) -> bool {
 }
 
 fn point(ui: &App, p: &Place, navigate: bool) {
+    point_after_raise(ui, p, navigate, None);
+}
+
+fn point_after_raise(ui: &App, p: &Place, navigate: bool, before: Option<u64>) {
     let guide = ui.global::<SettingGuide>();
     guide.set_ticket(guide.get_ticket().wrapping_add(1));
     guide.invoke_stop();
@@ -240,10 +245,55 @@ fn point(ui: &App, p: &Place, navigate: bool) {
     if bounds(p.target, &Default::default()).is_none() {
         return;
     }
-    guide.set_phase(if navigate { 1 } else { 3 });
-    if !navigate {
-        guide.invoke_lit();
+    if navigate {
+        let weak = ui.as_weak();
+        let waiting = std::cell::Cell::new(before);
+        guide.on_lit(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(before) = waiting.take() {
+                wait_for_front(&ui, before);
+            } else {
+                start_clock(&ui);
+            }
+        });
+        guide.set_phase(1);
+    } else {
+        guide.set_phase(3);
+        start_clock(ui);
     }
+}
+
+// A successful raise hands off a request. The stream confirms it. Both
+// callbacks stop on input, a replaced guide or the other callback winning.
+fn wait_for_front(ui: &App, before: u64) {
+    let ticket = ui.global::<SettingGuide>().get_ticket();
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_secs(2), move || {
+        if let Some(ui) = weak.upgrade() {
+            let g = ui.global::<SettingGuide>();
+            if g.get_ticket() == ticket && g.get_phase() == 3 {
+                start_clock(&ui);
+            }
+        }
+    });
+    check_front(ui, ticket, before);
+}
+
+fn check_front(ui: &App, ticket: i32, before: u64) {
+    let g = ui.global::<SettingGuide>();
+    if g.get_ticket() != ticket || g.get_phase() != 3 {
+        return;
+    }
+    if crate::toplevel_watch::shell_reports() != before {
+        start_clock(ui);
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
+        if let Some(ui) = weak.upgrade() {
+            check_front(&ui, ticket, before);
+        }
+    });
 }
 
 // Start the eight seconds after scroll and layout, when there is a ring to see.
@@ -332,11 +382,15 @@ fn take_with_raise(
         Found::One(p) | Found::Pair(p, ..) => p.page,
         Found::None => return None,
     };
-    let navigate = navigate && bring_forward(&ui, page, raise);
+    let mut before = None;
+    let navigate = navigate && bring_forward(&ui, page, || {
+        before = Some(crate::toplevel_watch::shell_reports());
+        raise()
+    });
     match found {
         Found::One(p) => {
             if navigate {
-                point(&ui, p, true);
+                point_after_raise(&ui, p, true, before);
             }
             Some(p.instruction)
         }
@@ -420,12 +474,6 @@ fn input(ui: &App, state: ElementState) {
 pub fn wire(ui: &App) {
     let guide = ui.global::<SettingGuide>();
     guide.on_locate(|target, layout| bounds(target, &layout).unwrap_or_default());
-    let weak = ui.as_weak();
-    guide.on_lit(move || {
-        if let Some(ui) = weak.upgrade() {
-            start_clock(&ui);
-        }
-    });
     let weak = ui.as_weak();
     guide.on_choose(move |second| {
         let Some(ui) = weak.upgrade() else { return };

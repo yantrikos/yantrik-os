@@ -354,6 +354,28 @@ fn every_published_word_names_its_control_and_a_search_page() {
 }
 
 #[test]
+fn everyday_words_need_a_desktop_qualifier() {
+    for ask in [
+        "How do I change the lock?",
+        "Where can I find my username?",
+        "How do I manage my subscriptions?",
+        "How do I see usage?",
+        "Where can I see my history?",
+        "How do I manage storage?",
+        "Where can I change my login?",
+    ] {
+        assert_eq!(question(ask), None, "{ask}");
+    }
+    for (ask, target) in [
+        ("How do I change the lock timeout?", 64),
+        ("How do I change the lock screen?", 64),
+        ("How do I see storage on this computer?", 72),
+    ] {
+        assert_eq!(question(ask), Some(Found::One(numbered(target).unwrap())));
+    }
+}
+
+#[test]
 fn two_choices_and_missing_places_never_point() {
     assert!(matches!(question("Where do I change my appearance?"), Some(Found::Pair(..))));
     assert!(matches!(lookup("wi-fi"), Found::One(p) if p.page == 3));

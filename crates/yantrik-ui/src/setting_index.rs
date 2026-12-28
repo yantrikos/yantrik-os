@@ -77,14 +77,14 @@ index! {
         61 "privacy.quiet" "Do Not Disturb" ["do not disturb","dnd","mute notifications","notification interruptions","silence notifications"] "use Do Not Disturb to mute interruptions." "toggle-dnd-mode";
         62 "privacy.commands" "Plain commands without AI" ["plain commands","plain commands without ai","commands without ai","instant commands"] "look for Plain commands without AI." "toggle-plain-commands";
         63 "privacy.resident" "Resident" ["resident","resident mode","resident experimental"] "look for Resident (experimental)." "toggle-resident";
-        64 "privacy.lock" "Lock when away" ["lock when away","auto lock","auto-lock","idle lock","idle timeout","lock timeout","screen lock","lock screen timeout","automatic lock","lock","screen timeout"] "review Lock when away." "cycle-auto-lock";
+        64 "privacy.lock" "Lock when away" ["lock when away","auto lock","auto-lock","idle lock","idle timeout","lock timeout","screen lock","lock screen timeout","automatic lock","lock","lock screen","screen timeout"] "review Lock when away." "cycle-auto-lock";
         65 "privacy.permissions" "Permissions" ["permissions","app permissions","pending permissions","outstanding requests","permission requests"] "review Permissions." "navigate-to(28)";
         66 "privacy.window" "Always allowed windows" ["always allow","allowed windows","window access","window permissions","always allowed windows"] "review the window access list below Permissions." "refresh remove";
     }
     6 => "System" {
         70 "system.version" "Yantrik OS version" ["version","os version","yantrik os version","system version","desktop version"] "read the version in the Yantrik OS row." "";
         71 "system.display" "Display" ["display","current display","display information","display size"] "read the current resolution in Display." "";
-        72 "system.monitor" "System monitor" ["system monitor","monitor","cpu","processor","memory usage","running processes","disk usage","storage","ram usage"] "open System monitor." "navigate-to(10)";
+        72 "system.monitor" "System monitor" ["system monitor","monitor","cpu","processor","memory usage","running processes","disk usage","storage","storage on this computer","ram usage"] "open System monitor." "navigate-to(10)";
         73 "system.notifications" "Notifications" ["notification center","notification centre","notifications list","notification history","past notifications"] "open Notifications to review messages and requests." "navigate-to(9)";
         74 "system.about" "About this device" ["about","about this device","device information","system information","device info","installation details","device details"] "open About this device." "navigate-to(16)";
     }

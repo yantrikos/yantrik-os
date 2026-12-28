@@ -118,6 +118,30 @@ fn text_size_stays_lit_for_eight_seconds_from_the_first_outline() {
 }
 
 #[test]
+fn a_slow_raise_gets_eight_seconds_after_confirmation_or_two_seconds_of_silence() {
+    in_settings(|ui, tick| {
+        let guide = ui.global::<SettingGuide>();
+        for delay in [1000, 2000] {
+            ui.set_current_screen(1);
+            ui.set_app_window_in_front(true);
+            tick(1);
+            ask_about_size(ui, tick);
+            if delay == 1000 {
+                tick(950);
+                crate::toplevel_watch::confirm_shell_for_test();
+                tick(50);
+            } else {
+                tick(2000);
+            }
+            tick(7950);
+            assert_eq!(guide.get_phase(), 3, "delay {delay}");
+            tick(60);
+            assert_eq!(guide.get_phase(), 0, "delay {delay}");
+        }
+    });
+}
+
+#[test]
 fn asking_again_restores_settings_from_the_dock() {
     in_settings(|ui, tick| {
         let mut dock = crate::wire::open_screens::OpenScreens::default();
