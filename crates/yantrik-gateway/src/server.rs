@@ -434,8 +434,10 @@ impl Gateway {
         if self.accounts.private_mode() || crate::interrupt::cancelled() {
             return Err(policy::paused());
         }
-        let body: Value = serde_json::from_slice(&req.body)
+        let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
+        // Tool names every provider takes on the way out, the mind's own on the way back.
+        let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)
             .and_then(|m| m.iter().rev().find(|v| v["role"] == "user"))
             .and_then(|v| v["content"].as_str().or_else(|| {
