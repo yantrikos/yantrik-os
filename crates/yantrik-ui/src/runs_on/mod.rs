@@ -178,7 +178,9 @@ pub(crate) fn forwards_elsewhere(provider: &ProviderRef, kind: &str, model: Opti
         let m = m.trim().to_ascii_lowercase();
         m.ends_with("-cloud") || m.ends_with(":cloud")
     });
-    if cloud_model && (id == Some("ollama") || kind == "ollama" || matches!(provider, ProviderRef::Local(_))) {
+    let local = matches!(provider, ProviderRef::Local(_))
+        || matches!(provider, ProviderRef::Known(p) if p.kind == yantrik_ml::ProviderKind::Local);
+    if cloud_model && (local || id == Some("ollama") || kind == "ollama") {
         return Some("Ollama Cloud".to_string());
     }
     None
@@ -258,6 +260,7 @@ impl RunsOn {
         }
         match &self.via_gateway {
             Some(Via::NoPick | Via::NoneShared) => return "No model picked yet".to_string(),
+            Some(Via::Refused { code, .. }) if code == "not_asked_yet" => return "Yantrik asks you first".into(),
             Some(Via::Refused { .. }) => return "Nothing is sent: the gateway refuses it".to_string(),
             _ => {}
         }
@@ -318,6 +321,7 @@ impl RunsOn {
                     "private_context_not_shared" => format!(
                         "Nothing is sent: what this Mind knows about you is not shared with the picked model's account. {message}"
                     ),
+                    "not_asked_yet" => message.clone(),
                     "private_mode" => format!("Nothing is sent. {message}"),
                     _ => format!("Nothing is sent: the gateway refuses it. {message}"),
                 }

@@ -40,6 +40,7 @@ fn install_advice(id: &str, reason: &str) -> Option<&'static str> {
 }
 
 pub(super) fn summary(row: &Row) -> &'static str {
+    if crate::forward_question::pending(&row.id) { return crate::forward_question::FIRST; }
     if let Some(advice) = install_advice(&row.id, &row.need) {
         return advice;
     }

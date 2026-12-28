@@ -363,7 +363,11 @@ fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -
         unlocking: ai_accounts::reading_after_unlock(),
         vault_shut: crate::held_question::must_wait(&mind.id),
     };
-    let mut judged = status::judge(&input);
+    let mut judged = if !input.vault_shut && crate::forward_question::pending(&mind.id) {
+        status::asks_first()
+    } else {
+        status::judge(&input)
+    };
     if input.answer.as_ref().is_some_and(|a| a.moved.as_ref().is_some_and(|m| m.automatic)) && judged.state == "connected" {
         judged.fix = Fix::AskNextTime;
     }

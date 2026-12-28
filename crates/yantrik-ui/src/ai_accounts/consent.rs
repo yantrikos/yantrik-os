@@ -114,14 +114,16 @@ pub fn was_asked(consent: &Consent) -> bool {
 
 /// Keep `model` (`<account>/<model>`, a local account's) as the private lane, or none.
 pub fn set_lane(path: &Path, model: Option<&str>) -> Result<(), String> {
+    if model.is_some_and(|id| !id.trim().is_empty() && !crate::gateway::forwards::lane_ok(id, &super::accounts())) {
+        return Err("Choose a private model that stays on this computer or your network.".into());
+    }
     change(path, |c| c.lane = model.map(str::to_string).filter(|m| !m.trim().is_empty()))
 }
 
 /// The private lane, when the model it names is on an account that is local.
 pub fn lane(consent: &Consent, accounts: &[Account]) -> Option<String> {
     let lane = consent.lane.as_deref()?;
-    let (account, _) = lane.split_once('/')?;
-    accounts.iter().any(|a| a.id == account && a.local).then(|| lane.to_string())
+    crate::gateway::forwards::lane_ok(lane, accounts).then(|| lane.to_string())
 }
 
 /// Whether sharing is off for every account that lists a model, none of them local: the case
@@ -134,9 +136,13 @@ pub fn off_for_every_account(catalogue: &super::store::Catalogue, accounts: &[Ac
         return false;
     }
     let mut any = false;
+    let answers = super::forwarded::load(&super::forwarded::path());
     for group in catalogue.accounts.iter().filter(|g| !g.models.is_empty()) {
         let Some(a) = accounts.iter().find(|a| a.id == group.account) else { return false };
-        if consent.sharing_for(a) != Sharing::Off {
+        if group.models.iter().any(|m| {
+            let j = crate::gateway::forwards::listed(a, m, &answers);
+            j.unasked || j.sharing.unwrap_or_else(|| consent.sharing_for(a)) != Sharing::Off
+        }) {
             return false;
         }
         any = true;

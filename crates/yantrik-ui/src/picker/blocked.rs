@@ -24,9 +24,10 @@ pub enum Blocker {
 pub fn blocker(mind: &MindSeen, catalogue: &Catalogue, accounts: &[Account], consent: &Consent, private_mode: bool) -> Option<Blocker> {
     let mut kind: Option<Why> = None;
     let mut names: Vec<String> = Vec::new();
+    let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
     for m in catalogue.models() {
         let a = accounts.iter().find(|a| a.id == m.account)?;
-        let w = why(mind, a, consent, private_mode)?;
+        let w = why(mind, a, consent, private_mode, &crate::gateway::forwards::listed(a, m, &answers))?;
         if *kind.get_or_insert(w) != w {
             return None;
         }

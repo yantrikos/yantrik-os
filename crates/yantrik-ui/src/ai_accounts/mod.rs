@@ -18,6 +18,7 @@
 pub mod account;
 pub mod added;
 pub mod consent;
+pub mod forwarded;
 pub mod keys;
 pub mod marks;
 pub mod models;
@@ -255,16 +256,43 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
     if models::needs_no_listing(a, FREE_TIERS) {
         return (models::build(a, FREE_TIERS, None), false);
     }
-    match keys::resolve(a, saved, vault) {
+    let (mut out, waits) = match keys::resolve(a, saved, vault) {
         Ok(r) => {
             let auth = keys::auth_for(a, r.key.as_deref());
-            let listed = crate::wire::provider_models::list_models(&r.base_url, r.key.as_deref(), auth);
-            (models::build(a, FREE_TIERS, Some(listed)), false)
+            let listed = crate::wire::provider_models::list_with_source(&a.provider_type, &r.base_url, r.key.as_deref(), auth);
+            let native = matches!(listed, Ok((_, true)));
+            let mut out = models::build(a, FREE_TIERS, Some(listed.map(|(models, _)| models)));
+            out.ollama |= native;
+            (out, false)
         }
         Err(why) => {
             let mut out = models::build(a, FREE_TIERS, None);
             out.listing = models::Listing::Failed(why.to_string());
             (out, why == keys::Missing::Vault)
         }
+    };
+    if a.local {
+        if let Some(old) = catalogue().accounts.iter().find(|old| old.account == a.id) {
+            out.carry_origins(old);
+        }
     }
+    (out, waits)
 }
+
+/// Native evidence only. Neither a missing cache nor a saved pick is a listing.
+pub(crate) fn origin(account: &Account, model: &str) -> (bool, Option<bool>) {
+    let known = |c: &Catalogue| {
+        let Some(group) = c.accounts.iter().find(|a| a.account == account.id) else { return (false, None) };
+        if group.endpoint != models::endpoint(account) { return (false, None); }
+        let remote = group.models.iter().find(|m| m.model == model).and_then(|m| m.remote)
+            .or_else(|| group.remembered.get(model).copied().flatten());
+        (group.ollama, remote)
+    };
+    if let Some(c) = CATALOGUE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return known(c);
+    }
+    known(&catalogue())
+}
+
+#[cfg(test)]
+mod ask_again;

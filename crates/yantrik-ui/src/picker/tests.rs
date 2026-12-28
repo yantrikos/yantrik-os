@@ -37,8 +37,10 @@ pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>
         ProviderStoreEntry {
             id: "a2".into(),
             name: "Home".into(),
-            provider_type: "ollama".into(),
-            base_url: "http://127.0.0.1:11434".into(),
+            // This fixture offers only a compatible list. A private Ollama
+            // model also needs a native answer (tested below).
+            provider_type: "vllm".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
             api_key: None,
             api_key_ref: None,
             unmigrated_key: None,
@@ -50,7 +52,7 @@ pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>
     ];
     let kept: BTreeSet<String> = ["groq".to_string()].into_iter().collect();
     let list = accounts(&saved, FREE_TIERS, &kept, &BTreeSet::new());
-    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0 }).collect::<Vec<_>>();
+    let listed = |ids: &[&str]| ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false, native: false }).collect::<Vec<_>>();
     let catalogue = Catalogue {
         accounts: vec![
             build(&list[0], FREE_TIERS, Some(Ok(listed(&["o4-mini", "gpt-4o"])))),
@@ -92,6 +94,23 @@ fn the_model_menu_groups_by_account_lists_recent_first_and_searches() {
     assert_eq!(ids, ["home/qwen3:8b"]);
     let none = model_rows(&pi, &catalogue, &accounts, &Consent::default(), false, "", &[], "zzz");
     assert!(none.iter().any(|r| r.kind == "note" && r.name.contains("zzz")));
+}
+
+#[test]
+fn origin_review_an_ollama_alias_only_becomes_private_after_its_native_listing() {
+    let _home = crate::test_home::Home::new("picker_origin");
+    let (mut catalogue, mut accounts) = fixture();
+    let home = accounts.iter_mut().find(|a| a.id == "home").unwrap();
+    home.provider_type = "ollama".into();
+    home.base_url = "http://127.0.0.1:11434".into();
+    let home = home.clone();
+    for (body, private) in [(r#"{"data":[{"id":"qwen3:8b"}]}"#, false), (r#"{"models":[{"name":"qwen3:8b"}]}"#, true)] {
+        catalogue.accounts[1] = build(&home, &[], Some(crate::wire::provider_models::parse_models(body)));
+        crate::ai_accounts::set_listing_for_test(accounts.clone(), catalogue.clone());
+        let rows = model_rows(&mind("mind", true, true), &catalogue, &accounts, &Consent::default(), true, "", &[], "");
+        assert_eq!(!rows.iter().find(|r| r.id == "home/qwen3:8b").unwrap().disabled, private);
+    }
+    crate::ai_accounts::set_listing_for_test(vec![], Default::default());
 }
 
 #[test]

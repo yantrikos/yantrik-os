@@ -10,11 +10,11 @@ use super::{Tool, ToolContext, ToolRegistry, PermissionLevel, validate_write_pat
 /// Register network tools. `ollama_base` and `model` are optional —
 /// when provided, `web_fetch` uses LLM extraction for smart content processing.
 /// When both are empty, web_fetch falls back to claude-cli extraction if available.
-pub fn register(reg: &mut ToolRegistry, ollama_base: &str, model: &str) {
+pub fn register(reg: &mut ToolRegistry, ollama_base: &crate::ToolServer, model: &str) {
     reg.register(Box::new(DownloadFileTool));
     reg.register(Box::new(HttpFetchTool));
     reg.register(Box::new(WebFetchTool {
-        ollama_base: ollama_base.to_string(),
+        ollama_base: ollama_base.clone(),
         model: model.to_string(),
     }));
 }
@@ -174,7 +174,7 @@ fn http_fetch(url: &str, extract: &str, options: &Options) -> String {
 // ── Web Fetch (AI-powered, like Claude Code's WebFetch) ──
 
 pub struct WebFetchTool {
-    ollama_base: String,
+    ollama_base: crate::ToolServer,
     model: String,
 }
 
@@ -243,6 +243,12 @@ impl Tool for WebFetchTool {
             Err(e) => return format!("Fetch error: {e}"),
         };
 
+        self.extract(url, prompt, page)
+    }
+}
+
+impl WebFetchTool {
+    fn extract(&self, url: &str, prompt: &str, page: Page) -> String {
         // Step 2: Convert HTML → clean markdown via html2text
         let (markdown, cut) = read_page(&page.text, page.cut);
 
@@ -258,7 +264,11 @@ impl Tool for WebFetchTool {
 
         // Step 3: If LLM is available, extract with AI
         if !self.ollama_base.is_empty() {
-            match llm_extract(&self.ollama_base, &self.model, &content, prompt, url) {
+            let base = match self.ollama_base.checked(&self.model) {
+                Ok(base) => base,
+                Err(_) => return plain_page(url, &content),
+            };
+            match llm_extract(base, &self.model, &content, prompt, url) {
                 Ok(result) => return result,
                 Err(e) => {
                     tracing::warn!("web_fetch LLM extraction failed: {e}, trying claude-cli");
@@ -274,13 +284,17 @@ impl Tool for WebFetchTool {
             }
         }
 
-        // Final fallback: return clean markdown without AI processing
-        if content.len() > 6000 {
-            let boundary = content.floor_char_boundary(6000);
-            format!("Page: {url}\n\n{}\n\n[Truncated — AI extraction unavailable]", &content[..boundary])
-        } else {
-            format!("Page: {url}\n\n{content}")
-        }
+        plain_page(url, &content)
+    }
+}
+
+// A refused model may not be replaced with a CLI. Keep the readable page.
+fn plain_page(url: &str, content: &str) -> String {
+    if content.len() > 6000 {
+        let boundary = content.floor_char_boundary(6000);
+        format!("Page: {url}\n\n{}\n\n[Truncated — AI extraction unavailable]", &content[..boundary])
+    } else {
+        format!("Page: {url}\n\n{content}")
     }
 }
 
@@ -463,6 +477,22 @@ fn strip_html(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_extraction_returns_the_readable_page_without_another_model() {
+        let config = yantrik_companion_core::config::LLMConfig {
+            api_base_url: Some("http://127.0.0.1:9/v1".into()),
+            tool_model_check: Some(|_, _, _| Err("Sharing is off".into())),
+            ..Default::default()
+        };
+        let tool = WebFetchTool { ollama_base: crate::ToolServer::configured(&config), model: "alias".into() };
+        assert!(!tool.ollama_base.is_empty());
+        let url = "https://page.example";
+        let page = Page { text: "<p>Cedar Street Books</p>".into(), cut: false, address: url.into() };
+        let text = tool.extract(url, "summarize", page);
+        assert!(text.starts_with("Page: https://page.example") && text.contains("Cedar Street Books"), "{text}");
+        assert!(!text.contains("<p>"));
+    }
 
     #[test]
     fn a_chat_model_that_cannot_be_reached_is_named_without_its_sign_in() {

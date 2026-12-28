@@ -33,7 +33,12 @@ fn resolve_all(fresh: bool) -> Vec<RunsOn> {
         .as_ref()
         .map(|h| h.list().into_iter().map(|e| { let announced = h.announced_detail(&e.id); (e, announced) }).collect())
         .unwrap_or_default();
-    let minds = mind_facts(entries, |id, detail| gateway_fact(id, detail, fresh));
+    let minds = mind_facts(entries, |id, detail| {
+        if crate::forward_question::pending(id) {
+            return Some(GatewayFact::Refused { code: "not_asked_yet".into(), message: crate::forward_question::FIRST.into() });
+        }
+        gateway_fact(id, detail, fresh)
+    });
     let companion = super::ai_status::companion();
     runs_on::resolve(&minds, companion.as_ref())
 }
@@ -133,6 +138,7 @@ pub(crate) fn publish(ui: &App) {
         .iter()
         .find(|r| r.answering)
         .map(|r| {
+            if let Some(line) = crate::forward_question::destination_line(&r.id) { return line; }
             let exact = r.destination();
             // "Offline" while the machine has no network and the model is not here or at home.
             yantrik_offline::composer_line(&exact, &crate::assistant_words::destination_line(&exact), yantrik_offline::is_offline())

@@ -7,6 +7,7 @@
 
 import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
+import { YSwitch } from "y_switch.slint";
 import { YButton } from "y_button.slint";
 
 export struct AiAccountRow {
@@ -17,6 +18,8 @@ export struct AiAccountRow {
     state: string,         // "ready" · "failed" · "pending"
     detail: string,        // where the list came from, or why it did not come
     local: bool,           // on this machine or the local network
+    passes-on: bool,
+    known-proxy: bool,
     sharing: string,       // "share" · "lane" · "off": where what minds know about the person goes
     share-words: string,   // "Let your Minds that use Yantrik models share what they know about you with OpenAI"
     private-words: string, // what happens now, in one plain sentence
@@ -71,7 +74,12 @@ export global AiAccountsState {
     // Switch past a spent free day by itself for this mind, or ask each time.
     callback set-auto-switch(string, bool);
     callback refresh();
+    in-out property <bool> unreadable;
+    in-out property <bool> confirming-reset;
+    in-out property <string> reset-note;
+    callback start-again();
     // The person's choice for an account: "share", "lane" or "off".
+    callback passes-on(string, bool);
     callback set-sharing(string, string);
     // Keep personal things on this local model (`<account>/<model>`).
     callback use-as-lane(string);
@@ -116,6 +124,16 @@ component Row inherits Rectangle {
             color: root.item.state == "failed" ? Theme.amber : Theme.text-dim;
             font-size: Theme.fs-caption;
             wrap: word-wrap;
+        }
+        if root.item.local : HorizontalLayout {
+            alignment: start;
+            YSwitch {
+                label: "This server passes requests on to other services";
+                on: root.item.passes-on;
+                enabled: !root.item.known-proxy;
+                pointer-only: true;
+                toggled => { AiAccountsState.passes-on(root.item.id, !root.item.passes-on); }
+            }
         }
         Text {
             text: root.item.private-words;
@@ -173,6 +191,7 @@ export component AiAccountsCard inherits Rectangle {
             spacing: Theme.sp-2;
             Text {
                 text: AiAccountsState.summary;
+                wrap: word-wrap;
                 color: Theme.text-primary;
                 font-size: Theme.fs-body;
                 font-weight: 700;
@@ -185,6 +204,43 @@ export component AiAccountsCard inherits Rectangle {
                 size: 0;
                 clicked => { AiAccountsState.refresh(); }
             }
+        }
+        if AiAccountsState.unreadable : HorizontalLayout {
+            spacing: Theme.sp-2;
+            Text {
+                text: AiAccountsState.confirming-reset
+                    ? "Start again? Yantrik keeps the old file and clears the answers. Check which servers pass requests on before sharing."
+                    : "Keep the old file and choose again.";
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if AiAccountsState.confirming-reset : YButton {
+                label: "Cancel";
+                variant: 1;
+                size: 0;
+                clicked => { AiAccountsState.confirming-reset = false; }
+            }
+            YButton {
+                label: AiAccountsState.confirming-reset ? "Keep file and start again" : "Start again";
+                variant: 1;
+                size: 0;
+                clicked => {
+                    if AiAccountsState.confirming-reset {
+                        AiAccountsState.start-again();
+                    } else {
+                        AiAccountsState.confirming-reset = true;
+                    }
+                }
+            }
+        }
+        if AiAccountsState.reset-note != "" : Text {
+            text: AiAccountsState.reset-note;
+            color: Theme.text-primary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
         }
         Text {
             // How a mind reaches these accounts without a key (a token for the desktop's gateway on
