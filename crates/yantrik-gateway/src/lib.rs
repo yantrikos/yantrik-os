@@ -70,6 +70,7 @@ mod refused_param;
 pub mod refused_store;
 mod resend;
 mod thinking;
+mod tool_names;
 mod wait;
 pub mod learned;
 pub mod waiting;
