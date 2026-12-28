@@ -18,11 +18,11 @@ Debian's labwc 0.8.3-1 carries eight patches.
 | `test/chat.sh`, `test/chat-probe.c` | Headless launch, click, restoration and dock checks. |
 | `labwc-window-switcher-renderer-unstable-v1.xml` | The switcher protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
 | `yantrik-window-locator-unstable-v1.xml` | The locator protocol. The patch carries the same bytes. |
-| `yantrik-launch-origin-unstable-v1.xml` | The launch origin protocol (#1724). The chat patch completes version 6 of this file. |
+| `yantrik-launch-origin-unstable-v1.xml` | The launch origin protocol (#1724). The chat patch completes version 7 of this file. |
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik24_amd64.deb` (`REVISION` in the script, now 24; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik26_amd64.deb` (`REVISION` in the script, now 26, raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/voice-probe.c`, `test/voice-keys.c`, `test/voice-key.sh` | A startup client that logs the voice events, and a script that drives a nested labwc with a physical-looking keyboard and checks them (#1952). |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
@@ -155,6 +155,7 @@ the keyboard stays with the person.
 
 The shell requires version 5 of the private launch-origin interface for `beside_chat(app_id, right)` and `focus_chat()`.
 Version 6 adds `chat_inset(right)` so clicks and the voice key use the current panel width after a drag. Existing windows stay in place.
+Version 7 adds open_chat(right) for Super+K. It leaves a clear strip alone, otherwise fitting the focused normal app on the same output beside chat. The shell stack hands the keyboard back on close.
 The startup client gives the compositor the width to leave free on the right
 in logical pixels. The next matching normal window can come forward without
 taking the keyboard from the focused shell. A dialog still gets normal focus.
@@ -163,13 +164,24 @@ launch cancels the app's slot. Closing chat, clicking, locking or leaving the
 session clears the offers. Older compositors keep their normal placement.
 
 Run `bash packaging/labwc/test/chat.sh` with the patched labwc on PATH, a C
-compiler, Wayland development files, wayland-protocols and wlr-protocols.
-Set `WLR_POINTER_XML` to the path of `wlr-virtual-pointer-unstable-v1.xml`
-if it is outside the system or Cargo registry paths. The private headless
-compositor checks two launches, clicks between the windows, maximization
+compiler, Wayland development files and wayland-protocols.
+The test includes the MIT-licensed virtual pointer XML from wlr-protocols
+(as shipped with wayland-protocols-wlr 0.3.10). Set `WLR_POINTER_XML` to
+try another copy. The private headless compositor checks two launches,
+clicks between the windows, maximization
 after chat closes, and an ordinary launch of the same app taking focus.
 The voice key returns the keyboard without raising the shell only when all windows above it on that output leave chat visible. The volume indicator never takes the keyboard.
 An untouched fullscreen or maximized app returns to its previous state at chat close.
+Revision 26 also restores the position and size of an ordinary window moved by Super+K.
+Revision 27 remembers an edge or region snap and preserves the floating size
+for a later unsnap. If the app takes longer than 100 ms to answer, closing
+chat still supersedes the requested resize. A second Super+K after a manual
+move uses the new position when it needs to move the window again.
+Revision 28 accepts a focus change while the app is still answering that resize.
+Leaving fullscreen or maximized mode after chat restores the earlier floating box.
+The initial reply may round a terminal to whole cells. A later move, resize, snap,
+minimize, maximize or display change cancels restoration. A window first launched
+beside chat keeps its placement. The private protocol stays at version 7.
 The probe also checks a moved window, a dialog and a terminal that rounds its dimensions to whole cells. A click keeps them visible if they leave the chat area clear.
 An explicit move or resize keeps the new geometry. An offer only applies on
 the focused shell’s output and reserves at least 420 logical pixels.
