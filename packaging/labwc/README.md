@@ -177,6 +177,8 @@ Revision 27 remembers an edge or region snap and preserves the floating size
 for a later unsnap. If the app takes longer than 100 ms to answer, closing
 chat still supersedes the requested resize. A second Super+K after a manual
 move uses the new position when it needs to move the window again.
+Revision 28 accepts a focus change while the app is still answering that resize.
+Leaving fullscreen or maximized mode after chat restores the earlier floating box.
 The initial reply may round a terminal to whole cells. A later move, resize, snap,
 minimize, maximize or display change cancels restoration. A window first launched
 beside chat keeps its placement. The private protocol stays at version 7.

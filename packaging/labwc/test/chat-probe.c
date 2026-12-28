@@ -24,6 +24,8 @@ struct window {
 	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
 	bool active, maximized, fullscreen, terminal, saw_narrow;
+	bool defer_inactive;
+	uint32_t deferred;
 	struct xdg_toplevel *top, *parent;
 };
 
@@ -76,6 +78,12 @@ static void
 draw(void *data, struct xdg_surface *surface, uint32_t serial)
 {
 	struct window *w = data;
+	/* A busy app can skip an intermediate configure and commit only
+	 * the latest one once the user clicks back into it. */
+	if (w->defer_inactive && !w->active) {
+		w->deferred = serial;
+		return;
+	}
 	xdg_surface_ack_configure(surface, serial);
 	int fd = memfd_create("chat-probe", MFD_CLOEXEC);
 	int bytes = w->width * w->height * 4;
@@ -450,6 +458,48 @@ int main(void)
 	assert(again.active);
 	click(pointer, &shell, &again, 390);
 	assert(shell.active && !again.active);
+	struct window focus = {.width = 950, .height = 540};
+	open_window(&focus, "focus");
+	settle(&shell, &focus);
+	focus.defer_inactive = true;
+	shortcut(&shell, &focus, true);
+	assert(focus.deferred && !focus.active && focus.width == 816);
+	click(pointer, &shell, &focus, 300);
+	assert(focus.active && focus.width == 816);
+	focus.defer_inactive = false;
+	shortcut(&shell, &focus, false);
+	assert(focus.width == 950 && focus.height == 540);
+
+	/* After chat has given back the special state, leaving that state
+	 * must still recover the floating geometry from before chat. */
+	for (int i = 0; i < 2; ++i) {
+		struct window normal = {.width = 940, .height = 540};
+		open_window(&normal, i ? "full" : "max");
+		settle(&shell, &normal);
+		press(pointer, &shell, &normal, 600, BTN_FORWARD);
+		if (i) {
+			xdg_toplevel_set_fullscreen(normal.top, NULL);
+		} else {
+			xdg_toplevel_set_maximized(normal.top);
+		}
+		settle(&shell, &normal);
+		assert(normal.width == 1280);
+		shortcut(&shell, &normal, true);
+		assert(!normal.fullscreen && !normal.maximized && normal.width == 816);
+		shortcut(&shell, &normal, false);
+		assert(normal.width == 1280 && (i ? normal.fullscreen : normal.maximized));
+		if (i) {
+			xdg_toplevel_unset_fullscreen(normal.top);
+		} else {
+			xdg_toplevel_unset_maximized(normal.top);
+		}
+		settle(&shell, &normal);
+		assert(normal.width == 940 && normal.height == 540);
+		click(pointer, &shell, &normal, 70);
+		assert(normal.active);
+		click(pointer, &shell, &normal, 60);
+		assert(shell.active && !normal.active);
+	}
 	puts("chat placement passed");
 	return 0;
 }

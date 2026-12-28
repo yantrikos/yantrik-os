@@ -97,7 +97,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	struct chat_offer chat[8];
 +	struct server *server;
 +	struct wl_global *global;
-@@ -166,7 +176,344 @@
+@@ -166,7 +176,349 @@
 -}
 -
 -static const struct zyantrik_launch_origin_v1_interface impl = {
@@ -233,7 +233,11 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		view_maximize(view, view->chat_maximized, false);
 +	}
 +	if (view->chat_fullscreen) {
++		/* Re-entering fullscreen normally saves the current floating
++		 * box. Chat's temporary size must never become that box. */
++		struct wlr_box natural = view->natural_geometry;
 +		view_set_fullscreen(view, true);
++		view->natural_geometry = natural;
 +	}
 +}
 +
@@ -369,6 +373,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	view_restore_to(view, box);
 +	/* A move without an XDG size request has no rounding reply to wait for. */
 +	view->chat_serial = view->pending_configure_serial;
++	view->chat_last_serial = view->chat_serial;
 +	view->chat_restore = restore;
 +	view_move_to_front(view);
 +	return true;
@@ -449,7 +454,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	.open_chat = handle_open_chat,
 +};
 +
-@@ -314,4 +661,5 @@
+@@ -314,4 +666,5 @@
 -	struct launch_origin *lo = server->launch_origin;
 -	if (lo) {
 -		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
@@ -459,7 +464,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(server);
 +		voice_send(lo, voice_key_end(&lo->voice, why), NULL);
 +	}
-@@ -324,4 +672,5 @@
+@@ -324,4 +677,5 @@
 -	struct launch_origin *lo = wl_container_of(listener, lo, session_active);
 -	if (lo->server->session && !lo->server->session->active) {
 -		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
@@ -469,7 +474,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +		launch_origin_cancel_chat(lo->server);
 +		voice_send(lo, voice_key_end(&lo->voice, VOICE_KEY_END_INACTIVE), NULL);
 +	}
-@@ -400,4 +749,5 @@
+@@ -400,4 +754,5 @@
 -	wl_list_init(&lo->trusted_destroy.link);
 -	lo->trusted = NULL;
 -	/* Nobody is left to be told of an up */
@@ -544,7 +549,17 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			}
 --- a/src/xdg.c
 +++ b/src/xdg.c
-@@ -286,4 +286,14 @@
+@@ -264,2 +264,7 @@
+-	uint32_t serial = view->pending_configure_serial;
+-	if (serial > 0 && serial == xdg_surface->current.configure_serial) {
++	uint32_t serial = view->pending_configure_serial;
++	uint32_t ack = xdg_surface->current.configure_serial;
++	/* A client may skip the resize and ack a later activation carrying
++	 * the same size. Subtract unsigned serials to handle wraparound. */
++	bool chat_ack = view->chat_restore && view->chat_serial
++		&& ack - view->chat_serial <= view->chat_last_serial - view->chat_serial;
++	if (serial && (serial == ack || (serial == view->chat_serial && chat_ack))) {
+@@ -286,4 +291,14 @@
 -		if (!view->pending_configure_serial) {
 -			snap_constraints_update(view);
 -			view->pending = view->current;
@@ -554,7 +569,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			/* Adopt only the geometry that acknowledges our placement.
 +			 * A later move or resize belongs to the person. */
 +			if (view->beside_chat && view->chat_serial) {
-+				if (view->chat_serial == xdg_surface->current.configure_serial) {
++				if (chat_ack) {
 +					view->chat_box = view->current;
 +				} else {
 +					view->chat_restore = false;
@@ -563,6 +578,19 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +			}
 +			view->pending = view->current;
 +
+@@ -618,4 +633,8 @@
+-xdg_toplevel_view_set_activated(struct view *view, bool activated)
+-{
+-	wlr_xdg_toplevel_set_activated(xdg_toplevel_from_view(view), activated);
+-}
++xdg_toplevel_view_set_activated(struct view *view, bool activated)
++{
++	uint32_t serial = wlr_xdg_toplevel_set_activated(
++		xdg_toplevel_from_view(view), activated);
++	if (view->chat_restore && view->chat_serial) {
++		view->chat_last_serial = serial;
++	}
++}
 --- a/include/view.h
 +++ b/include/view.h
 @@ -209,4 +209,15 @@
@@ -575,7 +603,7 @@ Subject: [PATCH] Keep a chat launch beside its composer (#2059)
 +	/* While the chat has lent this app the left side of the desktop. */
 +	bool beside_chat;
 +	bool chat_fullscreen;
-+	uint32_t chat_serial;
++	uint32_t chat_serial, chat_last_serial;
 +	enum view_edge chat_edge;
 +	char *chat_region;
 +	int chat_right; /* on the trusted shell only */
