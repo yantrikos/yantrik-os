@@ -424,11 +424,7 @@ pub fn choose(host: &Host, id: &str) -> Result<(), String> {
     }
     let before = host.active_id();
     let chosen = host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())));
-    if chosen.is_ok() {
-        // Another mind answers in the same chat: it takes over what the one before it had read and taken in (#2049).
-        crate::seat::between_minds(&before, id);
-    }
-    chosen
+    chosen.inspect(|()| crate::seat::between_minds(&before, id)) // the next mind takes over what this one had read (#2049)
 }
 
 /// What a catalogue row says against choosing a mind the registry still lists, if anything.
@@ -515,7 +511,7 @@ fn hand_over(host: &Host, chosen: &str, default: &str, default_proven: bool) -> 
     let before = host.active_id();
     match host.set_active(want) {
         Ok(()) => {
-            crate::seat::between_minds(&before, &want);
+            crate::seat::between_minds(&before, want);
             tracing::info!(harness = %want, by_default, "Answering again with the preferred mind");
             Some(if by_default { Handover::ByDefault } else { Handover::Chosen })
         }
