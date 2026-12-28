@@ -187,7 +187,8 @@ mod wiring_tests {
         assert!(agents.contains("seat::carry(&from, &Seat::receiver(agent));\n        reaches::hold("), "hand_off, for a recipe's agent too");
         assert!(agents.contains("seat::carry(&Seat::receiver(target), &back_to)"), "read_agent: the answer brings the marks back");
         assert!(agents.contains("seat::carry(&Seat::receiver(&handed.agent), &back_to)"), "a hand_off that waited brings them back");
-        let harness = code(include_str!("wire/harness.rs"));
+        // The whole file: it has a `#[cfg(test)]` before these two functions, so a cut there would not see them.
+        let harness = include_str!("wire/harness.rs");
         assert_eq!(harness.matches("crate::seat::between_minds(").count(), 2, "the person's choice and the preferred mind coming back");
     }
 }
