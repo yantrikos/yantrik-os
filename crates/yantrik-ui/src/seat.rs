@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::agents::AgentId;
 use crate::marks_held::{Held, Marks};
-use crate::{conversation_allow, taint_scope};
+use crate::{conversation_allow, gateway_turn, taint_scope};
 
 /// A conversation, by where the shell keeps what it has read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,14 +40,19 @@ impl Seat {
         match me.conversation() {
             AgentId::MAIN => Seat::Lens(me.harness().to_string()),
             AgentId::GATEWAY => match crate::control_agent_terminal::calling_agent() {
-                Some(Ok(calling)) if &calling == me => match conversation_allow::outside_of_caller() {
-                    conversation_allow::Outside::Lens(harness) => Seat::Lens(harness),
-                    conversation_allow::Outside::Turn(key) => Seat::Turn(key),
-                    conversation_allow::Outside::Nowhere => Seat::Nowhere,
-                },
+                Some(Ok(calling)) if &calling == me => Seat::of_outside(conversation_allow::outside_of_caller()),
                 _ => Seat::Nowhere,
             },
             _ => Seat::Agent(me.0.clone()),
+        }
+    }
+
+    /// The seat of a conversation the shell has named by where it keeps what it took in from outside.
+    pub fn of_outside(outside: conversation_allow::Outside) -> Seat {
+        match outside {
+            conversation_allow::Outside::Lens(harness) => Seat::Lens(harness),
+            conversation_allow::Outside::Turn(key) => Seat::Turn(key),
+            conversation_allow::Outside::Nowhere => Seat::Nowhere,
         }
     }
 
@@ -112,6 +117,32 @@ pub fn into_run(run: &str, asked_by: Option<&AgentId>) -> Seat {
     run
 }
 
+/// The argument by which the bridge tells a hand-over the marks it could not tell the shell (`yos-mcp`, `with_lost_marks`): a JSON
+/// text, `{"read": [names], "outside": [names]}`.
+pub const LOST_ARG: &str = "marks_lost";
+
+/// The marks a hand-over's call says the bridge could not tell the shell (#2049): names only, and none when it says none or says
+/// something that does not read.
+pub fn lost_in(args: &serde_json::Value) -> Marks {
+    let given = args.get(LOST_ARG).and_then(|v| match v {
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text).ok(),
+        other => Some(other.clone()),
+    });
+    let names = |list: &str| -> Vec<String> {
+        given.as_ref().and_then(|g| g.get(list)).and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let mut lost = Marks::default();
+    names("read").iter().for_each(|n| lost.add_read(n));
+    names("outside").iter().for_each(|n| lost.add_outside(n));
+    lost
+}
+
+/// A hand-over's call says what its bridge could not tell the shell: the sender holds it from now, before the receiver's first word
+/// (the copy that follows takes it), and nothing waits for an answer to a mark written again.
+pub fn tell_lost(from: &Seat, args: &serde_json::Value) {
+    from.add(&lost_in(args));
+}
+
 /// The sender's marks, copied to the receiver. Called before the receiver's first word.
 pub fn carry(from: &Seat, to: &Seat) {
     if from != to {
@@ -119,32 +150,25 @@ pub fn carry(from: &Seat, to: &Seat) {
     }
 }
 
-/// The agents of `harness` of their own (`<harness>:c-…`) among `rows` (an agent, whether a turn of it is open) that are at work.
-fn working_among(harness: &str, rows: impl IntoIterator<Item = (AgentId, bool)>) -> Vec<AgentId> {
-    rows.into_iter()
-        .filter(|(id, open)| *open && id.harness() == harness && id.conversation() != AgentId::MAIN && id.conversation() != AgentId::GATEWAY)
-        .map(|(id, _)| id)
-        .collect()
-}
-
-/// The agents of `harness` of their own with a turn open now. A gateway's one bridge calls as `<harness>:gateway` for every one of
-/// them, so a call cannot be told apart from theirs by its token: these are the turns it may be answering (#2049).
+/// The agents of `harness` of their own with a turn open now, by the host's rows. A gateway's one bridge calls as
+/// `<harness>:gateway` for every one of them, so a call cannot be told apart from theirs by its token: these are the turns it may
+/// be answering (#2049). With no host yet there are none.
 pub fn open_helpers(harness: &str) -> Vec<AgentId> {
-    crate::agents::store().read(|s| working_among(harness, s.agents().iter().map(|a| (a.meta.id.clone(), a.open_turn().is_some()))))
+    crate::wire::harness::host().map(|host| gateway_turn::helpers_in(harness, &host.agents())).unwrap_or_default()
 }
 
-/// A gateway's call in a turn of its own (`turn`): it may be answering any of `helpers`, and the shell cannot say which, so the turn
-/// holds the marks of all of them together, before its answer says what it holds. A call in the person's chat has the Lens's scope,
-/// which is not a helper's, and takes nothing.
+/// A gateway's call (`turn`: the turn of a helper or of main that is not the person's, or the person's chat) may be answering any of
+/// `helpers`, and the shell cannot say which, so the conversation holds the marks of all of them together, before its answer says
+/// what it holds. That is so when the chat is open too: a helper at work beside the person's chat is told what the chat has read.
 pub fn take_from_helpers(turn: &Seat, helpers: &[AgentId]) {
-    if matches!(turn, Seat::Turn(_)) {
+    if matches!(turn, Seat::Turn(_) | Seat::Lens(_)) {
         helpers.iter().for_each(|h| carry(&Seat::receiver(h), turn));
     }
 }
 
 /// What a gateway's call in a turn of its own has marked comes back to every helper it may be answering for.
 pub fn give_to_helpers(turn: &Seat, helpers: &[AgentId]) {
-    if matches!(turn, Seat::Turn(_)) {
+    if matches!(turn, Seat::Turn(_) | Seat::Lens(_)) {
         helpers.iter().for_each(|h| carry(turn, &Seat::receiver(h)));
     }
 }
@@ -224,25 +248,38 @@ mod tests {
         assert!(other.marks().is_empty(), "a run has a record of its own");
     }
 
-    /// Hermes as a helper: its one bridge calls as `hermes:gateway`, so the marks under `hermes:c-…` reach it through the turn it
-    /// answers, and what it marks comes back to the helper. A helper with no turn open is not asked; another harness's never is.
+    /// The seat a gateway's call has, and the helpers it may be answering, from the host's rows as they are: what `own` does with the
+    /// rows of `wire::harness::host()` (#2049).
+    fn gateway_call(harness: &str, rows: &[yantrik_harness::AgentEntry]) -> (Seat, Vec<AgentId>) {
+        let key = conversation_allow::active_turn_in(harness, rows, || format!("{harness}-scope"));
+        let seat = key.map_or(Seat::Nowhere, |key| Seat::of_outside(conversation_allow::outside_of(&key)));
+        (seat, gateway_turn::helpers_in(harness, rows))
+    }
+
+    fn holds(seat: &Seat, name: &str) -> bool {
+        let marks = seat.marks();
+        marks.read.contains(&name.to_string()) && marks.outside.contains(&name.to_string())
+    }
+
+    fn marked(helper: &str, name: &str) -> Seat {
+        let seat = Seat::receiver(&agent(helper));
+        seat.add(&Marks { read: vec![name.into()], outside: vec![name.into()] });
+        seat
+    }
+
+    /// Hermes as a helper, main idle (the real case): the row of main says nothing is open, and the call is still placed, by the
+    /// row of the helper at work. Its marks are told to the call, and what the call marks comes back to it; a helper that is idle is
+    /// told nothing, and another harness's never is.
     #[test]
-    fn a_gateway_bridge_hears_a_helpers_marks_in_its_turn_and_hands_its_own_back() {
-        let rows = vec![
-            (agent("hermes:c-open"), true),
-            (agent("hermes:c-closed"), false),
-            (agent("pi:c-other"), true),
-            (agent("hermes:main"), true),
-            (agent("hermes:gateway"), true),
-        ];
-        let helpers = working_among("hermes", rows);
-        assert_eq!(helpers, vec![agent("hermes:c-open")], "only a helper of this harness with a turn open");
-        let (open, closed) = (Seat::receiver(&agent("hermes:c-open")), Seat::receiver(&agent("hermes:c-closed")));
-        open.add(&Marks { read: vec!["email.search".into()], outside: vec!["email.search".into()] });
-        let turn = Seat::Turn("seat-test:gateway@turn-1-1".into());
+    fn main_idle_with_one_helper_at_work_the_bridge_hears_its_marks_and_hands_its_own_back() {
+        use gateway_turn::tests::{idle, working};
+        let h = "seat-hm1";
+        let rows = [idle(&format!("{h}:main")), working(&format!("{h}:c-open"), 500), idle(&format!("{h}:c-closed")), working("seat-other:c-open", 500)];
+        let (turn, helpers) = gateway_call(h, &rows);
+        assert!(matches!(turn, Seat::Turn(_)), "a seat, not nowhere: {turn:?}");
+        let (open, closed) = (marked(&format!("{h}:c-open"), "email.search"), Seat::receiver(&agent(&format!("{h}:c-closed"))));
         take_from_helpers(&turn, &helpers);
-        let got = turn.marks();
-        assert!(got.read.contains(&"email.search".to_string()) && got.outside.contains(&"email.search".to_string()), "told to it: {got:?}");
+        assert!(holds(&turn, "email.search"), "told to it: {:?}", turn.marks());
         turn.add(&Marks { read: vec!["os_describe".into()], outside: vec!["web_fetch".into()] });
         give_to_helpers(&turn, &helpers);
         let back = open.marks();
@@ -250,14 +287,80 @@ mod tests {
         assert!(closed.marks().is_empty(), "a helper that is not at work is told nothing");
     }
 
-    /// A call in the person's chat has the Lens's scope: a helper's marks do not leak into it.
+    /// Main idle, two helpers at work: the call holds both their marks together, and its own go back to both.
     #[test]
-    fn a_gateway_call_in_the_persons_chat_takes_nothing_from_helpers() {
-        let helper = Seat::receiver(&agent("seat-test:c-lens-helper"));
-        helper.add(&Marks { read: vec!["email.search".into()], outside: vec![] });
-        let lens = Seat::Lens("seat-test-lens-gateway".into());
-        take_from_helpers(&lens, &[agent("seat-test:c-lens-helper")]);
-        assert!(!lens.marks().read.contains(&"email.search".to_string()));
+    fn main_idle_with_two_helpers_at_work_the_call_holds_both_their_marks() {
+        use gateway_turn::tests::{idle, working};
+        let h = "seat-hm2";
+        let rows = [idle(&format!("{h}:main")), working(&format!("{h}:c-a"), 500), working(&format!("{h}:c-b"), 600)];
+        let (turn, helpers) = gateway_call(h, &rows);
+        assert_eq!(helpers.len(), 2);
+        let (a, b) = (marked(&format!("{h}:c-a"), "email.search"), marked(&format!("{h}:c-b"), "notes.read_notes"));
+        take_from_helpers(&turn, &helpers);
+        assert!(holds(&turn, "email.search") && holds(&turn, "notes.read_notes"), "{:?}", turn.marks());
+        turn.add(&Marks { read: vec!["os_describe".into()], outside: vec![] });
+        give_to_helpers(&turn, &helpers);
+        assert!(a.marks().read.contains(&"os_describe".to_string()) && b.marks().read.contains(&"os_describe".to_string()));
+    }
+
+    /// Main answering the person's chat with a helper at work: the call is the chat's (its Lens scope), and it takes the helper's
+    /// marks as well; what the chat holds goes to the helper.
+    #[test]
+    fn main_in_the_chat_with_a_helper_at_work_the_call_takes_the_helpers_marks_too() {
+        use gateway_turn::tests::working;
+        let h = "seat-hm3";
+        let rows = [working(&format!("{h}:main"), 400), working(&format!("{h}:c-a"), 500)];
+        let (chat, helpers) = gateway_call(h, &rows);
+        assert_eq!(chat, Seat::Lens(h.into()), "the person's chat, as before");
+        let helper = marked(&format!("{h}:c-a"), "email.search");
+        chat.add(&Marks { read: vec!["os_describe".into()], outside: vec![] });
+        take_from_helpers(&chat, &helpers);
+        assert!(holds(&chat, "email.search"), "the chat takes the helper's marks: {:?}", chat.marks());
+        give_to_helpers(&chat, &helpers);
+        assert!(helper.marks().read.contains(&"os_describe".to_string()), "and the helper the chat's: {:?}", helper.marks());
+    }
+
+    /// A call nobody can place (nothing open) takes and gives nothing.
+    #[test]
+    fn a_call_with_no_turn_open_is_nowhere_and_takes_nothing() {
+        use gateway_turn::tests::idle;
+        let h = "seat-hm4";
+        let rows = [idle(&format!("{h}:main")), idle(&format!("{h}:c-a"))];
+        let (turn, helpers) = gateway_call(h, &rows);
+        marked(&format!("{h}:c-a"), "email.search");
+        take_from_helpers(&turn, &helpers);
+        assert_eq!((turn.clone(), turn.marks()), (Seat::Nowhere, Marks::default()));
+    }
+
+    /// The shell answered the bridge's mark too late (or not at all): the sender's record has nothing. The hand-over's own call says
+    /// it, and the receiver has the mark before its first word.
+    #[test]
+    fn a_mark_the_shell_heard_too_late_is_the_receivers_from_the_hand_over_itself() {
+        let sender = Seat::Agent("seat-test:c-lost-sender".into());
+        assert!(sender.marks().is_empty(), "the shell never heard it");
+        let said = serde_json::json!({ "read": ["notes.read_notes", "calendar.add_event"], "outside": ["notes.read_notes"] });
+        let args = serde_json::json!({ "mind": "pi", "task": "t", LOST_ARG: said.to_string() });
+        tell_lost(&sender, &args);
+        let receiver = Seat::receiver(&agent("seat-test:c-lost-receiver"));
+        carry(&sender, &receiver);
+        let got = receiver.marks();
+        assert_eq!(got.read, ["notes.read_notes", "calendar.add_event"], "{got:?}");
+        assert_eq!(got.outside, ["notes.read_notes"], "the calendar's own mark is read, not outside text: {got:?}");
+    }
+
+    /// The call may say nothing, or something that does not read: nothing is added, and nothing is taken from what is held.
+    #[test]
+    fn a_hand_over_that_says_nothing_lost_adds_nothing() {
+        let sender = Seat::Agent("seat-test:c-lost-none".into());
+        sender.add(&Marks { read: vec!["os_describe".into()], outside: vec![] });
+        for args in [serde_json::json!({}), serde_json::json!({ LOST_ARG: "not json" }), serde_json::json!({ LOST_ARG: 7 }), serde_json::json!({ LOST_ARG: "{\"read\": 3}" })] {
+            tell_lost(&sender, &args);
+        }
+        assert_eq!(sender.marks(), Marks { read: vec!["os_describe".into()], outside: vec![] });
+        let object = serde_json::json!({ LOST_ARG: { "read": ["a"], "outside": ["a"] } });
+        assert_eq!(lost_in(&object), Marks { read: vec!["a".into()], outside: vec!["a".into()] }, "an object reads as well as its text");
+        let many: Vec<String> = (0..500).map(|n| format!("m{n}")).collect();
+        assert!(lost_in(&serde_json::json!({ LOST_ARG: { "read": many } })).read.len() <= 64, "a list is bounded");
     }
 
     /// Nowhere is nothing: a caller the shell cannot place gives nothing and keeps nothing.
@@ -290,6 +393,7 @@ mod wiring_tests {
         let agents = code(include_str!("control_agents.rs"));
         assert!(agents.contains("launch::start_with(host, &mind, task, parent, how)") && agents.contains("before_first_turn: Some(&carry)"), "new_agent");
         assert!(agents.contains("seat::carry(&seat_of(caller), &Seat::receiver(target))"), "send_to_agent");
+        assert_eq!(agents.matches("seat::tell_lost(").count(), 3, "new_agent, send_to_agent and hand_off take what the bridge could not tell, before the copy");
         assert!(agents.contains("seat::carry(&from, &Seat::receiver(agent));\n        reaches::hold("), "hand_off, for a recipe's agent too");
         assert!(agents.contains("seat::into_run(&run.id, parent)") && agents.contains("seat::carry(&Seat::receiver(agent), &Seat::Run(recipe_id.to_string()))"), "a recipe's run");
         assert!(agents.contains("seat::carry(&Seat::receiver(target), &back_to)"), "read_agent: the answer brings the marks back");

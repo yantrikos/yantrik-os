@@ -2187,19 +2187,33 @@ def saw_private(what):
     adopt_scope(result, marked=what)
 
 
-def tell_lost_marks(app, action):
+# The hand-overs that copy the sender's marks to the one they are for (the shell's `new_agent`, `send_to_agent` and `hand_off`),
+# and the argument by which the bridge tells the desktop the marks it could not tell (#2049).
+LOST_CARRIERS = {("shell", "new_agent"), ("shell", "send_to_agent"), ("shell", "hand_off")}
+LOST_ARG = "marks_lost"
+
+
+def with_lost_marks(args):
     """A mark that could not be written is known to this bridge alone, and the desktop copies what it knows to the one a hand-over
-    is for (#2049). So the call that hands over says it first: each lost mark is written again, before the hand-over leaves. A
-    desktop that does not follow this bridge (no token) copies nothing whatever is said. One that still cannot be told is not
-    asked to wait: the hand-over goes as it always did, and what it carries is what the desktop holds (named in `docs/harness.md`)."""
-    if TAINT_OFF or (surface_name(app), action) not in HANDOFFS:
-        return
+    is for. So the call that hands over says it, in its own arguments (`marks_lost`: the names, in both lists, as `mark_payload`
+    makes them) and the desktop takes them before the receiver's first word. Nothing is asked of the desktop first and nothing waits:
+    a desktop that answers the mark too late, or not at all, holds nothing up. The arguments are this one dict from here on, so the
+    card shows them and the grant binds them. A mind's own `marks_lost` is dropped: only this bridge says what it could not tell. A
+    desktop that does not follow this bridge (no token) copies nothing whatever is said (named in `docs/harness.md`)."""
+    if TAINT_OFF or (args.get("app"), args.get("action")) not in LOST_CARRIERS:
+        return args
+    try:
+        given = dict(parsed_args(args))
+    except ValueError:
+        return args
+    given.pop(LOST_ARG, None)
     with _SCOPE_LOCK:
         lost = list(dict.fromkeys(_OUTSIDE_LOST))
-    for what in lost:
-        result, err = shell_call("taint_mark", mark_payload(what), timeout=SCOPE_CALL_TIMEOUT)
-        if result is not None and err is None:
-            adopt_scope(result, marked=what)
+    if lost:
+        given[LOST_ARG] = json.dumps({"read": lost, "outside": [n for n in lost if outside_mark(n)]})
+    elif LOST_ARG not in (parsed_args(args) or {}):
+        return args
+    return dict(args, args=given)
 
 
 def outside_mark(what):
@@ -4157,6 +4171,7 @@ def run_tool_once(tool, args, present=None):
             # Before the call, not after it: a read whose answer arrives with a failure after it
             # (a state line that did not print) has still put the screen in front of the mind.
             saw_private("shell.%s" % args["action"])
+        args = with_lost_marks(args)   # a mark this bridge could not write goes in the hand-over's own call (#2049)
         # With an agent token, the Terminal's `run` is the agent's own terminal instead — graded,
         # asked about and recorded as `shell.agent_run`, which is what will actually run.
         routed = None if named != args["app"] else agent_route(args)
@@ -4219,9 +4234,6 @@ def run_tool_once(tool, args, present=None):
         audit = audit or waived_taint_audit(tool, args)
     if refusal is not None:
         return policy_answer(refusal), False
-
-    if tool["name"] == "os_act":
-        tell_lost_marks(args.get("app"), args.get("action"))
 
     try:
         argv = [YOS] + tool["argv"](args)

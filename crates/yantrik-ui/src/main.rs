@@ -216,6 +216,7 @@ mod markdown_blocks;
 mod markdown_links;
 /// What the mind may do without being asked: plan / ask / auto / bypass / bypass_all. See its module doc.
 mod marks_held;
+mod gateway_turn;
 mod mind_mode;
 mod mind_mode_words;
 #[cfg(test)]
