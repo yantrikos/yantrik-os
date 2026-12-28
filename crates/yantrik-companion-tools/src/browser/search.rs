@@ -73,9 +73,30 @@ pub fn search(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result
     )
 }
 
+const NOT_STARTED: &str = "the search browser could not be started";
+
 /// The one sentence for a browser that did not start, whoever says it (the request, or the shell that warmed it first).
 pub fn not_started(why: &str) -> String {
-    format!("the search browser could not be started ({})", why.trim_start_matches("Error: ").trim_end_matches('.'))
+    // A sentence already said (by the shell, which warmed the browser first) is not said again inside itself.
+    if why.starts_with(NOT_STARTED) {
+        return why.to_string();
+    }
+    format!("{NOT_STARTED} ({})", why.trim_start_matches("Error: ").trim_end_matches('.'))
+}
+
+/// [`search`] for a browser the caller already tried to start and could not (`said` is [`not_started`]'s sentence): the browser is not
+/// started again and no engine is asked in it, DuckDuckGo's plain page still is, and only when that fails too is the start said.
+pub fn search_unstarted(words: &Words, place: &Place, wanted: &dyn Fn() -> bool, said: &str) -> Result<Found, String> {
+    run(
+        words,
+        place,
+        &Place::now(),
+        wanted,
+        yantrik_web_search::client::search,
+        || Err(said.to_string()),
+        |engine, query| headless::read_page(&engine.url(query), engine.script()),
+        duckduckgo_html_search,
+    )
 }
 
 /// Have the browser up before a request's clock starts, within [`START_MOST`]. It sends nothing to the web.
@@ -587,6 +608,32 @@ mod tests {
         let said = out.unwrap_err();
         assert!(said.contains("the search browser could not be started") && said.contains("Nothing was found out"), "{said}");
         assert_eq!(engines_asked.get(), 0, "no engine is asked in a browser that did not start");
+    }
+
+    /// Round 8: a start the shell warmed and saw fail is passed in as the sentence it said: the browser is not started again and no
+    /// engine is asked, the plain page is still asked, and only when it fails too is the failed start said (once).
+    #[test]
+    fn a_start_that_failed_before_the_request_still_asks_the_plain_page_and_is_said_once_when_that_fails_too() {
+        let said = not_started("Error: no chrome here.");
+        assert_eq!(not_started(&said), said, "a sentence already said is not wrapped again");
+        let engines_asked = Cell::new(0);
+        let out = through_the_browser(
+            "rust news",
+            &|| true,
+            || Err(said.clone()),
+            |_, _| {
+                engines_asked.set(engines_asked.get() + 1);
+                Err("x".into())
+            },
+            |_| Ok(vec![raw("A", "https://a.example/")]),
+        );
+        let found = out.expect("the plain page answers");
+        assert_eq!((found.by, found.hits.len()), ("DuckDuckGo's plain page", 1));
+        assert_eq!(engines_asked.get(), 0, "the browser is skipped");
+        let out = through_the_browser("rust news", &|| true, || Err(said.clone()), |_, _| Err("x".into()), |_| Err("down".to_string()));
+        let told = out.unwrap_err();
+        assert_eq!(told.matches("could not be started").count(), 1, "said once: {told}");
+        assert!(told.contains("no chrome here") && told.contains("plain page did not answer") && told.contains("Nothing was found out"), "{told}");
     }
 
     #[test]

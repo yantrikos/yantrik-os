@@ -343,8 +343,10 @@ fn a_failed_start_is_said_once_and_a_stop_during_it_lets_the_place_go() {
     let asked = body("search_asked");
     let (warm, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("send_search(").unwrap());
     assert!(warm < send_at);
-    assert!(asked.contains("Warm::Failed(why) =>") && asked.contains("Warm::Gone => return Err(STOPPED"), "both ends are answered, not dropped");
-    assert!(asked.contains("{why}. Nothing was sent."), "the person hears why the browser did not start");
+    assert!(asked.contains("Warm::Failed(said) => Some(said)") && asked.contains("Warm::Gone => return Err(STOPPED"), "both ends are answered, not dropped");
+    // Round 8: a browser that did not start is no end of the search; the plain page is still asked, and the start is said if that fails too.
+    assert!(asked.contains("search_unstarted(&asked, &at, wanted, said)"), "the failure goes into the search, which skips the browser and asks the plain page");
+    assert!(!asked.contains("{why}. Nothing"), "the search is not ended in the shell");
     let warm = body("warm_first");
     assert!(warm.contains("web_send::warmed(START_MOST") && warm.contains("persons_turn_number_for(&agent) == Some(turn)"), "the wait ends with the turn");
     assert!(!warm.contains("let _ ="), "the result of the start is not thrown away");

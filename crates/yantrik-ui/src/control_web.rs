@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
-use yantrik_companion::tools::browser::{search, warm_browser, Found, PageText, Place, Words};
+use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, Found, PageText, Place, Words};
 
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
@@ -339,23 +339,24 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
         let allowed = id.is_some();
-        match warm_first(&c, &place) {
-            Warm::Up => {}
+        // A browser that did not start is no end of the search: the plain page is still asked, and the start is said if that fails too.
+        let unstarted = match warm_first(&c, &place) {
+            Warm::Up => None,
             Warm::Gone => return Err(STOPPED.to_string()),
-            Warm::Failed(why) => {
-                crate::search_pages::note_failed(&c.agent, c.turn);
-                return Err(format!("{why}. Nothing was sent."));
-            }
-        }
+            Warm::Failed(said) => Some(said),
+        };
         let (asked, at) = (words.clone(), place.clone());
-        send_search(&c, &words, &place, allowed, move |wanted| search(&asked, &at, wanted))
+        send_search(&c, &words, &place, allowed, move |wanted| match &unstarted {
+            None => search(&asked, &at, wanted),
+            Some(said) => search_unstarted(&asked, &at, wanted, said),
+        })
     };
     agent_asks::off_the_ui_thread(work)
 }
 
 /// The browser is up before the request's clock starts, with a time of its own (`START_MOST`): its start is no part of the request's
-/// time. Nothing is sent to the web by it. A start that fails is passed on, so the request does not start it again and the person
-/// hears why; when the turn ends during it (a Stop), the search's place is let go at once, and the start may go on for the next search.
+/// time. Nothing is sent to the web by it. A start that fails is passed on (`search_unstarted`), so the request does not start it again, the plain page is still asked
+/// and the person hears why when that fails too; when the turn ends during it (a Stop), the search's place is let go at once, and the start may go on for the next search.
 fn warm_first(c: &Caller, place: &Place) -> Warm {
     if !matches!(place, Place::Browser) || may_go_now(&c.agent, c.turn).is_some() {
         return Warm::Up;

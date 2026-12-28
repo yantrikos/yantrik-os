@@ -47,6 +47,12 @@ pub fn card_agent(calling: Option<Result<String, String>>, answering: Option<&st
     }
 }
 
+/// Who spends the grant of a card for `card` (see [`card_agent`]): the verified caller, kept beside the card's agent when the two differ
+/// (Hermes's bridge `hermes:gateway` beside the chat's `hermes:main`); empty when the caller is the card's agent or is no agent.
+pub fn spender(caller: Option<String>, card: &str) -> String {
+    caller.filter(|caller| caller != card).unwrap_or_default()
+}
+
 /// The agent a call is for, when it may be answering a turn of the person (mail asked by an agent): the chat's agent where `attached`
 /// says the call answers the chat's open turn (Hermes calls as `hermes:gateway`, which has no turn number of its own), else the caller
 /// itself, which may have no turn. The one way, as the web finds its agent (`web_send::who_answers`). `None`: not an agent; `Err`: its
@@ -78,6 +84,13 @@ mod tests {
 
     fn ok(agent: &str) -> Option<Result<String, String>> {
         Some(Ok(agent.to_string()))
+    }
+
+    #[test]
+    fn the_spender_is_kept_beside_the_chats_agent_only_when_it_is_another() {
+        assert_eq!(spender(Some("hermes:gateway".into()), "hermes:main"), "hermes:gateway");
+        assert_eq!(spender(Some("pi:main".into()), "pi:main"), "", "the caller is the card's agent: nothing beside it");
+        assert_eq!(spender(None, "hermes:main"), "");
     }
 
     #[test]

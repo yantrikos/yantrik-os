@@ -2862,6 +2862,7 @@ mod mind_mode_tests {
                 from_terminal: false,
                 raised_by_desktop: false,
                 turn: None,
+                caller: String::new(),
             },
             app: "files".into(),
             action: "move".into(),
