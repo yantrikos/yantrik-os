@@ -177,7 +177,11 @@ impl Gateway {
     pub(crate) fn day_is_spent(&self, target: &Target, retry_after: Option<Duration>, said: &str) -> bool {
         let daily = self.accounts.daily(&target.account, &target.model);
         if daily.is_none() {
-            return false;
+            // An account whose day is not published has the one its refusal said.
+            if !said.is_empty() {
+                self.learn_said(target, retry_after, said);
+            }
+            return self.said_standing(target).is_some();
         }
         let said = said.to_ascii_lowercase();
         // Words about a minute are about a minute, whatever else they say ("quota ... per minute").
@@ -201,7 +205,7 @@ impl Gateway {
         self.holds.day.settle(rid, Some(tokens));
     }
 
-    /// A 429 after the send, before any byte. When the day is spent: the options held for the
+    /// A 429 after the send, before any byte. When the day is spent (or a typed-in key's account has said so, or has no credit): the options held for the
     /// person's choice, or the automatic switch they asked for. Any other 429 (a minute's limit)
     /// is not "spent": a gateway with nobody to ask moves it as it always did, the desktop leaves
     /// it with the account, and the caller is told how long to wait.
@@ -215,7 +219,10 @@ impl Gateway {
             return self.model_with_room(grant, target, need, pristine, mark.as_deref(), false).map(|(i, t)| (i, t, true));
         }
         let daily = self.accounts.daily(&target.account, &target.model);
-        let today = self.today_of(target, &daily);
+        let mut today = self.today_of(target, &daily);
+        if let Some(st) = self.said_standing(target) {
+            today.resets_in = st.resets_in.unwrap_or(st.kept_for);
+        }
         let moved = self.move_on(grant, target, need, pristine, call, &daily, &today).ok()?;
         Some((moved.0, moved.1, true))
     }

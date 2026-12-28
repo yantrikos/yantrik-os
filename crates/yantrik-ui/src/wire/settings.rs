@@ -939,53 +939,15 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     }
 
     // Settings search (sidebar category filtering)
-    let all_cats: Vec<SettingsCategoryItem> = vec![
-        SettingsCategoryItem {
+    let all_cats: Vec<SettingsCategoryItem> = crate::config_store::setting_index::PAGES
+        .iter()
+        .enumerate()
+        .map(|(id, label)| SettingsCategoryItem {
             icon: "".into(),
-            label: "Appearance".into(),
-            id: 0,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "AI & Intelligence".into(),
-            id: 1,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Desktop".into(),
-            id: 2,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Network".into(),
-            id: 3,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Accounts".into(),
-            id: 4,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Privacy & Security".into(),
-            id: 5,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "System".into(),
-            id: 6,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Skills".into(),
-            id: 7,
-        },
-        SettingsCategoryItem {
-            icon: "".into(),
-            label: "Minds".into(),
-            id: 8,
-        },
-    ];
+            label: (*label).into(),
+            id: id as i32,
+        })
+        .collect();
     // Push initial categories
     ui.set_settings_categories(ModelRc::new(VecModel::from(all_cats.clone())));
     let ui_weak = ui.as_weak();

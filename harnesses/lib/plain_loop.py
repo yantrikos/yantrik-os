@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import circles
+import closing
 import diligence
 import free_looks
 import orders
@@ -79,6 +80,13 @@ _WAITS = re.compile(r"\?|\b(?:not|never|no|wait|waiting|leave|stop|stopped|if yo
 # A server that is busy or stumbles is asked again after this many seconds, before the turn is given up.
 BUSY = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 WAITS = (3, 12)
+# A call the provider would not take from its own model is asked for again, this often: the next one is mostly good. It came as an
+# error in the middle of the stream, after the thinking, where the gateway can no longer send it again, and ended the request with
+# "127.0.0.1:7460 reported: Tool call validation failed ..." after the first of two notes (28 December, gpt-oss-20b).
+UNREADABLE = 2
+UNREADABLE_WORDS = ("The model wrote its next step in a way that could not be read. What is listed above is done. "
+                    "Ask again for the rest, or pick another model.")
+_UNREADABLE = re.compile(r"^\s*tool call validation failed|tool_use_failed", re.I)
 # How a capped result says it was capped. Read as well as written: a truncated `os_describe` is
 # an incomplete list of actions, and the decider must not choose from a list it cannot see all of.
 CUT_MARKER = "… (cut: "
@@ -122,6 +130,8 @@ GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 # account cannot take (`yantrik-gateway`, fit.rs; the shell's `pick_too_small`). A fresh install showed the last one as JSON.
 # The two about size count only on a 413, the status the gateway gives them.
 FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
+# A spent day (#2095) and a busy minute: the gateway's own sentence too, on a 429.
+FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429", "no_credit")
 
 
 def _gateway_sentence(body: str, status: int) -> Optional[str]:
@@ -131,11 +141,20 @@ def _gateway_sentence(body: str, status: int) -> Optional[str]:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline")
+    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON + FOR_A_PERSON_ON_429 and (status == 413 or error["code"] == "offline" or (status == 429 and error["code"] in FOR_A_PERSON_ON_429))
             and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
 
+
+# What a call that went through the gateway says of a refusal it did not word itself: the account is named, what to do is
+# said, and no status number is (#2095). The account is the first part of the model's `<account>/<model>`.
+GATEWAY_WORDS = {
+    401: "%(account)s rejected the key. Check the key of that account in the model settings, and that it is a key for that provider.",
+    402: "%(account)s cannot be billed: it is out of credit, or has no payment method. Add credit or a payment method with that provider.",
+    403: "%(account)s refused this request. The key may not be allowed to use that model: check what it is allowed in the model settings.",
+    429: "%(account)s takes no more requests right now. Try again in a little while.",
+}
 
 SERVICE_HERE = "The model service on this machine"
 
@@ -147,9 +166,9 @@ def shown_host(host: str, gateway_hosts: Tuple[str, ...]) -> str:
 
 # The bridge begins every answer that is not a result with REFUSED: also a missing argument, an app that is not open and
 # an app's own error, which the model should put right and try again. A no that stays is one of these, in the bridge's own
-# first words, where no app and no page can write (a test holds each to `yos-mcp`, `control_mail.rs` and `mind_memory.py`).
+# first words, where no app and no page can write (a test holds each to `yos-mcp`, `control_mail.rs`, `agent_asks.rs` and `mind_memory.py`).
 _LEAD = "REFUSED — nothing was run. refused: "
-_PERSON_SAID_NO = re.compile(r"(?:%sthe person at the machine was asked to allow \S+ and said no\.|(?:\S+\.app\.act refused: )?the person said no to (?:this|a) mail\b)" % re.escape(_LEAD))
+_PERSON_SAID_NO = re.compile(r"(?:%sthe person at the machine was asked to allow \S+ and said no\.|(?:\S+\.app\.act refused: )?the person said no to (?:this|a) (?:mail|search|page|web request)\b)" % re.escape(_LEAD))
 _RULE_SAID_NO = re.compile(r"(?:REFUSED: |%s(?:this conversation has already read private state |the desktop is in plan mode|"
                            r"(?:\S+\.app\.act refused: )?(?:GRANT: |REACH: )|\S+ is graded \S+, and this machine does not allow ))" % re.escape(_LEAD))
 
@@ -171,6 +190,15 @@ class HiddenTool(ProviderError):
     def __init__(self, sentence: str, group: str, said: str = "") -> None:
         super().__init__(sentence)
         self.group, self.said = group, said
+
+
+class Unreadable(ProviderError):
+    """The provider would not take the call its own model wrote (Groq: "Tool call validation failed"). Nothing ran. `said` was shown
+    before that."""
+
+    def __init__(self, sentence: str, said: str = "") -> None:
+        super().__init__(sentence)
+        self.said = said
 
 
 class TooLong(ProviderError):
@@ -356,6 +384,8 @@ class PlainLoop(Handler):
     looks_twice = False
     # Whether a command that only looks is handed back once where it would put a card before the person (`free_looks`).
     looks_free = False
+    # Whether an act may carry the sentence that ends the turn (`closing`, #2066).
+    closes = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -490,6 +520,9 @@ class PlainLoop(Handler):
             self.log("the desktop's tools are unavailable: %s" % exc)
             turn.emit("(the desktop's tool bridge is not answering, so this is a plain answer)\n\n")
 
+        if self.closes:
+            schemas = closing.with_field(schemas)
+        ledger = closing.Ledger()
         self.begin(turn, schemas)
 
         pushes = looks = 0
@@ -504,6 +537,10 @@ class PlainLoop(Handler):
             decision, step_schemas, tool_choice = self.pick(step, schemas)
             content, calls = self._stream_that_fits(turn, step_schemas, tool_choice)
             self.stepped(step, decision, calls)
+            finishing: set = set()
+            if self.closes:
+                # Before anything is stored, shown or sent: the field is the loop's, and nobody else's.
+                calls, finishing = closing.take_out(calls)
             message: Dict[str, Any] = {"role": "assistant", "content": content if content or calls else NO_WORDS}
             if calls:
                 message["tool_calls"] = [
@@ -545,6 +582,7 @@ class PlainLoop(Handler):
                 turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % rounds.steps)
                 return
             self._note_what_it_made(calls)
+            asked_to_go_on = len(messages)
             seconds = time.monotonic() - began
             if circle == "say" and not turn.cancelled.is_set():
                 self.log("going round in circles, told at step %d" % (step + 1))
@@ -554,11 +592,31 @@ class PlainLoop(Handler):
                 words, due = words + 1, (step + 1 + diligence.AGAIN_STEPS, seconds + diligence.AGAIN_SECONDS)
                 self.log("nothing of what was asked for is there yet, at step %d" % (step + 1))
                 messages.append({"role": "user", "content": diligence.nothing_yet(self._wanted, step + 1, seconds)})
+            if self.closes and self._closed(turn, messages, calls, finishing, ledger, len(messages) == asked_to_go_on and not circle):
+                return
             self._trim(messages)
 
         turn.emit(("\n\n" if turn.said_anything else "")
                   + "(stopped after %d steps without finishing. Ask again, more narrowly, or "
                     "say /new to start over.)" % self.config.max_steps)
+
+    def _closed(self, turn: Turn, messages: List[Dict[str, Any]], calls: List[Dict[str, str]], finishing: set,
+                ledger: "closing.Ledger", pending_nothing: bool) -> bool:
+        """The turn ends here when the model said that this act finishes the request and `closing` agrees (#2066): with the desktop's own
+        line, made from the answer, as the assistant's message after the tool's result. One line in the log either way."""
+        ids = {c["id"] for c in calls}
+        told = {m["tool_call_id"]: str(m.get("content")) for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids}
+        clear = (pending_nothing and not self._ran_out and not turn.cancelled.is_set() and not (self._wanted or self._made or self._changed)
+                 and not self._copies)
+        outcome = closing.close(calls, told, finishing, ledger, words=turn.text, clear=clear, refused=self._refused)
+        self.log(outcome.log())
+        if not outcome.text:
+            return False
+        text = redact(outcome.text, self.config.secrets)
+        turn.emit(("\n\n" if turn.said_anything else "") + text)
+        messages.append({"role": "assistant", "content": text})
+        self._trim(messages)
+        return True
 
     def _push(self, content: str, step: int, pushes: int) -> str:
         """What to say to a model that ended its reply without a call, when it is not done; "" when it is."""
@@ -833,7 +891,17 @@ class PlainLoop(Handler):
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
         try:
-            return self._stream_until_it_fits(turn, schemas, tool_choice)
+            for again in range(UNREADABLE, -1, -1):
+                try:
+                    return self._stream_until_it_fits(turn, schemas, tool_choice)
+                except Unreadable as bad:
+                    self.log("the provider would not take the model's call; asked again" if again else
+                             "the provider would not take the model's call")        # never its words: they can hold the call
+                    if turn.cancelled.is_set():
+                        return "", []
+                    if not again or bad.said.strip():       # words that were shown are not shown twice
+                        raise ProviderError(UNREADABLE_WORDS) from None
+            raise AssertionError("unreachable")
         except ProviderError:
             if self._on_trial:
                 self._plain = self._on_trial = False        # that was not it
@@ -888,6 +956,8 @@ class PlainLoop(Handler):
                 raise TooLong(sentence) from None
             if exc.code == 400 and self._hidden(sentence):
                 raise HiddenTool(sentence, self._hidden(sentence)) from None
+            if exc.code == 400 and re.search(r"tool call validation failed|tool_use_failed", sentence, re.I):
+                raise Unreadable(sentence) from None
             if exc.code in (400, 422) and not self._plain and (
                     self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
                 if turn.cancelled.is_set():
@@ -952,6 +1022,8 @@ class PlainLoop(Handler):
                     message = err.get("message") if isinstance(err, dict) else str(err)
                     if self._hidden(str(message)):
                         raise HiddenTool(str(message)[:300], self._hidden(str(message)), content)
+                    if _UNREADABLE.search(str(message)) or (isinstance(err, dict) and err.get("code") == "tool_use_failed"):
+                        raise Unreadable(redact(str(message)[:300], self.config.secrets), content)
                     raise ProviderError(redact("%s reported: %s" % (self.config.host, message),
                                                self.config.secrets))
                 if isinstance(event.get("usage"), dict):
@@ -1073,7 +1145,10 @@ class PlainLoop(Handler):
         if said:
             # The gateway's own plain sentence (this machine is offline, a day is spent, ...): said as it is.
             return redact(said, self.config.secrets)
-        if code == 401:
+        if on_gateway and code in GATEWAY_WORDS:
+            account = model.split("/", 1)[0] if "/" in model else "The model's account"
+            sentence = GATEWAY_WORDS[code] % {"account": account, "model": model}
+        elif code == 401:
             sentence = ("%s rejected the key (401). Check the key in %s — and that it is a key "
                         "for %s, not for another provider." % (host, where, host))
         elif code == 402:

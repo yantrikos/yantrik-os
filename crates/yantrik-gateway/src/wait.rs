@@ -51,7 +51,9 @@ impl Gateway {
         let mut times = 0;
         // A call somebody asked that meets a 429 holds the account for the companion's own calls.
         let asked_call = call.asked.is_none();
-        while reply.status == 429 && times < MAX_WAITS {
+        // An account that has no credit is not a busy minute: nothing is waited for, held or sent again.
+        let credit = reply.status == 429 && self.said_standing(target).is_some_and(|s| s.counted == crate::said::Counted::Credit);
+        while reply.status == 429 && !credit && times < MAX_WAITS {
             if asked_call {
                 self.holds.hold(&target.account, reply.retry_after);
             }
@@ -81,10 +83,10 @@ impl Gateway {
                 self.hear_account(target, &reply, call);
             }
         }
-        if asked_call && reply.status == 429 {
+        if asked_call && reply.status == 429 && !credit {
             self.holds.hold(&target.account, reply.retry_after);
         }
-        if reply.status == 429 {
+        if reply.status == 429 && !credit {
             self.holds.refuse(&target.account, reply.retry_after);
         }
         if reply.status == 429 {
@@ -111,35 +113,12 @@ impl Gateway {
     }
 }
 
-/// The most of the upstream's own reason that is passed on.
-const SAID_LONGEST: usize = 200;
-/// The most of an upstream body that is read to find its reason.
-const BODY_READ: u64 = 16 * 1024;
-
 /// A 429 that goes back to the caller after the waits: the upstream's body is replaced by the
-/// gateway's own OpenAI-style error, which names the account and carries only the upstream's
-/// `error.message` (cut short). Nothing else of the upstream body is passed on. Status and
-/// `retry-after` stay.
+/// gateway's own OpenAI-style error, in a sentence for a person that names the account and the
+/// seconds when they are known, and nothing else of the upstream body ([`crate::said::busy_words`]).
+/// Status and `retry-after` stay.
 pub(crate) fn in_our_words(reply: Reply, provider: &str) -> Reply {
-    use std::io::Read;
-    let mut raw = Vec::new();
-    let mut body = reply.body;
-    let _ = body.by_ref().take(BODY_READ).read_to_end(&mut raw);
-    let said = serde_json::from_slice::<Value>(&raw)
-        .ok()
-        .and_then(|v| match (&v["error"]["message"], &v["error"], &v["message"]) {
-            (Value::String(m), _, _) | (_, Value::String(m), _) | (_, _, Value::String(m)) => Some(m.trim().to_string()),
-            _ => None,
-        })
-        .filter(|m| !m.is_empty());
-    let mut message = format!("{provider} is rate-limited right now (too many requests).");
-    if let Some(m) = said {
-        let cut: String = m.chars().take(SAID_LONGEST).collect();
-        message.push_str(&format!(" It said: {cut}"));
-    }
-    if let Some(d) = reply.retry_after {
-        message.push_str(&format!(" It is busy; trying again in {} s is safe.", d.as_secs()));
-    }
+    let message = crate::said::busy_words(provider, reply.retry_after);
     let out = serde_json::json!({"error": {"message": message, "type": "rate_limit_error", "code": "upstream_429"}});
     Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, observed: Default::default(), body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }

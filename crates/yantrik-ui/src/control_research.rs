@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn full_bypass_runs_all_seven_and_the_other_modes_ask_whatever_a_rule_says() {
         use yantrik_ipc_transport::always_asked::ALWAYS_ASKED;
-        assert_eq!(ALWAYS_ASKED.len(), 12, "the three consents, the companion's four questions, send_mail, a command that names places to reach (#1265), the Prepare for me switch (#1416), importing a door's change (#1448) and the mail sense's switch (#1828)");
+        assert_eq!(ALWAYS_ASKED.len(), 14, "the two web questions (#2049), the three consents, the companion's four questions, send_mail, a command that names places to reach (#1265), the Prepare for me switch (#1416), importing a door's change (#1448) and the mail sense's switch (#1828)");
         let now = Instant::now();
         for (app, action) in ALWAYS_ASKED {
             for mode in [Mode::Auto] {
@@ -268,7 +268,7 @@ background_research: false
         assert_eq!(src.matches("background_research::person_turn").count(), 1, "one place marks a turn");
         let defined = src.find("let is_system_generated = outside || !person").expect("the worker decides who started a turn");
         let marked = src.find(marker).expect("the person's turn is marked");
-        let answered = src.find("companion.handle_message_streaming(&text").expect("the turn the model answers");
+        let answered = src.find("companion.handle_message_streaming_with_note(&text").expect("the turn the model answers");
         assert!(defined < marked && marked < answered, "marked after it is known who started it, before the model runs");
     }
 

@@ -324,6 +324,12 @@ pub fn screen_shown(screen: Option<i32>, applies: bool) {
     carry_out(plan);
 }
 
+/// The shell shows `screen` and is about to be raised over the apps. Only noted, nothing is asked for: a raise while the stack still has
+/// the screen just left would be taken for that screen's own, and the app window would come back over the panel.
+pub fn screen_noted(screen: Option<i32>, applies: bool) {
+    with(|l| note_screen(l, screen, applies));
+}
+
 /// A screen was closed.
 pub fn screen_closed(screen: i32) {
     let plan = with(|l| {
@@ -420,6 +426,15 @@ pub fn chose_window(title: &str) {
     }
 }
 
+/// [`chose_window`] for one of several windows with the same title: the one that declares `declared`.
+pub fn chose_one(title: &str, declared: &str) {
+    let one = crate::toplevel_watch::windows().and_then(|all| all.into_iter().find(|w| w.title.trim() == title.trim() && w.app_id == declared));
+    match one {
+        Some(w) if !crate::windows::is_shell_surface(title.trim()) => app_brought_forward(w.id),
+        _ => chose_window(title),
+    }
+}
+
 /// The app window of this shell id (`notes`, `files` …), found in what the stream knows: no
 /// subprocess. The launcher's choice reaches the stack before its close hook.
 pub fn chose_app(app_id: &str) {
@@ -428,8 +443,8 @@ pub fn chose_app(app_id: &str) {
         let id = crate::windows::shell_app_id(w.app_id.trim(), w.title.trim());
         id == app_id || crate::dock_model::dock_id(&id) == app_id
     });
-    if let Some(w) = found {
-        chose_window(&w.title);
+    if let Some(w) = found.filter(|w| !crate::windows::is_shell_surface(w.title.trim())) {
+        app_brought_forward(w.id);
     }
 }
 
@@ -534,6 +549,23 @@ mod tests {
 
     const NOTES: u64 = 1;
     const TERM: u64 = 2;
+
+    /// The Terminal over Settings, then the dock's Apps button: the shell goes to the desktop and opens the launcher in one turn, and
+    /// which of the two is heard first is up to Slint. The launcher came up under the Terminal, and the keys went there.
+    #[test]
+    fn a_panel_opened_as_a_screen_is_left_stays_over_the_app() {
+        let mut live = Live::new();
+        note_screen(&mut live, Some(7), true);
+        take_stream(&mut live, &[(TERM, false)], Compositor::App(TERM), false);
+        note_screen(&mut live, None, true); // `screen_noted`, from `raise_shell`
+        live.stack.cover();
+        live.front = Compositor::Shell;
+        note_screen(&mut live, None, true); // the page change, heard after the raise
+        take_stream(&mut live, &[(TERM, false)], Compositor::Shell, false);
+        assert_eq!(settle_with(&mut live, false), (vec![], false));
+        end_cover(&mut live);
+        assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(TERM)), "and the app is back when the panel closes");
+    }
 
     #[test]
     fn toggling_chat_lends_the_keyboard_then_returns_it_to_the_same_app() {

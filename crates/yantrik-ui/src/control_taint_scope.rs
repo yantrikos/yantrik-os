@@ -105,12 +105,16 @@ pub(crate) fn caller_has_read_private() -> bool {
 }
 
 /// For a correction (#2031, condition 5): has the caller's conversation read anything private besides what the thing's own app
-/// left (`make_list::OWN_APP`)? The marks stay in the scope; only here are those not counted. A caller the
-/// shell does not follow as the Lens keeps the whole rule of [`caller_has_read_private`].
+/// left (`make_list::OWN_APP`), or taken in text from outside (`Scope::outside`, #2049)? The marks stay in the scope; only here are
+/// those of the thing's own app not counted. A caller the shell does not follow as the Lens keeps the whole rule of
+/// [`caller_has_read_private`], and asks for outside text by its own record.
 pub(crate) fn caller_has_read_beyond_own() -> bool {
     match callers_conversation() {
-        Ok(Caller::Lens(harness)) => yantrik_ipc_transport::make_list::reads_beyond_own(&taint_scope::current(&harness).read),
-        _ => crate::conversation_allow::caller_turn_has_read_private(),
+        Ok(Caller::Lens(harness)) => {
+            let scope = taint_scope::current(&harness);
+            yantrik_ipc_transport::make_list::correction_is_steered(&scope.read, &scope.outside)
+        }
+        _ => crate::conversation_allow::caller_turn_has_read_private() || crate::conversation_allow::caller_has_outside_text(),
     }
 }
 

@@ -314,7 +314,12 @@ runs without a card when **all** of this holds, and anything unknown is a card a
    "sorry, 16:30". A correction lets nothing leave the machine (6), so a private read is no danger by
    itself; every other mark counts because it is the only trace there is of text from outside (a
    mail, a screen, a command's output) that could steer it. The marks stay in the scope for
-   everything else the taint rule decides.
+   everything else the taint rule decides. Text from outside has a list of its own in the scope
+   (`taint_scope::Scope::outside`, #2049), never `read`, so that a public page does not make commands
+   ask: a correction asks as soon as it is not empty (`make_list::correction_is_steered`). Only the
+   shell's `web_search` and `web_fetch` write there so far; the bridge's own reads of outside text
+   (a mail, a screen, a page in the browser, a command's output, another agent's answer) go on
+   marking `read`, and get `outside` in web 3. Until then nothing that asks today stops asking.
 6. It stays inside the thing: no remote copy, nobody on it, not a series.
 
 The app publishes how each event it holds for an agent stands in its `state` (`own_events`: `id`,
@@ -1073,3 +1078,52 @@ registry in the shell (`yantrik_shell_core::framework`), and each app declares `
   service and connect the account, which its intents need), Weather's fetch and its refetch timer
   (they run until the instance goes idle, five minutes after the last use), and Download Manager's
   notifications for a download an agent started.
+
+## The web, for a mind (#2049)
+
+`web_search {words}` and `web_fetch {number or address, from}` are the shell's own actions
+(`control_web.rs`), graded `safe` as `send_mail_asked` is, and each raises its own card: the question
+on it is `web_search_question` / `web_fetch_question` (`sensitive`, on `ALWAYS_ASKED`, run nothing).
+The bridge only passes on: a mind never holds an approval's id and cannot claim that an address came
+from a search. The card shows the words whole and quoted and where they go (the Allow is bound to
+both: a setting changed while it is up sends nothing). Right before sending and again before
+answering: Private mode, Plan mode, a lock, a Stop. Up to three different results of this turn's
+last search are read with no card, each asked of the site once (`web_turn.rs`: kept in memory by
+the agent as verified, the chat's scope and the turn's number, gone when the turn ends, at a new
+chat, a stop, a lock or a new search); anything else asks. One search at a time for the whole desktop,
+one card waiting per agent. Each turn leaves one receipt line (`receipts::Web`), written before the
+first request leaves: the person reads the words and the addresses, an agent only the counts.
+
+Web 2b (the security review of the first cut):
+
+- **Every request counts.** The place among the three free pages is taken under the lock before the request
+  leaves (`Turns::claim`) and is never given back: a page that failed (a 404, a timeout, "needs a browser") is
+  not asked again without a card, and a fourth page asks whichever three failed.
+- **Hermes** calls as `hermes:gateway` while the person's turn is open for `hermes:main`; the shell answers it as
+  the chat's mind (`turn_source::calling_attached_mind_in_persons_turn`).
+- **Outside text is marked before the request leaves**, for a search and for a page, since even an error carries a
+  site's own words. A search that was refused or not allowed marks nothing.
+- **The receipt**: a turn's key holds the run of the shell (`agent/run/number`; the number begins again with every
+  run), `web_since` reads the files renamed the same day, and each search keeps its own answer ("2 searches, to
+  DuckDuckGo. You allowed 1 of the 2 searches.").
+- **"Only places I approve"**: the shell reads the proxy's mode from its control socket (`status`, the one
+  function `left_today` reads `seen` with, through `egress_line::ask`: 500 ms and 64 KiB for the whole answer, not for
+  each read; `seen`, the whole ledger, may be 4 MiB). In that mode, and when the proxy does not answer, every page not yet read asks; a part of a page already
+  read (the kept text, looked at before the mode) asks nothing, since nothing is sent for it.
+- **The request stops with the person.** `web_send::send` hands the request a "still wanted?" check (a Stop, Private
+  mode, Plan mode, a lock, the end of the turn, and a thread that was let go after 45 s all say no). `search` reads it
+  before each engine (SearXNG, DuckDuckGo, Google, the plain page) and `yantrik_public_fetch::page_while` before each
+  request and each redirect it follows. The companion's own search passes one that always says yes. A request that
+  crashes is said to have failed, not to have taken longer than 45 s.
+- **The card is the answering agent's.** The shell raises it under `hermes:main`, not `hermes:gateway`
+  (`asked_as::answering`, set by the shell's own code for the one call, never by the caller), so a Stop of
+  `hermes:main` takes it back and it is not called "Hermes (background)". A limit: a background job of Hermes that asks
+  while the chat's turn is open counts as the chat (it did before, too), and its card no longer says "(background)".
+- **Every lock forgets**: `session_lock::screen_up` (where Super+L, the menu, the idle lock, sleep and logind end
+  up) drops what was kept, and a kept text is not read out through a lock.
+- A page read after a card (by its address, or a fourth) is kept like the others, so `from` asks nothing new. An
+  address that can never be read (`http`, a private place, sign-in details in it) is refused before a card. A
+  request has at most 45 s of its own after the card, so `yos` always hears the true end. A card is not waited for
+  once the agent's turn or harness is gone.
+- **A phone's turn** is refused outright, before any card, by both actions. The rule said a card for each page;
+  the refusal is kept on purpose, since a web card is not put to a person who is away from the desktop.

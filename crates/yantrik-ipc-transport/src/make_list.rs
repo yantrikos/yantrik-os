@@ -142,6 +142,13 @@ pub fn reads_beyond_own(read: &[String]) -> bool {
     read.iter().any(|mark| !mark.strip_prefix(OWN_APP).is_some_and(|action| !action.is_empty() && action.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')))
 }
 
+/// Whether a correction asks for what a conversation has taken in (#2031, #2049): any read besides [`OWN_APP`]'s, or **any** text from
+/// outside (`taint_scope::Scope::outside`). Until the bridge's own reads of outside text are marked there too, the first half stays as
+/// it was, so nothing skips a card that asks today; the second half only ever adds an ask.
+pub fn correction_is_steered(read: &[String], outside: &[String]) -> bool {
+    !outside.is_empty() || reads_beyond_own(read)
+}
+
 /// How the sentence of [`refused_before_card`] begins, so that the bridge hands it to the mind as it is (`OWN_REFUSED` in `yos-mcp`).
 pub const REFUSED_PREFIX: &str = "OWN: ";
 
@@ -550,5 +557,33 @@ mod tests {
     fn a_file_in_prepared_is_not_on_the_list() {
         assert_eq!(PREPARED_DIR, "Prepared");
         assert!(!MAKES.iter().any(|m| m.app == "files" || m.action.contains("write")));
+    }
+
+    /// #2049: text from outside makes a correction ask, and nothing that asked before stops asking. Before (`reads_beyond_own` alone)
+    /// and after (`correction_is_steered`), row by row: with no outside text the two are the same.
+    #[test]
+    fn outside_text_makes_a_correction_ask_and_nothing_that_asked_before_stops() {
+        let marks = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // (reads, outside, asked before, asked after)
+        let table = [
+            (vec![], vec![], false, false),
+            (marks(&["calendar.add_event"]), vec![], false, false),
+            (marks(&["calendar.add_event", "calendar.update_own_event"]), vec![], false, false),
+            (marks(&["os_describe"]), vec![], true, true),
+            (marks(&["calendar.add_event", "shell.read_screen"]), vec![], true, true),
+            (marks(&["mail.read"]), vec![], true, true),
+            (marks(&["calendar."]), vec![], true, true),
+            (vec![], marks(&["web_search"]), false, true),
+            (marks(&["calendar.add_event"]), marks(&["web_fetch"]), false, true),
+            (marks(&["os_describe"]), marks(&["web_fetch"]), true, true),
+            (vec![], marks(&["an unreadable record of this conversation"]), false, true),
+        ];
+        for (read, outside, before, after) in table {
+            assert_eq!(reads_beyond_own(&read), before, "before: {read:?} {outside:?}");
+            assert_eq!(correction_is_steered(&read, &outside), after, "after: {read:?} {outside:?}");
+            if outside.is_empty() {
+                assert_eq!(before, after, "no outside text: nothing that asked stops, nothing new asks: {read:?}");
+            }
+        }
     }
 }

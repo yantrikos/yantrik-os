@@ -1303,19 +1303,12 @@ fn background_name(agent: &str, shown: &str) -> String {
 /// The agent a call is for, as a card and a log may show it, and the sentence the card owes the
 /// person when a token came and was not believed. Never the token: only the agent it names.
 fn agent_fact(calling: Option<Result<crate::agents::AgentId, String>>) -> (String, Option<String>) {
-    match calling {
-        None => (String::new(), None),
-        Some(Ok(agent)) => (agent.to_string(), None),
-        Some(Err(why)) => {
-            tracing::info!(reason = %why, "an agent token came with a request and was not believed");
-            (String::new(), Some(UNBELIEVED_TOKEN.to_string()))
-        }
+    if let Some(Err(why)) = &calling {
+        tracing::info!(reason = %why, "an agent token came with a request and was not believed");
     }
+    // A card the shell raises for the turn an agent is answering (`control_web`) is that agent's: Hermes calls as its gateway.
+    crate::asked_as::card_agent(calling.map(|c| c.map(|agent| agent.to_string())), crate::asked_as::current().as_deref())
 }
-
-/// What the card says about a request whose agent token did not check out. One line, like every
-/// discrepancy, and no detail of the token.
-const UNBELIEVED_TOKEN: &str = "Its agent token was not issued to it; no agent's pane shows this.";
 
 /// Draw a request in the pane of the agent it is for, when it is for one. `agent` is the verified
 /// agent — [`who_is_asking`]'s, from the token — and empty means no pane: a caller that runs as no
@@ -3210,7 +3203,8 @@ mod control_approvals_tests {
     /// check out puts the card in no pane and says so, in a line that carries nothing of it.
     #[test]
     fn approvals_the_agent_on_a_card_is_the_one_its_token_names_or_none() {
-        use super::{agent_fact, UNBELIEVED_TOKEN};
+        use super::agent_fact;
+        use crate::asked_as::UNBELIEVED_TOKEN;
         use crate::agents::AgentId;
         assert_eq!(agent_fact(None), (String::new(), None), "no token: the Lens alone, as always");
         assert_eq!(agent_fact(Some(Ok(AgentId("pi:c-7f3a91".into())))), ("pi:c-7f3a91".to_string(), None));

@@ -263,6 +263,9 @@ start music player
 open settings
 start the network
 open the terminal as root
+# #2083: the apps whose name is no word for what is in them are opened by "open the {app}" (the browser is not on this desk)
+open the terminal
+open the editor
 launch studio
 never open notes
 why open notes

@@ -1,3 +1,4 @@
+import { GuideMeasure, PlaceLayout, PlaceBox } from "setting_guide.slint";
 import { Theme } from "theme.slint";
 
 // The Settings focus scope receives unhandled keys even while focus is on
@@ -8,6 +9,14 @@ export struct PageNavigation {
 }
 
 export component SettingsFlickable inherits Rectangle {
+    in property <PlaceLayout> places;
+    out property <PlaceBox> port: measure.port;
+    measure := GuideMeasure {
+        enabled: root.places.port.w > 0px;
+        places: root.places;
+        offset <=> root.viewport-y;
+        content-height: root.viewport-height;
+    }
     // A wheel or thumb drag can hide the focused control. Keep subsequent
     // page keys on the persistent Settings scope, even across page changes.
     callback manual-scroll();

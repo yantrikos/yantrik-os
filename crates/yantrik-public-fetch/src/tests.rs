@@ -538,3 +538,57 @@ fn a_name_that_is_not_on_the_internet_is_refused_without_a_lookup() {
         assert!(literal_refusal(&format!("https://{host}/"), &options).is_none(), "{host}");
     }
 }
+
+#[test]
+fn an_address_that_can_never_be_read_is_refused_before_anything_is_asked() {
+    let options = Options::page(PAGE_REDIRECTS);
+    for (address, said) in [
+        ("http://example.com/", "http"),
+        ("ftp://example.com/", "ftp"),
+        ("https://user:secret@example.com/", "user name"),
+        ("https://user@example.com/", "user name"),
+        ("https://127.0.0.1/", "private network"),
+        ("https://[::1]/", "private network"),
+        ("https://192.168.1.10/admin", "private network"),
+        ("https://nas.local/", "private network"),
+        ("https://printer/", "private network"),
+        ("not an address", "not an address"),
+        ("https://example.com/a\nb", "hidden character"),
+        ("https://example.com/a\u{202e}b", "hidden character"),
+        ("mailto:someone@example.com", "mailto"),
+    ] {
+        let refused = unreadable(address, &options).unwrap_or_else(|| panic!("{address:?} was not refused"));
+        assert!(refused.contains(said), "{address:?}: {refused}");
+        assert!(!refused.contains("secret"), "never the password: {refused}");
+    }
+    for address in ["https://example.com/", "https://example.com/a?b=1#c", "https://93.184.216.34/", "https://[2606:4700:4700::1111]/"] {
+        assert_eq!(unreadable(address, &options), None, "{address}");
+    }
+}
+
+#[test]
+fn a_fetch_asks_whether_it_is_still_wanted_before_each_request_and_a_no_sends_nothing_more() {
+    let server = Server::listed(vec![
+        ("/a", Reply::Redirect("/b".to_string())),
+        ("/b", Reply::Redirect("/c".to_string())),
+        ("/c", html("the end")),
+    ]);
+    // Always wanted: the whole way, as `page_with`.
+    let page = page_while(&server.url("/a"), &local(5), PAGE_MOST_BYTES, &|| true).unwrap();
+    assert_eq!(page.text, "the end");
+    assert_eq!(server.requests().len(), 3);
+    // A Stop between the first answer and the redirect: the redirect is not followed.
+    let looks = std::cell::Cell::new(0);
+    let wanted = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 2
+    };
+    let before = server.requests().len();
+    let refused = page_while(&server.url("/a"), &local(5), PAGE_MOST_BYTES, &wanted).unwrap_err();
+    assert!(refused.contains("no longer wanted"), "{refused}");
+    assert_eq!(server.requests().len() - before, 1, "only the first address was asked; the redirect was not followed");
+    // Not wanted from the start: nothing is sent at all.
+    let before = server.requests().len();
+    assert!(page_while(&server.url("/c"), &local(5), PAGE_MOST_BYTES, &|| false).is_err());
+    assert_eq!(server.requests().len(), before);
+}

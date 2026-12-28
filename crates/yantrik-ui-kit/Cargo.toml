@@ -7,6 +7,8 @@ links = "yantrik_ui_kit"
 
 [dependencies]
 yantrik-design-tokens = { workspace = true }
+# Which ids are a mind's own instance of one of our apps (framework_apps::without_instance): one rule.
+yantrik-ipc-contracts = { workspace = true }
 # The reply renderer (reply/): markdown into blocks, drawn with Slint's StyledText. No backend:
 # each program that draws a reply picks its own renderer.
 slint = { version = "1.17", default-features = false, features = ["std", "compat-1-2"] }
