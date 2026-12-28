@@ -132,13 +132,19 @@ GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
 # A spent day (#2095) and a busy minute: the gateway's own sentence too, on a 429.
 FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429", "no_credit")
+NOT_THERE = ("unreachable", "account_and_lane_down", "accounts_down")
 # The gateway sent nothing, and why is its own sentence as well (#2118): a choice that no account has, an account that is not shared or not
 # asked about yet, Private mode, locked keys, a service that is not there. Each only with the status the gateway gives it, and not when a provider answered.
 NOTHING_SENT = (("pick_gone", 404), ("private_context_not_shared", 403), ("not_asked_yet", 403), ("private_mode", 403), ("vault_locked", 423),
-                ("unreachable", 502), ("account_and_lane_down", 502), ("accounts_down", 502))
+                *((code, 502) for code in NOT_THERE))
 # "Could not reach 127.0.0.1." is no help to a person.
-_REACH_HERE = re.compile(r"^Could not reach (?:127\.0\.0\.1|localhost|\[?::1\]?)\.$")
+_REACH_HERE = re.compile(r"^Could not reach (?:127\.0\.0\.1|localhost|\[?::1\]?)(?::\d+)?\.$")
 NOT_RUNNING_HERE = "The model service on this computer does not answer. Start it, then ask again."
+
+
+def _may_answer_soon(body: str) -> bool:
+    """The gateway could not reach a service: worth asking again, unlike its other refusals."""
+    return any('"%s"' % code in body for code in NOT_THERE)
 
 
 def _gateway_sentence(body: str, status: int, answered_by: str = "") -> Optional[str]:
@@ -1149,9 +1155,9 @@ class PlainLoop(Handler):
         on_gateway = host in self.gateway_hosts()
         host = shown_host(host, self.gateway_hosts())
         said = _gateway_sentence(body, code, (exc.headers or {}).get("x-yantrik-answered-by") or "") if on_gateway else None
-        # The gateway already waited, or knows that waiting does not help: it is not asked again. A service that does not answer (502) may
-        # be there in a moment, so it is.
-        self._told_why = (bool(said) and code != 502) or (on_gateway and code == 429)
+        # The gateway already waited, or knows that waiting does not help: it is not asked again. A service that does not answer may be
+        # there in a moment, so it is; being offline is not over that soon.
+        self._told_why = (bool(said) and not _may_answer_soon(body)) or (on_gateway and code == 429)
         if said:
             # The gateway's own plain sentence (this machine is offline, a day is spent, ...): said as it is.
             return redact(said, self.config.secrets)

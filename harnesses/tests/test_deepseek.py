@@ -410,6 +410,7 @@ class DeepSeekTests(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             mind.answer(turn)
         self.assertEqual(str(caught.exception), OFFLINE_SAYS)
+        self.assertEqual(len(self.requests_for("offline")), 1, "being offline is said at once, not after two more tries")
 
     def test_a_request_too_large_for_the_account_is_said_in_the_gateways_words(self):
         from plain_loop import FOR_A_PERSON, NOT_RUNNING_HERE, _gateway_sentence
@@ -425,7 +426,8 @@ class DeepSeekTests(unittest.TestCase):
             self.assertEqual(_gateway_sentence(body, status), says, code)
             self.assertIsNone(_gateway_sentence(body, 400), code)
             self.assertIsNone(_gateway_sentence(body, status, "groq/some-model"), "a provider that uses the gateway's own code")
-        for host, wanted in (("127.0.0.1", NOT_RUNNING_HERE), ("localhost", NOT_RUNNING_HERE), ("api.groq.com", "Could not reach api.groq.com.")):
+        for host, wanted in (("127.0.0.1:11434", NOT_RUNNING_HERE), ("localhost:8080", NOT_RUNNING_HERE), ("[::1]:4000", NOT_RUNNING_HERE),
+                             ("127.0.0.1", NOT_RUNNING_HERE), ("192.168.1.9:11434", "Could not reach 192.168.1.9:11434."), ("api.groq.com", "Could not reach api.groq.com.")):
             self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": "unreachable", "message": "Could not reach %s." % host}}), 502), wanted)
         for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
             self.assertIsNone(_gateway_sentence(body, 413))
