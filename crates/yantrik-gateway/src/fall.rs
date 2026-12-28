@@ -204,7 +204,8 @@ impl Gateway {
         let asked_id = format!("{}/{}", target.account, target.model);
         let day_spent = {
             let daily = self.accounts.daily(&target.account, &target.model);
-            !daily.is_none() && !daily.takes(&self.holds.day.today(&daily.key(&target.account, &target.model), daily.end), crate::day::MIN_ANSWER)
+            (!daily.is_none() && !daily.takes(&self.holds.day.today(&daily.key(&target.account, &target.model), daily.end), crate::day::MIN_ANSWER))
+                || self.said_standing(target).is_some()
         };
         let mut body = pristine.clone();
         let writer = self.account_history(&mut body, &target.account, &lane);

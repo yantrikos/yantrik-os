@@ -177,7 +177,11 @@ impl Gateway {
     pub(crate) fn day_is_spent(&self, target: &Target, retry_after: Option<Duration>, said: &str) -> bool {
         let daily = self.accounts.daily(&target.account, &target.model);
         if daily.is_none() {
-            return false;
+            // An account whose day is not published has the one its refusal said.
+            if !said.is_empty() {
+                self.learn_said(target, retry_after, said);
+            }
+            return self.said_standing(target).is_some();
         }
         let said = said.to_ascii_lowercase();
         // Words about a minute are about a minute, whatever else they say ("quota ... per minute").
@@ -208,6 +212,12 @@ impl Gateway {
     pub(crate) fn after_429(&self, grant: &Grant, target: &Target, pristine: &Value, call: &mut Call, cause: &Cause) -> Option<(String, Target, bool)> {
         let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
         let mark = call.asked.clone();
+        if self.said_standing(target).is_some() {
+            // The account said its day is spent: another model of it with room, else the person's others.
+            if let Some((id, to)) = self.model_with_room(grant, target, need, pristine, mark.as_deref(), true) {
+                return Some((id, to, true));
+            }
+        }
         if !self.day_is_spent(target, cause.retry_after, "") {
             if self.accounts.asks_the_person() {
                 return None;
@@ -215,7 +225,10 @@ impl Gateway {
             return self.model_with_room(grant, target, need, pristine, mark.as_deref(), false).map(|(i, t)| (i, t, true));
         }
         let daily = self.accounts.daily(&target.account, &target.model);
-        let today = self.today_of(target, &daily);
+        let mut today = self.today_of(target, &daily);
+        if let Some(st) = self.said_standing(target) {
+            today.resets_in = st.resets_in.unwrap_or(st.kept_for);
+        }
         let moved = self.move_on(grant, target, need, pristine, call, &daily, &today).ok()?;
         Some((moved.0, moved.1, true))
     }

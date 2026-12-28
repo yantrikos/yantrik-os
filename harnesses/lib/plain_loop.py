@@ -122,6 +122,8 @@ GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 # account cannot take (`yantrik-gateway`, fit.rs; the shell's `pick_too_small`). A fresh install showed the last one as JSON.
 # The two about size count only on a 413, the status the gateway gives them.
 FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
+# A spent day (#2095) and a busy minute: the gateway's own sentence too, on a 429.
+FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429")
 
 
 def _gateway_sentence(body: str, status: int) -> Optional[str]:
@@ -131,11 +133,20 @@ def _gateway_sentence(body: str, status: int) -> Optional[str]:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline")
+    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline" or (status == 429 and error["code"] in FOR_A_PERSON_ON_429))
             and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
 
+
+# What a call that went through the gateway says of a refusal it did not word itself: the account is named, what to do is
+# said, and no status number is (#2095). The account is the first part of the model's `<account>/<model>`.
+GATEWAY_WORDS = {
+    401: "%(account)s rejected the key. Check the key of that account in the model settings, and that it is a key for that provider.",
+    402: "%(account)s cannot be billed: it is out of credit, or has no payment method. Add credit or a payment method with that provider.",
+    403: "%(account)s refused this request. The key may not be allowed to use that model: check what it is allowed in the model settings.",
+    429: "%(account)s takes no more requests right now. Try again in a little while.",
+}
 
 SERVICE_HERE = "The model service on this machine"
 
@@ -1073,7 +1084,10 @@ class PlainLoop(Handler):
         if said:
             # The gateway's own plain sentence (this machine is offline, a day is spent, ...): said as it is.
             return redact(said, self.config.secrets)
-        if code == 401:
+        if on_gateway and code in GATEWAY_WORDS:
+            account = model.split("/", 1)[0] if "/" in model else "The model's account"
+            sentence = GATEWAY_WORDS[code] % {"account": account, "model": model}
+        elif code == 401:
             sentence = ("%s rejected the key (401). Check the key in %s — and that it is a key "
                         "for %s, not for another provider." % (host, where, host))
         elif code == 402:

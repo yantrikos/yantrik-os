@@ -111,7 +111,8 @@ impl Gateway {
     pub(crate) fn day_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &mut Call) -> Result<Option<(String, Target)>, Refusal> {
         let daily = self.accounts.daily(&target.account, &target.model);
         if daily.is_none() {
-            return Ok(None);
+            // No day is published for this key: the one an account's refusal said, if it did.
+            return self.said_gate(grant, target, body, call);
         }
         // What the call will weigh once it is fitted to the minute's room.
         let room = self.accounts.room(&target.account, &target.model);
@@ -197,6 +198,9 @@ impl Gateway {
         if policy::decide(grant, &other, self.accounts.private_mode()) != Ok(Decision::Send) || crate::asked::kept_for_asked(grant, mark, &other).is_some() {
             return None;
         }
+        if self.said_blocks(&other, need) {
+            return None;
+        }
         let daily = self.accounts.daily(&r.account, &r.model);
         let today = self.today_of(&other, &daily);
         // An account with no published limit has no day to be spent.
@@ -260,7 +264,7 @@ impl Gateway {
     pub(crate) fn learn_from_refusal(&self, target: &Target, rid: u64, retry_after: Option<std::time::Duration>, text: &str) {
         let daily = self.accounts.daily(&target.account, &target.model);
         if daily.is_none() {
-            return;
+            return self.learn_said(target, retry_after, text);
         }
         let used = crate::budget::day_used(text);
         if used.tokens.is_some() || used.requests.is_some() {
@@ -290,6 +294,15 @@ impl Gateway {
 /// The gateway's own words for a call the day cannot take: the account, the limit, the counts and
 /// when it frees up.
 fn spent(target: &Target, daily: &Daily, today: &Today, need: u64) -> Refusal {
+    // Nothing worth a call is left: said as an account's own refusal of a day is ([`crate::said`]).
+    if !daily.takes(today, MIN_ANSWER) {
+        let tokens = daily.tokens.filter(|t| today.tokens.saturating_add(MIN_ANSWER) > *t);
+        let (counted, limit) = match tokens {
+            Some(t) => (crate::said::Counted::Tokens, Some(t)),
+            None => (crate::said::Counted::Requests, daily.requests),
+        };
+        return Refusal::new(429, DAY_SPENT, crate::said::used_up(&target.provider, counted, limit, Some(today.resets_in)));
+    }
     let when = format!("It frees up at {}, in {}.", daily.end.words(), wait_words(today.resets_in));
     let what = match daily.tokens.filter(|t| today.tokens.saturating_add(need) > *t) {
         Some(limit) => format!(
