@@ -144,7 +144,7 @@ fn only_a_model_the_card_offered_can_be_chosen_and_never_an_automatic_cross_priv
     assert_eq!(a.status, 200, "{}", a.body);
     // The card refuses what it did not offer, and an automatic switch onto or off this computer.
     let cards = crate::cards::Cards::holding(Duration::from_millis(300));
-    let card = crate::cards::Card { id: 0, harness: "pi".into(), provider: "Groq".into(), from_local: false, resets_in: Duration::ZERO, need: 1, options: vec![option("home/m", Kind::Own, true, None, 0), option("c/m", Kind::Free, false, Some(9), 1)] };
+    let card = crate::cards::Card { id: 0, harness: "pi".into(), provider: "Groq".into(), from_local: false, resets_in: Duration::ZERO, why: Default::default(), named: true, need: 1, options: vec![option("home/m", Kind::Own, true, None, 0), option("c/m", Kind::Free, false, Some(9), 1)] };
     std::thread::scope(|s| {
         s.spawn(|| assert_eq!(cards.ask(card.clone()), Some(Choice::Switch { model: "c/m".into(), auto: false })));
         let id = loop {
@@ -262,7 +262,7 @@ fn only_a_day_that_is_spent_opens_the_card_never_a_cut_a_server_error_or_a_minut
     r.up.set("cloud", &[Out::Busy(429, 30)]);
     let a = ask(&r, &r.pi, json!({}), false);
     assert_eq!(a.status, 429, "{}", a.body);
-    assert!(a.body.contains("trying again in 30 s"), "{}", a.body);
+    assert!(a.body.contains("Try again in about 30 seconds."), "{}", a.body);
     assert!(!a.body.contains("quota_spent") && !a.body.contains("for today"), "{}", a.body);
     assert_eq!(r.up.count("elsewhere"), 0);
     assert!(r.g.holds.cards.pending().is_empty());

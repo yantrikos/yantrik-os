@@ -20,7 +20,7 @@
 //! It only observes. Every change to a window still goes through `windows`, so there is one path
 //! that moves windows and this is not a second one.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -109,6 +109,19 @@ static SHELL_TITLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 
 pub fn shell_titled_count() -> usize {
     SHELL_TITLED.load(Ordering::Relaxed)
+}
+
+// Only actual compositor batches count. The shell stack can predict a raise
+// before the compositor has confirmed it.
+static SHELL_REPORTS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn shell_reports() -> u64 {
+    SHELL_REPORTS.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn confirm_shell_for_test() {
+    SHELL_REPORTS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// The title of the window in front now, or `None` when the stream is not being followed.
@@ -457,6 +470,9 @@ impl Watch {
             // activation, and the gap is not a front (`FocusLog::observe` knows this too).
             None => Compositor::Unknown,
         };
+        if front == Compositor::Shell {
+            SHELL_REPORTS.fetch_add(1, Ordering::Relaxed);
+        }
         crate::window_stack_live::stream(&apps, front);
     }
 }

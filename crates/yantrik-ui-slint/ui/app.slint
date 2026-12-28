@@ -871,16 +871,20 @@ export component App inherits Window {
     in property <[SettingsCategoryItem]> settings-categories;
     // Which Settings section is open, so anything can deep-link to one.
     in-out property <int> settings-category: 0;
-    out property <bool> guide-blocked: root.private-mode || root.approvals-waiting > 0
+    out property <bool> guide-interrupted: root.private-mode || root.approvals-waiting > 0
         || root.pending-approvals.length > 0 || root.vault-unlock.reason != "" || root.toast-queue.length > 0
         || root.settings-save-error || root.settings-provider-panel-open || root.settings-handoff-card-open
         || root.mind-menu-open || root.minds-panel-open || root.taskbar-menu-open
         || root.changes-open || root.today-open || root.quick-settings-open || root.power-menu-open
         || root.clip-panel-open || root.cheat-sheet-open || root.battery-popover-open || root.network-open
-        || root.alt-tab-open || root.ai-quick-switcher-open || root.app-window-in-front
+        || root.alt-tab-open || root.ai-quick-switcher-open
         || root.mind-panel-peeking || (root.mind-panel-open && !root.mind-panel-docks)
         || root.minimized || !SettingGuide.focused || SettingGuide.occluded;
-    property <bool> guide-page: root.current-screen == 7 && root.settings-category == 0;
+    out property <bool> guide-blocked: root.guide-interrupted || root.app-window-in-front;
+    property <bool> guide-page: root.current-screen == 7;
+    changed settings-category => {
+        if SettingGuide.page != root.settings-category { SettingGuide.invalidate(); }
+    }
     changed guide-page => { if (!root.guide-page) { SettingGuide.measured-on-page = false; } }
     out property <bool> guide-clear: root.guide-page && !root.guide-blocked;
     changed guide-clear => { if (!root.guide-clear) { SettingGuide.invalidate(); } }

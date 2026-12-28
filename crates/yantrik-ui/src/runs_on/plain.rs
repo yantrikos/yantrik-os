@@ -198,7 +198,8 @@ mod tests {
         assert!(code.contains("for r in root.runs-on-rows : Text {\n") || code.contains("text: r.details;"), "the map's exact facts are in its Details");
         let card = include_str!("../../../yantrik-ui-slint/ui/components/ai_accounts_card.slint");
         assert!(!card.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| l.contains("token")), "no token in the AI accounts card's words");
-        let rust = include_str!("../wire/settings.rs");
-        assert!(rust.contains("label: \"Minds\".into()") && !rust.contains("label: \"Harnesses\".into()"));
+        let labels = crate::config_store::setting_index::PAGES;
+        assert_eq!(labels[8], "Minds");
+        assert!(!labels.contains(&"Harnesses"));
     }
 }

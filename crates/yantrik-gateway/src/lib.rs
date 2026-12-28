@@ -60,6 +60,7 @@ mod stall_tests;
 #[cfg(test)]
 mod interrupt_tests;
 mod day;
+mod said;
 pub mod cards;
 pub mod spent;
 pub mod switch;
@@ -81,6 +82,8 @@ mod home_only_tests;
 mod ask_once_tests;
 #[cfg(test)]
 mod day_tests;
+#[cfg(test)]
+mod said_tests;
 #[cfg(test)]
 mod fall_tests;
 #[cfg(test)]

@@ -131,7 +131,8 @@ FRONT_CHOICES = ("plain", "engine")
 # What the front is given of this process's environment, and nothing else: it holds no provider
 # key of the engine's, no proxy, no database path. It finds its own model in the settings file at
 # YM_ENV_PATH (the gateway hand-over, read by the front itself), and the desktop by the door.
-FRONT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "YANTRIK_MIND_RUN", "YM_ENV_PATH", "YOS_BIN", "YOS_MCP_BIN")
+FRONT_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "YANTRIK_MIND_RUN", "YM_ENV_PATH", "YOS_BIN", "YOS_MCP_BIN",
+             "YANTRIK_MIND_CLOSING")     # 0: the model says the last word itself (harnesses/lib/closing.py)
 
 # What the engine's own background loops would start by themselves (the ones that call a model
 # or speak unprompted; the list and its evidence are in the PR for #1910). In `plain` the front

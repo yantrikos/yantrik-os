@@ -157,19 +157,18 @@ fn a_429_that_goes_back_is_the_gateways_own_sentence_and_nothing_else_of_the_ups
     assert_eq!(status, 429);
     let v: Value = serde_json::from_str(&body).unwrap();
     let m = v["error"]["message"].as_str().unwrap();
-    assert!(m.contains("is rate-limited right now (too many requests). It said: rate limit"), "{m}");
+    assert!(m.contains("takes no more requests right now. Try again in about 20 seconds.") && !m.contains("rate limit"), "{m}");
     assert_eq!(v["error"].as_object().unwrap().len(), 3, "{body}");
     assert_eq!(v.as_object().unwrap().len(), 1, "{body}");
 }
 
 #[test]
-fn the_upstream_reason_is_cut_and_its_other_fields_are_dropped() {
+fn nothing_of_the_upstream_body_is_in_the_sentence_and_the_seconds_are_the_providers() {
     let long = "x".repeat(500);
-    let reply = Reply { status: 429, content_type: "text/plain".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(json!({"error": {"message": long, "secret": "k"}, "extra": 1}).to_string().into_bytes())) };
+    let reply = Reply { status: 429, content_type: "text/plain".into(), retry_after: Some(std::time::Duration::from_secs(40)), observed: Default::default(), body: Box::new(Cursor::new(json!({"error": {"message": long, "secret": "k"}, "extra": 1}).to_string().into_bytes())) };
     let out = crate::wait::in_our_words(reply, "Groq (free)");
     let mut s = String::new();
     std::io::Read::read_to_string(&mut { out.body }, &mut s).unwrap();
-    assert!(!s.contains("secret") && !s.contains("extra"), "{s}");
-    assert!(s.contains(&"x".repeat(200)) && !s.contains(&"x".repeat(201)), "{s}");
-    assert!(s.contains("Groq (free) is rate-limited"), "{s}");
+    assert!(!s.contains("secret") && !s.contains("extra") && !s.contains("xxx"), "{s}");
+    assert!(s.contains("Groq takes no more requests right now. Try again in about 40 seconds."), "{s}");
 }

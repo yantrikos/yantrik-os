@@ -666,7 +666,17 @@ impl Gateway {
                 self.health.recovered(&target.account);
             }
         }
+        // A 429 that said the day is spent, and nowhere to carry the call on to: the account's day said
+        // in the gateway's own words, as one known beforehand is.
+        if reply.status == 429 {
+            if let Some(st) = self.said_standing(&target) {
+                return Err(self.said_refusal(&target, &st));
+            }
+        }
         let (reply, pressed) = self.recover_refusal(grant, req, &named, &target, &body, call, reply)?;
+        if (200..300).contains(&reply.status) {
+            self.said_went_through(&target, &body);
+        }
         // A personal decision authorizes exactly one provider request.
         let pristine = if pressed { None } else { pristine };
         call.status = reply.status;

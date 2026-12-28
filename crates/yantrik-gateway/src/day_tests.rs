@@ -256,7 +256,7 @@ fn a_spent_request_limit_is_said_in_counts_and_a_reset() {
     }
     let a = ask(&r, &r.pi, "cloud/gpt-oss-120b", json!({}), false);
     assert_eq!(a.status, 429);
-    assert!(a.body.contains("has used all 1,000 of today's requests") && a.body.contains("00:00 UTC"), "{}", a.body);
+    assert!(a.body.contains("cloud provider's allowance for today is used up (1,000 requests). It frees up in about 6 hours."), "{}", a.body);
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn a_call_is_never_sent_with_an_answer_of_almost_nothing() {
     }
     let a = ask(&r, &r.pi, "cloud/gpt-oss-120b", json!({"max_tokens": 4_000}), false);
     assert_eq!(a.status, 429, "{}", a.body);
-    assert!(a.body.contains("day_spent") && a.body.contains("300 of its 200K tokens left"), "{}", a.body);
+    assert!(a.body.contains("day_spent") && a.body.contains("allowance for today is used up (200,000 tokens). It frees up in about 6 hours."), "{}", a.body);
     assert_eq!(r.up.count("cloud"), 0);
     // A harness that asked for less than the minimum is not made to take more.
     let small = ask(&r, &r.pi, "cloud/gpt-oss-120b", json!({"max_tokens": 100}), false);

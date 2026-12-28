@@ -270,6 +270,11 @@ class Front(unittest.TestCase):
             "YM_TELEGRAM_TOKEN": "t", "YANTRIK_PERSON_UID": "1000"})
         self.assertEqual(sorted(env), ["HOME", "LANG", "PATH", "YANTRIK_MIND_RUN", "YM_ENV_PATH"])
 
+    def test_the_switch_for_the_closing_reaches_the_front(self):
+        # Set in the unit it did nothing on a machine (28 December): the front never got it.
+        self.assertEqual(launch.front_env({"PATH": "/bin", "YANTRIK_MIND_CLOSING": "0", "OPENAI_API_KEY": "k"}),
+                         {"PATH": "/bin", "YANTRIK_MIND_CLOSING": "0"})
+
     def test_plain_starts_the_engine_with_the_mind_args_and_the_front_under_python_isolated(self):
         real = launch.FRONT
         launch.FRONT = __file__

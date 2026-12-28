@@ -1,3 +1,4 @@
+import { PlaceBox } from "setting_guide.slint";
 // Settings → Minds → Initiative (design/initiative-inbox-2026-10-16.md, "Controls").
 //
 // What a mind may put in front of the person on its own: a global Quiet initiative switch, one row
@@ -105,6 +106,7 @@ component Choice inherits YButton {
 }
 
 export component InitiativeSettings inherits VerticalLayout {
+    out property <PlaceBox> hours-hit: {x: hours.absolute-position.x, y: hours.absolute-position.y, w: hours.width, h: hours.height};
     spacing: Theme.sp-3;
 
     Text {
@@ -165,11 +167,15 @@ export component InitiativeSettings inherits VerticalLayout {
                         wrap: word-wrap;
                     }
                 }
-                YButton {
-                    label: InitiativeState.quiet-hours;
-                    variant: 1;
-                    size: 0;
-                    clicked => { InitiativeState.next-quiet-hours(); }
+                Rectangle {
+                    width: hours-button.preferred-width; height: hours-button.height;
+                    hours := Rectangle { }
+                    hours-button := YButton {
+                        label: InitiativeState.quiet-hours;
+                        variant: 1;
+                        size: 0;
+                        clicked => { InitiativeState.next-quiet-hours(); }
+                    }
                 }
             }
 
