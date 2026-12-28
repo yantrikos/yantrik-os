@@ -23,7 +23,9 @@ struct window {
 	struct zyantrik_launch_origin_v1 *origin;
 	struct zwlr_virtual_pointer_manager_v1 *pointer;
 	int width, height, color;
-	bool active, maximized, fullscreen, terminal;
+	bool active, maximized, fullscreen, terminal, saw_narrow;
+	bool defer_inactive;
+	uint32_t deferred;
 	struct xdg_toplevel *top, *parent;
 };
 
@@ -39,8 +41,8 @@ global(void *data, struct wl_registry *registry, uint32_t id, const char *type, 
 		w->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
 	} else if (!strcmp(type, "zwlr_virtual_pointer_manager_v1")) {
 		w->pointer = wl_registry_bind(registry, id, &zwlr_virtual_pointer_manager_v1_interface, 1);
-	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 6) {
-		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 6);
+	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 7) {
+		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 7);
 	}
 }
 
@@ -62,6 +64,7 @@ configure(void *data, struct xdg_toplevel *top, int width, int height, struct wl
 		w->maximized |= *state == XDG_TOPLEVEL_STATE_MAXIMIZED;
 	}
 	if (width > 0 && height > 0) {
+		w->saw_narrow |= width == 816;
 		w->width = width;
 		w->height = height;
 		if (w->terminal && !w->maximized) {
@@ -75,6 +78,12 @@ static void
 draw(void *data, struct xdg_surface *surface, uint32_t serial)
 {
 	struct window *w = data;
+	/* A busy app can skip an intermediate configure and commit only
+	 * the latest one once the user clicks back into it. */
+	if (w->defer_inactive && !w->active) {
+		w->deferred = serial;
+		return;
+	}
 	xdg_surface_ack_configure(surface, serial);
 	int fd = memfd_create("chat-probe", MFD_CLOEXEC);
 	int bytes = w->width * w->height * 4;
@@ -161,6 +170,17 @@ static void
 click(struct zwlr_virtual_pointer_v1 *pointer, struct window *shell, struct window *app, int x)
 {
 	press(pointer, shell, app, x, BTN_LEFT);
+}
+
+static void
+shortcut(struct window *shell, struct window *app, bool open)
+{
+	if (open) {
+		zyantrik_launch_origin_v1_open_chat(shell->origin, 464);
+	} else {
+		zyantrik_launch_origin_v1_beside_chat(shell->origin, "", 0);
+	}
+	settle(shell, app);
 }
 
 int main(void)
@@ -273,6 +293,8 @@ int main(void)
 	settle(&shell, &term);
 	printf("restored terminal active %d, maximized %d width %d\n", term.active, term.maximized, term.width);
 	assert(term.maximized && term.width == 1280);
+	settle(&shell, &note);
+	assert(note.width == 816); /* Launched beside chat. No previous box. */
 	zyantrik_launch_origin_v1_focus_chat(shell.origin);
 	settle(&shell, &calc);
 	assert(shell.active);
@@ -292,6 +314,192 @@ int main(void)
 	settle(&shell, &dock);
 	printf("dock launch active %d, width %d\n", dock.active, dock.width);
 	assert(!dock.origin && !shell.active && dock.active && dock.width > note.width);
+	/* Leave a known left edge. Repeated calls must not save the narrow box. */
+	int original_height = dock.height;
+	press(pointer, &shell, &dock, 300, BTN_FORWARD);
+	for (int n = 0; n < 2; ++n) {
+		shortcut(&shell, &dock, true);
+		assert(dock.width == 816 && shell.active);
+		shortcut(&shell, &dock, false);
+		printf("ordinary restore %d: %d x %d\n", n, dock.width, dock.height);
+		assert(dock.width == 900 && dock.height == original_height);
+		click(pointer, &shell, &dock, 70);
+		assert(dock.active);
+	}
+	/* Super+K gives the chat the keyboard, but the app that was in
+	 * front stays reachable in the space beside it. */
+	zyantrik_launch_origin_v1_open_chat(shell.origin, 464);
+	settle(&shell, &dock);
+	printf("shortcut active %d, app active %d, width %d\n", shell.active, dock.active, dock.width);
+	assert(shell.active && !dock.active && dock.width == 816);
+	click(pointer, &shell, &dock, 300);
+	assert(dock.active && !shell.active);
+	/* The next open sees a clear strip. Leave a manually moved window
+	 * exactly where it is, with its right edge now left of x=780. */
+	press(pointer, &shell, &dock, 300, BTN_MIDDLE);
+	zyantrik_launch_origin_v1_open_chat(shell.origin, 464);
+	settle(&shell, &dock);
+	assert(shell.active && !dock.active);
+	click(pointer, &shell, &dock, 780);
+	assert(shell.active && !dock.active);
+	click(pointer, &shell, &dock, 300);
+	assert(dock.active && !shell.active);
+	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
+	settle(&shell, &dock);
+	assert(dock.width == 816);
+	click(pointer, &shell, &dock, 780);
+	assert(shell.active && !dock.active);
+
+	struct window cells = {.width = 988, .height = 546, .terminal = true};
+	open_window(&cells, "ordinary-terminal");
+	settle(&shell, &cells);
+	shortcut(&shell, &cells, true);
+	assert(cells.width == 806);
+	shortcut(&shell, &cells, false);
+	assert(cells.width == 988 && cells.height == 546);
+
+	struct window resize = {.width = 980, .height = 560};
+	open_window(&resize, "resize");
+	settle(&shell, &resize);
+	shortcut(&shell, &resize, true);
+	press(pointer, &shell, &resize, 300, BTN_SIDE);
+	assert(resize.width == 712);
+	shortcut(&shell, &resize, false);
+	assert(resize.width == 712);
+
+	struct window snap = {.width = 980, .height = 560};
+	open_window(&snap, "snap");
+	settle(&shell, &snap);
+	shortcut(&shell, &snap, true);
+	press(pointer, &shell, &snap, 300, BTN_EXTRA);
+	assert(snap.width > 0 && snap.width <= 640);
+	int snapped = snap.width;
+	shortcut(&shell, &snap, false);
+	assert(snap.width == snapped);
+	/* A small app that only moved also gets its position back. */
+	struct window small = {.width = 620, .height = 540};
+	open_window(&small, "small");
+	settle(&shell, &small);
+	press(pointer, &shell, &small, 600, BTN_BACK);
+	shortcut(&shell, &small, true);
+	assert(small.width == 620 && shell.active);
+	shortcut(&shell, &small, false);
+	click(pointer, &shell, &small, 900);
+	assert(small.active);
+	click(pointer, &shell, &small, 390);
+	assert(shell.active && !small.active);
+
+	struct window minimized = {.width = 960, .height = 560};
+	open_window(&minimized, "minimized");
+	settle(&shell, &minimized);
+	shortcut(&shell, &minimized, true);
+	xdg_toplevel_set_minimized(minimized.top);
+	settle(&shell, &minimized);
+	shortcut(&shell, &minimized, false);
+	assert(minimized.width == 816 && !minimized.active);
+	/* Leave the app's connection unread past the configure timeout. Close
+	 * chat before it has a chance to answer even the first resize. */
+	struct window slow = {.width = 950, .height = 540};
+	open_window(&slow, "slow");
+	settle(&shell, &slow);
+	shortcut(&shell, NULL, true);
+	assert(shell.active && !slow.saw_narrow);
+	shortcut(&shell, &slow, false);
+	assert(slow.saw_narrow && slow.width == 950 && slow.height == 540);
+
+	/* A terminal can also answer late but before close. */
+	struct window late = {.width = 988, .height = 546, .terminal = true};
+	open_window(&late, "late");
+	settle(&shell, &late);
+	shortcut(&shell, NULL, true);
+	settle(&shell, &late);
+	assert(late.width == 806);
+	shortcut(&shell, &late, false);
+	assert(late.width == 988 && late.height == 546);
+
+	/* Toggling the same snap again must recover the natural geometry.
+	 * Checking just the visible box would miss a lost tile. */
+	for (int i = 0; i < 2; ++i) {
+		uint32_t button = i ? BTN_TASK : BTN_RIGHT;
+		struct window tiled = {.width = 930, .height = 540};
+		open_window(&tiled, i ? "region" : "edge");
+		settle(&shell, &tiled);
+		press(pointer, &shell, &tiled, 600, button);
+		int width = tiled.width;
+		assert(width == (i ? 960 : 640));
+		shortcut(&shell, &tiled, true);
+		assert(shell.active && tiled.width <= 816);
+		click(pointer, &shell, &tiled, 320);
+		assert(tiled.active);
+		shortcut(&shell, &tiled, false);
+		assert(tiled.width == width);
+		click(pointer, &shell, &tiled, 1100);
+		assert(tiled.active);
+		press(pointer, &shell, &tiled, 1100, button);
+		assert(tiled.width == 930 && tiled.height == 540);
+	}
+
+	/* Move into the strip while chat is up. The next shortcut borrows
+	 * that position, not the original one or the temporary one. */
+	struct window again = {.width = 940, .height = 540};
+	open_window(&again, "again");
+	settle(&shell, &again);
+	shortcut(&shell, &again, true);
+	click(pointer, &shell, &again, 300);
+	press(pointer, &shell, &again, 300, BTN_BACK);
+	assert(again.active && again.width == 816);
+	shortcut(&shell, &again, true);
+	assert(shell.active);
+	click(pointer, &shell, &again, 300);
+	assert(again.active);
+	shortcut(&shell, &again, false);
+	assert(again.width == 816);
+	click(pointer, &shell, &again, 1150);
+	assert(again.active);
+	click(pointer, &shell, &again, 390);
+	assert(shell.active && !again.active);
+	struct window focus = {.width = 950, .height = 540};
+	open_window(&focus, "focus");
+	settle(&shell, &focus);
+	focus.defer_inactive = true;
+	shortcut(&shell, &focus, true);
+	assert(focus.deferred && !focus.active && focus.width == 816);
+	click(pointer, &shell, &focus, 300);
+	assert(focus.active && focus.width == 816);
+	focus.defer_inactive = false;
+	shortcut(&shell, &focus, false);
+	assert(focus.width == 950 && focus.height == 540);
+
+	/* After chat has given back the special state, leaving that state
+	 * must still recover the floating geometry from before chat. */
+	for (int i = 0; i < 2; ++i) {
+		struct window normal = {.width = 940, .height = 540};
+		open_window(&normal, i ? "full" : "max");
+		settle(&shell, &normal);
+		press(pointer, &shell, &normal, 600, BTN_FORWARD);
+		if (i) {
+			xdg_toplevel_set_fullscreen(normal.top, NULL);
+		} else {
+			xdg_toplevel_set_maximized(normal.top);
+		}
+		settle(&shell, &normal);
+		assert(normal.width == 1280);
+		shortcut(&shell, &normal, true);
+		assert(!normal.fullscreen && !normal.maximized && normal.width == 816);
+		shortcut(&shell, &normal, false);
+		assert(normal.width == 1280 && (i ? normal.fullscreen : normal.maximized));
+		if (i) {
+			xdg_toplevel_unset_fullscreen(normal.top);
+		} else {
+			xdg_toplevel_unset_maximized(normal.top);
+		}
+		settle(&shell, &normal);
+		assert(normal.width == 940 && normal.height == 540);
+		click(pointer, &shell, &normal, 70);
+		assert(normal.active);
+		click(pointer, &shell, &normal, 60);
+		assert(shell.active && !normal.active);
+	}
 	puts("chat placement passed");
 	return 0;
 }

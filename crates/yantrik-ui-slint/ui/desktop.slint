@@ -665,7 +665,7 @@ export component DesktopScreen inherits Rectangle {
         // Everyday mode: the top right, over whatever icons the Bench has there until it is
         // dismissed. The icons do not move out of its way: a desktop that rearranges itself for a
         // greeting is not one the person can find things on.
-        x: root.agent-mode ? 296px + Theme.sp-5 : parent.width - root.right-inset - self.width - 24px;
+        x: root.agent-mode ? 296px + Theme.sp-5 : parent.width - root.home-inset - self.width - 24px;
         y: root.agent-mode
             ? parent.height - Theme.taskbar-height - self.height - Theme.sp-4
             : Theme.status-bar-height + 16px;

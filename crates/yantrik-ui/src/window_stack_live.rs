@@ -41,13 +41,22 @@ struct Live {
     seen: bool,
     /// The front app may be beside the Lens while the keyboard stays with the shell.
     beside_chat: bool,
+    /// Last app to hold the keyboard beside chat. Mapping a new window is not a focus change.
+    chat_lender: Option<u64>,
     /// At chat close keyboard focus does not tell us what is on top. Reconcile once.
     restack_chat: bool,
 }
 
 impl Live {
     fn new() -> Self {
-        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false, restack_chat: false }
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false, beside_chat: false, chat_lender: None, restack_chat: false }
+    }
+
+    fn chat_took_keys(&mut self, lender: Option<u64>) {
+        self.chat_lender = lender;
+        self.stack.cover();
+        self.front = Compositor::Shell;
+        self.set_chat(true);
     }
 
     fn set_chat(&mut self, open: bool) {
@@ -55,6 +64,12 @@ impl Live {
             self.restack_chat = false;
         } else if self.beside_chat {
             self.restack_chat = true;
+            if let Some(id) = self.chat_lender.take() {
+                // Never revive a closed or minimised window, or cover a screen just chosen.
+                if self.stack.visible().contains(&Key::App(id)) {
+                    self.stack.app_focused(id);
+                }
+            }
         }
         self.beside_chat = open;
     }
@@ -72,6 +87,10 @@ impl Live {
 /// back into the composer must still be allowed to keep the keyboard there.
 pub(crate) fn beside_chat(open: bool) {
     with(|l| l.set_chat(open));
+}
+
+pub(crate) fn chat_took_keys(lender: Option<u64>) {
+    with(|l| l.chat_took_keys(lender));
 }
 
 pub(crate) fn chat_beside_app() -> bool {
@@ -261,10 +280,14 @@ fn take_stream(l: &mut Live, apps: &[(u64, bool)], front: Compositor, blocked: b
     let adjusted: Vec<(u64, bool)> =
         apps.iter().map(|(id, down)| (*id, *down || l.putting_away.iter().any(|(p, _)| p == id))).collect();
     l.stack.sync_apps(&adjusted);
+    if l.chat_lender.is_some_and(|id| !l.stack.contains(Key::App(id)) || l.stack.is_minimized(Key::App(id))) {
+        l.chat_lender = None;
+    }
     if let Compositor::App(id) = front {
         // Nothing waits on the shell: an app taking the focus is the person's choice, and the
         // shell stops covering. While a card waits it is not, and the mark stays.
         if !blocked {
+            l.chat_lender = l.beside_chat.then_some(id);
             l.stack.uncover();
         }
         l.stack.app_focused(id);
@@ -387,6 +410,7 @@ fn end_cover(l: &mut Live) {
 pub fn app_brought_forward(id: u64) {
     with(|l| {
         if l.stack.contains(Key::App(id)) {
+            l.chat_lender = l.beside_chat.then_some(id);
             l.stack.bring_to_top(Key::App(id));
         }
     });
@@ -541,6 +565,69 @@ mod tests {
         assert_eq!(settle_with(&mut live, false), (vec![], false));
         end_cover(&mut live);
         assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(TERM)), "and the app is back when the panel closes");
+    }
+
+    #[test]
+    fn toggling_chat_lends_the_keyboard_then_returns_it_to_the_same_app() {
+        let mut live = Live::new();
+        let apps = [(NOTES, false), (TERM, false)];
+        take_stream(&mut live, &apps, Compositor::App(NOTES), false);
+        live.stack.cover();
+        live.set_chat(true);
+        take_stream(&mut live, &apps, Compositor::Shell, false);
+        assert_eq!(settle_with(&mut live, false), (vec![], false));
+        live.set_chat(false);
+        end_cover(&mut live);
+        assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(NOTES)));
+    }
+
+    #[test]
+    fn an_app_opened_beside_chat_does_not_inherit_the_keyboard() {
+        let mut live = Live::new();
+        take_stream(&mut live, &[(NOTES, false)], Compositor::App(NOTES), false);
+        live.chat_took_keys(Some(NOTES));
+        take_stream(&mut live, &[(NOTES, false)], Compositor::Shell, false);
+        take_stream(&mut live, &[(NOTES, false), (TERM, false)], Compositor::Shell, false);
+        assert_eq!(settle_with(&mut live, false), (vec![], false));
+        live.set_chat(false);
+        end_cover(&mut live);
+        assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(NOTES)));
+    }
+
+    #[test]
+    fn returning_the_keys_respects_close_minimise_and_switching_apps() {
+        for (apps, front) in [
+            (vec![(TERM, false)], Compositor::Shell),
+            (vec![(NOTES, true), (TERM, false)], Compositor::Shell),
+            (vec![(NOTES, false), (TERM, false)], Compositor::App(TERM)),
+        ] {
+            let mut live = Live::new();
+            take_stream(&mut live, &[(NOTES, false)], Compositor::App(NOTES), false);
+            live.chat_took_keys(Some(NOTES));
+            take_stream(&mut live, &apps, front, false);
+            live.set_chat(false);
+            end_cover(&mut live);
+            assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(TERM)));
+        }
+    }
+
+    #[test]
+    fn a_click_into_the_app_and_back_still_returns_keys_to_the_last_focused_app() {
+        for last in [NOTES, TERM] {
+            let mut live = Live::new();
+            let apps = [(NOTES, false), (TERM, false)];
+            take_stream(&mut live, &apps, Compositor::App(NOTES), false);
+            live.chat_took_keys(Some(NOTES));
+            take_stream(&mut live, &apps, Compositor::Shell, false);
+            take_stream(&mut live, &apps, Compositor::App(last), false);
+            take_stream(&mut live, &apps, Compositor::Shell, false);
+            // A mind opens a third window while the person is typing again.
+            take_stream(&mut live, &[(NOTES, false), (TERM, false), (3, false)], Compositor::Shell, false);
+            assert_eq!(settle_with(&mut live, false), (vec![], false));
+            live.set_chat(false);
+            end_cover(&mut live);
+            assert_eq!(due(&mut live, false).last(), Some(&Request::Activate(last)));
+        }
     }
 
     #[test]
