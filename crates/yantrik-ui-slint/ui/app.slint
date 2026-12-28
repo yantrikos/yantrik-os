@@ -249,6 +249,11 @@ export component App inherits Window {
     property <int> vault-cursor-wanted: 0;
     /// The cursor is in the card's field. The card cannot say so any more once it is gone.
     property <bool> vault-cursor-here: false;
+    // Owned by the shell alone. A mind's question cannot supply a press here.
+    in property <string> forward-line;
+    in property <string> forward-ticket;
+    callback forward-press(string, string);
+
     property <bool> vault-card-up: root.vault-unlock.reason != "";
     changed vault-card-up => { if (!root.vault-card-up) { root.vault-cursor-here = false; } }
     /// Counts up when the person put the card away and the chat may have the cursor again (wire/vault.rs).
@@ -1518,6 +1523,8 @@ export component App inherits Window {
     in-out property <bool> fr-show-shared: false;
     in property <[string]> fr-shared-items: [];
     in property <string> fr-private-lane-words: "";
+    in property <string> fr-forward-line;
+    in property <int> fr-pick;
     in property <string> fr-sharing-words: "";
     in property <[FirstRunMind]> fr-minds: [];
     in property <bool> fr-checks-running: false;
@@ -1755,6 +1762,8 @@ export component App inherits Window {
             show-shared <=> root.fr-show-shared;
             shared-items: root.fr-shared-items;
             private-lane-words: root.fr-private-lane-words;
+            forward-line: root.fr-forward-line;
+            pick: root.fr-pick;
             sharing-words: root.fr-sharing-words;
             minds: root.fr-minds;
             checks-running: root.fr-checks-running;
@@ -3702,6 +3711,67 @@ export component App inherits Window {
         //
         // An open Lens stands in only for a card its own mind raised (`approval-in-lens`); it
         // hosts no other (control_approvals::in_the_lens), so every other card stays here, over it.
+        if root.forward-line != "" && root.current-screen == 1 && !root.vault-card-up && !root.approval-corner-shown : Rectangle {
+            width: 100%;
+            height: 100%;
+            YShadow { x: ask.x; y: ask.y; width: ask.width; height: ask.height; }
+            ask := Rectangle {
+                // Leave the conversation and the status bar visible at desktop sizes.
+                x: parent.width - self.width - Theme.sp-4
+                    - (parent.width >= root.chat-inset + self.width + 2 * Theme.sp-4 ? root.chat-inset : 0px);
+                y: Theme.status-bar-height + Theme.sp-4;
+                width: min(440px, parent.width - 2 * Theme.sp-4);
+                height: permission.preferred-height;
+                background: Theme.bg-card;
+                border-radius: Theme.r-lg;
+                border-width: 1px;
+                border-color: Theme.border-floating;
+                TouchArea {}
+                permission := VerticalLayout {
+                    padding: Theme.sp-4;
+                    spacing: Theme.sp-3;
+                    Text {
+                        text: root.forward-line;
+                        color: Theme.text-primary;
+                        font-weight: 600;
+                        font-size: Theme.fs-title-2;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "May your minds send it what they know about you? Yantrik asks once. Change your answer in Settings → AI accounts.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-headline;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        for choice in ["Share", "Keep it here", "Not now"] : Rectangle {
+                            height: 38px;
+                            horizontal-stretch: 1;
+                            border-radius: Theme.r-md;
+                            background: press.has-hover ? Theme.border-subtle : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            Text {
+                                text: choice;
+                                font-size: Theme.fs-body-strong;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            press := TouchArea {
+                                mouse-cursor: pointer;
+                                property <string> ticket;
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down { self.ticket = root.forward-ticket; }
+                                }
+                                clicked => { root.forward-press(self.ticket, choice); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if root.approval-corner-shown : Rectangle {
             width: 100%;
             height: 100%;

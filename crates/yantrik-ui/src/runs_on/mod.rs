@@ -258,6 +258,7 @@ impl RunsOn {
         }
         match &self.via_gateway {
             Some(Via::NoPick | Via::NoneShared) => return "No model picked yet".to_string(),
+            Some(Via::Refused { code, .. }) if code == "not_asked_yet" => return "Yantrik asks you first".into(),
             Some(Via::Refused { .. }) => return "Nothing is sent: the gateway refuses it".to_string(),
             _ => {}
         }
@@ -318,7 +319,7 @@ impl RunsOn {
                     "private_context_not_shared" => format!(
                         "Nothing is sent: what this Mind knows about you is not shared with the picked model's account. {message}"
                     ),
-                    "not_asked_yet" => format!("Nothing is sent until you answer: this model passes what it is sent on, and you are asked once. {message}"),
+                    "not_asked_yet" => message.clone(),
                     "private_mode" => format!("Nothing is sent. {message}"),
                     _ => format!("Nothing is sent: the gateway refuses it. {message}"),
                 }

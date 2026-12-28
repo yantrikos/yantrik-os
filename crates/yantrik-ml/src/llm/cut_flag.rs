@@ -15,6 +15,7 @@ use std::thread::ThreadId;
 #[derive(Default)]
 pub struct CutFlag {
     cut: AtomicBool,
+    children: Mutex<Vec<std::sync::Weak<CutFlag>>>,
     /// A second handle on each open socket, with the thread whose call opened it.
     sockets: Mutex<Vec<(ThreadId, TcpStream)>>,
 }
@@ -30,9 +31,20 @@ impl CutFlag {
         self.cut.load(Ordering::SeqCst)
     }
 
+    /// A fallback can be withdrawn separately. Stopping the whole model still cuts both.
+    pub fn child(&self) -> Arc<Self> {
+        let child = Arc::new(Self::default());
+        self.children.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&child));
+        if self.is_cut() { child.cut(); }
+        child
+    }
+
     /// Set the flag and shut down every socket in flight, both directions. Idempotent.
     pub fn cut(&self) {
         self.cut.store(true, Ordering::SeqCst);
+        for child in self.children.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            if let Some(flag) = child.upgrade() { flag.cut(); }
+        }
         let open = std::mem::take(&mut *self.lock());
         for (_, socket) in open {
             // A socket the server closed already has nothing left to shut.
@@ -86,4 +98,15 @@ impl Drop for CallScope {
     fn drop(&mut self) {
         self.0.release_thread();
     }
+}
+
+#[test]
+fn ask_once_fallback_can_stop_independently_and_never_outlives_primary() {
+    let parent = CutFlag::default();
+    let first = parent.child();
+    first.cut();
+    assert!(!parent.is_cut());
+    let second = parent.child();
+    parent.cut();
+    assert!(second.is_cut() && parent.child().is_cut());
 }

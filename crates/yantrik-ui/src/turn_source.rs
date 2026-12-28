@@ -557,7 +557,7 @@ mod tests {
         let feed = include_str!("agents/feed.rs");
         assert_eq!(feed.matches("if typed {").count(), 2, "both places a Lens turn opens mark it only when typed");
         let chat = include_str!("wire/chat.rs");
-        assert!(chat.contains("let active = host.active_id();"));
+        assert!(chat.contains("let active = host.map(|h| h.active_id())") && chat.contains("super::harness::BUILTIN_ID.to_string()"));
         assert!(chat.contains("lens_submission(&active, text, answer, typed, key)"));
     }
 }

@@ -20,6 +20,8 @@ pub struct CatalogueModel {
     pub model: String,
     pub name: String,
     pub caps: ModelCaps,
+    #[serde(default)]
+    pub remote: bool,
 }
 
 /// Where an account's list came from, and what went wrong when it did not come.
@@ -51,6 +53,7 @@ pub fn gateway_id(account: &str, model: &str) -> String {
 
 fn model(account: &Account, id: &str, name: &str, context: Option<u32>, tools: Option<bool>) -> CatalogueModel {
     CatalogueModel {
+        remote: false,
         id: gateway_id(&account.id, id),
         account: account.id.clone(),
         model: id.to_string(),
@@ -84,7 +87,9 @@ pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<Lis
     match listed {
         Some(Ok(list)) => {
             out.listing = Listing::Provider;
-            out.models = list.iter().map(|m| model(account, &m.id, &m.name, None, None)).collect();
+            out.models = list.iter().map(|m| CatalogueModel {
+                remote: m.remote, ..model(account, &m.id, &m.name, None, None)
+            }).collect();
         }
         Some(Err(e)) => out.listing = Listing::Failed(e.to_string()),
         None => {}

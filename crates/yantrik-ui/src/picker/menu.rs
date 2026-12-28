@@ -175,14 +175,14 @@ impl Why {
 }
 
 /// Why `mind` cannot use a model of `account`, or `None` when it can.
-pub fn why(mind: &MindSeen, account: &Account, consent: &Consent, private_mode: bool) -> Option<Why> {
+pub fn why(mind: &MindSeen, account: &Account, consent: &Consent, private_mode: bool, j: &crate::gateway::forwards::Judged) -> Option<Why> {
     if !mind.on_gateway {
         return Some(Why::OwnModels);
     }
-    if private_mode && !account.local {
+    if private_mode && (!account.local || j.forwards) {
         return Some(Why::PrivateMode);
     }
-    if mind.private_context && crate::gateway::sharing(account, consent) == crate::ai_accounts::consent::Sharing::Off {
+    if mind.private_context && !j.unasked && j.sharing.unwrap_or_else(|| crate::gateway::sharing(account, consent)) == crate::ai_accounts::consent::Sharing::Off {
         return Some(Why::SharingOff);
     }
     None
@@ -225,8 +225,10 @@ pub fn model_rows(
         out.extend(b.rows());
     }
     let lane_set = crate::ai_accounts::consent::lane(consent, accounts).is_some();
+    let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
     let row = |m: &crate::ai_accounts::models::CatalogueModel, a: &Account| {
-        let held = why(mind, a, consent, private_mode);
+        let j = crate::gateway::forwards::listed(a, m, &answers);
+        let held = why(mind, a, consent, private_mode, &j);
         let said = held.map(|w| if blocker.is_some() { String::new() } else { w.words(mind, a, lane_set) });
         let room = crate::gateway::accounts::room_for(a, &m.model);
         let small = held.is_none() && crate::harness_request::too_small(mind.request_need, &room);
@@ -235,7 +237,7 @@ pub fn model_rows(
             kind: "model",
             id: m.id.clone(),
             name: m.name.clone(),
-            detail: [a.name.clone(), caps_words(&m.caps)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+            detail: [a.name.clone(), caps_words(&m.caps), if j.unasked { "asks you first".into() } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
             disabled: held.is_some() || (small && !crate::harness_request::keeps_the_pick(&mind.id)),
             reason: said.unwrap_or_default(),
             fix: held.map(Why::fix).unwrap_or(""),

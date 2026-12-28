@@ -35,13 +35,15 @@ fn plan(harness: &str, model: &str) -> Result<(String, String), String> {
     let held = crate::picker::mind_seen(harness).zip(account.as_ref()).and_then(|(mind, a)| {
         let consent = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
         let lane_set = crate::ai_accounts::consent::lane(&consent, &crate::ai_accounts::accounts()).is_some();
-        crate::picker::menu::why(&mind, a, &consent, crate::private_mode::is_on()).map(|w| w.words(&mind, a, lane_set))
+        let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
+        let judged = crate::gateway::forwards::listed(a, found?, &answers);
+        crate::picker::menu::why(&mind, a, &consent, crate::private_mode::is_on(), &judged).map(|w| w.words(&mind, a, lane_set))
     });
     if let Some(why) = refusal(&name, held, found.is_some(), crate::harness_request::held_need_fresh(harness), &room, model) {
         return Err(why);
     }
     let a = account.ok_or_else(|| format!("No account offers `{model}`."))?;
-    Ok((name, where_words(&a.name, a.local)))
+    Ok((name, where_words(&a.name, crate::gateway::forwards::at_home(&a, &found.unwrap().model))))
 }
 
 pub(crate) fn choose_model() -> (Action, impl Fn(&Value) -> Result<Value, String> + 'static) {

@@ -101,6 +101,7 @@ pub fn decide(seen: &Seen) -> Verdict {
         return not(why_not_answering(seen.picked, seen.wired, &Ok(())).unwrap_or_default());
     }
     match &seen.route {
+        Route::Refused { code, .. } if code == "not_asked_yet" => Verdict { answered: false, say: Say::Keep },
         Route::NotKnown => Verdict { answered: false, say: Say::Keep },
         Route::Refused { code, message } => not(why_not_answering(true, true, &Err((code.clone(), message.clone()))).unwrap_or_default()),
         Route::Takes if seen.takes_tools == Some(false) => {
@@ -233,6 +234,13 @@ mod tests {
     }
 
     /// Point 2: Private mode pauses every call; it is not a refusal of this model.
+    #[test]
+    fn ask_once_unasked_is_not_a_failed_mind() {
+        let mut seen = ready();
+        seen.route = refused("not_asked_yet", "waiting");
+        assert!(matches!(decide(&seen).say, Say::Keep));
+    }
+
     #[test]
     fn private_mode_is_not_known() {
         let seen = Seen { route: Route::NotKnown, ..ready() };

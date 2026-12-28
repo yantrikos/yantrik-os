@@ -33,7 +33,7 @@ fn set(ids: &[&str]) -> BTreeSet<String> {
 }
 
 fn listed(ids: &[&str]) -> Vec<ListedModel> {
-    ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0 }).collect()
+    ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false }).collect()
 }
 
 #[test]

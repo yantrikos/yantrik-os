@@ -11,7 +11,7 @@
 pub(crate) mod accounts;
 pub(crate) mod auto;
 pub(crate) mod card;
-mod forwards;
+pub(crate) mod forwards;
 mod windows;
 
 pub(crate) use accounts::{room_of, sharing};
@@ -159,6 +159,18 @@ pub(crate) fn route_for(harness: &str, asked: &str) -> Result<yantrik_gateway::s
     let accounts = accounts::ShellAccounts { keys: accounts::Keys::NotRead };
     let grant = yantrik_gateway::Grant { harness: harness.to_string(), private_context: true };
     yantrik_gateway::server::route_call(&accounts, &grant, asked, |_| {})
+}
+
+/// Read the intended account *before* private routing substitutes the lane or refuses.
+pub(crate) fn requested(harness: &str) -> Option<(crate::ai_accounts::account::Account, String)> {
+    let asked = crate::answering::asked_for_fresh(&crate::wire::harness_provider::home_dir(), harness);
+    let accounts = accounts::ShellAccounts { keys: accounts::Keys::NotRead };
+    let grant = yantrik_gateway::Grant { harness: harness.to_owned(), private_context: true };
+    let mut original = None;
+    let _ = yantrik_gateway::server::route_call(&accounts, &grant, &asked, |route| {
+        original = crate::ai_accounts::accounts().into_iter().find(|a| a.id == route.account).map(|a| (a, route.model.clone()));
+    });
+    original
 }
 
 /// What a companion call of its own typically takes of a minute's allowance (26 Nov: about 6,300).

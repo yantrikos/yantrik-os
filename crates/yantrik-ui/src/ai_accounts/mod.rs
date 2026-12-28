@@ -269,3 +269,12 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
         }
     }
 }
+
+/// Read one fact without cloning the entire catalogue for each picker row.
+pub(crate) fn remote(account: &str, model: &str) -> bool {
+    let id = models::gateway_id(account, model);
+    if let Some(c) = CATALOGUE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return c.find(&id).is_some_and(|m| m.remote);
+    }
+    catalogue().find(&id).is_some_and(|m| m.remote)
+}

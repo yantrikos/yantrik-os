@@ -73,6 +73,7 @@ impl World {
             models: models
                 .iter()
                 .map(|m| CatalogueModel {
+                    remote: false,
                     id: format!("{id}/{m}"),
                     account: id.into(),
                     model: m.to_string(),

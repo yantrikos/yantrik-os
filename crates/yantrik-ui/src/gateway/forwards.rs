@@ -7,7 +7,7 @@ use yantrik_gateway::Sharing;
 use crate::ai_accounts::account::Account;
 use crate::ai_accounts::forwarded::{self, Forwarded};
 
-pub(super) struct Judged {
+pub(crate) struct Judged {
     /// What is sent goes on elsewhere though the server is at home.
     pub forwards: bool,
     /// Forwarding, and the person has not answered for this account at this address.
@@ -19,18 +19,81 @@ pub(super) struct Judged {
 /// `model` of `account`, judged from what `runs_on` knows (LiteLLM by port or type, Ollama's cloud
 /// names), from the switch "This server passes requests on to other services", and from the answer
 /// file. A model of an account that is not at home is never judged here: it is a cloud account.
-pub(super) fn judge(account: &Account, model: &str, answers: &Forwarded) -> Judged {
+pub(crate) fn judge(account: &Account, model: &str, answers: &Forwarded) -> Judged {
+    classify(account, model, answers, crate::ai_accounts::remote(&account.id, model))
+}
+
+pub(crate) fn listed(account: &Account, model: &crate::ai_accounts::models::CatalogueModel, answers: &Forwarded) -> Judged {
+    classify(account, &model.model, answers, model.remote)
+}
+
+pub(crate) fn classify(account: &Account, model: &str, answers: &Forwarded, remote: bool) -> Judged {
     if !account.local {
         return Judged { forwards: false, unasked: false, sharing: None };
     }
     let provider = crate::runs_on::identity::from_url(&account.base_url);
     let forwards = answers.marked_passing_on(&account.id)
+        || remote
         || crate::runs_on::forwards_elsewhere(&provider, &account.provider_type, Some(model)).is_some();
     if !forwards {
         return Judged { forwards: false, unasked: false, sharing: None };
     }
     let (sharing, unasked) = forwarded::state(answers, &account.id, &account.base_url);
     Judged { forwards: true, unasked, sharing: Some(sharing) }
+}
+
+pub(crate) fn at_home(a: &Account, model: &str) -> bool {
+    a.local && !judge(a, model, &forwarded::load(&forwarded::path())).forwards
+}
+
+pub(crate) fn lane_ok(id: &str, accounts: &[Account]) -> bool {
+    id.split_once('/').is_some_and(|(id, model)| !model.is_empty() &&
+        accounts.iter().any(|a| a.id == id && at_home(a, model)))
+}
+
+/// Use the same id allocation as the catalogue, including duplicate display names.
+pub(crate) fn saved(entry: &crate::wire::settings::ProviderStoreEntry, entries: &[crate::wire::settings::ProviderStoreEntry]) -> Option<Account> {
+    crate::ai_accounts::account::accounts(entries, &[], &Default::default(), &Default::default())
+        .into_iter().find(|a| a.entry.as_deref() == Some(&entry.id))
+}
+
+pub(crate) fn entry_forwards(entry: &crate::wire::settings::ProviderStoreEntry, entries: &[crate::wire::settings::ProviderStoreEntry]) -> bool {
+    saved(entry, entries).is_some_and(|a| !at_home(&a, &entry.model) && a.local)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Destination {
+    pub id: String,
+    pub address: String,
+    pub model: String,
+    pub line: String,
+}
+
+fn label(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(56).collect()
+}
+
+impl Destination {
+    pub fn new(a: &Account, model: &str, remote: bool) -> Option<Self> {
+        let answers = forwarded::load(&forwarded::path());
+        if !classify(a, model, &answers, remote || crate::ai_accounts::remote(&a.id, model)).forwards {
+            return None;
+        }
+        let line = if classify(a, "", &answers, false).forwards {
+            format!("Requests to {} are passed on and may leave your home.", label(&a.name))
+        } else {
+            format!("{} runs on Ollama's computers, not on yours.", label(model))
+        };
+        Some(Self { id: a.id.clone(), address: a.base_url.clone(), model: model.to_owned(), line })
+    }
+
+    pub fn answer(&self) -> Option<Sharing> {
+        forwarded::load(&forwarded::path()).answer(&self.id, &self.address)
+    }
+
+    pub fn remember(&self, sharing: Sharing) -> Result<(), String> {
+        forwarded::set_answer(&forwarded::path(), &self.id, &self.address, sharing)
+    }
 }
 
 #[cfg(test)]
@@ -84,4 +147,16 @@ mod tests {
         let j = judge(&cloud, "gpt-5:cloud", &Forwarded::default());
         assert!(!j.forwards && !j.unasked && j.sharing.is_none());
     }
+}
+
+#[test]
+fn ask_once_even_a_named_cloud_model_cannot_be_a_lane() {
+    use crate::ai_accounts::{account::*, consent::*};
+    let a = Account {
+        id: "desk".into(), name: "Desktop".into(), provider_type: "ollama".into(),
+        base_url: "http://127.0.0.1:11434/v1".into(), entry: None, key: KeyRef::None,
+        local: true, source: Source::Saved, trains_on_prompts: false, saved_model: String::new(),
+    };
+    let c = Consent { lane: Some("desk/test-cloud".into()), ..Default::default() };
+    assert_eq!(lane(&c, &[a]), None);
 }

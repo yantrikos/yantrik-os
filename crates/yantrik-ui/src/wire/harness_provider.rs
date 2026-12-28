@@ -123,10 +123,14 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
         let cpath = crate::ai_accounts::consent::path();
         let allowed = if consent_fresh { crate::ai_accounts::consent::load(&cpath) } else { crate::ai_accounts::consent::load_shown(&cpath) };
         let private = crate::private_mode::is_on();
+        let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
         let mut skipped = false;
         let found = catalogue.models().find(|m| {
             accounts.iter().any(|a| {
-                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off && (a.local || !private);
+                if a.id != m.account { return false; }
+                let j = crate::gateway::forwards::listed(a, m, &answers);
+                let usable = (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
+                    && (!private || (a.local && !j.forwards));
                 let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
                 skipped |= usable && !fits;
                 usable && fits
@@ -381,6 +385,10 @@ pub(crate) fn plan(harness: &str, provider: &str) -> Result<Plan, String> {
             }
         }
     };
+    // A direct config would bypass the per-model question and survive a later withdrawal.
+    if crate::gateway::forwards::entry_forwards(chosen, &store.entries) {
+        return plan_gateway(harness);
+    }
     // The adapter reads the key from the entry it is given, so it is given a copy that holds it.
     // A shut vault is a refusal here: nothing is written with an empty key.
     let with_key = chosen.with_resolved_key().map_err(|why| why.to_use(&chosen.name))?;

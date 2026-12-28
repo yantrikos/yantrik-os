@@ -223,6 +223,18 @@ fn a_call_with_private_context_to_a_forwarding_model_not_asked_about_is_not_sent
 }
 
 #[test]
+fn private_phone_helper_and_clock_grants_cannot_send_to_the_unasked_model() {
+    let r = rig();
+    for harness in ["phone", "helper", "clock"] {
+        let token = mint().unwrap();
+        r.gateway.tokens.register(&token, Grant { harness: harness.into(), private_context: true }).unwrap();
+        let (status, body) = ask(&r, &token, FORWARDING);
+        assert_eq!((status, body["error"]["code"].as_str()), (403, Some("not_asked_yet")), "{body}");
+        assert!(sent(&r).is_empty());
+    }
+}
+
+#[test]
 fn a_call_without_private_context_is_sent_whatever_was_answered() {
     let r = rig();
     let (status, body) = ask(&r, &r.pi, FORWARDING);

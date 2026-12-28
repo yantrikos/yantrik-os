@@ -242,7 +242,7 @@ fn not_shared() -> Status {
     Status::new("not-allowed", "not shared · set up a private lane or allow sharing", Fix::Allow)
 }
 
-fn asks_first() -> Status {
+pub(super) fn asks_first() -> Status {
     Status::new("asks-first", "asks you first · this model runs elsewhere", Fix::None)
 }
 

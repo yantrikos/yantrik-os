@@ -52,6 +52,8 @@ pub fn load(path: &Path) -> Forwarded {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn save(path: &Path, f: &Forwarded) -> Result<(), String> {
     let text = serde_json::to_string_pretty(f).map_err(|e| e.to_string())?;
     crate::private_file::write(path, format!("{text}\n").as_bytes(), crate::private_file::Publish::Replace, || Ok(()))
@@ -59,6 +61,7 @@ fn save(path: &Path, f: &Forwarded) -> Result<(), String> {
 
 /// Write the answer for `account` at `address`, replacing an earlier one for the account.
 pub fn set_answer(path: &Path, account: &str, address: &str, sharing: Sharing) -> Result<(), String> {
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load(path);
     f.answers.retain(|a| a.account != account);
     f.answers.push(Answer { account: account.into(), address: address.into(), sharing });
@@ -67,6 +70,7 @@ pub fn set_answer(path: &Path, account: &str, address: &str, sharing: Sharing) -
 
 /// Settings: "This server passes requests on to other services".
 pub fn set_passes_on(path: &Path, account: &str, on: bool) -> Result<(), String> {
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = load(path);
     f.passes_on.retain(|a| a != account);
     if on {

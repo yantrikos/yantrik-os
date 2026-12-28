@@ -18,7 +18,7 @@ pub(super) fn rooms() -> HashMap<String, Room> {
 fn model(id: &str, context: u32) -> crate::ai_accounts::models::CatalogueModel {
     let (account, name) = id.split_once('/').unwrap();
     let caps = yantrik_ml::model_caps::caps_for("openai", name, Some(context), Some(true));
-    crate::ai_accounts::models::CatalogueModel { id: id.into(), account: account.into(), model: name.into(), name: name.into(), caps }
+    crate::ai_accounts::models::CatalogueModel { remote: false, id: id.into(), account: account.into(), model: name.into(), name: name.into(), caps }
 }
 
 /// A fake token, shaped as the gateway takes one (`ygw-` and 64 hex digits): nothing here is a real one.

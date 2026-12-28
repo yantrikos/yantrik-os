@@ -27,6 +27,8 @@ pub(crate) struct ListedModel {
     pub name: String,
     /// Size on disk, from Ollama's native list. 0 when unknown.
     pub size_bytes: u64,
+    /// Ollama aliases can hide the cloud suffix. Keep only the fact, never the remote URL.
+    pub remote: bool,
 }
 
 /// Why no list came back, in words a person can act on.
@@ -171,7 +173,9 @@ pub(crate) fn parse_models(body: &str) -> Result<Vec<ListedModel>, ListError> {
             .map(str::to_string)
             .unwrap_or_else(|| id.clone());
         let size_bytes = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-        models.push(ListedModel { id, name, size_bytes });
+        let remote = ollama && ["remote_host", "remote_model"].iter()
+            .any(|key| item[*key].as_str().is_some_and(|s| !s.trim().is_empty()));
+        models.push(ListedModel { id, name, size_bytes, remote });
     }
     Ok(models)
 }
@@ -309,6 +313,10 @@ fn listing_base(base_url: &str) -> String {
 /// Where to look. An OpenAI-compatible base lists at `/models`. A bare local
 /// address (`http://host:11434`) is Ollama-style first, then OpenAI-style.
 fn candidate_paths(base: &str) -> Vec<String> {
+    // Ollama's OpenAI-compatible list omits the origin of copied models.
+    if let Some(native) = base.strip_suffix(":11434/v1") {
+        return vec![format!("{native}:11434/api/tags"), format!("{base}/models")];
+    }
     let after_scheme = base.split_once("://").map_or(base, |(_, rest)| rest);
     let has_path = after_scheme.contains('/');
     if !has_path && base.starts_with("http://") {
@@ -657,6 +665,11 @@ mod tests {
     fn a_missing_list_says_check_the_url() {
         let (base, _sent) = serve(vec![(404, "{}")]);
         assert_eq!(list_models(&format!("{base}/v1"), None, "none"), Err(ListError::NoModelList));
+    }
+
+    #[test]
+    fn ask_once_ollama_compatibility_urls_keep_the_origin() {
+        assert_eq!(candidate_paths("http://localhost:11434/v1"), ["http://localhost:11434/api/tags", "http://localhost:11434/v1/models"]);
     }
 
     #[test]

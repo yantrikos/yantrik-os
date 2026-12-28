@@ -8,6 +8,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::ai_accounts::{self, account::{Account, Source}, consent::{self, Consent, Sharing}, models::Listing, store::Catalogue};
 use crate::app_context::AppContext;
+use crate::ai_accounts::forwarded;
+use crate::gateway::forwards;
 use crate::{AiAccountRow, AiAccountsState, App, AutoSwitchRow};
 
 /// One row, as words.
@@ -21,13 +23,15 @@ pub struct Row {
     pub state: &'static str,
     pub detail: String,
     pub local: bool,
+    pub passes_on: bool,
+    pub known_proxy: bool,
     /// The person's choice as the gateway applies it: "share", "lane" or "off".
     pub sharing: &'static str,
     /// "Let your Minds that use Yantrik models share what they know about you with OpenAI".
     pub share_words: String,
     /// What happens now, in one plain sentence.
     pub private_words: String,
-    /// The three choices are offered: not local (nothing leaves it).
+    /// The choices are for an online account or for just the forwarding models of a local one.
     pub switchable: bool,
     /// Share is among them: not a free tier that may train on what it is sent.
     pub offers_share: bool,
@@ -50,8 +54,7 @@ fn lane_place(accounts: &[Account], lane_id: &str) -> &'static str {
 
 /// The saved account the built-in companion calls directly, if any. With the companion on Yantrik
 /// models (companion-models.json) it goes through the gateway like any other Mind; otherwise it
-/// talks to its saved primary provider itself, and nothing on that path reads the person's
-/// sharing choice.
+/// talks to its saved primary provider itself. Forwarding permission applies on both paths.
 pub fn companion_direct_account(accounts: &[Account]) -> Option<String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/root"));
     if crate::provider_handoff::companion::companion_on_gateway_shown(&home) {
@@ -87,6 +90,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// `direct` is the account the built-in companion calls itself ([`companion_direct_account`]).
 pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, direct: Option<&str>) -> (String, Vec<Row>) {
     let mut out = Vec::new();
+    let answers = forwarded::load(&forwarded::path());
+    let lane = consent::lane(consent, accounts);
     for a in accounts {
         let listed = catalogue.accounts.iter().find(|m| m.account == a.id);
         let models = listed.map(|m| m.models.as_slice()).unwrap_or_default();
@@ -111,8 +116,21 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             None => detail,
         };
         let sharing = crate::gateway::sharing(a, consent);
-        let lane = consent::lane(consent, accounts);
-        let private_words = if a.local {
+        let known_proxy = forwards::classify(a, "", &Default::default(), false).forwards;
+        let passes_on = known_proxy || answers.marked_passing_on(&a.id);
+        let elsewhere = a.local && (passes_on || forwards::judge(a, &a.saved_model, &answers).forwards
+            || models.iter().any(|m| forwards::listed(a, m, &answers).forwards));
+        let answer = answers.answer(&a.id, &a.base_url);
+        let private_words = if elsewhere {
+            let what = match answer {
+                None => "Yantrik asks you first.",
+                Some(Sharing::Share) => "Your minds can send what they know about you.",
+                Some(Sharing::Lane) if lane.is_some() => "Your minds use your private model.",
+                Some(Sharing::Lane) => "Choose a private model below to send messages.",
+                Some(Sharing::Off) => "Your private information stays here.",
+            };
+            format!("Models that run elsewhere \u{00b7} {what}")
+        } else if a.local {
             "On this computer or your network.".to_string()
         } else {
             // The choice binds the calls that cross the gateway: Minds that use Yantrik models.
@@ -137,8 +155,8 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             }
         };
         let lane_model = if a.local {
-            let first = listed.and_then(|m| m.models.iter().find(|m| m.name == a.saved_model).or(m.models.first())).map(|m| m.id.clone());
-            first.unwrap_or_default()
+            models.iter().filter(|m| !forwards::listed(a, m, &answers).forwards)
+                .min_by_key(|m| m.model != a.saved_model).map(|m| m.id.clone()).unwrap_or_default()
         } else {
             String::new()
         };
@@ -150,11 +168,13 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
             state,
             detail,
             local: a.local,
-            sharing: sharing.as_str(),
-            share_words: format!("Let your Minds that use Yantrik models share what they know about you with {}", a.name),
+            passes_on,
+            known_proxy,
+            sharing: if elsewhere { answer.map_or("unasked", |s| s.as_str()) } else { sharing.as_str() },
+            share_words: if elsewhere { "Share with models that run elsewhere".into() } else { format!("Let your Minds that use Yantrik models share what they know about you with {}", a.name) },
             private_words,
-            switchable: !a.local,
-            offers_share: !a.local && !a.trains_on_prompts,
+            switchable: elsewhere || !a.local,
+            offers_share: (elsewhere || !a.local) && !a.trains_on_prompts,
             is_lane: a.local && lane.as_deref().is_some_and(|l| l.starts_with(&format!("{}/", a.id))),
             lane_model,
         });
@@ -164,11 +184,22 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
     (summary, out)
 }
 
-fn render(ui: &App) {
+thread_local! {
+    // Keep addresses on this side of the interface. Consent belongs to the row shown.
+    static SHOWN: std::cell::RefCell<Vec<Account>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn shown(id: &str) -> Option<Account> {
+    let a = SHOWN.with(|s| s.borrow().iter().find(|a| a.id == id).cloned())?;
+    ai_accounts::accounts().into_iter().find(|b| b.id == id && b.base_url == a.base_url && b.entry == a.entry)
+}
+
+pub(crate) fn render(ui: &App) {
     let accounts = ai_accounts::accounts();
     let direct = companion_direct_account(&accounts);
     let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     let g = ui.global::<AiAccountsState>();
+    SHOWN.with(|s| s.replace(accounts));
     let items: Vec<AiAccountRow> = rows
         .into_iter()
         .map(|r| AiAccountRow {
@@ -179,6 +210,8 @@ fn render(ui: &App) {
             state: r.state.into(),
             detail: r.detail.into(),
             local: r.local,
+            passes_on: r.passes_on,
+            known_proxy: r.known_proxy,
             sharing: r.sharing.into(),
             share_words: r.share_words.into(),
             private_words: r.private_words.into(),
@@ -200,7 +233,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let bridge: Arc<_> = ctx.bridge.clone();
     let g = ui.global::<AiAccountsState>();
     let weak = ui.as_weak();
+    let b = bridge.clone();
     ai_accounts::on_change(move || {
+        crate::direct::refresh(&b);
         let weak = weak.clone();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
@@ -221,15 +256,40 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         ai_accounts::refresh(b.clone());
     });
     let weak = ui.as_weak();
+    let b = bridge.clone();
+    g.on_passes_on(move |id, on| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(a) = shown(&id) else { return };
+        if !a.local || forwards::classify(&a, "", &Default::default(), false).forwards { return; }
+        if let Err(e) = forwarded::set_passes_on(&forwarded::path(), &a.id, on) {
+            tracing::warn!(error = %e, "the server choice was not saved");
+        }
+        crate::direct::refresh(&b);
+        super::ai_status::refresh(&ui, &super::settings::ProviderStore::load());
+        crate::default_mind::settle_soon();
+        crate::wire::runs_on_card::publish(&ui);
+        render(&ui);
+    });
+    let weak = ui.as_weak();
+    let b = bridge.clone();
     g.on_set_sharing(move |id, choice| {
         let Some(ui) = weak.upgrade() else { return };
         let Some(sharing) = Sharing::parse(&choice) else { return };
-        let Some(a) = ai_accounts::accounts().into_iter().find(|a| a.id == id.as_str()) else { return };
-        // Nothing to choose for a local account; a free tier that may train is never shared with.
-        if a.local || (a.trains_on_prompts && sharing == Sharing::Share) {
-            return;
+        let Some(a) = shown(&id) else { return };
+        if a.trains_on_prompts && sharing == Sharing::Share { return; }
+        let result = if a.local {
+            let answers = forwarded::load(&forwarded::path());
+            if !forwards::judge(&a, &a.saved_model, &answers).forwards
+                && !ai_accounts::catalogue().models().any(|m| m.account == a.id && forwards::listed(&a, m, &answers).forwards) { return; }
+            forwarded::set_answer(&forwarded::path(), &a.id, &a.base_url, sharing)
+        } else {
+            consent::set(&consent::path(), &a.id, sharing)
+        };
+        if a.local {
+            crate::direct::refresh(&b);
+            super::ai_status::refresh(&ui, &super::settings::ProviderStore::load());
         }
-        if let Err(e) = consent::set(&consent::path(), &a.id, sharing) {
+        if let Err(e) = result {
             tracing::warn!(error = %e, "the private-context choice was not saved");
         }
         // The row of a default Mind that could not answer sends the person here.
@@ -246,13 +306,15 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
     });
     let weak = ui.as_weak();
+    let b = bridge.clone();
     g.on_use_as_lane(move |model| {
         let Some(ui) = weak.upgrade() else { return };
-        let local = model.split_once('/').is_some_and(|(acc, _)| ai_accounts::accounts().iter().any(|a| a.id == acc && a.local));
+        let local = forwards::lane_ok(&model, &ai_accounts::accounts());
         if local {
             if let Err(e) = consent::set_lane(&consent::path(), Some(&model)) {
                 tracing::warn!(error = %e, "the private lane was not saved");
             }
+            crate::direct::refresh(&b);
             crate::default_mind::settle_soon();
         }
         crate::wire::runs_on_card::publish(&ui);
@@ -328,8 +390,8 @@ mod tests {
     fn each_account_says_its_models_what_they_can_do_and_whether_private_context_may_go() {
         let a = account("openai", false, false);
         let listed = vec![
-            crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0 },
-            crate::wire::provider_models::ListedModel { id: "gpt-4o".into(), name: "gpt-4o".into(), size_bytes: 0 },
+            crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false },
+            crate::wire::provider_models::ListedModel { id: "gpt-4o".into(), name: "gpt-4o".into(), size_bytes: 0, remote: false },
         ];
         let failed = account("broken", false, true);
         let catalogue = Catalogue {
@@ -362,11 +424,28 @@ mod tests {
     }
 
     #[test]
+    fn ask_once_renamed_ollama_models_are_never_lane_choices() {
+        let mut a = account("desk", true, false);
+        a.base_url = "http://127.0.0.1:11434/v1".into();
+        a.provider_type = "ollama".into();
+        a.saved_model = "renamed".into();
+        for field in ["remote_host", "remote_model"] {
+            let list = crate::wire::provider_models::parse_models(&format!(
+                r#"{{"models":[{{"name":"renamed","{field}":"upstream"}},{{"name":"here","{field}":""}}]}}"#
+            )).unwrap();
+            let catalogue = Catalogue { accounts: vec![build(&a, &[], Some(Ok(list)))], at: 0 };
+            let (_, drawn) = rows(&catalogue, std::slice::from_ref(&a), &Consent::default(), None);
+            assert_eq!(drawn[0].lane_model, "desk/here");
+            assert!(drawn[0].switchable && drawn[0].private_words.contains("elsewhere"));
+        }
+    }
+
+    #[test]
     fn a_local_account_can_be_made_the_private_lane_and_the_card_says_so() {
         let mut home = account("ollama", true, false);
         home.base_url = "http://127.0.0.1:11434/v1".into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0 }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
         let none = Consent::default();
         let (_, drawn) = rows(&catalogue, std::slice::from_ref(&home), &none, None);
@@ -383,7 +462,7 @@ mod tests {
     fn describe_shell_reads_the_card_and_never_a_key_or_an_address() {
         let mut a = account("openai", false, false);
         a.key = crate::ai_accounts::account::KeyRef::Saved { entry: "p1".into() };
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0 }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "o4-mini".into(), name: "o4-mini".into(), size_bytes: 0, remote: false }];
         let catalogue = Catalogue { accounts: vec![build(&a, &[], Some(Ok(listed)))], at: 0 };
         let v = describe(&catalogue, std::slice::from_ref(&a), &Consent::default(), None);
         assert_eq!(v["summary"], "1 account · 1 model");
@@ -398,7 +477,7 @@ mod tests {
         let mut home = account("ollama", true, false);
         home.base_url = base_url.into();
         home.saved_model = "qwen3:8b".into();
-        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0 }];
+        let listed = vec![crate::wire::provider_models::ListedModel { id: "qwen3:8b".into(), name: "qwen3:8b".into(), size_bytes: 0, remote: false }];
         let catalogue = Catalogue { accounts: vec![build(&home, &[], Some(Ok(listed)))], at: 0 };
         (catalogue, vec![home, account("openai", false, false)])
     }

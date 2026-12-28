@@ -121,6 +121,10 @@ pub(crate) fn config_target() -> (String, String) {
     CONFIG_TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+pub(crate) fn config_kind() -> String {
+    CONFIG_LLM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.kind.clone()).unwrap_or_default()
+}
+
 /// What says the companion can be asked, as the shell has it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Provision<'a> {
@@ -367,6 +371,13 @@ pub(crate) fn refresh(ui: &App, store: &ProviderStore) {
         stopped,
     );
     super::runs_on_card::publish(ui);
+    if crate::forward_question::pending(crate::wire::harness::BUILTIN_ID) {
+        ui.set_settings_ai_status(AIStatusData {
+            detail: crate::forward_question::FIRST.into(),
+            ..card(target.as_ref(), &Health::Checking)
+        });
+        return;
+    }
     if stopped {
         ui.set_settings_ai_status(way_back_card());
         return;
@@ -442,7 +453,7 @@ mod tests {
     }
 
     fn listed(ids: &[&str]) -> Vec<ListedModel> {
-        ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0 }).collect()
+        ids.iter().map(|i| ListedModel { id: i.to_string(), name: i.to_string(), size_bytes: 0, remote: false }).collect()
     }
 
     /// What the destination line rests on: a saved primary is an API backend whatever config.yaml

@@ -268,6 +268,7 @@ fn offer() -> Offer {
         token: Token(yantrik_gateway::tokens::mint().unwrap()),
         model: "free-groq/openai/gpt-oss-120b".into(),
         models: vec![crate::ai_accounts::models::CatalogueModel {
+            remote: false,
             id: "free-groq/openai/gpt-oss-120b".into(),
             account: "free-groq".into(),
             model: "openai/gpt-oss-120b".into(),

@@ -238,7 +238,7 @@ fn deleting_the_primary_leaves_a_companion_off_yantrik_models_with_no_key_and_no
         id: "p1".into(),
         name: "Mine".into(),
         provider_type: "openai".into(),
-        base_url: "https://api.example.test/v1".into(),
+        base_url: saved("p1", true, None).base_url,
         api_key: Some(FAKE_KEY.into()),
         api_key_ref: None,
         unmigrated_key: None,
@@ -487,6 +487,8 @@ fn a_reload_for_a_provider_deleted_while_its_key_was_read_is_not_sent() {
     send(reload("gone"));
     assert!(f.told.try_iter().next().is_none(), "nothing is sent for a provider that is no longer saved");
     send(reload("kept"));
+    assert!(f.told.try_iter().next().is_none(), "the address changed while the key was being read");
+    send(crate::wire::provider_panel::Reload { base_url: saved("kept", false, None).base_url, ..reload("kept") });
     assert!(matches!(f.told.try_iter().collect::<Vec<_>>().as_slice(), [CompanionCommand::ReloadLLM { .. }]));
 }
 
@@ -591,4 +593,117 @@ fn a_pick_that_left_because_its_tier_is_off_or_its_key_is_missing_says_that_reas
     free_ai::forget_read_for_test();
     assert!(said().contains("isn't offered by any of your accounts any more"), "{}", said());
     assert!(crate::answering::gone_words("Lens", "mine/x", None).contains("isn't offered by any of your accounts any more"));
+}
+
+#[test]
+fn ask_once_the_real_catalogue_and_gateway_agree_on_an_ollama_alias() {
+    let h = home("forwarded_alias");
+    let f = Fixture::new(&h);
+    let mut entry = saved("desk", true, None);
+    entry.provider_type = "ollama".into();
+    entry.base_url = "http://127.0.0.1:11434".into();
+    entry.model = "alias".into();
+    let saved = vec![entry.clone()];
+    save_providers(saved.clone());
+    let list = accounts(&saved, &[], &Default::default(), &Default::default());
+    let models = crate::wire::provider_models::parse_models(
+        r#"{"models":[{"name":"alias","remote_model":"elsewhere"},{"name":"here"}]}"#,
+    ).unwrap();
+    let group = aa::models::build(&list[0], &[], Some(Ok(models)));
+    aa::set_listing_for_test(list, aa::store::Catalogue { accounts: vec![group], at: 0 });
+    aa::added::record(&consent::path(), &saved, &entry.id, true).unwrap();
+    let request = |mind| crate::gateway::route_for(mind, "desk/alias");
+    for mind in ["lens", "phone", "helper", "clock"] {
+        assert!(matches!(request(mind), Err(r) if r.code == "not_asked_yet"));
+    }
+    assert!(crate::gateway::route_for("phone", "desk/here").is_ok());
+    assert!(!crate::direct::allowed("ollama", "http://127.0.0.1:11434/v1", "alias"));
+    assert!(crate::gateway::forwards::entry_forwards(&entry, &saved));
+    assert!(consent::set_lane(&consent::path(), Some("desk/alias")).is_err());
+    consent::set_lane(&consent::path(), Some("desk/here")).unwrap();
+    let route = request("lens").unwrap_or_else(|r| panic!("{}", r.message));
+    assert!(route.unasked && route.target.at_home());
+    assert_eq!(route.target.model, "here");
+    let to = crate::direct::destination().expect("the direct companion sees the alias too");
+    to.remember(Sharing::Lane).unwrap();
+    crate::direct::connect(&f.bridge).unwrap();
+    assert!(matches!(f.told.try_iter().last(), Some(CompanionCommand::ReloadLLM { model, .. }) if model == "desk/here"));
+    crate::direct::connect(&f.bridge).unwrap();
+    assert!(f.told.try_iter().next().is_none(), "a second turn must not stop the private model");
+    crate::provider_handoff::companion::note_running_on("api");
+    to.remember(Sharing::Share).unwrap();
+    assert!(crate::direct::allowed("ollama", "http://127.0.0.1:11434/v1", "alias"));
+    let route = request("lens").unwrap_or_else(|r| panic!("{}", r.message));
+    assert!(route.target.forwards && !route.target.at_home() && !route.unasked);
+    to.remember(Sharing::Off).unwrap();
+    assert!(request("phone").is_err());
+    assert!(crate::gateway::route_for("lens", "desk/here").is_ok());
+    aa::set_listing_for_test(Vec::new(), Default::default());
+}
+
+#[test]
+fn ask_once_marking_a_proxy_cuts_an_armed_primary_and_withdrawing_share_cuts_it_again() {
+    let h = home("forwarded_cut");
+    let f = Fixture::new(&h);
+    let mut primary = saved("proxy", true, None);
+    primary.base_url = "http://127.0.0.1:9876/v1".into();
+    primary.provider_type = "custom".into();
+    save_providers(vec![primary.clone()]);
+    let arm = || {
+        crate::wire::provider_panel::reload_now(&primary, &*crate::wire::provider_panel::bridge_sender(&f.bridge)).unwrap();
+        assert!(matches!(f.told.try_iter().last(), Some(CompanionCommand::ReloadLLM { .. })));
+    };
+    // "Use for the companion" arms a direct connection immediately. The previous
+    // gateway preference can still be there until restart.
+    let file = crate::provider_handoff::companion::file(h.path());
+    std::fs::write(&file, r#"{"base_url":"http://127.0.0.1:7460/v1","model":"picked","api_key":"fake"}"#).unwrap();
+    arm();
+    let epoch = || f.bridge.llm_switch_for_test().epoch();
+    let before = epoch();
+    aa::forwarded::set_passes_on(&aa::forwarded::path(), "proxy", true).unwrap();
+    crate::direct::refresh(&f.bridge);
+    assert!(epoch() > before);
+    assert!(matches!(f.told.try_iter().last(), Some(CompanionCommand::StopLLM)));
+    assert!(crate::forward_question::pending(crate::wire::harness::BUILTIN_ID));
+    let target = crate::direct::destination().unwrap();
+    assert!(target.line.contains("may leave your home"));
+    target.remember(Sharing::Share).unwrap();
+    crate::direct::refresh(&f.bridge);
+    assert!(matches!(f.told.try_iter().last(), Some(CompanionCommand::ReloadLLM { .. })));
+    let before = epoch();
+    target.remember(Sharing::Off).unwrap();
+    crate::direct::refresh(&f.bridge);
+    assert!(epoch() > before);
+    assert!(matches!(f.told.try_iter().last(), Some(CompanionCommand::StopLLM)));
+    target.remember(Sharing::Share).unwrap();
+    primary.base_url = "http://127.0.0.1:9877/v1".into();
+    save_providers(vec![primary]);
+    assert!(crate::direct::destination().unwrap().answer().is_none());
+    crate::provider_handoff::companion::note_running_on("api");
+}
+
+#[test]
+fn ask_once_a_withdrawn_fallback_does_not_stop_the_primary() {
+    let h = home("forwarded_backup");
+    let f = Fixture::new(&h);
+    let primary = saved("ordinary", true, None);
+    let mut fallback = saved("backup", false, None);
+    fallback.provider_type = "ollama".into();
+    fallback.base_url = "http://127.0.0.1:11434".into();
+    fallback.model = "small-cloud".into();
+    save_providers(vec![primary.clone(), fallback.clone()]);
+    crate::wire::provider_panel::reload_now(&primary, &*crate::wire::provider_panel::bridge_sender(&f.bridge)).unwrap();
+    let epoch = f.bridge.llm_switch_for_test().epoch();
+    let parent = yantrik_ml::new_cut_flag();
+    let child = parent.child();
+    let attach = || crate::direct::backup("ollama", &fallback.base_url, &fallback.model, &child);
+    assert!(!attach());
+    let entry = crate::gateway::forwards::saved(&fallback, &[primary, fallback.clone()]).unwrap();
+    let to = crate::gateway::forwards::Destination::new(&entry, &fallback.model, false).unwrap();
+    to.remember(Sharing::Share).unwrap();
+    assert!(attach());
+    to.remember(Sharing::Off).unwrap();
+    crate::direct::refresh(&f.bridge);
+    assert!(child.is_cut() && !parent.is_cut());
+    assert_eq!(f.bridge.llm_switch_for_test().epoch(), epoch);
 }

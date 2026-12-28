@@ -225,7 +225,10 @@ pub(crate) type Sender = Arc<dyn Fn(Reload) + Send + Sync>;
 pub(crate) fn bridge_sender(bridge: &Arc<CompanionBridge>) -> Sender {
     let bridge = bridge.clone();
     Arc::new(move |r: Reload| {
-        if !ProviderStore::load().entries.iter().any(|e| e.id == r.entry_id) {
+        if !ProviderStore::load().entries.iter().any(|e| e.id == r.entry_id
+            && e.provider_type == r.provider_type
+            && reload_address(e) == r.base_url
+            && (e.model.is_empty() || e.model == r.model)) {
             tracing::info!("the companion was not moved: the saved provider was removed while its key was read");
             return;
         }
@@ -234,17 +237,21 @@ pub(crate) fn bridge_sender(bridge: &Arc<CompanionBridge>) -> Sender {
     })
 }
 
+pub(crate) fn reload_address(entry: &ProviderStoreEntry) -> String {
+    if entry.provider_type == "ollama" && !entry.base_url.contains("/v1") {
+        format!("{}/v1", entry.base_url.trim_end_matches('/'))
+    } else {
+        entry.base_url.clone()
+    }
+}
+
 /// Reload the companion onto `entry`: its saved model, or the catalogue's guess when none was
 /// chosen. The key is read from the vault; a shut vault sends nothing and says why.
 pub(crate) fn reload_now(entry: &ProviderStoreEntry, send: &dyn Fn(Reload)) -> Result<(), crate::provider_vault::KeyError> {
     let key = entry.resolve_key()?;
     let model = if entry.model.is_empty() { default_model_for(&entry.provider_type).to_string() } else { entry.model.clone() };
     // Ollama's native address needs /v1 for the OpenAI-compatible client.
-    let base_url = if entry.provider_type == "ollama" && !entry.base_url.contains("/v1") {
-        format!("{}/v1", entry.base_url.trim_end_matches('/'))
-    } else {
-        entry.base_url.clone()
-    };
+    let base_url = reload_address(entry);
     tracing::info!(provider = %entry.provider_type, model = %model, "Hot-reloading LLM with the primary provider");
     send(Reload { entry_id: entry.id.clone(), provider_type: entry.provider_type.clone(), base_url, key, model });
     Ok(())
@@ -474,7 +481,7 @@ mod tests {
     use super::*;
 
     fn model(id: &str, name: &str) -> ListedModel {
-        ListedModel { id: id.into(), name: name.into(), size_bytes: 0 }
+        ListedModel { id: id.into(), name: name.into(), size_bytes: 0, remote: false }
     }
 
     fn form(model: &str, key: Option<&str>) -> Form {

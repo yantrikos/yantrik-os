@@ -126,7 +126,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             .models()
             .filter_map(|m| {
                 let a = accounts.iter().find(|a| a.id == m.account)?;
-                let judged = super::forwards::judge(a, &m.model, &answers);
+                let judged = super::forwards::listed(a, m, &answers);
                 Some(ModelInfo {
                     id: m.id.clone(),
                     account: m.account.clone(),
@@ -249,12 +249,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
 
     fn private_lane(&self) -> Option<String> {
         let accounts = ai_accounts::accounts();
-        let lane = consent::lane(&consent::load(&consent::path()), &accounts)?;
-        // A lane that passes requests on is no lane: it does not keep anything at home.
-        let (account, model) = lane.split_once('/')?;
-        let a = accounts.iter().find(|a| a.id == account)?;
-        let answers = ai_accounts::forwarded::load(&ai_accounts::forwarded::path());
-        (!super::forwards::judge(a, model, &answers).forwards).then_some(lane)
+        consent::lane(&consent::load(&consent::path()), &accounts)
     }
 
     fn fall_to_lane(&self) -> bool {

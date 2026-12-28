@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import support  # noqa: F401  (puts harnesses/lib on the path)
@@ -247,6 +248,16 @@ class ProofTests(MemoryCase):
             "code": "private_context_not_shared"})
         self.assertFalse(row["ok"])
         self.assertEqual(row["fix"], proofs.SHARING_FIX, "a refused share is fixed in AI accounts")
+
+    def test_not_asked_yet_is_a_choice_on_this_desktop(self):
+        self.wired("pi")
+        with mock.patch.object(proofs, "gateway_token", return_value="test"):
+            row = proofs.prove_answer("pi", call=lambda _t: {
+                "error": "permission pending", "code": "not_asked_yet"})
+        self.assertFalse(row["ok"])
+        self.assertEqual(row["status"], "not_asked_yet")
+        self.assertIn("asks you first", row["says"])
+        self.assertEqual(row["fix"]["action"], "ai_accounts")
 
     def test_the_gateway_address_is_only_ever_loopback(self):
         self.assertEqual(proofs.gateway_url(""), proofs.GATEWAY_DEFAULT)
