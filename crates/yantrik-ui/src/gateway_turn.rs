@@ -65,12 +65,17 @@ fn helpers_turn(harness: &str, rows: &[AgentEntry]) -> Option<String> {
 /// the in-flight assignment's origin, known the moment the harness takes the turn; never the agents store's open turn, which a
 /// queued follow-up gets only with its first chunk (#1522, A). With no turn of `main` open, the open helpers' rows place it.
 pub fn key_in(harness: &str, rows: &[AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
+    main_key_in(harness, rows, lens_scope).or_else(|| helpers_turn(harness, rows))
+}
+
+/// The turn of `main` alone, open now: what an Allow may be bound to. The helpers' shared key ([`key_in`]) is for marks only: two
+/// helpers at work share it, so an Allow pressed for one would let the other's commands run unasked (#2049, round 4).
+pub fn main_key_in(harness: &str, rows: &[AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
     let main = format!("{harness}:main");
-    let own = rows.iter().find(|a| a.id.0 == main).and_then(|a| {
+    rows.iter().find(|a| a.id.0 == main).and_then(|a| {
         let lens = a.origin.as_ref().is_some_and(|o| o.channel == "lens").then(lens_scope);
         turn_key(harness, &a.state, a.started, a.turns, a.queued, lens)
-    });
-    own.or_else(|| helpers_turn(harness, rows))
+    })
 }
 
 #[cfg(test)]
