@@ -246,9 +246,10 @@ impl SaidDays {
         let now = self.clock.now();
         let mut days = self.days.lock().ok()?;
         let e = days.get(key)?;
-        // No credit is held for the turn it was said to; the first call of a new turn of the person
-        // is the one try. A call with no turn opens nothing.
-        let new_turn = e.counted == Counted::Credit && self.turn_of(key).is_some_and(|t| Some(t) != e.turn);
+        // No credit is held for the turn it was said to; the first call of a later turn is the one try. Later, not another: two turns
+        // open at once would else take turns and knock for ever. A call with no turn opens nothing, and the built-in companion's have
+        // none here, so after credit was added its next answer may take until the entry is over ([`KEPT_UNNAMED`]).
+        let new_turn = e.counted == Counted::Credit && self.turn_of(key).is_some_and(|t| e.turn.map_or(true, |was| t > was));
         if e.until <= now || e.mark != mark || new_turn {
             days.remove(key);
             return None;

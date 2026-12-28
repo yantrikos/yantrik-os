@@ -564,6 +564,24 @@ fn a_helpers_call_with_other_words_in_the_same_turn_is_not_a_new_try_and_opens_n
 }
 
 #[test]
+fn two_turns_open_at_once_do_not_take_turns_at_knocking() {
+    let t = typing(false);
+    t.r.up.set("cloud", &[Out::Said(429, NO_CREDIT), Out::Said(429, NO_CREDIT), Out::Ok]);
+    in_turn(&t, Some(1));
+    assert_eq!(call(&t.r, "write a poem", 0).status, 429);
+    in_turn(&t, Some(2));
+    assert_eq!(call(&t.r, "a helper's work", 0).status, 429);
+    assert_eq!(t.r.up.count("cloud"), 2, "one try for each turn");
+    for run in [1, 2, 1, 2] {
+        in_turn(&t, Some(run));
+        assert_eq!(call(&t.r, "write a poem", 1).status, 429);
+    }
+    assert_eq!(t.r.up.count("cloud"), 2, "and none for a turn that had its try");
+    in_turn(&t, Some(3));
+    assert_eq!(call(&t.r, "write a poem", 0).status, 200);
+}
+
+#[test]
 fn a_call_with_no_turn_never_opens_the_way_whatever_its_words() {
     let t = typing(false);
     t.r.up.set("cloud", &[Out::Said(429, NO_CREDIT), Out::Ok]);
