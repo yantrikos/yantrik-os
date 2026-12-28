@@ -11,11 +11,52 @@ thread_local! {
     static QUESTION: RefCell<Option<(u64, Instant, Pick)>> = const { RefCell::new(None) };
     static STARTING: Cell<Option<Instant>> = const { Cell::new(None) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    static WAITING: Cell<u32> = const { Cell::new(0) };
     static RETURN: RefCell<Option<Added>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn changing() -> bool {
     BUSY.get()
+}
+
+/// No change is running and nothing waits for one any more: the queue's message, which came later, may go.
+pub(crate) fn settled() -> bool {
+    !BUSY.get() && WAITING.get() == 0
+}
+
+/// Words that were on their way to a mind when its change began. They go once, to the mind they were for and never behind a lock;
+/// otherwise nothing is sent, that is said, and what the person typed is back in the box. A New chat lets them go, as the queue does.
+pub(crate) fn wait_out(ui: &slint::Weak<App>, text: &str, shown: bool, typed: bool, send: impl FnOnce() + 'static) {
+    let (ui, text, mind, transcript) = (ui.clone(), text.to_string(), active_id(), crate::streaming::transcript());
+    WAITING.set(WAITING.get() + 1);
+    slint::Timer::single_shot(Duration::from_millis(200), move || {
+        WAITING.set(WAITING.get().saturating_sub(1));
+        match after_wait(transcript == crate::streaming::transcript(), mind == active_id(), locked()) {
+            Waited::Send => send(),
+            Waited::LetGo => {}
+            Waited::Back => {
+                crate::streaming::say(&ui, (!shown).then_some(text.as_str()), "desktop", crate::forward_question::BACK);
+                if let Some(ui) = ui.upgrade().filter(|_| typed && !locked()) {
+                    crate::forward_question::restore_draft(&ui, &text);
+                }
+            }
+        }
+    });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Waited {
+    Send,
+    LetGo,
+    Back,
+}
+
+fn after_wait(same_chat: bool, same_mind: bool, locked: bool) -> Waited {
+    match (same_chat, same_mind && !locked) {
+        (false, _) => Waited::LetGo,
+        (true, true) => Waited::Send,
+        (true, false) => Waited::Back,
+    }
 }
 
 pub(crate) fn locked() -> bool {
@@ -324,8 +365,24 @@ fn choose_here_a_typed_stop_does_not_wait_for_the_change() {
     let chat = include_str!("../wire/chat.rs");
     let hand_over = chat.split_once("fn hand_over(").unwrap().1;
     assert!(hand_over.find("choose::changing()").unwrap() < hand_over.find("harness::host()").unwrap());
+    assert!(hand_over.split_once("harness::host()").unwrap().0.contains("starts_with('/')"), "a command never waits");
     let retry = include_str!("../wire/agents.rs").split_once("fn press_retry(").unwrap().1;
     assert!(retry.find("choose::changing()").unwrap() < retry.find("retry::press(").unwrap());
+}
+
+#[test]
+fn choose_here_words_on_their_way_go_to_the_mind_they_were_for_and_never_behind_a_lock() {
+    assert_eq!(after_wait(true, true, false), Waited::Send);
+    assert_eq!(after_wait(true, false, false), Waited::Back);
+    assert_eq!(after_wait(true, true, true), Waited::Back);
+    assert_eq!(after_wait(false, true, false), Waited::LetGo);
+    // What waits here came first: the queue's message waits for it.
+    let mut q = crate::wire::lens_queue::Queue::default();
+    q.hold("later", &crate::agents::AgentId::new("mind", crate::agents::AgentId::MAIN), "Yantrik Mind", 3, true, || 0);
+    WAITING.set(1);
+    assert!(q.due(|_| false, 3).is_none());
+    WAITING.set(0);
+    assert!(q.due(|_| false, 3).is_some());
 }
 
 #[test]

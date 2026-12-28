@@ -13,7 +13,7 @@ use crate::{direct, held_question, provider_handoff, streaming, App};
 
 pub const FIRST: &str = "Yantrik asks you first. Send a message from this desktop or choose in Settings under AI accounts.";
 const ASSIGNED: &str = "Your message was not sent. Switch DeepSeek to Yantrik models to use your private model.";
-const BACK: &str = "Your message was not sent.";
+pub(crate) const BACK: &str = "Your message was not sent.";
 const ADD: &str = "Your message was not sent. Add a local model in Settings under AI accounts and choose it as your private model.";
 const FAILED: &str = "Your choice could not be saved. Your message was not sent.";
 

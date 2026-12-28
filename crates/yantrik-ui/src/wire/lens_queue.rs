@@ -301,7 +301,7 @@ impl Queue {
     /// The message to send now that its mind is no longer `working`, taken out so it is sent once.
     /// One whose conversation was emptied since (New chat) is let go, unsent.
     pub fn due(&mut self, working: impl Fn(&AgentId) -> bool, transcript: u64) -> Option<Queued> {
-        if crate::picker::choose::changing() { return None; }
+        if !crate::picker::choose::settled() { return None; }
         if self.held.as_ref().is_some_and(|h| h.transcript != transcript) {
             self.held = None;
         }

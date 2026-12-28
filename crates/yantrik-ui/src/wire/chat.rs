@@ -264,16 +264,10 @@ fn hand_over(
     shown: bool,
     typed: bool,
 ) {
-    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too; a New chat
-    // meanwhile lets them go.
-    if crate::picker::choose::changing() {
-        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
-        let transcript = streaming::transcript();
-        slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
-            if transcript == streaming::transcript() {
-                hand_over(&ui_weak, &bridge, &text, &streams, shown, typed);
-            }
-        });
+    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too.
+    if crate::picker::choose::changing() && !text.trim_start().starts_with('/') {
+        let (weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+        crate::picker::choose::wait_out(ui_weak, text, shown, typed, move || hand_over(&weak, &bridge, &words, &streams, shown, typed));
         return;
     }
     let words = (!shown).then_some(text);
