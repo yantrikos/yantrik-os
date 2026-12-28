@@ -224,8 +224,7 @@ fn program_can_point(target: i32) -> bool {
 
 fn point(ui: &App, p: &Place, navigate: bool) {
     let guide = ui.global::<SettingGuide>();
-    let ticket = guide.get_ticket().wrapping_add(1);
-    guide.set_ticket(ticket);
+    guide.set_ticket(guide.get_ticket().wrapping_add(1));
     guide.invoke_stop();
     guide.set_page(p.page);
     guide.set_target(p.target);
@@ -242,6 +241,16 @@ fn point(ui: &App, p: &Place, navigate: bool) {
         return;
     }
     guide.set_phase(if navigate { 1 } else { 3 });
+    if !navigate {
+        guide.invoke_lit();
+    }
+}
+
+// Start the eight seconds after scroll and layout, when there is a ring to see.
+fn start_clock(ui: &App) {
+    let guide = ui.global::<SettingGuide>();
+    let ticket = guide.get_ticket().wrapping_add(1);
+    guide.set_ticket(ticket);
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_secs(8), move || {
         if let Some(ui) = weak.upgrade() {
@@ -305,20 +314,34 @@ fn show_where(ui: &App, args: &Value) -> Result<Value, String> {
 /// Already gated by may_ask and reads. A question either ends here or leaves the
 /// original sentence untouched for the usual route.
 pub fn take(weak: &slint::Weak<App>, words: &str) -> Option<&'static str> {
+    take_with_raise(weak, words, || crate::windows::raise_shell_as_stack().is_ok())
+}
+
+fn take_with_raise(
+    weak: &slint::Weak<App>,
+    words: &str,
+    raise: impl FnOnce() -> bool,
+) -> Option<&'static str> {
     let found = question(words)?;
     let ui = weak.upgrade()?;
-    let navigate = ui.get_current_screen() == 1 && allowed(&ui);
+    let navigate = matches!(ui.get_current_screen(), 1 | 7)
+        && !ui.get_guide_interrupted()
+        && !crate::session_lock::lock_asked_or_up()
+        && !crate::private_mode::is_on();
+    let page = match &found {
+        Found::One(p) | Found::Pair(p, ..) => p.page,
+        Found::None => return None,
+    };
+    let navigate = navigate && bring_forward(&ui, page, raise);
     match found {
         Found::One(p) => {
             if navigate {
-                crate::picker::open_settings(&ui, p.page);
                 point(&ui, p, true);
             }
             Some(p.instruction)
         }
         Found::Pair(a, b, line) => {
             if navigate {
-                crate::picker::open_settings(&ui, a.page);
                 let g = ui.global::<SettingGuide>();
                 g.invoke_stop();
                 g.set_page(a.page);
@@ -332,6 +355,22 @@ pub fn take(weak: &slint::Weak<App>, words: &str) -> Option<&'static str> {
         }
         Found::None => None,
     }
+}
+
+// An already open Settings can be put away in the dock. Give the stack
+// the choice before closing chat so it cannot hand the keys back over it.
+fn bring_forward(ui: &App, page: i32, raise: impl FnOnce() -> bool) -> bool {
+    let behind = crate::wire::open_screens::current().iter().any(|s| s.screen == 7 && !s.front);
+    if ui.get_app_window_in_front() || behind || crate::window_stack_live::chat_beside_app() {
+        if !raise() {
+            return false;
+        }
+        ui.set_app_window_in_front(false);
+    }
+    crate::window_stack_live::screen_brought_forward(7);
+    crate::picker::open_settings(ui, page);
+    crate::wire::dock_live::changed();
+    ui.get_guide_clear() && allowed(ui)
 }
 
 /// Observe events before delivery. A press clears the light but keeps the answer
@@ -381,6 +420,12 @@ fn input(ui: &App, state: ElementState) {
 pub fn wire(ui: &App) {
     let guide = ui.global::<SettingGuide>();
     guide.on_locate(|target, layout| bounds(target, &layout).unwrap_or_default());
+    let weak = ui.as_weak();
+    guide.on_lit(move || {
+        if let Some(ui) = weak.upgrade() {
+            start_clock(&ui);
+        }
+    });
     let weak = ui.as_weak();
     guide.on_choose(move |second| {
         let Some(ui) = weak.upgrade() else { return };

@@ -57,6 +57,7 @@ export global SettingGuide {
     in-out property <string> second;
     in-out property <int> alternative;
     callback choose(bool);
+    callback lit();
     pure callback locate(int, PlaceLayout) -> PlaceBox;
     out property <PlaceBox> hit: locate(target, layout);
     in-out property <length> help-overlap;
@@ -87,9 +88,12 @@ export global SettingGuide {
     public function measured(boxes: PlaceLayout) {
         measured-on-page = true;
         if (layout != boxes) {
+            // Late measurements on other rows do not move the outlined control.
+            // A changed viewport, page or target still invalidates the light.
+            if (phase == 3 && (layout.page != boxes.page || layout.port != boxes.port
+                    || hit != locate(target, boxes))) { unlight(); }
             layout = boxes;
             revision += 1;
-            if (phase == 3) { unlight(); }
         }
     }
 }
@@ -189,6 +193,7 @@ export component GuideMeasure inherits Rectangle {
                     && SettingGuide.hit.x + SettingGuide.hit.w <= root.places.port.x + root.places.port.w
                     && SettingGuide.hit.y + SettingGuide.hit.h <= root.places.port.y + root.places.port.h) {
                     SettingGuide.phase = 3;
+                    SettingGuide.lit();
                 } else { SettingGuide.unlight(); }
             }
         }

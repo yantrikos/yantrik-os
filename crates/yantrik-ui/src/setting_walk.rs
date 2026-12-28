@@ -44,6 +44,98 @@ const QUESTIONS: [(&str, i32, bool); 30] = [
     ("Where can I change which mind answers?", 90, false),
 ];
 
+fn in_settings(check: impl FnOnce(&App, &dyn Fn(u64)) + Send + 'static) {
+    std::thread::Builder::new().stack_size(24 * 1024 * 1024).spawn(move || {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(1));
+        slint::platform::set_platform(Box::new(Screen(window.clone(), clock.clone()))).unwrap();
+        let ui = App::new().unwrap();
+        wire(&ui);
+        ui.global::<SettingGuide>().set_focused(true);
+        ui.set_current_screen(1);
+        ui.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        let tick = |ms| {
+            clock.set(clock.get() + ms);
+            slint::platform::update_timers_and_animations();
+            let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(1280, 800);
+            ui.window().request_redraw();
+            window.draw_if_needed(|r| { r.render(pixels.make_mut_slice(), 1280); });
+        };
+        tick(1);
+        check(&ui, &tick);
+        ui.hide().unwrap();
+    }).unwrap().join().unwrap();
+}
+
+fn ask_about_size(ui: &App, tick: &dyn Fn(u64)) {
+    use crate::wire::shell_overlays::{Overlay, OverlayCoordinator};
+    ui.set_lens_chat_mode(true);
+    assert!(OverlayCoordinator::make_room(ui, Overlay::Lens));
+    ui.set_lens_open(true);
+    tick(1);
+    let covered = ui.get_app_window_in_front();
+    let mut raised = false;
+    take_with_raise(&ui.as_weak(), "how do i make the text bigger", || {
+        raised = true;
+        true
+    }).unwrap();
+    assert_eq!(raised, covered);
+    input(ui, ElementState::Released);
+    for ms in [1, 105, 105] {
+        tick(ms);
+    }
+    assert_eq!(ui.get_current_screen(), 7);
+    assert!(!ui.get_lens_open());
+    assert_eq!(ui.global::<SettingGuide>().get_phase(), 3);
+}
+
+#[test]
+fn text_size_stays_lit_for_eight_seconds_from_the_first_outline() {
+    in_settings(|ui, tick| {
+        ask_about_size(ui, tick);
+        let guide = ui.global::<SettingGuide>();
+        let hit = guide.get_hit();
+        for frame in 1..=19 {
+            tick(400);
+            if frame == 5 {
+                // Another row finished laying out. The lit control did not move.
+                let mut sample = guide.get_layout();
+                sample.wallpaper.h += 1.;
+                guide.invoke_measured(sample);
+                window_event(ui, &WindowEvent::Focused(true));
+                input(ui, ElementState::Released);
+            }
+            assert_eq!(guide.get_hit(), hit);
+            assert_eq!(guide.get_phase(), 3, "frame {frame}");
+        }
+        tick(350);
+        assert_eq!(guide.get_phase(), 3);
+        tick(60);
+        assert_eq!(guide.get_phase(), 0);
+        assert!(!guide.get_instruction().is_empty());
+    });
+}
+
+#[test]
+fn asking_again_restores_settings_from_the_dock() {
+    in_settings(|ui, tick| {
+        let mut dock = crate::wire::open_screens::OpenScreens::default();
+        ask_about_size(ui, tick);
+        dock.shown(7, |id| id == 7);
+        ui.set_current_screen(1);
+        dock.shown(1, |id| id == 7);
+        ui.set_app_window_in_front(true);
+        tick(400);
+        assert!(dock.entries(1, Some(false))[0].minimized());
+        ask_about_size(ui, tick);
+        dock.shown(ui.get_current_screen(), |id| id == 7);
+        assert!(dock.entries(7, Some(!ui.get_app_window_in_front()))[0].front);
+        assert_eq!(ui.get_settings_category(), 0);
+        assert_eq!(ui.global::<SettingGuide>().get_target(), 4);
+    });
+}
+
 fn all_pages() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(1));
