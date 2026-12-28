@@ -48,6 +48,8 @@ pub(crate) fn focus_beside(ui: &crate::App) -> bool {
     }
     // Keep the front app in the stack while the keyboard is in the
     // shell. The regular close path hands it back after the cover ends.
+    // The chat covers the apps without `raise_shell`, so the page is told here (#2099).
+    crate::wire::open_screens::note_current();
     crate::window_stack_live::chat_took_keys(lender);
     true
 }
