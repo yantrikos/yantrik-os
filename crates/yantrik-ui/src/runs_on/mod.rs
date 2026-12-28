@@ -318,6 +318,7 @@ impl RunsOn {
                     "private_context_not_shared" => format!(
                         "Nothing is sent: what this Mind knows about you is not shared with the picked model's account. {message}"
                     ),
+                    "not_asked_yet" => format!("Nothing is sent until you answer: this model passes what it is sent on, and you are asked once. {message}"),
                     "private_mode" => format!("Nothing is sent. {message}"),
                     _ => format!("Nothing is sent: the gateway refuses it. {message}"),
                 }

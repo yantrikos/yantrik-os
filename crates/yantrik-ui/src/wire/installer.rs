@@ -889,7 +889,7 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
 /// The first run's choices, carried from the live session to the new home: the sharing choice
 /// (ai-accounts.json), the text size (first-run.json) and the one model pick for every mind
 /// (picker.json). Choices only: no key in any of them.
-pub(crate) const CARRIED_CHOICES: [&str; 3] = ["ai-accounts.json", "first-run.json", "picker.json"];
+pub(crate) const CARRIED_CHOICES: [&str; 4] = ["ai-accounts.json", "ai-forwarded.json", "first-run.json", "picker.json"];
 
 /// Whether a choices file is free of anything key-like: a field named like a secret with a value,
 /// or a value shaped like a provider key. A file that is not JSON is not carried either.

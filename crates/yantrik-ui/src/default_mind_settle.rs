@@ -136,6 +136,8 @@ pub fn why_not_answering(picked: bool, wired: bool, route: &Result<(), (String, 
     }
     match route {
         Ok(()) => None,
+        // The model asks first: the person is asked when they next send a message. Not a failure.
+        Err((code, _)) if code == "not_asked_yet" => None,
         Err((code, _)) if code == "private_context_not_shared" => {
             Some("Yantrik Mind is set up but cannot use your model: sharing with that account is off. Allow it in Settings → AI accounts.".to_string())
         }
