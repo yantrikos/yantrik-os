@@ -5,6 +5,8 @@
 //! fits that, counted in bytes (a Hindi letter is three), and the `from` it names is where the text the mind really got ended.
 //! Pure: no fetch, no clock.
 
+use super::page_marks::{Marker, MARK_BYTES};
+
 /// The most characters of a page one part holds, whatever the way can carry.
 pub const PART_CHARS: usize = 20_000;
 /// The most characters of the page's address the first line says.
@@ -43,11 +45,15 @@ pub fn part(page: &Page<'_>, from: usize, most_bytes: usize) -> String {
     }
     // The body's bytes: what the way carries, less the first line, its colon and blank line, and the note's room.
     let room = most_bytes.max(LEAST_BYTES).saturating_sub(first("").len() + ":\n\n".len() + NOTE_ROOM);
-    let (mut body, mut taken) = (String::new(), 0usize);
+    // What the bridge adds to the body after the cut (`page_marks`) is part of what the way carries.
+    let (mut body, mut taken, mut marked, mut marker) = (String::new(), 0usize, 0usize, Marker::new());
     for c in page.text.chars().skip(from).take(PART_CHARS) {
-        if body.len() + c.len_utf8() > room && taken > 0 {
+        let mark = if marker.would_mark(c) { MARK_BYTES } else { 0 };
+        if body.len() + marked + mark + c.len_utf8() > room && taken > 0 {
             break;
         }
+        marker.feed(c);
+        marked += mark;
         body.push(c);
         taken += 1;
     }

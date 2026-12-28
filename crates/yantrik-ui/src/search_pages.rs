@@ -50,6 +50,19 @@ fn engine_of(address: &str) -> Option<&'static Engine> {
     })
 }
 
+/// How the refusal begins. The bridge (`yos-mcp`, `SEARCH_PAGE_REFUSED`) knows it by these words: a refusal of this kind is one it hands
+/// back, and a check that says anything else leaves its own decision as it was.
+pub const REFUSED: &str = "web_go to a search engine's results page is not how to search here.";
+
+/// Does `said` hold `name` as a whole word (or words)? "climbing" does not name Bing, nor "bravely" Brave.
+fn names_word(said: &str, name: &str) -> bool {
+    said.match_indices(name).any(|(at, found)| {
+        let before = said[..at].chars().next_back();
+        let after = said[at + found.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
 /// The sentence a mind is refused with, or `None`: `address` is not a search engine's results page, or a search failed in this turn,
 /// or the person's own words name that site.
 pub fn refusal(address: &str, search_failed_this_turn: bool, persons_words: &str) -> Option<String> {
@@ -58,11 +71,11 @@ pub fn refusal(address: &str, search_failed_this_turn: bool, persons_words: &str
         return None;
     }
     let said = persons_words.to_lowercase();
-    if engine.names.iter().any(|n| said.contains(n)) {
+    if engine.names.iter().any(|n| names_word(&said, n)) {
         return None;
     }
     Some(format!(
-        "web_go to a search engine's results page is not how to search here. Search with web_search, and read a result with web_fetch: it is one card for the \
+        "{REFUSED} Search with web_search, and read a result with web_fetch: it is one card for the \
          person and the results come back at once. web_go is for a page that needs scripts, signing in or a click. Nothing was asked and nothing was sent.",
     ))
 }
@@ -72,8 +85,9 @@ pub fn refusal(address: &str, search_failed_this_turn: bool, persons_words: &str
 static FAILED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 const KEPT: usize = 64;
 
-/// `web_search` did not give results in this turn (nobody answered, the engines failed, the words were refused): `web_go` is then
-/// allowed to try. A no from the person is not a failure: it is an answer.
+/// `web_search` was allowed and sent, and did not give results in this turn (the setting changed, the request failed or took too long,
+/// a Stop): `web_go` is then allowed to try. A card nobody answered is not a failure here, nor is a no from the person (an answer), nor
+/// words refused before any card: nothing was sent, and `web_go` to a results page stays refused.
 pub fn note_failed(agent: &str, turn: u64) {
     let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
     if !failed.iter().any(|(a, t)| a == agent && *t == turn) {
@@ -88,10 +102,15 @@ pub fn failed(agent: &str, turn: u64) -> bool {
     FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(a, t)| a == agent && *t == turn)
 }
 
+/// Is this the browser's `go`?
+pub fn is_go(app: &str, action: &str) -> bool {
+    matches!(app, "browser" | "app-browser" | "chromium") && action == "go"
+}
+
 /// For `request_approval`: the refusal of a `browser.go` to a search engine's results page, from a mind answering the person's turn. A
 /// call that is not a mind in the person's turn is nobody's to steer here, and goes to its card as before.
 pub fn refuse_go(app: &str, action: &str, args: &serde_json::Value) -> Option<String> {
-    if !matches!(app, "browser" | "app-browser" | "chromium") || action != "go" {
+    if !is_go(app, action) {
         return None;
     }
     let address = args.get("url").and_then(|u| u.as_str())?;
@@ -193,6 +212,23 @@ mod tests {
             assert_eq!(refusal(RECIPE, false, &words).is_none(), goes_through, "{said}");
             crate::agents::store().close_turn(&to, true);
         }
+    }
+
+    #[test]
+    fn a_site_is_named_by_a_whole_word_only() {
+        let bing = "https://www.bing.com/search?q=x";
+        assert!(refusal(bing, false, "I like climbing, find a route").is_some(), "climbing is not Bing");
+        assert!(refusal("https://search.brave.com/search?q=x", false, "she was bravely looking it up, bravery").is_some(), "bravely is not Brave");
+        assert_eq!(refusal(bing, false, "look on Bing."), None, "a name before a full stop");
+        assert_eq!(refusal(bing, false, "(bing) please"), None);
+        assert_eq!(refusal("https://duckduckgo.com/?q=x", false, "use duck duck go, not ddg2"), None, "words of several words");
+        assert!(refusal("https://duckduckgo.com/?q=x", false, "use duck duck goose").is_some());
+    }
+
+    #[test]
+    fn go_is_the_browsers_go_under_every_name() {
+        assert!(is_go("browser", "go") && is_go("app-browser", "go") && is_go("chromium", "go"));
+        assert!(!is_go("browser", "read") && !is_go("shell", "go"));
     }
 
     #[test]

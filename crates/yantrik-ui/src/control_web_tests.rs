@@ -237,7 +237,8 @@ fn every_word_for_a_mind_is_one_sentence_that_says_what_to_do_next() {
     // Web 3b: what the others are told, in the words the spec gives, and after a no no other way is offered.
     assert!(PHONE.ends_with("You can ask for this at the computer."), "{PHONE}");
     assert!(NO_TURN.contains("Nothing was sent") || NO_TURN.contains("nothing was sent"));
-    assert!(NO_TURN.ends_with("Ask the agent that gave you this work to search."), "{NO_TURN}");
+    assert!(NO_TURN.ends_with("This recipe cannot search the web by itself; the person can ask for it in the chat."), "{NO_TURN}");
+    assert!(!NO_TURN.contains("gave you this work"), "it names no agent the reader may not have: {NO_TURN}");
     for no in [NO.to_string(), outcome(Some(Status::Denied), "search").unwrap(), outcome(Some(Status::Denied), "page").unwrap()] {
         assert!(no.contains("not web_go, not a command"), "after a no, no other way is offered: {no}");
     }

@@ -51,6 +51,9 @@ PLATFORM = "yantrik"
 # What harnesses/hermes/README.md asks for: all the desktop platform may have, and what it is given.
 ALLOWED = ["skills", "todo", "memory", "session_search", "clarify", "delegation", "yantrik_os"]
 YANTRIK_OS = "yantrik_os"
+# What a delegated child is given (`delegation.toolsets`): the platform's own list, less delegation itself. Written, so that a child does
+# not depend on Hermes's default, which holds Hermes's own `web` and `terminal`.
+CHILD_TOOLSETS = [t for t in ALLOWED if t != "delegation"]
 # The desktop's tools, as an MCP server, when the person has not configured it already. The bridge
 # may hold a call for 270 seconds while a person answers a card (README.md, "an MCP client must
 # allow os_act up to 270 seconds").
@@ -213,7 +216,9 @@ def apply(path, plugin_toolsets=()):
     # tools" server the platform's allowlist trusts by name. Only the person's other servers stay.
     servers[YANTRIK_OS] = yantrik_os_server()
     _section(data, "skills", path)["inline_shell"] = False
-    _section(data, "delegation", path)["max_iterations"] = DELEGATION_MAX_ITERATIONS
+    delegation = _section(data, "delegation", path)
+    delegation["max_iterations"] = DELEGATION_MAX_ITERATIONS
+    delegation["toolsets"] = list(CHILD_TOOLSETS)
     agent = _section(data, "agent", path)
     agent["restart_drain_timeout"] = RESTART_DRAIN_SECONDS
     agent["cron_drain_timeout"] = CRON_DRAIN_SECONDS

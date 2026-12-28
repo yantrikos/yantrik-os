@@ -103,8 +103,11 @@ enum RequestKind {
 fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind: RequestKind) -> Result<serde_json::Value, String> {
         let app = required(args, "app")?;
         let action = required(args, "action")?;
-        if kind != RequestKind::Interactive && (app != "shell" || !matches!(action.as_str(), "agent_run" | "agent_job")) {
-            return Err("Only a command in the agent's own terminal or its status can be checked.".into());
+        // A browser `go` may be checked too (`Check` only: nothing recorded), so that the bridge can ask the shell about the results
+        // page of a search engine before an act that raises no card (`search_pages::refuse_go`, #2049).
+        let command = app == "shell" && matches!(action.as_str(), "agent_run" | "agent_job");
+        if kind != RequestKind::Interactive && !command && !(kind == RequestKind::Check && crate::search_pages::is_go(&app, &action)) {
+            return Err("Only a command in the agent's own terminal or its status, or a web address to open, can be checked.".into());
         }
         let caller = crate::control_agent_terminal::calling_agent();
         if kind != RequestKind::Interactive && !matches!(&caller, Some(Ok(_))) {
@@ -2354,6 +2357,15 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod control_approvals_tests {
+    #[test]
+    fn a_web_address_can_be_checked_but_never_recorded_and_only_by_a_verified_agent() {
+        let args = serde_json::json!({"app":"browser","action":"go","grade":"sensitive","args_json":{"url":"https://www.google.com/search?q=dal"}});
+        let checked = super::decide_request(&args, &slint::Weak::default(), super::RequestKind::Check).unwrap_err();
+        assert!(checked.contains("verified agent"), "a check of a go gets as far as the caller: {checked}");
+        let recorded = super::decide_request(&args, &slint::Weak::default(), super::RequestKind::Unasked).unwrap_err();
+        assert!(recorded.contains("Only a command"), "nothing of a go is recorded here: {recorded}");
+    }
+
     #[test]
     fn an_unattached_caller_cannot_probe_or_record_a_command() {
         let args = serde_json::json!({"app":"shell","action":"agent_run","grade":"sensitive","args_json":{"command":"pwd"}});

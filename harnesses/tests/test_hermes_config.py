@@ -29,6 +29,9 @@ _spec.loader.exec_module(hermes_config)
 
 WANTED = ["skills", "todo", "memory", "session_search", "clarify", "delegation", "yantrik_os"]
 
+# What a delegated child is given: the platform's list, less delegation itself.
+CHILD = [t for t in WANTED if t != "delegation"]
+
 # What a Hermes that has been used looks like: a model, other platforms' toolsets, a delegation
 # setting of the person's, an MCP server of their own, and the desktop platform still on
 # Hermes's own toolsets.
@@ -123,9 +126,20 @@ class HermesConfigTests(unittest.TestCase):
         self.assertEqual(got["platform_toolsets"]["telegram"], ["web", "terminal"], "another platform's is its own")
         self.assertEqual(got["model"], {"default": "nvidia/nemotron", "provider": "nvidia"})
         self.assertEqual(got["memory"], {"provider": "yantrikdb"})
-        self.assertEqual(got["delegation"], {"model": "small-one", "max_iterations": 25})
+        self.assertEqual(got["delegation"], {"model": "small-one", "max_iterations": 25, "toolsets": CHILD})
         self.assertEqual(got["mcp_servers"]["github"], {"command": "gh-mcp"}, "their server is kept")
         self.assertEqual(hermes_config.problems(self.path, stand_in()), [])
+
+    def test_a_delegated_child_is_given_its_toolsets_and_does_not_depend_on_hermess_default(self):
+        # Hermes's default for `delegation.toolsets` includes its own `web` and `terminal`: a child that has none written gets them.
+        for before in ("", "delegation:\n  toolsets: [terminal, web, file]\n", "delegation:\n  max_iterations: 40\n"):
+            self.write(before)
+            hermes_config.apply(self.path, ["spotify_like"])
+            got = self.read()["delegation"]
+            self.assertEqual(got["toolsets"], CHILD, before)
+            self.assertNotIn("web", got["toolsets"])
+            self.assertNotIn("terminal", got["toolsets"])
+            self.assertEqual(hermes_config.problems(self.path, stand_in()), [], "and `check` is content")
 
     def test_the_desktops_mcp_server_is_added_when_missing_and_theirs_is_kept(self):
         # Without it the platform names no server Hermes has, and Hermes hands it every one.
@@ -201,7 +215,7 @@ class HermesConfigTests(unittest.TestCase):
         self.assertEqual(text.count("platform_toolsets:"), 1, text)
         got = self.read()
         self.assertEqual(got["platform_toolsets"], {"yantrik": WANTED, "cli": ["terminal"]})
-        self.assertEqual(got["delegation"], {"max_iterations": 25})
+        self.assertEqual(got["delegation"], {"max_iterations": 25, "toolsets": CHILD})
 
     def test_a_file_it_cannot_safely_change_is_left_exactly_as_it_was(self):
         for text in (

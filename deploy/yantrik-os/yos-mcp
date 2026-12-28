@@ -46,6 +46,7 @@ sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_BYTES  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
 from yos_mcp_kind import facts, by_kind  # noqa: E402
+from yos_web import _fenced_text  # noqa: E402
 from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, web_ref  # noqa: E402
 
 # How `yos` ends when it made no call because the app it is for is starting (try again) or could
@@ -1451,14 +1452,25 @@ def string_result(out):
 
 
 def fenced_page(text):
-    """A page's part as a mind reads it: the shell's first line, then the site's words between the fence lines. A line of the page that
-    starts like a fence line gets `| ` in front, so the page can never close the fence or open a fake one. A sentence with no page
-    in it (the page ends before `from`) has no fence."""
+    """A page's part as a mind reads it: the shell's first line, then the site's words between the fence lines. The page's lines are
+    turned by the shell's own `yos_web._fenced_text` (the one fence of `yos web` too: a line that looks like a fence line however a
+    reader spaces or breaks it gets `| ` in front), so the page can never close the fence or open a fake one. A sentence with no
+    page in it (the page ends before `from`) has no fence."""
     head, blank, body = text.partition("\n\n")
     if not blank:
         return text
-    lines = [("| " + l) if l.startswith("--- ") else l for l in body.split("\n")]
-    return "\n".join([head, PAGE_OPEN_LINE] + lines + [PAGE_CLOSE_LINE])
+    return "\n".join([head, PAGE_OPEN_LINE, _fenced_text(body), PAGE_CLOSE_LINE])
+
+
+def web_present(action):
+    """What a mind reads of the shell's `web_search` or `web_fetch` answer: the sentence the shell printed as a JSON string, and a
+    page's part inside the fence. One presentation for the two tools and for `os_act` on either (`web_asked`)."""
+    def present(out):
+        said = string_result(out)
+        if said is None:
+            return out
+        return fenced_page(said) if action == "web_fetch" else said
+    return present
 
 
 def run_web_tool(tool, args):
@@ -1476,13 +1488,7 @@ def run_web_tool(tool, args):
         inner = {k: args[k] for k in ("number", "address", "from") if args.get(k) not in (None, "")}
         inner["carry"] = carry_bytes()
 
-    def present(out):
-        said = string_result(out)
-        if said is None:
-            return out
-        return fenced_page(said) if name == "web_fetch" else said
-
-    text, is_error = run_tool(BY_NAME["os_act"], {"app": "shell", "action": tool["agent_action"], "args": inner}, present=present)
+    text, is_error = run_tool(BY_NAME["os_act"], {"app": "shell", "action": tool["agent_action"], "args": inner}, present=web_present(name))
     return text, is_error, None
 
 
@@ -2406,6 +2412,16 @@ COMMANDS = {("terminal", "run"), ("terminal", "send_input"),
 def is_go(app, action):
     """Is this the browser's `go` — what `web_go` is, as an act on the browser's surface?"""
     return surface_name(app) in BROWSER_NAMES and action == "go"
+
+
+# How the shell's refusal of a `go` to a search engine's results page begins (`search_pages::REFUSED`).
+SEARCH_PAGE_REFUSED = "web_go to a search engine's results page is not how to search here."
+
+
+def search_page_refusal(err):
+    """The shell's sentence when it refused a `go` to a search engine's results page, from what its answer said; None for anything else."""
+    words = re.sub(r"^yos: (\S+\.app\.act refused: )?", "", (err or "").strip())
+    return words if words.startswith(SEARCH_PAGE_REFUSED) else None
 
 
 def go_url(args):
@@ -3783,13 +3799,23 @@ def _guard_act(args, wire=None):
         if checking:
             return None, None, None, None
     elif verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
-        request, _ = shell_call("request_approval", {"app": wire, "action": action, "grade": level,
-                                "purpose": purpose, "args_json": bound, "requester": requester_name(state),
-                                **({"tainted": True} if was_tainted or correction_tainted(app, action) else {})})
+        request, err = shell_call("request_approval", {"app": wire, "action": action, "grade": level,
+                                  "purpose": purpose, "args_json": bound, "requester": requester_name(state),
+                                  **({"tainted": True} if was_tainted or correction_tainted(app, action) else {})})
+        if is_go(app, action) and search_page_refusal(err):
+            return search_page_refusal(err), None, None, None
         if request and request.get("request_id"):
             verdict = "ask"
         elif rests_on_rule and not (isinstance(request, dict) and request.get("status") == "not_needed"):
             verdict = "ask"
+
+    if verdict == "run" and is_go(app, action) and not review:
+        # A `go` that runs with no card (auto, or an address already free) is still not a way to a search engine's results page: the
+        # shell, which knows the turn and the person's words, is asked first, as a check that records nothing (`search_pages::refuse_go`).
+        _, err = shell_call("check_command", {"app": wire, "action": action, "grade": level, "purpose": purpose,
+                                              "args_json": bound, "requester": requester_name(state), "dispatch": False})
+        if search_page_refusal(err):
+            return search_page_refusal(err), None, None, None
 
     if verdict == "run":
         # `detail` is the table's "ask mode would have raised a card": a read never is, so a read is
@@ -4315,6 +4341,8 @@ def run_tool_once(tool, args, present=None):
             mail_asked = True
             args = dict(args, action=MAIL_ASKED, args={})   # the mail itself goes on stdin, below
         web_asked = args["app"] in ("shell", "yantrik") and args["action"] in WEB_NAMES
+        if web_asked and present is None:
+            present = web_present(args["action"])   # the same presentation by every way to the page
         args, refusal = address_for_card(args)
         if refusal is not None:
             return policy_answer(refusal), False

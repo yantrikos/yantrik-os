@@ -1110,8 +1110,8 @@ Web 3b: the two tools for every mind (`yos-mcp`, `web_search` and `web_fetch`).
 - **Steering.** `web_go` to the results page of a known search engine (`search_pages.rs`: one short list) is refused before any card and
   names `web_search`; it goes through, with its usual card, when `web_search` failed in this turn or the person's own words in the turn
   name that site. After the person's no, the answer says to try no other way (not `web_go`, not a command).
-- **The others.** A phone's turn: "You can ask for this at the computer." A helper (no turn of the person's open for it): "Ask the agent
-  that gave you this work to search." Another search running: "Another search is running; try again in a minute."
+- **The others.** A phone's turn: "You can ask for this at the computer." A helper (no turn of the person's open for it): "This recipe cannot
+  search the web by itself; the person can ask for it in the chat." Another search running: "Another search is running; try again in a minute."
 - **Hermes.** Its own `web` and `browser` toolsets stay off (`hermes_config.py check` fails on them, on the platform's list and in
   `delegation.toolsets`), so there is one `web_search` on offer: the desktop's. Hermes's scheduled jobs run on the platform's toolsets,
   which the same check reads; anything its config does not say is Hermes's. OpenClaw has no toolset of this name here; its tool list
