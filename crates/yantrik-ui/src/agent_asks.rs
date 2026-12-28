@@ -109,6 +109,15 @@ impl<K: Kind> Drop for Waiting<K> {
     }
 }
 
+/// How the person's answer is waited for: until it comes or `wait` is over, polling the card.
+pub fn answer_of(id: &str, wait: Duration) -> Option<approvals::Status> {
+    let until = Instant::now() + wait;
+    while approvals::status(id) == Some(approvals::Status::Pending) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    approvals::status(id)
+}
+
 /// Waits are long (a card's whole life), so the work goes off the UI thread: `answering` for a caller that can be
 /// told later, or done here for one that cannot.
 pub fn off_the_ui_thread(work: impl FnOnce() -> Result<serde_json::Value, String> + Send + 'static) -> Result<serde_json::Value, String> {
