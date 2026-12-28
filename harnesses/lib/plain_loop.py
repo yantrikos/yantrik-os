@@ -133,7 +133,7 @@ def _gateway_sentence(body: str, status: int) -> Optional[str]:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON and (status == 413 or error["code"] == "offline" or (status == 429 and error["code"] in FOR_A_PERSON_ON_429))
+    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON + FOR_A_PERSON_ON_429 and (status == 413 or error["code"] == "offline" or (status == 429 and error["code"] in FOR_A_PERSON_ON_429))
             and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
