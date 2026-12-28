@@ -21,7 +21,7 @@ import uuid
 SCRIPTS = ("scripts/init-top/00-yantrik-quiet-keys", "scripts/panic/yantrik-quiet-keys")
 # The non-package scripts the tree stages (stage-boot-unlock.sh); the revisions before it are in the sets below.
 STOCK = {"hooks/yantrik-unlock": "048c8a821d65a08ba171bc03dcb9f2f3732bec54db7913d0679061bbf7d1f7dc",
-         "scripts/local-bottom/yantrik-unlock": "d4c203f7015614e21cd28ffd7a1c0eaac1b3cba887787e1b9c0e038fceb56483"}
+         "scripts/local-bottom/yantrik-unlock": "b1170a96e9c96ca8d9dcd87c4173ddc026522526da3b57c5d46c7978faa74900"}
 # Earlier stock revisions from 5–16 October. Never accept arbitrary files.
 HOOKS = {STOCK["hooks/yantrik-unlock"],
          "e68b0f3e7410926ddaa2abccbca0eacea98a79039616182a5d09ce7eabba4cac",

@@ -15,8 +15,8 @@
 # server in the initramfs (dropbear, tinyssh, openssh).
 #
 # The key the disk's password makes for the vault (#2065): the keyscript's boot-key leaves a child
-# that writes `key.new`. Here it is waited for (up to 3 s, then the child is ended whatever it is
-# doing), and renamed to `key` in the one branch that writes `typed`. On every other way out it is
+# that writes `key.new`. Here it is waited for (up to 3 s and only while it is at work, then the child
+# is ended whatever it is doing), and renamed to `key` in the one branch that writes `typed`. On every other way out it is
 # deleted, `asked` missing included. Nothing of this outlives the initramfs.
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
@@ -50,12 +50,22 @@ key_new_whole() {
         && [ "$(wc -c < "$KEY_NEW")" = 65 ] && grep -qE '^[0-9a-f]{64}$' "$KEY_NEW"
 }
 
-# Up to 3 s for a child that is still working: only when there is one, or a key.new it is making.
+# Whether the child is still at work: its process is boot-key, and not one that has died and that nobody has
+# taken notice of yet (init is a script here, which reaps nobody else's).
+child_works() {
+    pid="$(cat "$PID_FILE" 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = boot-key ] || return 1
+    case "$(sed -n 's/^.*) \([A-Za-z]\) .*$/\1/p' "/proc/$pid/stat" 2>/dev/null)" in Z|X|x) return 1 ;; esac
+    return 0
+}
+
+# Up to 3 s for a child that is still working: a start is not held up for one that has died.
 wait_for_key() {
-    [ -e "$PID_FILE" ] || [ -e "$KEY_NEW" ] || return 0
     tick=0
     while [ "$tick" -lt 30 ]; do
         key_new_whole && return 0
+        child_works || return 0
         if sleep 0.1 2>/dev/null; then tick=$((tick + 1)); else sleep 1; tick=$((tick + 10)); fi
     done
     return 0

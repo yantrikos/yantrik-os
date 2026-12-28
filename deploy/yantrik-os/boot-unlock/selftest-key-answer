@@ -54,6 +54,15 @@ check "a pid file that names some other program: that program is left alone" 'al
 kill "$CHILD" 2>/dev/null
 bottom_scene "$GOOD"; rm -f "$RUNU/key.new"; start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
 check "no child and no key.new (boot-key not used): nothing is waited for ($took ms)" '[ "$took" -lt 1000 ] && [ -f "$RUNU/typed" ] && [ ! -e "$RUNU/key" ]'
+# A child that has died holds the start up no longer: gone, or dead with nobody to take notice of it.
+bottom_scene "$GOOD"; rm "$RUNU/key.new"; "$T/bin/boot-key" 0 & GONE=$!; wait "$GONE"; echo "$GONE" > "$RUNU/child.pid"
+start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start ))
+check "a child that is gone is not waited for ($took ms), and there is no key" '[ "$took" -lt 1500 ] && nokey && [ -f "$RUNU/typed" ]'
+bottom_scene "$GOOD"; rm "$RUNU/key.new"
+sh -c '"$1" 0 & echo $! > "$2"; exec sleep 20' sh "$T/bin/boot-key" "$RUNU/child.pid" & KEEPER=$!
+sleep 1; DEAD="$(sed -n 's/^.*) \([A-Za-z]\) .*$/\1/p' "/proc/$(cat "$RUNU/child.pid")/stat" 2>/dev/null)"
+start="$(NOW_MS)"; bkbottom; took=$(( $(NOW_MS) - start )); kill "$KEEPER" 2>/dev/null; wait "$KEEPER" 2>/dev/null
+check "nor one that died and was not reaped (state $DEAD, $took ms)" '[ "$DEAD" = Z ] && [ "$took" -lt 1500 ] && nokey'
 bottom_scene "$GOOD"; : > "$RUNU/boot-key.try"; echo 1 > "$RUNU/child.pid"; bkbottom
 check "nothing of this outlives the initramfs: no mark, no pid file" '[ ! -e "$RUNU/boot-key.try" ] && [ ! -e "$RUNU/child.pid" ]'
 
@@ -194,3 +203,6 @@ try up 0 "$PW" >/dev/null; wait_key
 bkbottom
 cp /proc/uptime "$T/uptime"; cp /proc/sys/kernel/random/boot_id "$T/boot_id"
 check "askpass, then local-bottom, then consume: the answer carries the crate's derive of the password and the disk's uuid" '[ "$(kconsume)" = "typed pranab $PW_KEY" ] && [ -z "$(left)" ]'
+
+# Whoever asks `consume` first in the session gets the key: nothing but these two starts before the shell.
+check "the session's autostart starts the system's two programs and nothing else"     '[ "$(grep -v "^#" "$HERE/../../../config/labwc/autostart" | grep "&$" | grep -oE "(swaybg|lxpolkit) .*&$|[^ ]+ &$" | awk "{ print \$1 }" | tr "\n" " ")" = "swaybg lxpolkit " ] && [ "$(grep -cvE "^#|^$|^SPLASH=" "$HERE/../../../config/labwc/autostart")" = 2 ]'

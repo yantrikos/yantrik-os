@@ -113,6 +113,11 @@ build "luks,initramfs,keyscript=$KS"
 has "^(usr/)?lib/yantrik/boot-unlock/askpass$" "the keyscript is in the initramfs"
 has "cryptsetup/askpass$" "and cryptsetup's text prompt it falls back to"
 [ -x "$BOOT_KEY" ] && has "^(usr/)?lib/yantrik/boot-unlock/boot-key$" "boot-key, which derives the vault's key"
+# And that it runs there, with that image's own libraries and nothing else: called without arguments it says 2.
+if [ -x "$BOOT_KEY" ]; then
+    chroot "$ROOT" "$BOOT_KEY" </dev/null >/dev/null 2>"$T/boot-key.err"; rc=$?
+    [ "$rc" = 2 ] && ok "boot-key runs in the initramfs" || bad "boot-key runs in the initramfs (exit $rc: $(head -n1 "$T/boot-key.err"))"
+fi
 has "^scripts/local-bottom/yantrik-unlock$" "the signed-in marker script"
 has "^scripts/init-top/00-yantrik-quiet-keys$" "the script that keeps early keys off the screen"
 has "bin/(stty|busybox)$" "and the stty it needs"

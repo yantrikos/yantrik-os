@@ -422,7 +422,7 @@ if [ -x "$TARGET_DIR/boot-key" ]; then
   install -d -m 0755 "$ROOT/share/boot-unlock" && install -m 0755 "$TARGET_DIR/boot-key" "$ROOT/share/boot-unlock/boot-key" \
     || fail "boot-key could not be staged"
 else
-  echo "   (no boot-key in $TARGET_DIR: the image keeps today's one-password start)"
+  fail "no boot-key in $TARGET_DIR (cargo build --release -p yantrik-boot-key) — an image made from this bundle would ask for the password twice"
 fi
 # The file that says this desktop reads `typed <user> <key>` (consume gives the key only when it is in
 # /opt/yantrik/share, root-owned): never in a bundle whose shell does not parse that line (#2077), and
