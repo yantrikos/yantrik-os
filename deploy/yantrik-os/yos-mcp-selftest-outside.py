@@ -66,7 +66,11 @@ class Desk:
 DESK = Desk()
 
 
+RAN = []
+
+
 def run_yos(argv, timeout, **kw):
+    RAN.append(list(argv))
     answer = ANSWER
     return mcp._Ran(0, answer % (argv[2] if len(argv) > 2 else "app") if "%s" in answer else answer, "")
 
@@ -170,6 +174,37 @@ mcp.sync_scope()
 check("the receiver holds what the sender read", "os_describe" in mcp._SAW_PRIVATE and mcp.read_something(), mcp._SAW_PRIVATE)
 check("and what the sender took in from outside", correction_asks())
 mcp.shell_call = DESK.call
+
+# 8. A mark that could not be written is known to the bridge alone: a hand-over made meanwhile carries `outside` all the same,
+# because the bridge tells the desktop in the call that hands over, before the hand-over leaves.
+def handed_over():
+    return [a for a in RAN if "new_agent" in a]
+
+
+forget()
+DESK.broken = True
+act("notes", "read_notes")
+DESK.broken = False
+del RAN[:], DESK.marks[:]
+act("shell", "new_agent", {"mind": "pi", "task": "t"})
+check("a hand-over after a lost mark: it went", len(handed_over()) == 1, RAN)
+check("and the desktop was told `outside` first", "notes.read_notes" in DESK.outside, (DESK.outside, DESK.marks))
+forget()
+DESK.broken = True
+act("notes", "read_notes")
+del RAN[:]
+text = act("shell", "new_agent", {"mind": "pi", "task": "t"})
+check("the desktop cannot be told: nothing is handed over", handed_over() == [] and "REFUSED" in text, (RAN, text))
+forget()
+DESK.broken = True
+act("notes", "read_notes")
+del RAN[:]
+act("shell", "stop_agent", {"agent": "pi:c-1"})
+check("a call that hands nothing over is not held up", any("stop_agent" in a for a in RAN), RAN)
+forget()
+del RAN[:]
+act("shell", "new_agent", {"mind": "pi", "task": "t"})
+check("a hand-over with nothing lost asks nothing more", len(handed_over()) == 1 and DESK.marks == [], (RAN, DESK.marks))
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

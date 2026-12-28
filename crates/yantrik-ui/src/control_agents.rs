@@ -638,7 +638,12 @@ pub fn hand_off_as(
         }
     }
     let mind = role.pick_mind(&catalog::minds_now(host))?;
-    let from = parent.map(Seat::of_agent).unwrap_or(Seat::Nowhere);
+    // A recipe's agent takes the marks of the run (what the agents before it gave back, and what the one that asked for the run had);
+    // an agent handed work by another takes that one's. A run nobody asked for, and no agent before it, holds nothing: nothing is lost.
+    let from = match recipe {
+        Some(run) => seat::into_run(&run.id, parent),
+        None => parent.map(Seat::of_agent).unwrap_or(Seat::Nowhere),
+    };
     let hold = |agent: &AgentId| {
         seat::carry(&from, &Seat::receiver(agent));
         reaches::hold(host, agent, role)
@@ -915,7 +920,11 @@ pub fn poll_for_recipe(host: Option<&Host>, recipe_id: &str, agent: &AgentId) ->
         None => AgentPoll::Failed(format!("the desktop no longer knows `{agent}`")),
         Some((false, _)) => AgentPoll::Failed(format!("`{agent}` was not started by this recipe")),
         Some((true, Some(answered))) => match answered.outcome() {
-            Ok(text) => AgentPoll::Answered(text.to_owned()),
+            Ok(text) => {
+                // Its marks go back to the run, before the next step's agent takes its first word.
+                seat::carry(&Seat::receiver(agent), &Seat::Run(recipe_id.to_string()));
+                AgentPoll::Answered(text.to_owned())
+            }
             Err(why) => AgentPoll::Failed(why.to_owned()),
         },
         // Its turn is still open: working while its conversation is live — waiting on the person

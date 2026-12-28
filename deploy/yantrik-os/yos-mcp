@@ -2187,6 +2187,27 @@ def saw_private(what):
     adopt_scope(result, marked=what)
 
 
+LOST_MARKS_UNTOLD = ("this conversation read outside text that the desktop was not told of, and it cannot be told now, so the work "
+                     "would reach the other agent without it: nothing was handed over. Try again in a moment")
+
+
+def tell_lost_marks(app, action):
+    """A mark that could not be written is known to this bridge alone, and the desktop copies what it knows to the one a hand-over
+    is for (#2049). So the call that hands over says it first: each lost mark is written again, before the hand-over leaves. A
+    desktop that does not follow this bridge (no token) copies nothing whatever is said, so there is nothing to tell it. Returns why
+    nothing is handed over when the desktop cannot be told, else None."""
+    if TAINT_OFF or (surface_name(app), action) not in HANDOFFS:
+        return None
+    with _SCOPE_LOCK:
+        lost = list(dict.fromkeys(_OUTSIDE_LOST))
+    for what in lost:
+        result, err = shell_call("taint_mark", mark_payload(what), timeout=SCOPE_CALL_TIMEOUT)
+        if result is None or (err is not None and not NO_SCOPE_FOR_CALLER.search(err)):
+            return LOST_MARKS_UNTOLD
+        adopt_scope(result, marked=what)
+    return None
+
+
 def outside_mark(what):
     """Does this mark add to `outside`? Every read does, but the thing's own app's marks, which an own correction forgives
     (`OWN_APP`, as `correction_tainted` has always counted them): a make of its own is not text from outside."""
@@ -4204,6 +4225,11 @@ def run_tool_once(tool, args, present=None):
         audit = audit or waived_taint_audit(tool, args)
     if refusal is not None:
         return policy_answer(refusal), False
+
+    if tool["name"] == "os_act":
+        refusal = tell_lost_marks(args.get("app"), args.get("action"))
+        if refusal is not None:
+            return policy_answer(refusal), False
 
     try:
         argv = [YOS] + tool["argv"](args)

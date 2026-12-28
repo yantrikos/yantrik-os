@@ -94,6 +94,9 @@ pub(crate) fn mark_read(read: Option<&str>, outside: Option<&str>) -> Result<ser
 fn own(why: &'static str, read: Option<&str>, outside: Option<&str>) -> serde_json::Value {
     let calling = crate::control_agent_terminal::calling_agent().and_then(Result::ok);
     let gateway = calling.as_ref().is_some_and(|a| a.conversation() == AgentId::GATEWAY);
+    // Hermes as a helper: its one bridge calls as `<harness>:gateway` in the turn of whichever helper it answers, so what is held for
+    // the helpers at work is told to it, and what it marks comes back to them (the shell cannot say which: all of them together).
+    let turn = calling.as_ref().filter(|_| gateway).map(|a| (crate::seat::Seat::of_agent(a), crate::seat::open_helpers(a.harness())));
     let agent = calling.filter(|a| a.conversation() != AgentId::MAIN && a.conversation() != AgentId::GATEWAY);
     if let Some(agent) = &agent {
         crate::seat::note_own(agent, read, outside);
@@ -101,7 +104,13 @@ fn own(why: &'static str, read: Option<&str>, outside: Option<&str>) -> serde_js
     if let Some(what) = outside.filter(|_| gateway) {
         crate::conversation_allow::outside_of_caller().mark(what);
     }
+    if let Some((turn, helpers)) = &turn {
+        crate::seat::take_from_helpers(turn, helpers);
+    }
     let mut answer = crate::conversation_allow::own_answer(why, read);
+    if let Some((turn, helpers)) = &turn {
+        crate::seat::give_to_helpers(turn, helpers);
+    }
     if let (Some(agent), Some(object)) = (&agent, answer.as_object_mut()) {
         object.insert("inherited".into(), crate::seat::inherited(agent));
     }
@@ -129,7 +138,18 @@ const A_SHARED_BRIDGE: &str = "This bridge carries no agent token, so the deskto
 pub(crate) fn caller_has_read_private() -> bool {
     match callers_conversation() {
         Ok(Caller::Lens(harness)) => !taint_scope::current(&harness).read.is_empty(),
-        _ => crate::conversation_allow::caller_turn_has_read_private(),
+        _ => {
+            helpers_read_in();
+            crate::conversation_allow::caller_turn_has_read_private()
+        }
+    }
+}
+
+/// A gateway's call in a turn of its own may be a helper's: what is held for the helpers at work counts in that turn before it is asked
+/// about (#2049). Any other caller is left as it is.
+fn helpers_read_in() {
+    if let Some(Ok(agent)) = crate::control_agent_terminal::calling_agent().filter(|c| c.as_ref().is_ok_and(|a| a.conversation() == AgentId::GATEWAY)) {
+        crate::seat::take_from_helpers(&crate::seat::Seat::of_agent(&agent), &crate::seat::open_helpers(agent.harness()));
     }
 }
 
@@ -143,7 +163,10 @@ pub(crate) fn caller_has_read_beyond_own() -> bool {
             let scope = taint_scope::current(&harness);
             yantrik_ipc_transport::make_list::correction_is_steered(&scope.read, &scope.outside)
         }
-        _ => crate::conversation_allow::caller_turn_has_read_private() || crate::conversation_allow::caller_has_outside_text(),
+        _ => {
+            helpers_read_in();
+            crate::conversation_allow::caller_turn_has_read_private() || crate::conversation_allow::caller_has_outside_text()
+        }
     }
 }
 

@@ -248,6 +248,29 @@ What a search numbered, the pages kept, the free pages and an Allow never travel
 desktop does not follow (no token) keeps its own list as before: `correction_tainted` asks for the
 desktop's `outside` and, beside it, for what the bridge has marked, so nothing asks less than it did.
 
+What a hand-over carries, path by path, and what it does not (#2049, web 3a, round 2):
+
+- *Another mind in the same chat.* The marks are copied where the hand-over's text is built (`wire/chat.rs`), at that moment, and not
+  where the mind is chosen: a mind that was still at work reads on in between, and its marks are in the copy.
+- *A recipe the person started.* It has no sender, so the run has a record of its own: every agent of the run takes the run's marks
+  before its first word and gives its own back when its answer is read, so the next step has what the first read. A run that an
+  agent asked for starts from that agent's marks. Another run never hears them.
+- *Hermes as a helper.* Its one bridge calls as `hermes:gateway` for every turn, so a call cannot be matched to a helper by its token.
+  The shell resolves it by the turn that is open: in a turn of the person's chat the call is the chat's; in any other turn the marks of
+  **all** of that harness's helpers with a turn open are told to it together, and what it marks goes back to all of them. A helper
+  that is not at work is told nothing. The limit: with two helpers at work at once, each is told what the other read.
+- *A mark that could not be written* is known to the bridge alone. The call that hands over (`new_agent`, `send_to_agent`, `hand_off`,
+  `send_message`) writes it again first, so the copy carries `outside` all the same; when the desktop cannot be told, nothing is
+  handed over and the answer says so.
+
+What is **not** carried, by name:
+
+- *A tokenless bridge* (Hermes's and OpenClaw's own, as a sender): the shell keeps no record for it and copies nothing from it. Its own
+  flag is all there is, as before. What it is *given* reaches it only through the turn it answers (above).
+- *The built-in companion* has no believed token, so nothing is copied from it, and nothing reads what is copied to it. Its rules
+  (`taint.rs`) hold what its turn read on the thread of that turn, and a hand-over reaches the shell on another thread through the
+  control surface, where that record cannot be read. Plumbing it across is more than a few lines, so it is a limit, not a half-measure.
+
 The taint lasts for the person's conversation, as the desktop counts it, not for the bridge
 process. The bridge reads which conversation it is in from the shell (`taint_scope`) and marks
 each private read to it (`taint_mark`); neither takes anything from the mind. Only a bridge the
