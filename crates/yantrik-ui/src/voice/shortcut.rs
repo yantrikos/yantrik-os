@@ -28,6 +28,41 @@ use yantrik_say::heard::Key;
 
 struct Shortcut(slint::Weak<App>);
 
+// Same authenticated startup connection, shared by the voice and placement requests.
+static PLACEMENT: std::sync::Mutex<Option<(Connection, ZyantrikLaunchOriginV1)>> = std::sync::Mutex::new(None);
+
+/// Only the private connection can focus the shell without covering its neighbour.
+pub(crate) fn focus_chat() -> bool {
+    if !crate::window_stack_live::chat_beside_app() {
+        return false;
+    }
+    if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        shell.focus_chat();
+        return conn.flush().is_ok();
+    }
+    false
+}
+
+/// Version 5 keeps the original placement until close. Never send a newer opcode to it.
+pub(crate) fn chat_inset(right: i32) {
+    use wayland_client::Proxy;
+    if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if shell.version() >= 6 {
+            shell.chat_inset(right);
+            let _ = conn.flush();
+        }
+    }
+}
+
+pub(crate) fn beside_chat(id: &str, right: i32) -> bool {
+    if let Some((conn, shell)) = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        shell.beside_chat(id.to_string(), right);
+        let _ = conn.flush();
+        return true;
+    }
+    false
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Shortcut {
     fn event(
         _: &mut Self,
@@ -192,10 +227,22 @@ pub fn listen(ui: &App) {
             };
             let conn = Connection::from_backend(backend);
             let Ok((globals, mut queue)) = registry_queue_init::<Shortcut>(&conn) else { return };
-            let Ok(_binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=3, ()) else {
+            use wayland_client::Proxy;
+            let Ok(binding) = globals.bind::<ZyantrikLaunchOriginV1, _, _>(&queue.handle(), 2..=6, ()) else {
                 tracing::info!("No trusted voice shortcut on this compositor");
                 return;
             };
+            // Release the borrowed display before the captured window, even on unwind.
+            struct Registration;
+            impl Drop for Registration {
+                fn drop(&mut self) {
+                    *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+            let _registration = (binding.version() >= 5).then(|| {
+                *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((conn.clone(), binding.clone()));
+                Registration
+            });
             while queue.blocking_dispatch(&mut state).is_ok() {}
         });
     });
@@ -230,12 +277,16 @@ mod tests {
         }
     }
 
-    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 3 so a
+    /// Version 3 says when the key goes down and when it comes up, each with its time, and the shell binds 2 to 6 so a
     /// compositor of version 2 still gives it the one event.
     #[test]
     fn version_three_carries_the_key_going_down_and_up() {
         let xml = include_str!("../../../../packaging/labwc/yantrik-launch-origin-unstable-v1.xml");
-        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"3\">"));
+        assert!(xml.contains("<interface name=\"zyantrik_launch_origin_v1\" version=\"6\">"));
+        assert!(xml.contains("<request name=\"beside_chat\" since=\"4\">"));
+        assert!(xml.contains("<request name=\"focus_chat\" since=\"5\">"));
+        assert!(include_str!("shortcut.rs").split("mod tests {").next().unwrap().contains("binding.version() >= 5"));
+        assert!(xml.contains("<request name=\"chat_inset\" since=\"6\">"));
         for event in ["voice_down", "voice_up"] {
             let body = xml.split_once(&format!("<event name=\"{event}\" since=\"3\">")).unwrap().1
                 .split_once("</event>").unwrap().0;
@@ -244,7 +295,7 @@ mod tests {
         assert!(xml.contains("<event name=\"voice\" since=\"2\">"));
         let src = include_str!("shortcut.rs").split("
 mod tests {").next().unwrap();
-        assert!(src.contains("2..=3, ()"));
+        assert!(src.contains("2..=6, ()"));
     }
 
     /// The up always reaches `hold::step`, which ends a hold with it. Its age and the lock only decide whether it

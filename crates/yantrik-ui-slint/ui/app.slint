@@ -243,6 +243,8 @@ export component App inherits Window {
     /// The typed passphrase. Goes to `vault_unlock::adopt` and is not kept by anything on the way.
     callback vault-unlock-submit(string);
     callback vault-unlock-dismiss();
+    /// The person pressed the closed reply box: the card is to be seen, whatever stands over it (wire/vault.rs).
+    callback vault-card-wanted();
     /// Counts up when the chat hands the cursor to the card.
     property <int> vault-cursor-wanted: 0;
     /// The cursor is in the card's field. The card cannot say so any more once it is gone.
@@ -467,6 +469,11 @@ export component App inherits Window {
 
     // Intent Lens state
     in-out property <bool> lens-open: false;
+    in-out property <length> chat-width: Theme.chat-panel-width;
+    out property <length> chat-inset: root.current-screen == 1 && root.lens-open && root.lens-chat-mode
+        ? root.chat-width + 2 * Theme.chat-panel-gap : 0px;
+    callback chat-inset-changed(length);
+    changed chat-inset => { root.chat-inset-changed(root.chat-inset); }
     /// What is typed in the Lens, readable and writable from outside the window.
     ///
     /// The Lens owned this string privately, so the shell's control surface could open the ask
@@ -1955,12 +1962,13 @@ export component App inherits Window {
             active-project: root.active-project;
             // Intent Lens
             lens-open <=> root.lens-open;
+            chat-width <=> root.chat-width;
             lens-input-text <=> root.lens-input-text;
             lens-results: root.lens-results;
             lens-chat-mode: root.lens-chat-mode;
             password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
             password-typing: root.vault-card-up && root.vault-cursor-here;
-            password-wanted => { root.vault-cursor-wanted += 1; }
+            password-wanted => { root.vault-cursor-wanted += 1; root.vault-card-wanted(); }
             chat-cursor-asked: root.chat-cursor-asked;
             lens-destination: root.lens-destination;
             lens-suggestions: root.lens-suggestions;
@@ -2299,6 +2307,7 @@ export component App inherits Window {
                 theme-id <=> root.settings-theme;
                 themes: root.theme-cards;
                 choose-theme(id) => { root.choose-theme(id); }
+                text-scale-changed(f) => { root.fr-text-scale-changed(f); }
                 toggle-dark-mode => { root.toggle-dark-mode(); }
                 agent-mode: root.agent-mode;
                 set-agent-mode(value) => { root.set-agent-mode(value); }
