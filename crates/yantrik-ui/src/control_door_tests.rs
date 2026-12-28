@@ -181,6 +181,7 @@ fn verified() -> crate::approvals::Verified {
         agent: String::new(),
         from_terminal: false,
         raised_by_desktop: false,
+        turn: None,
     }
 }
 
