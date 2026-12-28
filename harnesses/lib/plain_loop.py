@@ -562,6 +562,7 @@ class PlainLoop(Handler):
                 # The model wrote its call as text: nothing of it is run or shown. Asked once more; then the person is told (#2097).
                 self.log(call_as_text.LOG)
                 self._written.mine.append(message)
+                self._written.shown = self._shown
                 if self._written.asked or self._refused or turn.cancelled.is_set():
                     self._written.forget(messages)
                     said = "(stopped.)" if turn.cancelled.is_set() else redact(self._written.sentence(), self.config.secrets)
@@ -1019,7 +1020,8 @@ class PlainLoop(Handler):
 
         self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
-        hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._seen), asked=call_as_text.asked_for(turn.text))
+        hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._seen), asked=call_as_text.asked_for(turn.text),
+                               shown_before=self._written.shown)
         thoughts: List[str] = []
         self._thought, self._act_now, enough = "", False, False
         pending: Dict[Any, Dict[str, str]] = {}
@@ -1135,6 +1137,7 @@ class PlainLoop(Handler):
         left = hold.end(content)
         if left:
             turn.emit(left)
+        self._shown = hold.shown
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
             self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them

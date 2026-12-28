@@ -2,16 +2,16 @@
 
 A weak model answers "make a note and book a haircut" with two JSON blocks, `"app": "notes", "action": "new_note", ...`, and stops. The person
 saw code and nothing was done. Here is what the loop of the Mind and DeepSeek (`plain_loop`) asks of these rules: whether a reply is such a
-call (`find`), how a reply that begins like code is held back until that is clear (`Hold`), and what the person is told when the model does it
+call (`find`), how a reply that begins like code is held back until that is clear (`call_hold.Hold`), and what the person is told when the model does it
 again (`Written`). Rules over words, no model in them. Nothing that stands in a text is ever run: a page or a mail can put it there."""
 
 from __future__ import annotations
 
 import re
-import time
 from datetime import datetime
 from typing import Callable, Iterable, List, Optional
 
+import call_hold
 import call_quoted
 import call_shapes
 import closing
@@ -24,19 +24,13 @@ CHECK = "The model wrote down what it meant to do instead of doing it. Check wha
 OTHERS = "Other steps before it are listed above."
 LOG = "call as text"
 
-HOLD_CHARS = 200
-HOLD_SECONDS = 0.5
+Hold = call_hold.Hold
 # More words than this around a block and it is an answer that holds an example, not a call that stands alone.
 MOST_AROUND = 300
 
 # A person who asks for JSON, for an example or for how a call is made is to be given it.
 _ASKED_FOR_IT = re.compile(r"\b(?:json|examples?|samples?|snippets?|syntax|schema|payload|code block|os_act|(?:tool|function|api) calls?|"
                            r"how (?:do|can|could|would|to|should)\b[^?.!]{0,40}\bcalls?)\b", re.I)
-_KEYS = re.compile(r"\"(?:action|app|arguments)\"\s*:")
-# Where code begins, and the end of a piece that may still become such a beginning. Read from the second sign on: the first is what
-# stood before.
-_BEGINS = re.compile(r"```|(?<=\n)[ \t]*\{")
-_MAY_BEGIN = re.compile(r"(?:(?<=\n)[ \t]+|`{1,2}|)$")
 _FENCE = re.compile(r"```[a-z]*", re.I)
 
 
@@ -71,73 +65,12 @@ def find(content: str, names: Iterable[str], request: str = "", seen: Callable[[
     return any(not call_quoted.quoted(meant, here, names) for _, _, meant in calls)
 
 
-class Hold:
-    """What of a reply may be shown while it is still being written. Words are shown as they come. Where code begins, with a fence or `{`, at
-    the start or after a sentence, the rest is held until it is clear what it is: when the block is whole and no call, or at 200 characters
-    or half a second. A call, and a block that has already shown the keys of one by then, is held to the end of the reply; anything else is
-    shown at once."""
-
-    def __init__(self, looks: Callable[[str], bool], clock: Callable[[], float] = time.monotonic, asked: bool = False) -> None:
-        self._looks, self._clock = looks, clock
-        self._held, self._began = "", None
-        self._before = "\n"         # the last sign shown; a new line at the start
-        self._state = "open" if asked else "words"   # words, holding, to_end, open; a person who asked for JSON is given it as it comes
-
-    def feed(self, piece: str) -> str:
-        """What may be shown now, of the piece and of what was held before it. A piece of several lines is read line by line, so that it
-        makes no difference how a reply is cut."""
-        return "".join(self._line(line) for line in piece.splitlines(keepends=True))
-
-    def _line(self, piece: str) -> str:
-        if self._state == "open":
-            return piece
-        self._held += piece
-        shown = ""
-        if self._state == "words":
-            whole = self._before + self._held
-            begins = _BEGINS.search(whole, 1)
-            at = (begins or _MAY_BEGIN.search(whole, 1)).start()
-            shown, self._held, self._before = whole[1:at], whole[at:], whole[at - 1]
-            if not begins:
-                return shown
-            self._began, self._state = self._clock(), "holding"
-        return shown + self._held_back()
-
-    def _held_back(self) -> str:
-        if self._state == "to_end":
-            return ""
-        if self._looks(self._held) or _KEYS.search(self._held):
-            self._state = "to_end"
-            return ""
-        if self._whole(self._held.lstrip()):
-            return self._show("words")           # an example; another block may follow it
-        if len(self._held) > HOLD_CHARS or self._clock() - self._began > HOLD_SECONDS:
-            return self._show("open")
-        return ""
-
-    @staticmethod
-    def _whole(start: str) -> bool:
-        """The first block is complete, and it is no call."""
-        if start.startswith("```"):
-            return "```" in start[3:]
-        found = call_shapes.blocks(start)[0]
-        return bool(found) and found[0][0] == 0
-
-    def _show(self, state: str) -> str:
-        out, self._held, self._state, self._before = self._held, "", state, self._held[-1]
-        return out
-
-    def end(self, content: str) -> str:
-        """What is left to show when the reply is over: what was held, unless the whole of it is a call."""
-        held, self._held, self._state = self._held, "", "open"
-        return "" if held and self._looks(content) else held
-
-
 class Written:
     """What a turn did before the model wrote a call as text, and whether it was asked once already."""
 
     def __init__(self) -> None:
         self.asked = False
+        self.shown = ""                      # what the person read of the reply that was a call: not shown again if it comes again
         self.mine: List[dict] = []          # the messages of the chat that hold the code, and the desktop's word about it
         self._lines: List[str] = []
         self._others = False
