@@ -88,7 +88,6 @@ class TheModelWritesTheCall(Rig):
         _, rec = self.ask("make a note called Clouds", [block(NOTE_CALL), note()])
         self.assertEqual(self.closings(), ["closing: ended (notes.new_note)"])
         self.assertEqual(self.mind.messages[-1], {"role": "assistant", "content": "The note “Clouds” is saved."})
-        self.assertNotIn(ASKED, [m.get("content") for m in self.mind.messages if m.get("role") == "user"][-1])
 
 
 class WhatWasDoneBeforeIsNamed(Rig):

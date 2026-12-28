@@ -28,6 +28,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+import call_as_text
 import circles
 import closing
 import diligence
@@ -404,6 +405,8 @@ class PlainLoop(Handler):
         # What the model thought before the calls of its last reply; and whether its provider refuses that back, or a limit
         # on the thinking, so that a request says nothing of either.
         self._thought = ""
+        self._names: List[str] = []
+        self._written = call_as_text.Written()
         self._plain = False
         # `_plain` was only just turned on, to see whether that was it: off again when it was not.
         self._on_trial = False
@@ -508,6 +511,7 @@ class PlainLoop(Handler):
         self._refused = self._act_now = self._stopped_it = False
         self._looks_ask, self._handed_back, self._look_steps = None, [], 0
         self._copies = 0
+        self._written = call_as_text.Written()
         self._long_left = self.long_thoughts
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
@@ -553,6 +557,16 @@ class PlainLoop(Handler):
             if self._thought:
                 message["reasoning_content"] = self._thought
             messages.append(message)
+            if not calls and call_as_text.find(content, self._names, turn.text, self._told_this_turn):
+                # The model wrote its call as text: nothing of it is run or shown. Asked once more; then the person is told (#2097).
+                self.log(call_as_text.LOG)
+                if self._written.asked or self._refused or turn.cancelled.is_set():
+                    turn.emit(("\n\n" if turn.said_anything else "") + redact(self._written.sentence(), self.config.secrets))
+                    self._trim(messages)
+                    return
+                self._written.asked = True
+                messages.append({"role": "user", "content": call_as_text.ASK})
+                continue
             if not calls:
                 push = self._push(content, step, pushes) if not turn.cancelled.is_set() else ""
                 self._trim(messages)
@@ -572,6 +586,7 @@ class PlainLoop(Handler):
                 continue
             asked = time.monotonic()
             self._run_tools(turn, calls)
+            self._written.note(calls, self._told(messages, calls))
             took, here = time.monotonic() - asked, circles.in_chat(messages[self._request_at(messages):])
             circle = rounds.step(here[:-len(calls)], here[-len(calls):], took)
             if self._copies >= MOST_COPIES:
@@ -604,8 +619,7 @@ class PlainLoop(Handler):
                 ledger: "closing.Ledger", pending_nothing: bool) -> bool:
         """The turn ends here when the model said that this act finishes the request and `closing` agrees (#2066): with the desktop's own
         line, made from the answer, as the assistant's message after the tool's result. One line in the log either way."""
-        ids = {c["id"] for c in calls}
-        told = {m["tool_call_id"]: str(m.get("content")) for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids}
+        told = self._told(messages, calls)
         clear = (pending_nothing and not self._ran_out and not turn.cancelled.is_set() and not (self._wanted or self._made or self._changed)
                  and not self._copies)
         outcome = closing.close(calls, told, finishing, ledger, words=turn.text, clear=clear, refused=self._refused)
@@ -617,6 +631,16 @@ class PlainLoop(Handler):
         messages.append({"role": "assistant", "content": text})
         self._trim(messages)
         return True
+
+    @staticmethod
+    def _told(messages: List[Dict[str, Any]], calls: List[Dict[str, str]]) -> Dict[str, str]:
+        """What each of these calls was told."""
+        ids = {c["id"] for c in calls}
+        return {m["tool_call_id"]: str(m.get("content")) for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids}
+
+    def _told_this_turn(self) -> str:
+        """Every result of the chat: a block that one of them holds is a page's or a mail's, not the model's."""
+        return "\n".join(str(m.get("content")) for m in self.history if m.get("role") == "tool")
 
     def _push(self, content: str, step: int, pushes: int) -> str:
         """What to say to a model that ended its reply without a call, when it is not done; "" when it is."""
@@ -940,6 +964,7 @@ class PlainLoop(Handler):
                 tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """One model turn. Returns (text said, tool calls asked for)."""
         data = json.dumps(self._payload(schemas, tool_choice)).encode("utf-8")
+        self._names = [(s.get("function") or {}).get("name") for s in schemas]
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
                    "User-Agent": "yantrik-%s/1.0" % self.label}
         headers.update(self.request_headers())
@@ -983,6 +1008,7 @@ class PlainLoop(Handler):
 
         self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
+        hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._told_this_turn))
         thoughts: List[str] = []
         self._thought, self._act_now, enough = "", False, False
         pending: Dict[Any, Dict[str, str]] = {}
@@ -1062,8 +1088,11 @@ class PlainLoop(Handler):
                         if len(piece) > room:
                             piece, cut = piece[:max(room, 0)], "longer than the limit"
                         if piece:
-                            turn.emit(piece)
                             content += piece
+                            # A reply that begins like code is not shown before it is clear that it is no call (#2097).
+                            piece = hold.feed(piece)
+                            if piece:
+                                turn.emit(piece)
                     for call in (delta.get("tool_calls") or []):
                         index = call.get("index", len(order))
                         if index not in pending:
@@ -1092,6 +1121,9 @@ class PlainLoop(Handler):
             except Exception:
                 pass
 
+        left = hold.end(content)
+        if left:
+            turn.emit(left)
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
             self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them
@@ -1191,7 +1223,7 @@ class PlainLoop(Handler):
     @staticmethod
     def _is_ours(said: Any) -> bool:
         """A word the loop put in itself, and that a reply is to answer."""
-        return said in PUSHES or str(said).startswith(diligence.STARTS + (circles.TOLD,))
+        return said in PUSHES or said == call_as_text.ASK or str(said).startswith(diligence.STARTS + (circles.TOLD,))
 
     def _trim(self, messages: Optional[List[Dict[str, Any]]] = None) -> None:
         """Keep the history within its budget without ever losing what the person asked.
