@@ -178,7 +178,7 @@ class TheTurnEndsWithTheAct(Rig):
             _, rec = self.ask(script=[act("shell", "set_volume", {"level": 80}, True, then_say=said_by_the_model,
                                           say=said_by_the_model)])
             self.assertEqual(words(rec), "Volume is at 65 percent.", said_by_the_model)
-            self.assertNotIn(said_by_the_model, json.dumps(self.mind.messages))
+            self.assertEqual(self.mind.messages[-1], {"role": "assistant", "content": "Volume is at 65 percent."})
             self.assertEqual(len(self.upstream.bodies), 1)
             self.upstream.bodies.clear()
 
