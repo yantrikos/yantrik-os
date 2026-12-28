@@ -210,7 +210,8 @@ fn no_sentence_claims_something_for_every_mind_that_only_the_gateway_does() {
     assert!(!ACCOUNTS_CARD.contains("every mind can use"));
     let first_run = include_str!("../../../yantrik-ui-slint/ui/onboarding_first_run.slint");
     // The spoken step 3 offers the private model only when the visible checkbox is enabled.
-    assert!(first_run.contains("(root.private-lane-words != \"\" ? \" For your other Minds that use Yantrik models, you can instead use your private model.\" : \"\")"));
+    assert!(first_run.contains("(root.private-lane-words != \"\" ? \" You can use your private model instead.\" : \"\")"));
+    assert!(first_run.contains("if root.private-lane-words != \"\" : Rectangle"));
     assert!(!first_run.contains("Which model should your minds use?"));
     let onboarding = include_str!("onboarding.rs");
     assert!(!onboarding.contains("Connected to {name}. Your minds will use"));

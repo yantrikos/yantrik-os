@@ -62,7 +62,7 @@ pub fn hides_in_text(text: &str) -> bool {
 /// writing needs, where writing needs them, and white space as it was:
 /// - U+FE0F after an emoji or a symbol ("❤️"), and in a keycap ("1️⃣");
 /// - U+200D between two emoji (👩‍👧), and after the virama of an Indic script;
-/// - U+200C between two letters of the Arabic script ("می‌خواهم"), or of an Indic one.
+/// - U+200C between two letters of the Arabic script ("می‌خواهم"), and after the virama of an Indic one.
 ///
 /// Nowhere else: between ordinary letters they do nothing, and "one of these or none" after every
 /// letter spells a secret nobody sees (review of #2074). An address keeps none ([`is_hidden`]).
@@ -84,7 +84,7 @@ pub fn shown_text(text: &str) -> String {
             let needed = match (c, before) {
                 (SELECTOR, Some((b, false))) => is_emoji(b) || (matches!(b, '0'..='9' | '#' | '*') && next == Some(KEYCAP)),
                 (JOINER, Some((b, _))) => next.is_some_and(|n| (is_emoji(b) && is_emoji(n)) || (is_virama(b) && is_indic(n))),
-                (NON_JOINER, Some((b, false))) => next.is_some_and(|n| (is_arabic(b) && is_arabic(n)) || (is_indic(b) && is_indic(n))),
+                (NON_JOINER, Some((b, false))) => next.is_some_and(|n| (is_arabic(b) && is_arabic(n)) || (is_virama(b) && is_indic(n))),
                 _ => false,
             };
             if needed {
@@ -107,7 +107,7 @@ const JOINER: char = '\u{200d}';
 const KEYCAP: char = '\u{20e3}';
 
 fn is_emoji(c: char) -> bool {
-    matches!(c as u32, 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x25A0..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
+    matches!(c as u32, 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x24C2 | 0x25A0..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
 }
 
 /// A letter or mark of the Arabic script (Persian, Urdu and others write with it).
@@ -259,7 +259,7 @@ mod tests {
     /// The review hid a made-up key in an ordinary English question: one of three, or none, after each letter.
     #[test]
     fn between_ordinary_letters_none_of_them_is_kept() {
-        for bad in ["b\u{200c}ird", "b\u{200d}ird", "b\u{fe0f}ird", "1\u{fe0f}2", "\u{e9}\u{200d}a", "\u{4e2d}\u{200d}\u{6587}", "\u{645}\u{200d}\u{6cc}", "\u{1f469}\u{200c}\u{1f467}", "a\u{200d}\u{1f467}", "\u{915}\u{200d}\u{937}"] {
+        for bad in ["b\u{200c}ird", "b\u{200d}ird", "b\u{fe0f}ird", "1\u{fe0f}2", "\u{e9}\u{200d}a", "\u{4e2d}\u{200d}\u{6587}", "\u{645}\u{200d}\u{6cc}", "\u{1f469}\u{200c}\u{1f467}", "a\u{200d}\u{1f467}", "\u{915}\u{200d}\u{937}", "\u{915}\u{200c}\u{937}"] {
             assert!(hides_in_text(bad), "{bad:?}");
         }
         let key: String = "which birds sleep on the water".chars().flat_map(|c| [Some(c), (c != ' ').then_some('\u{200c}')]).flatten().collect();
@@ -274,6 +274,7 @@ mod tests {
             ("\u{915}\u{94d}\u{200c}\u{937}", 1),                         // a visible virama
             ("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}", 1),                  // "Sri" in Sinhala
             ("\u{1f469}\u{200d}\u{2764}\u{fe0f}\u{200d}\u{1f469}", 3),
+            ("\u{24c2}\u{fe0f}", 1),
             ("birds on the water", 0),
         ] {
             assert_eq!(shown_text(ok), ok);

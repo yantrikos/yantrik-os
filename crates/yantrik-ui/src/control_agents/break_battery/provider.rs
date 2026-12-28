@@ -229,6 +229,7 @@ impl Upstream for Provider {
                 status,
                 content_type: "application/json".into(),
                 retry_after: (self.fault == Retry).then_some(Duration::from_secs(1)),
+                observed: Default::default(),
                 body: Box::new(Cursor::new(br#"{"error":{"message":"fixture refusal"}}"#)),
             });
         }
@@ -245,6 +246,7 @@ impl Upstream for Provider {
             content_type: "text/event-stream".into(),
             body,
             retry_after: None,
+            observed: Default::default(),
         })
     }
 }

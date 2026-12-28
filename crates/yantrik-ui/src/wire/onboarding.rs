@@ -9,13 +9,13 @@
 //! - **The check rows.** Not checked yet → Checking (started h:mm) → Passed / Needs attention:
 //!   <reason>, from what each check returned. No percentage, no step counter pretending to know.
 //! - **The model.** Connect account lists the account's models and the person chooses one;
-//!   nothing is chosen for them (no catalogue default, no first-in-the-list). That model is
+//!   a recommendation is never saved by itself. After an explicit press the model is
 //!   proven with a real answer, saved on the account, and made the one pick for every mind
 //!   (`ai_accounts::onboarding::choose_model`, after the catalogue is listed again); a pick that
 //!   did not take is said on screen, with Try again.
 //! - **The sharing choice.** Share / Private lane / Off, recorded through #675's onboarding calls
 //!   (`ai_accounts::onboarding`: `agree_to_share`, `keep_personal_things_on`).
-//! - **"Can it answer?"** is asked of the mind itself, through the companion's own chat path.
+//! - **"Can it answer?"** tests the active mind after the sharing choice and handover.
 //!
 //! The provider is chosen once: a choice made through these screens in the installer (carried to
 //! the new home in `first-run.json`) skips "Who should do the thinking?" and "What your minds
@@ -463,12 +463,6 @@ pub fn private_lane_words(local: Option<&LocalModel>) -> String {
     }
 }
 
-/// The AI-accounts id of a saved provider: its name as a slug, as `ai_accounts::account` makes it.
-pub fn account_id(entry: &ProviderStoreEntry) -> String {
-    let s = crate::ai_accounts::account::slug(&entry.name);
-    if s.is_empty() { crate::ai_accounts::account::slug(&entry.provider_type) } else { s }
-}
-
 /// The local model that keeps personal things here: the bundled one when it is listed (it is on
 /// this machine, not only the network), else the first local model.
 pub fn lane_model(choices: &[(String, String)]) -> Option<String> {
@@ -659,18 +653,74 @@ static BRIDGE: std::sync::OnceLock<Arc<crate::bridge::CompanionBridge>> = std::s
 /// The account being connected, key and all, between "Connect account" and the person choosing
 /// its model. In memory only: nothing is saved until the chosen model has answered.
 static PENDING: Mutex<Option<ProviderStoreEntry>> = Mutex::new(None);
+static ATTEMPTS: Attempts = Attempts(std::sync::atomic::AtomicU64::new(0));
+// Keep slow catalogue rebuilds off the UI thread, and serialize the writes of successive picks.
+static SAVING: Mutex<Option<String>> = Mutex::new(None);
+static SAVED: std::sync::Condvar = std::sync::Condvar::new();
 
-/// One model the account lists, as the model step shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelChoice {
-    /// What the provider calls it, sent upstream as `model`.
-    pub id: String,
-    pub name: String,
+struct Saving;
+
+impl Saving {
+    // Admit only the newest answer. Once the first write begins, finish the
+    // account and its pick together even if the person has left the page.
+    fn begin(attempt: u64, name: &str, weak: &slint::Weak<App>) -> Option<Self> {
+        let say = |words: String| {
+            let _ = crate::timer_census::upgrade(weak, concat!(file!(), ":", line!()), move |ui| {
+                if ATTEMPTS.current(attempt) { ui.set_fr_connect_words(words.into()); }
+            });
+        };
+        let mut saving = lock(&SAVING);
+        while let Some(earlier) = saving.as_ref() {
+            if !ATTEMPTS.current(attempt) { return None; }
+            say(format!("Finishing {earlier} first."));
+            saving = SAVED.wait(saving).unwrap_or_else(|e| e.into_inner());
+        }
+        if !ATTEMPTS.current(attempt) { return None; }
+        *saving = Some(name.into());
+        say("Saving your choice…".into());
+        Some(Self)
+    }
 }
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        *lock(&SAVING) = None;
+        SAVED.notify_all();
+    }
+}
+
+struct Attempts(std::sync::atomic::AtomicU64);
+
+impl Attempts {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    fn current(&self, attempt: u64) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == attempt
+    }
+}
+
+// Only the UI thread begins attempts and publishes a provider's list.
+fn reset_connection(ui: &App) -> u64 {
+    let attempt = ATTEMPTS.next();
+    *lock(&PENDING) = None;
+    ui.set_fr_connect_status("".into());
+    ui.set_fr_connect_words("".into());
+    ui.set_fr_room_note("".into());
+    ui.set_fr_models(model_of(Vec::new()));
+    ui.set_fr_more_models(model_of(Vec::new()));
+    ui.set_fr_chosen_model("".into());
+    attempt
+}
+
+mod answering;
+mod models;
+use models::ModelChoice;
 
 /// The models an account offers, from the same source the catalogue lists them from: a hand-kept
 /// list for a provider with none of its own, else the provider's own answer. A failed listing is
-/// the plain reason. Nothing here chooses one: no catalogue default, no first-in-the-list.
+/// the plain reason. The recommendation is taken only from the models this account lists.
 pub(crate) fn model_choices(
     account: &crate::ai_accounts::account::Account,
     listed: Option<Result<Vec<crate::wire::provider_models::ListedModel>, crate::wire::provider_models::ListError>>,
@@ -684,11 +734,15 @@ pub(crate) fn model_choices(
     if built.models.is_empty() {
         return Err("it answered, but lists no model to talk to".into());
     }
-    Ok(built.models.into_iter().map(|m| ModelChoice { id: m.model, name: m.name }).collect())
+    let rows = models::choices(account, built.models, built.listing);
+    if rows.is_empty() {
+        return Err("none of the listed models support desktop tools. Choose another account".into());
+    }
+    Ok(rows)
 }
 
 /// Ask the account for its models (off the UI thread).
-fn list_choices(entry: &ProviderStoreEntry) -> Result<Vec<ModelChoice>, String> {
+fn list_choices(entry: &ProviderStoreEntry, attempt: u64) -> Result<Vec<ModelChoice>, String> {
     let account = crate::ai_accounts::account::accounts(std::slice::from_ref(entry), &[], &Default::default(), &Default::default())
         .into_iter()
         .next()
@@ -700,7 +754,17 @@ fn list_choices(entry: &ProviderStoreEntry) -> Result<Vec<ModelChoice>, String> 
         let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
         Some(crate::wire::provider_models::list_models(&entry.base_url, key.as_deref(), &entry.auth_type))
     };
-    model_choices(&account, listed)
+    let mut choices = model_choices(&account, listed)?;
+    // A newly typed key has no known plan. Check just the recommendation using
+    // the same one-token question as the default mind. Never persist a preview.
+    if let Some(choice) = choices.iter_mut().find(|m| m.known) {
+        models::check_room(&account, choice, |id| {
+            if !ATTEMPTS.current(attempt) { return None; }
+            let key = entry.resolve_key().ok()?;
+            crate::wire::provider_models::ask_account(&entry.base_url, key.as_deref().unwrap_or_default(), id).minute
+        });
+    }
+    Ok(choices)
 }
 
 /// Proven with the person's model: keep it on the saved account (so the next start runs on the
@@ -719,40 +783,42 @@ fn adopt(entry: &ProviderStoreEntry) -> Result<(), String> {
 }
 
 /// The smallest real answer from the account, with the model the person chose.
-fn prove_answer(entry: &ProviderStoreEntry) -> Result<i32, String> {
-    use crate::wire::provider_models::{check_key, KeyCheck};
+fn prove_answer(entry: &ProviderStoreEntry) -> Result<Option<u64>, String> {
+    use crate::wire::provider_models::{ask_account, KeyCheck};
     if entry.model.is_empty() {
         return Err("no model is chosen yet".into());
     }
-    let started = std::time::Instant::now();
     let key = entry.resolve_key().map_err(|why| why.to_use(&entry.name))?;
-    match check_key(&entry.base_url, key.as_deref().unwrap_or(""), &entry.model) {
-        KeyCheck::Works => Ok(started.elapsed().as_millis() as i32),
+    let asked = ask_account(&entry.base_url, key.as_deref().unwrap_or(""), &entry.model);
+    match asked.check {
+        KeyCheck::Works => Ok(asked.minute),
         KeyCheck::Refused => Err("the key was refused".into()),
         KeyCheck::Unconfirmed(why) => Err(why.trim_end_matches('.').to_string()),
     }
 }
 
-/// The AI-accounts id the catalogue gave `entry` once saved: its own key entry, else its address
-/// and model; the slug of its name when the catalogue has not listed it yet.
-fn catalogue_account(entry: &ProviderStoreEntry) -> String {
-    let base = crate::wire::provider_models::openai_base(&entry.base_url);
-    crate::ai_accounts::accounts()
-        .into_iter()
-        .find(|a| a.entry.as_deref() == Some(entry.id.as_str()))
-        .or_else(|| crate::ai_accounts::accounts().into_iter().find(|a| a.base_url == base && a.saved_model == entry.model))
-        .map(|a| a.id)
-        .unwrap_or_else(|| account_id(entry))
+/// Two keys can have the same name, endpoint and model. Match only the saved entry.
+fn saved_account(accounts: &[crate::ai_accounts::account::Account], entry_id: &str) -> Option<String> {
+    accounts.iter().find(|a| a.entry.as_deref() == Some(entry_id)).map(|a| a.id.clone())
 }
 
-/// Make the person's model the one pick for every mind (#675): the catalogue is listed again
-/// first, so the account added a moment ago is in it. The plain reason when it did not take.
-fn make_the_pick(entry: &ProviderStoreEntry) -> Result<(), String> {
+fn make_the_pick(entry: &ProviderStoreEntry, minute: Option<u64>) -> Result<&'static str, String> {
     if let Some(bridge) = BRIDGE.get() {
         crate::ai_accounts::refresh_now(bridge);
     }
-    let id = crate::ai_accounts::models::gateway_id(&catalogue_account(entry), &entry.model);
-    crate::ai_accounts::onboarding::choose_model(&id)
+    let account = saved_account(&crate::ai_accounts::accounts(), &entry.id).ok_or("the account is not listed yet")?;
+    if let Some(limit) = minute {
+        crate::gateway::accounts::learn_minute(&account, &entry.model, limit);
+    }
+    let id = crate::ai_accounts::models::gateway_id(&account, &entry.model);
+    crate::ai_accounts::onboarding::choose_model(&id)?;
+    Ok(models::picked_note(&account, &entry.provider_type, &entry.model))
+}
+
+fn display_model(ui: &App, id: &str) -> String {
+    use slint::Model;
+    ui.get_fr_models().iter().chain(ui.get_fr_more_models().iter())
+        .find(|row| row.id == id).map(|row| row.name.to_string()).unwrap_or_else(|| models::readable(id, id))
 }
 
 struct State {
@@ -877,6 +943,14 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 
     ui.on_fr_read_aloud(|text| speak(text.to_string()));
 
+    ui.on_fr_cancel_connect({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                reset_connection(&ui);
+            }
+        }
+    });
     ui.on_fr_choose_provider({
         let weak = ui.as_weak();
         let lane = lane.clone();
@@ -894,11 +968,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             ui.set_fr_chosen_browser_sign_in(c.browser_sign_in);
             ui.set_fr_chosen_key_help(c.key_help);
             ui.set_fr_key_input("".into());
-            ui.set_fr_connect_status("".into());
-            ui.set_fr_connect_words("".into());
-            ui.set_fr_models(model_of(Vec::new()));
-            ui.set_fr_chosen_model("".into());
-            *lock(&PENDING) = None;
+            reset_connection(&ui);
             // An address with a part only the person knows (Cloudflare's {account_id}): Advanced,
             // with the address to fill in, rather than a Connect that can only fail.
             if let Some(template) = needs_filling(&c.id) {
@@ -1251,17 +1321,38 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn show_choices(ui: &App, models: Vec<ModelChoice>) {
+    let (known, more): (Vec<_>, Vec<_>) = models.into_iter().partition(|m| m.known);
+    let to_rows = |rows: Vec<ModelChoice>| model_of(rows.into_iter().map(|m| FirstRunModel {
+        id: m.id.into(), name: m.name.into()
+    }).collect());
+    let words = match known.first() {
+        Some(m) => {
+            ui.set_fr_chosen_model(m.id.clone().into());
+            if m.small {
+                models::room_note()
+            } else {
+                "Recommended for chat and desktop tools. Change it later in Settings."
+            }
+        }
+        None => "Tool support is unknown. Choose a model to try, or choose another account.",
+    };
+    ui.set_fr_models(to_rows(known));
+    ui.set_fr_more_models(to_rows(more));
+    ui.set_fr_connect_words(words.into());
+    ui.set_fr_connect_status("choose-model".into());
+}
+
 /// Connect account: ask the account for its models, off the UI thread, and show them for the
-/// person to choose from. Nothing is chosen for them and nothing is saved yet. A model they
+/// person to choose from. Nothing is saved yet. A model they
 /// typed themselves (Advanced) is theirs already, and goes straight to the proof.
 fn connect(ui: &App, entry: ProviderStoreEntry) {
+    let attempt = reset_connection(ui);
     if entry.base_url.is_empty() {
         ui.set_fr_connect_status("attention".into());
         ui.set_fr_connect_words("Needs attention: there is no address for it".into());
         return;
     }
-    ui.set_fr_models(model_of(Vec::new()));
-    ui.set_fr_chosen_model("".into());
     if !entry.model.is_empty() {
         *lock(&PENDING) = Some(entry);
         prove_and_pick(ui);
@@ -1271,20 +1362,14 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
     ui.set_fr_connect_words(format!("Checking (started {})", clock(chrono::Local::now())).into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let listed = list_choices(&entry);
-        if listed.is_ok() {
-            *lock(&PENDING) = Some(entry);
-        }
+        let listed = list_choices(&entry, attempt);
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
+            if !ATTEMPTS.current(attempt) || ui.get_fr_connect_mode().is_empty() || ui.get_fr_connect_status() != "checking" { return; }
             match listed {
                 Ok(models) => {
-                    let n = models.len();
-                    ui.set_fr_models(model_of(models.into_iter().map(|m| FirstRunModel { id: m.id.into(), name: m.name.into() }).collect()));
-                    ui.set_fr_connect_status("choose-model".into());
-                    ui.set_fr_connect_words(
-                        if n == 1 { "It lists one model. Choose it to go on.".to_string() } else { format!("It lists {n} models. Choose one.") }.into(),
-                    );
+                    *lock(&PENDING) = Some(entry);
+                    show_choices(&ui, models);
                 }
                 Err(why) => {
                     ui.set_fr_connect_status("attention".into());
@@ -1300,6 +1385,8 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
 /// a pick that did not take is said, with Try again.
 fn prove_and_pick(ui: &App) {
     let Some(entry) = lock(&PENDING).clone() else { return };
+    let attempt = ATTEMPTS.next();
+    let model = display_model(ui, &entry.model);
     let name = ui.get_fr_chosen_name().to_string();
     ui.set_fr_connect_status("checking".into());
     ui.set_fr_connect_words(format!("Checking (started {})", clock(chrono::Local::now())).into());
@@ -1307,30 +1394,36 @@ fn prove_and_pick(ui: &App) {
     std::thread::spawn(move || {
         // Saved only once it has answered: a refused key or a runtime that is not running
         // leaves nothing behind, and the account that worked before stays the primary.
-        let result = prove_answer(&entry).and_then(|_| adopt(&entry).map_err(|e| format!("it answered, but could not be saved ({e})")));
+        let answered = prove_answer(&entry);
+        let _writing = if answered.is_ok() {
+            let Some(guard) = Saving::begin(attempt, &name, &weak) else { return };
+            Some(guard)
+        } else { None };
+        let result = answered.and_then(|minute| {
+            adopt(&entry).map_err(|e| format!("it answered, but could not be saved ({e})"))?;
+            Ok(minute)
+        });
         let picked = match &result {
-            Ok(()) => {
+            Ok(minute) => {
                 update_saved(&saved_path(), |s| s.provider_chosen = true);
-                make_the_pick(&entry)
+                make_the_pick(&entry, *minute)
             }
-            Err(_) => Ok(()),
+            Err(_) => Ok(""),
         };
         if let Err(e) = &picked {
             tracing::warn!(error = %e, model = %entry.model, "first run: the model was not made the pick");
         }
-        let model = entry.model.clone();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
-            if result.is_ok() {
-                show_new_backend(&ui);
-            }
+            finish_pick(&ui, result.is_ok(), picked.is_ok());
+            if !ATTEMPTS.current(attempt) { return; }
             match (result, picked) {
-                (Ok(()), Ok(())) => {
+                (Ok(_), Ok(note)) => {
                     ui.set_fr_connect_status("connected".into());
+                    ui.set_fr_room_note(note.into());
                     ui.set_fr_connect_words(format!("Connected to {name}. Yantrik Companion and your Minds that use Yantrik models will use {model}.").into());
-                    set_up_default_mind(&ui);
                 }
-                (Ok(()), Err(why)) => {
+                (Ok(_), Err(why)) => {
                     ui.set_fr_connect_status("pick-failed".into());
                     ui.set_fr_connect_words(
                         format!("Needs attention: {model} answered and was saved, but your Minds that use Yantrik models could not be set to use it ({why})").into(),
@@ -1343,6 +1436,17 @@ fn prove_and_pick(ui: &App) {
             }
         });
     });
+}
+
+/// The saved choice belongs to the desktop even after "Not now". Only the
+/// page's words depend on whether this attempt is still on screen.
+fn finish_pick(ui: &App, saved: bool, picked: bool) {
+    if saved {
+        show_new_backend(ui);
+        if picked {
+            set_up_default_mind(ui);
+        }
+    }
 }
 
 /// The companion was just moved to the account proven here: everything that says what it runs on
@@ -1370,20 +1474,24 @@ fn set_up_default_mind(ui: &App) {
 /// pick is made again.
 fn retry_pick(ui: &App) {
     let Some(entry) = lock(&PENDING).clone() else { return };
+    let attempt = ATTEMPTS.next();
+    let model = display_model(ui, &entry.model);
     let name = ui.get_fr_chosen_name().to_string();
     ui.set_fr_connect_status("checking".into());
     ui.set_fr_connect_words(format!("Checking (started {})", clock(chrono::Local::now())).into());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let picked = make_the_pick(&entry);
-        let model = entry.model.clone();
+        let Some(_writing) = Saving::begin(attempt, &name, &weak) else { return };
+        let picked = make_the_pick(&entry, None);
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
+            finish_pick(&ui, true, picked.is_ok());
+            if !ATTEMPTS.current(attempt) { return; }
             match picked {
-                Ok(()) => {
+                Ok(note) => {
                     ui.set_fr_connect_status("connected".into());
+                    ui.set_fr_room_note(note.into());
                     ui.set_fr_connect_words(format!("Connected to {name}. Yantrik Companion and your Minds that use Yantrik models will use {model}.").into());
-                    set_up_default_mind(&ui);
                 }
                 Err(why) => {
                     ui.set_fr_connect_status("pick-failed".into());
@@ -1491,17 +1599,37 @@ fn push_rows(ui: &App, state: &Mutex<State>) {
     ui.set_fr_checks_running(!done);
 }
 
-/// Run the three checks for every mind, one row at a time, each row saying when it started.
-fn start_checks(ui: &App, state: Arc<Mutex<State>>, proofs: Arc<dyn Proofs>) {
+/// Setup can finish during the checks. Refresh completed results when the answerer changes.
+pub(super) fn refresh_checks(ui: &App, host: &yantrik_harness::Host) {
+    use slint::Model;
+    if ui.get_fr_step() == 4 && ui.get_fr_checks_done() && !ui.get_fr_checks_running()
+        && ui.get_fr_minds().row_data(0).is_some_and(|row| answering::needs_check(host, &row.id))
     {
-        let mut st = lock(&state);
-        st.rows = mind_rows(proofs.as_ref());
+        ui.invoke_fr_start_checks();
     }
+}
+
+/// Check the mind that answers. Each row says when it started.
+fn start_checks(ui: &App, state: Arc<Mutex<State>>, proofs: Arc<dyn Proofs>) {
     ui.set_fr_checks_running(true);
     ui.set_fr_checks_done(false);
-    push_rows(ui, &state);
+    ui.set_fr_minds(model_of(Vec::new()));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
+        // The active harness can change between picking an account and confirming sharing.
+        // Pin one identity for all three rows, including their evidence.
+        if let Some(row) = answering::current() {
+            let mind = row.id.clone();
+            lock(&state).rows = vec![row];
+            for kind in CheckKind::ALL {
+                set_row(&weak, &state, &mind, kind, CheckState::Checking(clock(chrono::Local::now())));
+            }
+            for (kind, proof) in CheckKind::ALL.into_iter().zip(answering::check(&mind)) {
+                set_row(&weak, &state, &mind, kind, CheckState::Done(proof));
+            }
+            return;
+        }
+        lock(&state).rows = mind_rows(proofs.as_ref());
         let minds: Vec<(String, Vec<CheckKind>)> = lock(&state).rows.iter().map(|r| (r.id.clone(), r.checks.iter().map(|(k, _)| *k).collect())).collect();
         for (mind, kinds) in minds {
             for kind in kinds {
@@ -1588,6 +1716,13 @@ pub(crate) fn speak(text: String) {
             tracing::warn!(error = %e, "first run: could not read the screen aloud");
         }
     });
+}
+
+/// The base slug for an account. Actual saved ids can carry a suffix for a second key.
+#[cfg(test)]
+pub fn account_id(entry: &ProviderStoreEntry) -> String {
+    let s = crate::ai_accounts::account::slug(&entry.name);
+    if s.is_empty() { crate::ai_accounts::account::slug(&entry.provider_type) } else { s }
 }
 
 #[cfg(test)]
@@ -1886,12 +2021,35 @@ mod tests {
     }
 
     #[test]
+    fn a_late_list_or_answer_cannot_replace_the_next_account() {
+        let attempts = Attempts(std::sync::atomic::AtomicU64::new(0));
+        let a = attempts.next();
+        let b = attempts.next();
+        assert!(!attempts.current(a));
+        assert!(attempts.current(b));
+        attempts.next(); // Choose another, even without starting a new listing.
+        assert!(!attempts.current(b));
+    }
+
+    #[test]
+    fn limits_follow_the_entry_even_with_two_keys_for_the_same_model() {
+        let first = an_account("groq", "same");
+        let mut second = first.clone();
+        second.entry = Some("second".into());
+        second.id = "groq-2".into();
+        assert!(saved_account(std::slice::from_ref(&first), "second").is_none());
+        assert_eq!(saved_account(&[first, second], "second").as_deref(), Some("groq-2"));
+    }
+
+    #[test]
     fn a_failed_or_empty_listing_is_the_plain_reason_not_a_default() {
         use crate::wire::provider_models::ListError;
         let refused = model_choices(&an_account("openai", ""), Some(Err(ListError::KeyRefused))).unwrap_err();
         assert!(refused.contains("refused"), "{refused}");
         let empty = model_choices(&an_account("openai", ""), Some(Ok(Vec::new()))).unwrap_err();
         assert!(empty.contains("no model"), "{empty}");
+        let no_tools = model_choices(&an_account("groq", ""), Some(Ok(listed(&["whisper-large-v3"])))).unwrap_err();
+        assert!(no_tools.contains("tools"), "{no_tools}");
     }
 
     /// The owner's release gate: nothing on screen shows, or silently picks, a model the person
@@ -2023,7 +2181,7 @@ mod tests {
         }
         for want in ["Welcome to Yantrik.", "Make text bigger", "Read this to me", "Get started", "Who should do the thinking?",
                      "Connect account", "Paste a key", "Show me where to find it", "Advanced", "What's shared?",
-                     "For your other Minds, use your private model instead", "Yantrik Companion talks to ", " directly; this choice applies to your other Minds that use Yantrik models.", "Your other Minds that use Yantrik models will still answer", "Getting your minds ready", "Your minds", "Add another mind"] {
+                     "Use my private model instead", "This choice controls personal details", "Companion still go to ", "Getting your minds ready", "Your minds", "Add another mind"] {
             assert!(slint.contains(want), "{want}");
         }
     }
@@ -2034,14 +2192,25 @@ mod tests {
     fn the_default_mind_starts_only_once_the_pick_has_taken() {
         let src = include_str!("onboarding.rs");
         let body = &src[src.find("fn prove_and_pick").unwrap()..src.find("// ── The first success").unwrap()];
-        assert_eq!(body.matches("set_up_default_mind(&ui);").count(), 2, "after the pick, and after Try again");
-        for arm in body.split("ui.set_fr_connect_status(").skip(1) {
-            let status = &arm[..arm.find(')').unwrap()];
-            let arm = &arm[..arm.find("\n                }").unwrap_or(arm.len())];
-            assert_eq!(arm.contains("set_up_default_mind"), status.starts_with("\"connected\""), "{status}");
-        }
+        assert_eq!(body.matches("set_up_default_mind(ui);").count(), 1);
+        assert!(body.contains("if saved {\n        show_new_backend(ui);\n        if picked {\n            set_up_default_mind(ui);"));
         let setup = &src[src.find("fn set_up_default_mind").unwrap()..];
         assert!(setup[..setup.find("\n}\n").unwrap()].contains("get_fr_in_installer()"));
+    }
+
+    #[test]
+    fn not_now_during_a_save_finishes_setup_without_overwriting_the_next_page() {
+        let src = include_str!("onboarding.rs");
+        for (start, finish) in [
+            ("fn prove_and_pick(", "finish_pick(&ui, result.is_ok(), picked.is_ok());"),
+            ("fn retry_pick(", "finish_pick(&ui, true, picked.is_ok());"),
+        ] {
+            let body = src.split_once(start).unwrap().1.split_once("\n}\n").unwrap().0;
+            let posted = body.split_once("timer_census::post(").unwrap().1;
+            let guard = posted.find("if !ATTEMPTS.current(attempt) { return; }").unwrap();
+            assert!(posted.find(finish).unwrap() < guard, "{start} must complete the saved pick");
+            assert!(posted.find("ui.set_fr_connect_status(").unwrap() > guard, "{start} must ignore stale page updates");
+        }
     }
 
     /// The first run asks the built-in companion, never the harness Mind (id `mind`), so it must not

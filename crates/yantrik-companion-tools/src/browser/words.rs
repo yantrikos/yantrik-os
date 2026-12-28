@@ -4,8 +4,11 @@
 //! [`Place`] says where, read from the setting as it is now. `search` refuses to send when the
 //! setting is not the same any more when the person allows.
 
+use unicode_normalization::UnicodeNormalization;
 use yantrik_invisible::{hides_in_text, unseen};
 use yantrik_web_search::{SearxUrl, Target};
+
+use super::lookalike;
 
 /// The most characters a search may have.
 const MOST: usize = 300;
@@ -13,8 +16,9 @@ const MOST: usize = 300;
 const MOST_UNSEEN: usize = 10;
 
 /// Words to search for: trimmed, one line, 1 to 300 characters, nothing hidden in them (a heart, or
-/// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: every
-/// kind of white space is an ordinary space first, so the card and the search read the same.
+/// one joiner inside a word, is not hidden), and no bang. They are sent exactly as they stand: what can be
+/// written in several ways that look the same is written in one first ([`in_one_way`]), so the card and the
+/// search read the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words(String);
 
@@ -28,9 +32,12 @@ impl Words {
         if said.chars().any(|c| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
             return Err("The words have a line break in them; they must be one line.".to_string());
         }
-        let said: String = said.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        let said = in_one_way(said);
         if hides_in_text(&said) || unseen(&said) > MOST_UNSEEN {
             return Err("The words have a control character, a hidden one or a direction mark in them, which is not sent.".to_string());
+        }
+        if lookalike::may_deceive(&said) {
+            return Err("A word has a letter or a symbol of another alphabet that can look like its own, so the card could not show what is sent. Write each word in one alphabet.".to_string());
         }
         if said.chars().count() > MOST {
             return Err(format!("The words are longer than {MOST} characters."));
@@ -46,12 +53,47 @@ impl Words {
     }
 }
 
+/// `said` with one spelling for what is drawn the same: the form NFKC (an accent and its letter, a ligature, a full-width
+/// letter, a Roman numeral), one kind of dash, quote, slash, colon and star, and one space for white space of any kind and
+/// length. "1½" stays one and a half ("1 1/2"), and "10²" ten squared ("10^2").
+fn in_one_way(said: &str) -> String {
+    let mut apart = String::with_capacity(said.len());
+    let mut after_a_digit = false;
+    for c in said.chars() {
+        match c {
+            '\u{bc}'..='\u{be}' | '\u{2150}'..='\u{215e}' if after_a_digit => apart.push(' '),
+            '\u{b2}' | '\u{b3}' | '\u{b9}' | '\u{2070}' | '\u{2074}'..='\u{207b}' if after_a_digit => apart.push('^'),
+            _ => {}
+        }
+        apart.push(c);
+        after_a_digit = c.is_ascii_digit();
+    }
+    let said: String = apart.nfkc().map(plain_mark).collect();
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn plain_mark(c: char) -> char {
+    match c {
+        '\u{2010}'..='\u{2015}' | '\u{2043}' | '\u{2212}' => '-',
+        '\u{2018}' | '\u{2019}' | '\u{201b}' | '\u{2b9}' | '\u{2bb}'..='\u{2bd}' | '\u{2c8}' | '\u{2032}' | '\u{a78c}' => '\'',
+        '\u{201a}' => ',',
+        '\u{201c}'..='\u{201f}' => '"',
+        '\u{2044}' | '\u{2215}' => '/',
+        '\u{2d0}' | '\u{2236}' | '\u{a789}' => ':',
+        '\u{2217}' => '*',
+        '\u{1c0}' | '\u{2223}' => '|',
+        '\u{1c3}' => '!',
+        c => c,
+    }
+}
+
 /// Whether a search engine would take `said` as an order to go to another site: DuckDuckGo's `!w` and
 /// `\\`, SearXNG's `!!w`, also behind a quote or a bracket. A `!` that no letter follows ("Hello!", "5! = 120", "a != b") is
 /// only a mark.
 fn has_a_bang(said: &str) -> bool {
     const MARKS: [char; 2] = ['!', '\u{ff01}'];
-    said.starts_with(['!', '\u{ff01}', '\\'])
+    let first = said.trim_start_matches(|c: char| !c.is_alphanumeric() && !MARKS.contains(&c) && !matches!(c, '\\' | '\u{ff3c}'));
+    first.starts_with(['!', '\u{ff01}', '\\', '\u{ff3c}'])
         || said.split(' ').any(|word| {
             let word = word.trim_start_matches(|c: char| !c.is_alphanumeric() && !MARKS.contains(&c));
             let rest = word.trim_start_matches(MARKS);

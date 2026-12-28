@@ -42,7 +42,7 @@ impl Upstream for Provider {
         } else {
             (200, json!({"choices": [{"message": {"content": "hello"}}]}))
         };
-        Ok(Reply { status, content_type: "application/json".into(), retry_after: self.named.filter(|_| status == 429).map(Duration::from_secs), body: Box::new(Cursor::new(body.to_string().into_bytes())) })
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: self.named.filter(|_| status == 429).map(Duration::from_secs), observed: Default::default(), body: Box::new(Cursor::new(body.to_string().into_bytes())) })
     }
     fn wait(&self, _d: Duration) {}
 }
@@ -165,7 +165,7 @@ fn a_429_that_goes_back_is_the_gateways_own_sentence_and_nothing_else_of_the_ups
 #[test]
 fn the_upstream_reason_is_cut_and_its_other_fields_are_dropped() {
     let long = "x".repeat(500);
-    let reply = Reply { status: 429, content_type: "text/plain".into(), retry_after: None, body: Box::new(Cursor::new(json!({"error": {"message": long, "secret": "k"}, "extra": 1}).to_string().into_bytes())) };
+    let reply = Reply { status: 429, content_type: "text/plain".into(), retry_after: None, observed: Default::default(), body: Box::new(Cursor::new(json!({"error": {"message": long, "secret": "k"}, "extra": 1}).to_string().into_bytes())) };
     let out = crate::wait::in_our_words(reply, "Groq (free)");
     let mut s = String::new();
     std::io::Read::read_to_string(&mut { out.body }, &mut s).unwrap();

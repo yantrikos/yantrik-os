@@ -69,7 +69,7 @@ impl DayLine {
         crate::spent::quiet_line(provider, pair(self.today.tokens, self.daily.tokens), pair(self.today.requests, self.daily.requests), self.today.requests)
     }
 
-    /// "Groq (free), gpt-oss-120b: 150K of 200K tokens and 12 of 1,000 requests today; the companion
+    /// "Groq (free), gpt-oss-120b: 150K of 200K tokens and 12 of 100 requests today; the companion
     /// has used 50K."
     pub fn words(&self, provider: &str) -> String {
         let mut uses = Vec::new();

@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn ordinary_words_are_kept_exactly_as_written() {
-    for said in ["rust async", "café au lait", "日本語 の 検索", "\"exact phrase\" & more 100%", "a  b   c", "it's 5 < 6 > 4"] {
+    for said in ["rust async", "café au lait", "日本語 の 検索", "\"exact phrase\" & more 100%", "it's 5 < 6 > 4"] {
         assert_eq!(Words::new(said).unwrap().as_str(), said);
     }
     assert_eq!(Words::new("  padded \t").unwrap().as_str(), "padded", "the ends are trimmed, not refused");
@@ -111,10 +111,38 @@ fn a_key_does_not_fit_unseen_between_the_letters_and_a_few_joiners_do_no_harm() 
 
 #[test]
 fn a_bang_behind_a_quote_a_bracket_or_in_full_width_is_a_bang() {
-    for bad in ["\"!w Dallas\"", "(!g) secret", "\u{ff01}w Dallas", "Dallas \u{ff01}w", "see [!!w] x"] {
+    for bad in ["\"!w Dallas\"", "(!g) secret", "\u{ff01}w Dallas", "Dallas \u{ff01}w", "see [!!w] x", "\"\\evil\"", "\u{ff3c}evil"] {
         assert!(Words::new(bad).is_err(), "{bad}");
     }
-    for ok in ["(5!) = 120", "\"Hello!\" song", "a != b", "wow (!) really", "what does ! mean"] {
+    for ok in ["(5!) = 120", "\"Hello!\" song", "a != b", "C:\\Users", "what does ! mean"] {
         assert!(Words::new(ok).is_ok(), "{ok}");
     }
+}
+
+#[test]
+fn what_looks_the_same_is_sent_the_same() {
+    // Spaces between words, an accent written in two ways, another dash or quote: each carried what the card could not show.
+    for (said, sent) in [
+        ("birds   on \t the\u{a0}\u{a0}water", "birds on the water"),
+        ("cafe\u{301}", "caf\u{e9}"),
+        ("b\u{2170}rds \u{217c}ike", "birds like"),
+        ("\u{ff42}irds \u{fb01}sh", "birds fish"),
+        ("what\u{2019}s a mid\u{2011}air \u{201c}stall\u{201d}", "what's a mid-air \"stall\""),
+        ("1\u{2236}2 a\u{2215}b \u{2024}", "1:2 a/b ."),
+        ("5 \u{b5}m", "5 \u{3bc}m"),
+        ("1\u{bd} cup flour, \u{be} cup milk", "1 1/2 cup flour, 3/4 cup milk"),
+        ("10\u{b2}\u{b3} m\u{b2} 10\u{207b}\u{2076}", "10^23 m2 10^-6"),
+    ] {
+        assert_eq!(Words::new(said).unwrap().as_str(), sent);
+    }
+    // No letter of the review's question can be changed for one that passes for it.
+    for bad in ["which birds sleep on the w\u{430}ter", "bird\u{455}", "bi\u{307}rds", "the \u{570}ouse", "sin\u{261}", "\u{1d0f}n", "s\u{3163}eep", "old \u{570}\u{3bf}\u{1d1c}\u{455}\u{435}", "s\u{2502}eep"] {
+        let said = Words::new(bad).unwrap_err();
+        assert!(said.contains("one alphabet"), "{bad}: {said}");
+    }
+    // Written in another way, a bang is still one, and a filler nobody sees is still hidden.
+    for bad in ["\u{203c}w Dallas", "Dallas \u{1c3}w", "a\u{3164}b", "a\u{ffa0}b"] {
+        assert!(Words::new(bad).is_err(), "{bad}");
+    }
+    assert!(Words::new("\u{41f}\u{443}\u{442}\u{438}\u{43d} news TGF\u{3b2}").is_ok());
 }

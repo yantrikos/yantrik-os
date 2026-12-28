@@ -13,7 +13,7 @@ fn row(id: &str, name: &str, state: &str, words: &str, detail: &str, trains: boo
         name: name.into(),
         state: state.into(),
         state_words: words.into(),
-        offer: "1,000 requests and 200K tokens a day per model. One account per person (its terms).".into(),
+        offer: "100 requests and 200K tokens a day per model. One account per person (its terms).".into(),
         needs: "Needs: an account · about 3 min".into(),
         detail: detail.into(),
         trains,

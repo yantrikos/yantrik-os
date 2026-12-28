@@ -19,7 +19,7 @@ impl slint::platform::Platform for P {
 }
 
 const PROBE: &str = r#"
-    import { IntentLens, VaultUnlockCard, VaultUnlockRequest } from "components/intent_lens.slint";
+    import { IntentLens, LensResult, VaultUnlockCard, VaultUnlockRequest } from "components/intent_lens.slint";
     export component Probe inherits Window {
         in-out property <VaultUnlockRequest> vault-unlock;
         in-out property <bool> lens-open;
@@ -28,6 +28,7 @@ const PROBE: &str = r#"
         in-out property <int> chat-cursor-asked;
         in-out property <string> tried;
         in-out property <string> sent;
+        in-out property <[LensResult]> results;
         property <int> vault-cursor-wanted;
         property <bool> vault-cursor-here: false;
         property <bool> vault-card-up: root.vault-unlock.reason != "";
@@ -42,11 +43,14 @@ const PROBE: &str = r#"
             is-open: root.lens-open;
             chat-mode: root.chat-mode;
             input-text <=> root.words;
+            results: root.results;
+            result-selected(id) => { root.sent += "row:" + id + "|"; }
             password-asked: root.vault-unlock.reason != "" && root.vault-unlock.person-asked;
             password-typing: root.vault-card-up && root.vault-cursor-here;
             password-wanted => { root.vault-cursor-wanted += 1; }
             cursor-asked: root.chat-cursor-asked;
-            submit-query(text) => { root.sent += text + "|"; }
+            typed-message(text) => { root.sent += text + "|"; }
+            send-message(text) => { root.sent += "code:" + text + "|"; }
         }
         if root.vault-card-up : VaultUnlockCard {
             x: 500px; y: 0px; width: 404px;
@@ -191,8 +195,7 @@ fn a_password_never_lands_in_the_box_that_shows_it() {
     desk.card("locked", true);
     desk.click(STARTER.0, STARTER.1);
     assert_ne!(desk.text("words"), "", "the starter was pressed");
-    desk.typed("secret
-");
+    desk.typed("secret\n");
     assert!(!desk.text("words").contains("secret"));
     assert_eq!((desk.text("sent"), desk.text("tried")), (String::new(), "secret|".into()), "a starter pressed while the card is up");
 
@@ -237,4 +240,53 @@ fn a_password_never_lands_in_the_box_that_shows_it() {
     desk.set("chat-cursor-asked", Value::Number(1.0));
     desk.typed("next");
     assert_eq!(desk.text("words"), "next", "Not now: the next words are for the chat");
+
+    the_first_question(&desk);
+}
+
+/// The field before there is a chat: Enter asks, and says whether the person typed the words. Words a mind put there
+/// (`open_lens`) are sent as any tapped words are, never as the person's own.
+fn the_first_question(desk: &Desk) {
+    let open = || {
+        desk.fresh();
+        desk.set("chat-mode", Value::Bool(false));
+        desk.set("lens-open", Value::Bool(true));
+    };
+    open();
+    desk.typed("which files are new\n");
+    assert_eq!((desk.text("sent"), desk.text("words")), ("which files are new|".into(), String::new()), "typed");
+
+    open();
+    desk.set("words", Value::String("mute".into()));
+    desk.typed("\n");
+    assert_eq!(desk.text("sent"), "code:mute|", "put there by code");
+
+    // The same words as the last ones typed are not typed because of that.
+    open();
+    desk.typed("mute\n");
+    assert_eq!(desk.text("sent"), "mute|");
+    desk.set("sent", Value::String("".into()));
+    desk.set("words", Value::String("mute".into()));
+    desk.typed("\n");
+    assert_eq!(desk.text("sent"), "code:mute|", "put there by code after the person had typed the same");
+
+    open();
+    desk.set("words", Value::String("mut".into()));
+    desk.typed("e\n");
+    assert!(desk.text("sent") == "mute|" || desk.text("sent") == "emut|", "changed by the person: {}", desk.text("sent"));
+
+    // The row "Ask: …" is the same question; any other row is that row.
+    let row = |id: &str| {
+        let words = ["result-type", "title", "subtitle", "icon-char", "inline-value"].map(|f| (f.to_string(), Value::String("do".into())));
+        let rest = [("action-id", Value::String(id.into())), ("score", Value::Number(1.0)), ("is-loading", Value::Bool(false))];
+        Value::Struct(Struct::from_iter(words.into_iter().chain(rest.map(|(f, v)| (f.to_string(), v)))))
+    };
+    for (id, sent) in [("ask:dim", "dim|"), ("launch:notes", "row:launch:notes|")] {
+        open();
+        desk.typed("dim");
+        desk.set("results", Value::Model(slint::ModelRc::new(slint::VecModel::from(vec![row(id)]))));
+        desk.typed("\n");
+        assert_eq!(desk.text("sent"), sent);
+        desk.set("results", Value::Model(slint::ModelRc::new(slint::VecModel::from(Vec::<Value>::new()))));
+    }
 }

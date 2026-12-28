@@ -7,6 +7,7 @@
 //! The [`Host`] lives for the life of the shell and is reachable through [`host`], for this wiring and `crate::control`.
 
 mod hermes_move;
+mod card;
 
 use std::sync::{Arc, OnceLock};
 
@@ -310,6 +311,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // The first run's line about the default mind, only while the first run is drawn:
             // it reads a file, and nothing else shows it.
             if ui.get_current_screen() == FIRST_RUN_SCREEN {
+                super::onboarding::refresh_checks(&ui, &host);
                 let words: slint::SharedString = crate::default_mind::words_now().into();
                 if ui.get_fr_default_mind_words() != words {
                     // Set on the property every step of the first run draws, then noted: the
@@ -474,7 +476,7 @@ fn report(ui: &App, id: &str, outcome: Result<String, String>) {
 /// saves that choice, so switching back to the built-in makes the built-in the preference.
 /// A person who never chose gets the default mind (`default_mind::which`) the same way, once
 /// it is proven, and is told so once.
-fn restore_choice(host: &Host) {
+pub(super) fn restore_choice(host: &Host) {
     let chosen = crate::wire::settings::chosen_mind();
     let default = crate::default_mind::which();
     if hand_over(host, &chosen, default, crate::default_mind::proven()) == Some(Handover::ByDefault) {
@@ -635,7 +637,7 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
 
         let machine = harness_catalogue::machine(crate::harness_install::views());
         let runs_on = super::runs_on_card::current();
-        let rows: Vec<(harness_catalogue::Row, String)> = harness_catalogue::rows(&machine, &entries)
+        let mut rows: Vec<(harness_catalogue::Row, String)> = harness_catalogue::rows(&machine, &entries)
             .into_iter()
             .map(|mut row| {
                 // What it runs on, from the one resolver, in the map's own words. A provider handed
@@ -650,11 +652,17 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
                 if row.id == "hermes" && needs_move {
                     hermes_move::offer(&mut row, &machine);
                 }
-                let row = crate::harness_request::warned(row);
-                let details = harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id));
-                (row, details)
+                let mut details = harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id));
+                if !row.need.is_empty() {
+                    details.push('\n');
+                    details.push_str(&row.need);
+                }
+                row.need = card::summary(&row).into();
+                // Keep the early capacity warning on the face of the card.
+                (crate::harness_request::warned(row), details)
             })
             .collect();
+        rows.sort_by_key(|(row, _)| card::order(row.state, row.active));
         let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             let rows: Vec<HarnessRowData> = rows
                 .into_iter()

@@ -13,7 +13,7 @@
 //                         person to pick, or an id typed), and for a provider whose address has
 //                         a part to fill in
 //   3  What minds share   the pre-checked sentence naming the provider, "What's shared?", and
-//                         "For your other Minds, use your private model instead" (Share / Private lane / Off)
+//                         "Use my private model instead" (Share / Private lane / Off)
 //   4  Getting ready      three factual rows per mind, each Not checked yet → Checking (started
 //                         h:mm) → Passed / Needs attention: <reason>. No percentages, no spinners.
 //   5  Your minds         one row per mind with what was seen; Add another mind; Continue
@@ -265,6 +265,15 @@ component FrField inherits Rectangle {
 }
 
 // One named provider. A focus stop; Enter or Space chooses it.
+component FrStepTitle inherits Text {
+    color: Theme.text-primary;
+    font-size: Theme.fs-page;
+    font-weight: 600;
+    wrap: word-wrap;
+    horizontal-stretch: 1;
+    vertical-alignment: center;
+}
+
 component FrProviderCard inherits Rectangle {
     in property <FirstRunProvider> p;
     in property <bool> selected;
@@ -369,14 +378,9 @@ component FrModelRow inherits Rectangle {
             text: root.m.name;
             color: Theme.text-primary;
             font-size: Theme.fs-title-2;
+            vertical-alignment: center;
             horizontal-stretch: 1;
             wrap: word-wrap;
-        }
-        if root.m.name != root.m.id : Text {
-            text: root.m.id;
-            color: Theme.text-dim;
-            font-size: Theme.fs-body;
-            vertical-alignment: center;
         }
         if root.selected : Text {
             text: "Chosen";
@@ -478,8 +482,25 @@ export component FirstRunScreen inherits Rectangle {
     in property <string> nearby-words: "";
     // "", "checking", "choose-model", "connected", "attention", "pick-failed"
     in property <string> connect-status: "";
-    // The models the connected account lists, and the one the person chose (none until they do).
+    in property <string> room-note: "";
+    // A recommendation is only applied on a press. With no recommendation, show every option.
     in property <[FirstRunModel]> models: [];
+    in property <[FirstRunModel]> more-models: [];
+    private property <bool> expanded: false;
+    private property <bool> choosing: root.step == 2 && root.connect-mode != ""
+        && (root.models.length > 0 || root.more-models.length > 0)
+        && root.connect-status != "connected" && root.connect-status != "pick-failed";
+    changed choosing => {
+        root.expanded = false;
+        flick.viewport-y = 0px;
+    }
+    changed step => { flick.viewport-y = 0px; }
+    // Slint scrolls tabbed rows into view. On a deliberate scroll, leave the row
+    // first so Enter cannot activate a model that has gone off screen.
+    function scroll-page(delta: length) {
+        if root.choosing { keys.focus(); }
+        flick.viewport-y = clamp(flick.viewport-y + delta, min(0px, flick.height - flick.viewport-height), 0px);
+    }
     in-out property <string> chosen-model: "";
     in property <string> connect-words: "";
     // The key placeholder of the chosen card, and whether it has a browser sign-in.
@@ -511,6 +532,7 @@ export component FirstRunScreen inherits Rectangle {
     callback name-given(string);
     callback read-aloud(string);
     callback choose-provider(string);
+    callback cancel-connect();
     callback look-nearby();
     callback sign-in-browser(string);
     callback show-key-help(string);
@@ -531,12 +553,15 @@ export component FirstRunScreen inherits Rectangle {
     property <string> spoken:
         root.step == 1 ? "Welcome to Yantrik. " + root.welcome-line + " " + root.welcome-next + " Buttons: Make text bigger. Read this to me. "
             + (root.ask-name ? "What should your minds call you? You can leave this empty. " : "") + "Get started."
+      : root.choosing ? "Choose a model for " + root.chosen-name + ". "
+            + (root.models.length > 0 ? root.models[0].name + ". " : "") + root.connect-words
       : root.step == 2 ? "Who should do the thinking? Choose one. "
             + (root.featured.length > 0 && root.featured[0].recommended != "" ? "First: " + root.featured[0].name + ", " + root.featured[0].line + ". " + root.featured[0].recommended + ". " : "")
             + (root.chosen-name == "" ? "" : root.chosen-name + " is chosen. ") + "Then connect it."
-      : root.step == 3 ? root.share-sentence + " " + root.companion-note
-            + (root.private-lane-words != "" ? " For your other Minds that use Yantrik models, you can instead use your private model." : "")
-      : root.step == 4 ? "Getting your minds ready. Yantrik Companion is checked three ways: can it answer, can it remember, can it reach the desktop. "
+      : root.step == 3 ? root.room-note + " " + root.share-sentence + " " + root.companion-note
+            + (root.private-lane-words != "" ? " You can use your private model instead." : "")
+      : root.step == 4 ? "Getting your minds ready. " + (root.minds.length > 0 ? root.minds[0].name : "Your mind")
+            + " is checked three ways. Can it answer, remember and reach the desktop? "
             + root.default-mind-words
       : "Your minds. " + root.minds-words + " " + root.default-mind-words;
     // What Yantrik is for, and what the next few minutes do: true on a machine minutes old.
@@ -545,15 +570,15 @@ export component FirstRunScreen inherits Rectangle {
         ? "Next, Yantrik checks that the thinking you chose in the installer works."
         : "Setting up takes a few minutes: choose who does the thinking, and Yantrik checks that it works.";
     property <string> minds-words: root.minds.length == 0 ? "No mind is set up yet." : root.minds[0].name + ": " + root.minds[0].words + ".";
-    // The built-in companion talks to the provider chosen here directly (`adopt`), so the choices
+    // The built-in companion can talk to the provider chosen here directly (`adopt`), so the choices
     // below do not bind it: they bind the Minds that go through Yantrik's gateway.
-    property <string> companion-note: "Yantrik Companion talks to " + (root.chosen-name == "" ? "your provider" : root.chosen-name)
-        + " directly; this choice applies to your other Minds that use Yantrik models.";
+    property <string> companion-note: "This choice controls personal details, but messages sent directly through Companion still go to " + (root.chosen-name == "" ? "your provider" : root.chosen-name) + ".";
     property <string> share-sentence: "Your minds will send what they remember about you, and where you are, to "
         + (root.chosen-name == "" ? "your provider" : root.chosen-name) + " when they ask it something.";
 
     // The button that has the keyboard focus, by its label; "" when the screen itself holds it.
     out property <string> focused-label: keys.has-focus ? "" : FrFocus.label;
+    out property <length> scroll-offset: -flick.viewport-y;
 
     // Read this to me, as its button does: for the shell's own voice key and for the tests.
     public function read-me() { root.read-aloud(root.spoken); }
@@ -563,6 +588,7 @@ export component FirstRunScreen inherits Rectangle {
         if root.installer-chose { root.step = 4; root.start-checks(); } else { root.step = 2; }
     }
     function choose-another() {
+        root.cancel-connect();
         root.connect-mode = "";
         root.chosen-id = "";
         root.chosen-name = "";
@@ -585,6 +611,20 @@ export component FirstRunScreen inherits Rectangle {
     }
     function sharing-mode() -> string {
         root.private-lane ? "private-lane" : root.share ? "share" : "off"
+    }
+
+    function continue-connection() {
+        // A nearby server also uses the "local" list. Only the bundled model is this computer.
+        if root.connect-mode == "this-computer" {
+            root.sharing-chosen("local");
+            if root.in-installer { root.finished(); } else { root.step = 4; root.start-checks(); }
+        } else { root.step = 3; }
+    }
+    changed connect-status => {
+        if root.step == 2 && root.connect-mode != "" && root.connect-status == "connected"
+            && root.chosen-model != "" && (root.models.length > 0 || root.more-models.length > 0) {
+            root.continue-connection();
+        }
     }
 
     // A runtime the person hosts lists its models before anything focusable shows, and the card
@@ -615,6 +655,14 @@ export component FirstRunScreen inherits Rectangle {
         focus-on-tab-navigation: false;
         key-pressed(event) => {
             if event.text == Key.Escape { root.back(); return accept; }
+            if event.text == Key.PageDown { root.scroll-page(-flick.height * 0.85); return accept; }
+            if event.text == Key.PageUp { root.scroll-page(flick.height * 0.85); return accept; }
+            if root.choosing {
+                if event.text == Key.DownArrow { root.scroll-page(-60px * root.s); return accept; }
+                if event.text == Key.UpArrow { root.scroll-page(60px * root.s); return accept; }
+                if event.text == Key.Home { root.scroll-page(flick.viewport-height); return accept; }
+                if event.text == Key.End { root.scroll-page(-flick.viewport-height); return accept; }
+            }
             reject
         }
 
@@ -643,12 +691,13 @@ export component FirstRunScreen inherits Rectangle {
             x: 0;
             y: root.step > 1 ? 64px * root.s : 0;
             width: root.width;
-            height: root.height - self.y;
+            height: max(0px, root.height - self.y - (root.choosing ? 80px * root.s : 0px));
             viewport-height: max(self.height, page.preferred-height + 48px);
 
             page := VerticalLayout {
                 x: max(24px, (root.width - self.width) / 2);
                 y: 24px;
+                height: self.preferred-height;
                 width: min(root.width - 48px, 640px + 160px * (root.s - 1.0));
                 alignment: start;
                 spacing: 16px;
@@ -703,7 +752,6 @@ export component FirstRunScreen inherits Rectangle {
                                 alignment: center;
                                 bigger := FrButton {
                                     label: root.s >= 1.5 ? "Make text smaller" : "Make text bigger";
-                                    init => { self.focus-me(); }
                                     clicked => {
                                         TextScale.factor = root.s >= 1.5 ? 1.0 : root.s + 0.25;
                                         root.text-scale-changed(TextScale.factor);
@@ -726,6 +774,7 @@ export component FirstRunScreen inherits Rectangle {
                                 FrButton {
                                     primary: true;
                                     label: "Get started";
+                                    init => { self.focus-me(); }
                                     clicked => { root.next-from-welcome(); }
                                 }
                             }
@@ -740,23 +789,18 @@ export component FirstRunScreen inherits Rectangle {
                     // as at 1280x800. It leads straight to the desktop: no checks, no list of minds, nothing amber (#1989).
                     HorizontalLayout {
                         spacing: 12px;
-                        Text {
-                            text: "Who should do the thinking?";
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-page;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
+                        if !root.choosing : FrStepTitle { text: "Who should do the thinking?"; }
+                        if root.choosing : FrStepTitle { text: "Choose a model for " + root.chosen-name; }
                         FrButton {
                             link: true;
                             label: "Not now";
-                            clicked => { root.chosen-id = ""; root.finished(); }
+                            clicked => { root.choose-another(); root.finished(); }
                         }
                     }
-                    Text {
-                        text: "Choose one. You can add others later.";
+                    if !root.choosing : Text {
+                        text: root.connect-mode == "" || root.connect-mode == "advanced" || root.connect-mode == "this-computer"
+                            ? "Connecting may send a short test question to check your account’s limits."
+                            : "Choose one. You can add others later.";
                         color: Theme.text-secondary;
                         font-size: Theme.fs-title-2;
                         wrap: word-wrap;
@@ -811,7 +855,7 @@ export component FirstRunScreen inherits Rectangle {
                             chosen => { root.choose-provider(p.id); }
                         }
                     }
-                    if root.connect-mode != "" : HorizontalLayout {
+                    if root.connect-mode != "" && !root.choosing : HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
                         Text {
@@ -851,7 +895,7 @@ export component FirstRunScreen inherits Rectangle {
                     }
 
                     // Connect account — under the cards, for the chosen one.
-                    if root.connect-mode == "key" || root.connect-mode == "browser" : VerticalLayout {
+                    if !root.choosing && (root.connect-mode == "key" || root.connect-mode == "browser") : VerticalLayout {
                         spacing: 10px;
                         padding-top: 8px;
                         Text {
@@ -884,6 +928,12 @@ export component FirstRunScreen inherits Rectangle {
                                 value <=> root.key-input;
                                 init => { self.focus-me(); }
                                 accepted => { root.submit-key(root.chosen-id, root.key-input); }
+                            }
+                            Text {
+                                text: "Connecting may send a short test question to check your account’s limits.";
+                                font-size: Theme.fs-body;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
                             }
                             HorizontalLayout {
                                 alignment: start;
@@ -918,7 +968,7 @@ export component FirstRunScreen inherits Rectangle {
                             clicked => { root.use-this-computer(); }
                         }
                     }
-                    if root.connect-mode == "advanced" : VerticalLayout {
+                    if !root.choosing && root.connect-mode == "advanced" : VerticalLayout {
                         spacing: 8px;
                         padding-top: 8px;
                         Text {
@@ -970,37 +1020,45 @@ export component FirstRunScreen inherits Rectangle {
                             }
                         }
                     }
-                    if root.connect-words != "" : Text {
+                    if root.connect-words != "" && root.connect-mode != "" : Text {
                         text: root.connect-words;
                         color: root.connect-status == "connected" ? Theme.color-success
                             : root.connect-status == "attention" || root.connect-status == "pick-failed" ? Theme.color-warning : Theme.text-secondary;
                         font-size: Theme.fs-title-2;
                         wrap: word-wrap;
                     }
-                    // The models the account lists. The person chooses; nothing is chosen for them,
-                    // and every mind uses the one chosen here (changed later in Settings → AI accounts).
-                    if root.models.length > 0 && root.connect-mode != "" && root.connect-status != "connected" && root.connect-status != "pick-failed" : VerticalLayout {
+                    if root.choosing : VerticalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "Which model should Yantrik Companion and your Minds that use Yantrik models use?";
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-title-1;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: (root.connect-mode == "advanced" || root.connect-mode == "local" ? "These are the models " + root.chosen-name + " lists." : "These are the models your " + root.chosen-name + " account lists.")
-                                + " You can change this later in Settings → AI accounts.";
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-title-2;
-                            wrap: word-wrap;
-                        }
                         for m[i] in root.models : FrModelRow {
                             m: m;
                             selected: m.id == root.chosen-model;
                             enabled: root.connect-status != "checking";
                             init => { if i == 0 { self.focus-me(); } }
                             chosen => { root.pick-model(m.id); }
+                        }
+                        if root.models.length > 0 && root.more-models.length > 0 : HorizontalLayout {
+                            alignment: start;
+                            FrButton {
+                                link: true;
+                                label: root.expanded ? "Show fewer" : "Show all";
+                                clicked => { root.expanded = !root.expanded; }
+                            }
+                        }
+                        if (root.expanded || root.models.length == 0) && root.more-models.length > 0 : VerticalLayout {
+                            spacing: 8px;
+                            if root.models.length > 0 : Text {
+                                text: "These models may not support tools.";
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-body;
+                                wrap: word-wrap;
+                            }
+                            for m[i] in root.more-models : FrModelRow {
+                                m: m;
+                                selected: m.id == root.chosen-model;
+                                enabled: root.connect-status != "checking";
+                                init => { if i == 0 && root.models.length == 0 { self.focus-me(); } }
+                                chosen => { root.pick-model(m.id); }
+                            }
                         }
                     }
                     if root.connect-status == "pick-failed" : HorizontalLayout {
@@ -1011,7 +1069,7 @@ export component FirstRunScreen inherits Rectangle {
                             clicked => { root.retry-pick(); }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.choosing : HorizontalLayout {
                         alignment: end;
                         padding-top: 12px;
                         FrButton {
@@ -1023,14 +1081,7 @@ export component FirstRunScreen inherits Rectangle {
                             // The model rows (or Try again) that held the focus are gone once it
                             // connects; without this nothing has focus and Escape reaches nothing.
                             changed enabled => { if self.enabled { self.focus-me(); } }
-                            clicked => {
-                                // A model on this computer sends nothing anywhere: no sharing question.
-                                if root.connect-mode == "this-computer" {
-                                    root.sharing-chosen("local");
-                                    if root.in-installer { root.finished(); } else { root.step = 4; root.start-checks(); }
-                                }
-                                else { root.step = 3; }
-                            }
+                            clicked => { root.continue-connection(); }
                         }
                     }
                 }
@@ -1043,6 +1094,12 @@ export component FirstRunScreen inherits Rectangle {
                         color: Theme.text-primary;
                         font-size: Theme.fs-page;
                         font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if root.room-note != "" : Text {
+                        text: root.room-note;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
                         wrap: word-wrap;
                     }
                     FrCheckbox {
@@ -1069,7 +1126,7 @@ export component FirstRunScreen inherits Rectangle {
                             wrap: word-wrap;
                         }
                     }
-                    Rectangle {
+                    if root.private-lane-words != "" : Rectangle {
                         height: lane.preferred-height + 24px;
                         border-radius: Theme.r-lg;
                         background: Theme.bg-card;
@@ -1080,17 +1137,15 @@ export component FirstRunScreen inherits Rectangle {
                             width: parent.width - 32px;
                             spacing: 6px;
                             FrCheckbox {
-                                label: "For your other Minds, use your private model instead";
+                                label: "Use my private model instead";
                                 checked <=> root.private-lane;
-                                enabled: root.private-lane-words != "";
                                 // Chosen, the sharing sentence above shows unchecked: the Minds that
                                 // use Yantrik models send nothing about the person to the provider. The
                                 // built-in companion still does, and the note below says so.
                                 toggled(on) => { if on { root.share = false; } }
                             }
                             Text {
-                                text: root.private-lane-words != "" ? root.private-lane-words
-                                    : "No model on this computer can do this yet. You can set one up later in Settings → AI accounts.";
+                                text: root.private-lane-words;
                                 color: Theme.text-secondary;
                                 font-size: Theme.fs-body;
                                 wrap: word-wrap;
@@ -1099,12 +1154,6 @@ export component FirstRunScreen inherits Rectangle {
                     }
                     Text {
                         text: root.companion-note;
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-title-2;
-                        wrap: word-wrap;
-                    }
-                    if !root.share && !root.private-lane : Text {
-                        text: "Your other Minds that use Yantrik models will still answer, without what they remember about you.";
                         color: Theme.text-secondary;
                         font-size: Theme.fs-title-2;
                         wrap: word-wrap;
@@ -1252,6 +1301,29 @@ export component FirstRunScreen inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+
+        // Outside the scrolling viewport so even the last row is fully reachable.
+        if root.choosing : HorizontalLayout {
+            x: page.x;
+            y: flick.y + flick.height;
+            width: page.width;
+            height: root.height - self.y;
+            padding-top: 14px;
+            spacing: 12px;
+            FrButton {
+                link: true;
+                label: "Choose another account";
+                enabled: root.connect-status != "checking";
+                clicked => { root.choose-another(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            FrButton {
+                primary: true;
+                label: "Continue";
+                enabled: root.chosen-model != "" && root.connect-status != "checking";
+                clicked => { root.pick-model(root.chosen-model); }
             }
         }
     }

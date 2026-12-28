@@ -441,9 +441,11 @@ fi
 # updater installs with plain cp as root, so it is root's on the machine whoever could write
 # share/; the updater installs nothing as root whose hash is not in it (#419).
 # An empty directory among these leaves its glob as it is, and sha256sum fails the build; only
-# debs/ may be empty (a build without the patched labwc), so it is listed on its own.
+# debs/ may be empty (a build without the patched labwc), so it is listed on its own, and so is
+# what root-helpers.list carries `within` a directory (hidden, so no helper glob takes it, #2071).
 (cd "$ROOT/share" && sha256sum packages.list quiet-keys quiet_keys_update.py root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
-   && { ! compgen -G 'debs/*.deb' >/dev/null || sha256sum debs/*.deb; }) > "$ROOT/bin/yantrik-root-files.sha256"
+   && { ! compgen -G 'debs/*.deb' >/dev/null || sha256sum debs/*.deb; } \
+   && { ! compgen -G 'root-helpers/.within/*/*' >/dev/null || sha256sum root-helpers/.within/*/*; }) > "$ROOT/bin/yantrik-root-files.sha256"
 [ "$(wc -l < "$ROOT/bin/yantrik-root-files.sha256")" -ge 4 ] || fail "the root-files list is short: $(cat "$ROOT/bin/yantrik-root-files.sha256")"
 # A helper in the bundle with no hash here is refused by every machine, and the updater then removes its installed copy (#1269).
 for h in "$ROOT/share/root-helpers/"*; do grep -qE "^[0-9a-f]{64} [ *]root-helpers/$(basename "$h")$" "$ROOT/bin/yantrik-root-files.sha256" || fail "share/root-helpers/$(basename "$h") is not in the root-files list: every update would remove it from the machine"; done  # root-helpers:guard
