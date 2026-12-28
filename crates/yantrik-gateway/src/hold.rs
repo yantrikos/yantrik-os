@@ -169,12 +169,24 @@ impl Holds {
         spent.get(key)?.iter().find(|(_, _, id)| *id == rid).map(|(at, t, _)| (*at, *t))
     }
 
-    /// The tokens sent to `key` in the last minute after `began`: the calls an answer sent at `began`
-    /// has not counted.
+    /// Call `rid`, sent to `key` before and refused, is sent again now, counted as `tokens`.
+    pub(crate) fn resent(&self, key: &str, rid: u64, tokens: u64) {
+        let now = self.clock.now();
+        let Ok(mut spent) = self.spent.lock() else { return };
+        if let Some(q) = spent.get_mut(key) {
+            q.retain(|(_, _, id)| *id != rid);
+            q.push_back((now, tokens, rid));
+        }
+    }
+
+    /// The tokens sent to `key` in the last minute after `began`, each with the room its answer is held: the calls an answer
+    /// sent at `began` has not counted.
     pub(crate) fn sent_after(&self, key: &str, began: Duration) -> u64 {
         let now = self.clock.now();
         let Ok(spent) = self.spent.lock() else { return 0 };
-        spent.get(key).map_or(0, |q| total(q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE)))
+        let after: Vec<_> = spent.get(key).map_or(Vec::new(), |q| q.iter().filter(|(at, _, _)| *at > began && now.saturating_sub(*at) < MINUTE).collect());
+        let held = crate::pace::ANSWER_HELD * after.iter().filter(|(_, t, _)| *t > 0).count() as u64;
+        total(after.into_iter()).saturating_add(held)
     }
 
     /// The real prompt tokens of call `rid`, sent to `key`, in place of its own estimate: found by

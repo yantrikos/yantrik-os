@@ -22,7 +22,7 @@ fn holds() -> (Holds, Arc<Manual>) {
 }
 
 fn call(harness: &str, class: &str) -> Call {
-    Call { at: 1, rid: 0, harness: harness.into(), account: "a".into(), model: "m".into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: Some(class.into()), paced: None }
+    Call { at: 1, rid: 0, harness: harness.into(), account: "a".into(), model: "m".into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: Some(class.into()), paced: None, cached_tokens: 0 }
 }
 
 // ---- the record ----

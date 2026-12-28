@@ -69,9 +69,17 @@ impl Gateway {
             if crate::interrupt::cancelled() { return Err(stopped()); }
             let fresh = self.resolve_again(grant, asked, target)?;
             let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
-            // It is counted again: a refusal for the requests took it out, and an answer that is stopped never says its tokens.
-            self.holds.correct(&format!("{}/{}", target.account, target.model), call.rid, crate::fit::estimate(body));
+            // It is counted again, as sent now: a refusal for the requests took it out, and an answer that is stopped never says
+            // its tokens.
+            let key = format!("{}/{}", target.account, target.model);
+            self.holds.resent(&key, call.rid, crate::fit::estimate(body));
             reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+            if reply.status == 429 && !self.had_the_tokens(&key, call, &reply.observed) {
+                // It waited as long as it was told to and was refused again: what it says is not to be reckoned with.
+                self.holds.doubt(&key);
+            } else {
+                self.hear_account(target, &reply, call);
+            }
         }
         if asked_call && reply.status == 429 {
             self.holds.hold(&target.account, reply.retry_after);

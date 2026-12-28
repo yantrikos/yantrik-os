@@ -134,7 +134,7 @@ fn two_calls_in_flight_do_not_both_take_the_same_room() {
     h.spend(KEY, 2, 3_000);
     let next = h.pace(KEY, 3_000, LIMIT, true);
     assert_eq!(next.decided, Decided::Account);
-    assert!(next.wait > ms(6_000) && next.wait < ms(6_300), "{:?}", next.wait);
+    assert!(next.wait > ms(9_900) && next.wait < ms(10_000), "room for both, and for both answers: {:?}", next.wait);
     assert!(next.left.is_some_and(|n| n < 3_000), "{:?}", next.left);
 }
 
@@ -151,7 +151,7 @@ fn an_answer_that_comes_later_but_was_sent_earlier_does_not_replace_a_newer_one(
     h.hear(KEY, 1, &said(7_000, LIMIT, 7.5));
     let pace = h.pace(KEY, 7_000, LIMIT, true);
     assert_eq!(pace.decided, Decided::Account);
-    assert!(pace.wait > s(40) && pace.wait < s(45), "believed 1,000, not 7,000: {:?}", pace.wait);
+    assert!(pace.wait > s(45) && pace.wait < s(47), "believed 1,000, not 7,000: {:?}", pace.wait);
     // And the other way round: a newer answer replaces an older one.
     h.spend(KEY, 3, 100);
     h.hear(KEY, 3, &said(7_800, LIMIT, 1.5));
@@ -182,7 +182,7 @@ fn an_account_not_known_to_fill_steadily_waits_by_the_ledger_whatever_it_says() 
     call(&h, 1, 1_000, &said(500, LIMIT, 45.0));
     clock.advance(s(5));
     let pace = h.pace(KEY, 3_000, LIMIT, true);
-    assert_eq!((pace.wait, pace.decided), (s(10), Decided::Account), "500 of 8,000 and 45 s to a full one: 3,000 after 15 s, five of them gone");
+    assert_eq!((pace.wait, pace.decided), (ms(11_536), Decided::Account), "500 of 8,000 and 45 s to a full one: 3,256 after 16.5 s, five of them gone");
     // Never longer than a minute, whatever it says.
     let (h, clock) = holds();
     call(&h, 1, 1_000, &said(0, LIMIT, 61.0));
@@ -564,14 +564,13 @@ fn a_call_that_never_finds_room_goes_when_its_time_is_used_up() {
     r.clock.advance(ms(500));
     let busy = Busy { account: r.up.clone(), holds: r.g.holds.clone(), rid: 1_000.into() };
     let r = Rig { g: Gateway { upstream: Arc::new(busy), ..r.g }, up: r.up, clock: r.clock, pi: r.pi };
-    r.up.refuse.store(true, Ordering::SeqCst);
+    *r.up.refuse_once.lock().unwrap() = Some(2);
     let begun = r.clock.now();
     let (status, row) = ask(&r, 3_749);
-    assert_eq!(status, 429);
+    assert_eq!(status, 200, "sent again after the wait the refusal named");
     assert!(r.clock.now() - begun < s(75), "the minute's budget and the 429's own waits: {:?}", r.clock.now() - begun);
     assert_eq!(row.paced.as_ref().map(|p| p.decided.as_str()), Some("refusal"));
     // Not doubted: the next answer is believed again.
-    r.up.refuse.store(false, Ordering::SeqCst);
     r.clock.advance(s(61));
     ask(&r, 100);
     let (_, row) = ask(&r, 100);
@@ -669,4 +668,46 @@ fn a_minute_smaller_than_the_call_it_answered_is_not_learned() {
     assert_eq!(*accounts.minute.lock().unwrap(), None, "the answer itself disproves it");
     ask(&r, 900);
     assert_eq!(*accounts.minute.lock().unwrap(), Some(1_000), "nothing speaks against it now");
+}
+
+/// Measured with a real free Groq key: with 4,025 left a call of 3,858 was refused, because the account holds room for the
+/// answer as well. And that one refusal cost five minutes by the ledger, 57 s for the next answer.
+#[test]
+fn the_room_for_the_answer_is_counted_and_a_narrow_refusal_is_forgiven() {
+    let (h, clock) = holds();
+    call(&h, 1, 2_993, &said(4_025, LIMIT, 29.8));
+    clock.advance(ms(1));
+    let pace = h.pace(KEY, 3_858, LIMIT, true);
+    assert!(pace.wait > ms(600) && pace.wait < ms(700), "{pace:?}");
+    // A call as large as the whole minute is not asked for more than there can be.
+    assert!(h.pace(KEY, LIMIT, LIMIT, true).wait <= s(60));
+
+    let r = rig(true, Refill::Steady);
+    ask(&r, 2_953);
+    r.clock.advance(ms(500));
+    *r.up.refuse_once.lock().unwrap() = Some(2);
+    let (status, row) = ask(&r, 3_063);
+    assert_eq!((status, row.paced.map(|p| p.decided)), (200, Some("refusal".to_string())));
+    r.clock.advance(ms(500));
+    let (status, row) = ask(&r, 3_749);
+    assert_eq!((status, row.paced.as_ref().map(|p| p.decided.as_str())), (200, Some("account")), "the answer to the call sent again is heard");
+    assert!(row.waited_ms < 15_000, "{row:?}");
+}
+
+#[test]
+fn what_came_from_the_cache_is_given_back_and_a_long_answer_took_more() {
+    let left = |cached, completion| {
+        let (h, _clock) = holds();
+        call(&h, 1, 4_000, &said(3_000, LIMIT, 37.5));
+        h.heard.settle(KEY, 1, cached, completion);
+        h.heard.settle(KEY, 2, 9_999, 0);
+        let pace = h.pace(KEY, 7_000, LIMIT, true);
+        (pace.left.unwrap(), pace.wait.as_millis() as u64)
+    };
+    // 7,256 needed, 8,000 a minute: 133.3 a second, whatever was given back.
+    assert_eq!(left(0, 40), (3_000, 31_920));
+    assert_eq!(left(1_536, 40), (4_536, 20_400));
+    assert_eq!(left(0, 1_256), (2_000, 39_420));
+    assert_eq!(left(0, 99_999).0, 0);
+    assert_eq!(left(99_999, 0).0, LIMIT - 1);
 }

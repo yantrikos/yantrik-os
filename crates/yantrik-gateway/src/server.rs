@@ -393,7 +393,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -790,6 +790,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
     if let Some((p, c)) = usage(&tail) {
         call.prompt_tokens = p;
         call.completion_tokens = c;
+        call.cached_tokens = crate::usage::cached(&tail);
     }
 }
 

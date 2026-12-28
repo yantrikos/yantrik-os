@@ -268,10 +268,12 @@ impl Gateway {
     }
 
     /// The reply's real prompt tokens, once they are known, in place of the estimate in the
-    /// minute's ledger.
+    /// minute's ledger, and what the whole answer took in the account's own count ([`crate::pace`]).
     pub(crate) fn learn_spent(&self, target: &Target, call: &Call) {
         if call.prompt_tokens > 0 {
-            self.holds.correct(&format!("{}/{}", target.account, target.model), call.rid, call.prompt_tokens);
+            let key = format!("{}/{}", target.account, target.model);
+            self.holds.correct(&key, call.rid, call.prompt_tokens);
+            self.holds.heard.settle(&key, call.rid, call.cached_tokens, call.completion_tokens);
         }
     }
 
