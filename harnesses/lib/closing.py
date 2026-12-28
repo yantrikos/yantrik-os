@@ -66,8 +66,8 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def with_field(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The tools as the model gets them: `os_act` with one more field, asked for with every act. The others, and the bridge's own list, as
-    they are. A yes or no did not do (28 December): left to choose, the model never gave it, and asked, it said no to a request that it
+    """The tools as the model gets them: `os_act` with one more field, asked for with every act in its words and not in `required`: Groq
+    refuses a call that lacks a required one, and the request ended there. The others, and the bridge's own list, as they are. A yes or no did not do (28 December): left to choose, the model never gave it, and asked, it said no to a request that it
     had just done. Naming what is left makes it look at the request again; missing or empty, the loop goes on."""
     out = []
     for schema in schemas:
@@ -75,7 +75,6 @@ def with_field(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             schema = copy.deepcopy(schema)
             parameters = schema["function"].setdefault("parameters", {"type": "object"})
             parameters.setdefault("properties", {})[FIELD] = {"type": "string", "description": DESCRIPTION}
-            parameters["required"] = [*parameters.get("required", []), FIELD]
         out.append(schema)
     return out
 

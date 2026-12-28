@@ -101,7 +101,8 @@ class TheTurnEndsWithTheAct(Rig):
         field = tools["os_act"]["parameters"]["properties"]["still_to_do"]
         self.assertEqual(field["type"], "string")
         self.assertIn("still to do or to answer after this act", field["description"])
-        self.assertIn("still_to_do", tools["os_act"]["parameters"]["required"], "a model that may leave it out always does")
+        self.assertNotIn("still_to_do", tools["os_act"]["parameters"].get("required", []), "a provider refuses a call that lacks a required field")
+        self.assertTrue(field["description"].startswith("Always say it"))
         for name, tool in tools.items():
             self.assertNotIn("then_say", json.dumps(tool), name)
             if name != "os_act":

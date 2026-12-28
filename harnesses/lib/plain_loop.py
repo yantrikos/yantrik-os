@@ -80,6 +80,13 @@ _WAITS = re.compile(r"\?|\b(?:not|never|no|wait|waiting|leave|stop|stopped|if yo
 # A server that is busy or stumbles is asked again after this many seconds, before the turn is given up.
 BUSY = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 WAITS = (3, 12)
+# A call the provider would not take from its own model is asked for again, this often: the next one is mostly good. It came as an
+# error in the middle of the stream, after the thinking, where the gateway can no longer send it again, and ended the request with
+# "127.0.0.1:7460 reported: Tool call validation failed ..." after the first of two notes (28 December, gpt-oss-20b).
+UNREADABLE = 2
+UNREADABLE_WORDS = ("The model wrote its next step in a way that could not be read. What is listed above is done. "
+                    "Ask again for the rest, or pick another model.")
+_UNREADABLE = re.compile(r"^\s*tool call validation failed|tool_use_failed", re.I)
 # How a capped result says it was capped. Read as well as written: a truncated `os_describe` is
 # an incomplete list of actions, and the decider must not choose from a list it cannot see all of.
 CUT_MARKER = "… (cut: "
@@ -172,6 +179,15 @@ class HiddenTool(ProviderError):
     def __init__(self, sentence: str, group: str, said: str = "") -> None:
         super().__init__(sentence)
         self.group, self.said = group, said
+
+
+class Unreadable(ProviderError):
+    """The provider would not take the call its own model wrote (Groq: "Tool call validation failed"). Nothing ran. `said` was shown
+    before that."""
+
+    def __init__(self, sentence: str, said: str = "") -> None:
+        super().__init__(sentence)
+        self.said = said
 
 
 class TooLong(ProviderError):
@@ -864,7 +880,16 @@ class PlainLoop(Handler):
                           tool_choice: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, str]]]:
         """`_stream`, and when the model says that it holds less than this, again with less of the history."""
         try:
-            return self._stream_until_it_fits(turn, schemas, tool_choice)
+            for again in range(UNREADABLE, -1, -1):
+                try:
+                    return self._stream_until_it_fits(turn, schemas, tool_choice)
+                except Unreadable as bad:
+                    self.log("the provider would not take the model's call: %s" % bad)
+                    if turn.cancelled.is_set():
+                        return "", []
+                    if not again or bad.said.strip():       # words that were shown are not shown twice
+                        raise ProviderError(UNREADABLE_WORDS) from None
+            raise AssertionError("unreachable")
         except ProviderError:
             if self._on_trial:
                 self._plain = self._on_trial = False        # that was not it
@@ -919,6 +944,8 @@ class PlainLoop(Handler):
                 raise TooLong(sentence) from None
             if exc.code == 400 and self._hidden(sentence):
                 raise HiddenTool(sentence, self._hidden(sentence)) from None
+            if exc.code == 400 and re.search(r"tool call validation failed|tool_use_failed", sentence, re.I):
+                raise Unreadable(sentence) from None
             if exc.code in (400, 422) and not self._plain and (
                     self._forget_thoughts(self.history) or self.thinks_at_most or self._act_now):
                 if turn.cancelled.is_set():
@@ -983,6 +1010,8 @@ class PlainLoop(Handler):
                     message = err.get("message") if isinstance(err, dict) else str(err)
                     if self._hidden(str(message)):
                         raise HiddenTool(str(message)[:300], self._hidden(str(message)), content)
+                    if _UNREADABLE.search(str(message)) or (isinstance(err, dict) and err.get("code") == "tool_use_failed"):
+                        raise Unreadable(redact(str(message)[:300], self.config.secrets), content)
                     raise ProviderError(redact("%s reported: %s" % (self.config.host, message),
                                                self.config.secrets))
                 if isinstance(event.get("usage"), dict):
