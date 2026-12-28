@@ -44,6 +44,10 @@ fn run_sse(steps: Vec<(u16, String)>) -> (u16, String, Arc<Steps>, Arc<CallLog>)
 }
 
 fn run_as(steps: Vec<(u16, String)>, content_type: &'static str) -> (u16, String, Arc<Steps>, Arc<CallLog>) {
+    run_with(steps, content_type, json!({"model": "cloud/gpt-oss-120b", "messages": [{"role": "user", "content": "hi"}]}))
+}
+
+fn run_with(steps: Vec<(u16, String)>, content_type: &'static str, ask: serde_json::Value) -> (u16, String, Arc<Steps>, Arc<CallLog>) {
     let tokens = Arc::new(Tokens::in_memory());
     let pi = mint().unwrap();
     tokens.register(&pi, Grant { harness: "pi".into(), private_context: false }).unwrap();
@@ -58,7 +62,6 @@ fn run_as(steps: Vec<(u16, String)>, content_type: &'static str) -> (u16, String
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
         ahead: Default::default(),
     };
-    let ask = json!({"model": "cloud/gpt-oss-120b", "messages": [{"role": "user", "content": "hi"}]});
     let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask));
     (status, body, up, log)
 }
@@ -145,4 +148,22 @@ fn an_error_event_twice_reaches_the_client_after_one_resend() {
     assert!(body.contains("tool_use_failed"), "{body}");
     assert_eq!(up.sent.lock().unwrap().len(), 2);
     assert_eq!(log.recent().len(), 2);
+}
+
+/// Yantrik Mind on Claude, 28 Dec 2026: "tools.23.custom.name: String should match pattern '^[a-zA-Z0-9_-]{1,128}$'", and no answer.
+#[test]
+fn a_tool_name_a_provider_refuses_goes_out_in_a_form_it_takes_and_comes_back_as_the_minds_own() {
+    let ask = |stream: bool| json!({"model": "cloud/gpt-oss-120b", "stream": stream,
+        "tools": [{"type": "function", "function": {"name": "yantrik-os.os_act", "parameters": {}}}],
+        "messages": [{"role": "user", "content": "open notes"}]});
+    let whole = json!({"choices": [{"message": {"tool_calls": [{"id": "1", "type": "function", "function": {"name": "yantrik-os_os_act", "arguments": "{}"}}]}}]}).to_string();
+    let parts = format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "1", "function": {"name": "yantrik-os_os_act", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}));
+    for (reply, kind, stream) in [(whole, "application/json", false), (parts, "text/event-stream", true)] {
+        let (status, body, up, _) = run_with(vec![(200, reply)], kind, ask(stream));
+        assert_eq!(status, 200, "{body}");
+        let sent: serde_json::Value = serde_json::from_slice(&up.sent.lock().unwrap()[0]).unwrap();
+        assert_eq!(sent["tools"][0]["function"]["name"], "yantrik-os_os_act", "{sent}");
+        assert!(body.contains("\"name\":\"yantrik-os.os_act\"") && !body.contains("yantrik-os_os_act"), "{body}");
+        assert!(!stream || body.contains("[DONE]"), "{body}");
+    }
 }
