@@ -259,6 +259,9 @@ class WhatWasAskedFor(unittest.TestCase):
             "turn on do not disturb at 10pm", "mute the sound for an hour", "turn on dark mode in 10 minutes", "turn the volume to 30 open files",
             "mute the sound lock the screen", "book a flight to Rome on Friday", "book a table for friday at 19", "book a taxi tomorrow at 9",
             "book gym starting tomorrow", "book gym tomorrow onwards", "book lunch friday at noon with an alert", "schedule yoga annually on 4 may",
+            "make a note to call Anna with a reminder tomorrow at 5", "make a note to buy milk remind me tomorrow at 5",
+            "make a note about the rent with an event on friday", "make a note called Ideas in the Travel notebook", "make a note called Ideas dim the screen",
+            "make a note called Ideas tagged work", "make a note called Ideas pin it", "write a note about lunch open my calendar",
             # others
             "open my mail then the calendar", "set the volume to 40 the brightness to 20", "make the screen dark turn the volume down",
             "make three notes", "book lunch", "book lunch with Sam", "put milk on the list", "add milk to the shopping note", "write a letter to Sam",
@@ -273,9 +276,7 @@ class WhatWasAskedFor(unittest.TestCase):
         note = {"title": "Ideas", "text": "a kite, a book"}
         for words, args, whole in (
             ("make a note called Ideas with five gift ideas", {"title": "Ideas", "text": "gift: a kite"}, True),
-            ("make a note called Ideas dim the screen", note, False), ("make a note called Ideas in the Travel notebook", note, False),
-            ("make a note called Ideas tagged work", note, False), ("make a note called Ideas along with the note B2", note, False),
-            ("make a note called Ideas pin it", note, False),
+            ("make a note called Ideas in red", note, False), ("make a note called Ideas for the Travel shelf", note, False),
             ("write a note about the lakes of Finland", {"title": "Finland", "text": "Saimaa is the largest lake."}, True),
             ("book lunch with Sam for friday at noon", {"title": "Lunch with Sam"}, True),
             ("book lunch with Sam for friday at noon", {"title": "Lunch"}, False),
@@ -295,7 +296,7 @@ class WhatWasAskedFor(unittest.TestCase):
         for words in ("make two notes", "write a note then open my calendar", "Notiz \u00fcber Wolken", ""):
             out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words=words)
             self.assertEqual((out.text, out.why), ("", "not_plain"), words)
-        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words="make a note called Clouds in the Travel notebook")
+        out = run("notes", "new_note", {"title": "Clouds"}, NOTE, words="make a note called Clouds on the Travel shelf")
         self.assertEqual((out.text, out.why), ("", "not_all_of_it"))
 
     def test_a_long_message_is_let_go_at_once(self):

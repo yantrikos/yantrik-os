@@ -43,6 +43,13 @@ _SHAPES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = tuple((kind, re.compile("^(
     (QUIET, r"turn (?:on|off) do not disturb|turn do not disturb (?:on|off)"),
 ))
 
+# A note holds what one likes, and a model that copies the request into it has every word in the note: so a request for a note is not plain
+# when it names another thing, a place for it, a time, or something to do on the desktop.
+_NOT_IN_A_NOTE = re.compile(
+    r"\b(?:remind\w*|alarms?|timers?|events?|appointments?|calendar|meetings?|notebooks?|folders?|tag\w*|labels?|categor\w+|pin\w*|favou?rites?|"
+    r"volume|sound|mute|unmute|brightness|screen|dark|light|mode|notifications?|disturb|open|show|book|schedule|send|e?mail|delete|remove|lock|"
+    r"dim|share|print|notes?|noon|midday|midnight|at \d+|\d+ ?(?:am|pm)|\d+:\d\d|%s)\b" % _DAY)
+
 # Words of a request that need not come back in what was done.
 _SMALL = frozenset("a an the my me our with about for to of on in called named titled saying from by at some three four five six seven eight nine ten "
                    "short quick new facts ideas things points tips steps reasons items words lines".split())
@@ -60,7 +67,8 @@ def one_plain_thing(words: str) -> Tuple[str, str]:
     for kind, shape in _SHAPES:
         found = shape.match(said)
         if found:
-            return kind, (found.groupdict().get("rest") or "").strip()
+            rest = (found.groupdict().get("rest") or "").strip()
+            return ("", "") if kind == NOTE and _NOT_IN_A_NOTE.search(rest) else (kind, rest)
     return "", ""
 
 
