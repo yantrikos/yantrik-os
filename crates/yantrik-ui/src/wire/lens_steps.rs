@@ -184,12 +184,15 @@ pub struct Live {
     pub stuck: Option<String>,
     pub elapsed_secs: u64,
     pub answering: bool,
+    /// Why the turn is waiting on an account, in the shell's words (`wait_words`), while it is.
+    pub pause: Option<String>,
 }
 
 impl Live {
     /// From the shell's own reading of the agent (`progress::of`) and the open turn.
     pub fn of(a: &Agent, t: &Turn, now: u64, answering: bool) -> Live {
-        let Some(p) = progress::of(a, now) else { return Live { answering, ..Live::default() } };
+        let pause = pause_of(a);
+        let Some(p) = progress::of(a, now) else { return Live { answering, pause, ..Live::default() } };
         let waiting = p.waiting_on_you.then(|| waiting_line(t, p.question.is_some()));
         let stuck = p.stuck_kind.as_ref().map(|kind| match kind {
             progress::Stuck::Quiet { secs } => format!("Nothing heard from {} for {}", a.meta.mind, progress::span(*secs)),
@@ -197,8 +200,19 @@ impl Live {
                 format!("{}, {times} times in a row", step_words::of_call(call, "", &serde_json::Value::Null, "").failed())
             }
         });
-        Live { waiting, stuck, elapsed_secs: p.elapsed_secs, answering }
+        Live { waiting, stuck, elapsed_secs: p.elapsed_secs, answering, pause }
     }
+}
+
+/// The words for the wait `a`'s open turn is in at an account's minute, while it is in one: asked of
+/// the gateway each time, so the seconds are what is left now.
+fn pause_of(a: &Agent) -> Option<String> {
+    let harness = crate::turn_now::harness_of(&a.meta.id.0)?;
+    let shown = crate::gateway::waiting(&harness)?;
+    // A tier of ours is named as the tier ("Groq"); any other account by the name it was given.
+    let tier = crate::ai_accounts::account::free_tier_name(&shown.provider);
+    let name = tier.map_or(shown.provider.as_str(), |t| t);
+    Some(super::wait_words::line(name, tier.is_some(), shown.why, shown.left))
 }
 
 /// "Waiting for you to allow: Delete an event from your calendar". The approval card itself is
@@ -221,6 +235,10 @@ pub fn current_line(steps: &[Step], live: &Live) -> Step {
     let running = steps.iter().rposition(|s| s.state == StepState::Running);
     if let Some(waiting) = &live.waiting {
         Step { text: waiting.clone(), state: StepState::Waiting, action: false }
+    } else if let (Some(pause), None, false) = (&live.pause, running, live.answering) {
+        // Where it would say "Thinking…": why, and for how long. Still running, not a wait for the
+        // person, so Stop and the rest of the composer read the turn as they always do.
+        Step { text: pause.clone(), state: StepState::Running, action: false }
     } else if let Some(stuck) = &live.stuck {
         Step { text: stuck.clone(), state: StepState::Running, action: false }
     } else {
@@ -350,6 +368,33 @@ mod tests {
         );
         let line = current_line(&steps, &Live { elapsed_secs: 5, ..Live::default() });
         assert_eq!(line.text, "Adding an event to your calendar\u{2026}", "under 10 s the current line has no time on it");
+    }
+
+    #[test]
+    fn a_turn_waiting_for_an_accounts_minute_says_why_and_for_how_long_where_it_would_say_thinking() {
+        let pause = Some("Groq's free account takes 8,000 tokens a minute. Going on in 12 s".to_string());
+        let line = current_line(&[], &Live { pause: pause.clone(), elapsed_secs: 40, ..Live::default() });
+        assert_eq!((line.text.as_str(), line.state), ("Groq's free account takes 8,000 tokens a minute. Going on in 12 s", StepState::Running));
+        // Not a wait for the person: the turn is still the mind's, so Stop reads it as it always does.
+        assert_ne!(line.state, StepState::Waiting);
+        // The countdown: the next look has one second fewer, and at zero the gateway says nothing.
+        let later = Some("Groq's free account takes 8,000 tokens a minute. Going on in 11 s".to_string());
+        assert_eq!(current_line(&[], &Live { pause: later, ..Live::default() }).text, "Groq's free account takes 8,000 tokens a minute. Going on in 11 s");
+        assert_eq!(current_line(&[], &Live { pause: None, ..Live::default() }).text, "Thinking\u{2026}");
+        // Only where it would say "Thinking…": a step that runs, or words arriving, are said as before.
+        let steps = [Step { text: "Looking at your calendar".into(), state: StepState::Running, action: true }];
+        assert_eq!(current_line(&steps, &Live { pause: pause.clone(), ..Live::default() }).text, "Looking at your calendar\u{2026}");
+        assert_eq!(current_line(&[], &Live { pause: pause.clone(), answering: true, ..Live::default() }).text, "Writing the answer\u{2026}");
+        // The person's own approval comes first.
+        let asked = Live { waiting: Some("Waiting for you".into()), pause, ..Live::default() };
+        assert_eq!(current_line(&[], &asked).text, "Waiting for you");
+    }
+
+    #[test]
+    fn the_wait_line_is_the_shells_words_and_a_status_the_describe_reads_as_it_reads_any() {
+        let live = Live { pause: Some("Groq asked us to wait. Going on in 12 s".into()), ..Live::default() };
+        let entry = crate::wire::lens_timeline::Entry::Status(current_line(&[], &live));
+        assert_eq!((entry.kind(), entry.state(), entry.text().as_str()), ("status", "running", "Groq asked us to wait. Going on in 12 s"));
     }
 
     #[test]

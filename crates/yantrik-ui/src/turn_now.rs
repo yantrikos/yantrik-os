@@ -130,6 +130,12 @@ pub fn mark_person_started(agent: &str) {
     PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(agent.to_string());
 }
 
+/// The harness that owes the answer of `agent`'s open turn, while one is open: what the gateway
+/// knows its calls by.
+pub fn harness_of(agent: &str) -> Option<String> {
+    OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(agent).map(|o| o.harness.clone())
+}
+
 /// Whether `agent` has, right now, a turn open that the person started: begun, not ended, working. Another agent's, an earlier turn's (ended), or a program's `send_message` is not.
 pub fn persons_turn_open_for(agent: &str) -> bool {
     // Read from the store itself, not from the tick: a mind that spoke a moment ago and was quiet before it

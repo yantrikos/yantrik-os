@@ -182,7 +182,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             local: a.local,
             sharing: sharing(a, &allowed),
             provider: a.name.clone(),
-            tight: a.tight(),
+            tight: a.tight(model),
         })
     }
 
@@ -204,7 +204,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         room_of(account, model)
     }
 
-    fn daily(&self, account: &str, _model: &str) -> yantrik_gateway::budget::Daily {
+    fn daily(&self, account: &str, model: &str) -> yantrik_gateway::budget::Daily {
         use yantrik_gateway::budget::{Daily, DayEnd};
         use yantrik_ml::provider::pool::tiers::{self, Counts, Reset, Scope};
         // Only a free tier publishes what it takes a day. A limit the tier gives each model is
@@ -222,9 +222,10 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             Some(Reset::PacificMidnight) => DayEnd::PacificMidnight,
             _ => DayEnd::UtcMidnight,
         };
+        let day = day_of(tier, crate::gateway::learned_day(account, model));
         Daily {
-            tokens: tokens.map(|l| l.amount),
-            requests: requests.map(|l| l.amount),
+            tokens: day.0,
+            requests: day.1,
             per_account: [tokens, requests].into_iter().flatten().any(|l| l.scope == Scope::PerAccount),
             end,
         }
@@ -316,6 +317,35 @@ mod tests {
             assert_eq!((r.status, r.code), (503, code));
         }
     }
+
+    /// The free row's key and one typed in are the same server's: its minute fills evenly for both. An address that only
+    /// looks like it is not, and neither is any other server until somebody has measured it.
+    #[test]
+    fn a_typed_in_key_comes_back_as_its_server_does() {
+        use yantrik_ml::provider::pool::tiers::{Refill, FREE_TIERS};
+        let kept = ["groq", "openrouter"].map(String::from).into();
+        let row = |id: &str| ai_accounts::account::accounts(&[], FREE_TIERS, &kept, &Default::default()).into_iter().find(|a| a.provider_type == id).unwrap();
+        let refill = |a: &ai_accounts::account::Account| room_for(a, "openai/gpt-oss-120b").refill;
+        let mut groq = row("groq");
+        assert_eq!(refill(&groq), Refill::Steady);
+        groq.source = ai_accounts::account::Source::Saved;
+        groq.id = "groq-onboarding".into();
+        assert_eq!(refill(&groq), Refill::Steady, "typed in on the first run");
+        groq.base_url = "https://api.groq.com.example.org/openai/v1".into();
+        assert_eq!(refill(&groq), Refill::Fixed);
+        assert_eq!(refill(&row("openrouter")), Refill::Fixed);
+    }
+
+    /// A paid Groq key in the free row was refused after 100 calls a day.
+    #[test]
+    fn a_free_rows_day_is_what_the_account_says_when_its_header_counts_it() {
+        use yantrik_ml::provider::pool::tiers::tier;
+        let (groq, other) = (tier("groq").unwrap(), tier("openrouter").unwrap());
+        assert_eq!(day_of(groq, None), (Some(200_000), Some(100)));
+        assert_eq!(day_of(groq, Some(14_400)), (None, Some(14_400)), "not the row's plan: its tokens a day are not known");
+        assert_eq!(day_of(groq, Some(50)), (Some(200_000), Some(50)));
+        assert_eq!(day_of(other, Some(14_400)).1, Some(50), "nobody knows what its header counts");
+    }
 }
 
 /// A stated minute under this is nonsense (a 0 for "no limit"), and is not taken for one.
@@ -333,9 +363,27 @@ pub(crate) fn learn_minute(account: &str, model: &str, limit: u64) {
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
-    // What was learned of an account that was removed, or pointed at another address, is forgotten.
-    super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
+    // What was learned of an account that was removed, or pointed at another address, is forgotten. Not before the accounts
+    // were read, the free ones from the vault too: at every start of the shell the list is empty for a moment, and without the
+    // free ones until the vault is open, and everything learned was gone.
+    if ai_accounts::read() && crate::wire::free_ai::kept_known() {
+        super::windows::keep_only(&accounts.iter().map(|a| (a.id.clone(), a.base_url.clone())).collect::<Vec<_>>());
+        crate::gateway::learned_keep_only(&accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
+    }
     accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
+}
+
+/// What a free tier's account takes a day, (tokens, requests): its row's, but the requests it said itself when the row says
+/// that its header counts the day. One that says more than the row is on another plan (a paid key in the free row says 1,000
+/// and more), whose tokens nobody has told us: the row's are left out, and a refusal by the account still says it.
+fn day_of(tier: &yantrik_ml::provider::pool::tiers::FreeTier, said: Option<u64>) -> (Option<u64>, Option<u64>) {
+    use yantrik_ml::provider::pool::tiers::{Counts, RequestsHeader};
+    let row = |counts| tier.per_day(counts).map(|l| l.amount);
+    let (tokens, requests) = (row(Counts::Tokens), row(Counts::Requests));
+    match said.filter(|_| requests.is_some() && tier.requests_header == RequestsHeader::Day) {
+        Some(day) => (tokens.filter(|_| Some(day) <= requests), Some(day)),
+        None => (tokens, requests),
+    }
 }
 
 /// The same, for an account already in hand (pure: what the picker marks "too small" is decided by this).
@@ -350,6 +398,11 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     // What the account said itself stands before what its tier publishes: the same provider sells more.
     if let Some(minute) = super::windows::minute(&account.id, &account.base_url, model) {
         room.per_minute = Some(minute);
+    }
+    // How a minute comes back is a matter of whose server it is, not of how the key was given: a Groq key somebody typed
+    // in waited a whole minute for every third answer (first run on a test machine, 28 December 2026).
+    if let Some(tier) = yantrik_ml::provider::pool::tiers::tier_at(&account.base_url) {
+        room.refill = tier.minute_refill();
     }
     room
 }

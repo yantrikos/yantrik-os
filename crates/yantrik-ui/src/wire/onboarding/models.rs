@@ -172,9 +172,7 @@ mod tests {
     fn room(limit: u64) -> yantrik_gateway::Room {
         yantrik_gateway::Room {
             per_minute: Some(limit),
-            context: None,
-            requests_per_minute: None,
-            ..yantrik_gateway::Room::default()
+            ..Default::default()
         }
     }
 

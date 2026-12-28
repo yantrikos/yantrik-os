@@ -221,6 +221,7 @@ fn rate_limit_headers_are_read_in_every_shape_providers_use() {
         "x-ratelimit-reset-requests" => Some("2m59.56s".to_string()),
         "x-ratelimit-remaining-tokens" => Some("7900".to_string()),
         "x-ratelimit-limit-tokens" => Some("8000".to_string()),
+        "x-ratelimit-limit-requests" => Some("100".to_string()),
         "x-ratelimit-reset-tokens" => Some("120ms".to_string()),
         _ => None,
     };
@@ -229,6 +230,7 @@ fn rate_limit_headers_are_read_in_every_shape_providers_use() {
     assert!((o.reset_requests.unwrap() - 179.56).abs() < 1e-9);
     assert_eq!(o.remaining_tokens, Some(7_900));
     assert_eq!(o.limit_tokens, Some(8_000));
+    assert_eq!(o.limit_requests, Some(100));
     assert!((o.reset_tokens.unwrap() - 0.12).abs() < 1e-9);
     let ovh = |name: &str| match name {
         "ratelimit-remaining" => Some("0".to_string()),
