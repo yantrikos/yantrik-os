@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 thread_local! {
     static FROM_CHAT: Cell<bool> = const { Cell::new(false) };
+    static TOGGLE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn opening<T>(launch: impl FnOnce() -> T) -> T {
@@ -15,6 +16,42 @@ pub(crate) fn opening<T>(launch: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(FROM_CHAT.replace(true));
     launch()
+}
+
+/// Plain opens (including prefilled text) stay idempotent. Only the
+/// shortcut offers space to the front app during this synchronous callback.
+pub(crate) fn open_lens(ui: &crate::App, toggle: bool) {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TOGGLE.set(self.0);
+        }
+    }
+    let _restore = Restore(TOGGLE.replace(toggle));
+    ui.invoke_open_lens();
+}
+
+pub(crate) fn focus_beside(ui: &crate::App) -> bool {
+    if !TOGGLE.get() {
+        return false;
+    }
+    let right = inset(ui.get_chat_inset(), true);
+    if right <= 0 {
+        return false;
+    }
+    let lender = crate::toplevel_watch::front()
+        .filter(|(_, title)| !crate::windows::is_shell_surface(title))
+        .map(|(id, _)| id);
+    crate::windows::restore_shell();
+    if !crate::voice::shortcut::open_chat(right) {
+        return false;
+    }
+    // Keep the front app in the stack while the keyboard is in the
+    // shell. The regular close path hands it back after the cover ends.
+    // The chat covers the apps without `raise_shell`, so the page is told here (#2099).
+    crate::wire::open_screens::note_current();
+    crate::window_stack_live::chat_took_keys(lender);
+    true
 }
 
 fn inset(width: f32, mind: bool) -> i32 {

@@ -448,6 +448,29 @@ def open_socket(path, timeout):
     return s
 
 
+def app_id_of(name):
+    """The one name of the app or service that `name` means, or None when nothing can be called that.
+
+    A name is letters, digits and single dashes. A path is none: `./app-browser` joined to the socket directory reached the browser, while
+    whoever keeps rules by name (the bridge) saw an app it had no rule for. For the same reason another name of an app (a link beside its
+    socket, an alias, the name of its `.desktop` file) is turned into the app's own id here, once, for the rules and for the call."""
+    folded = re.sub(r"[\s_]+", "-", str(name or "").strip().lower())
+    while folded.startswith("app-"):
+        folded = folded[4:]
+    if not SURFACE_NAME.match(folded):
+        return None
+    for candidate in ("app-" + folded, folded):
+        for directory in SOCKET_DIRS:
+            path = os.path.join(directory, candidate + ".sock")
+            if os.path.exists(path):
+                real = os.path.basename(os.path.realpath(path))
+                real = real[:-5] if real.endswith(".sock") else real
+                real = real[4:] if real.startswith("app-") else real
+                return real if SURFACE_NAME.match(real) else None
+    surface = declared_surface(folded)
+    return surface["id"] if surface else folded
+
+
 def socket_candidates(name):
     """Every socket a short name might mean, best guess first.
 
@@ -480,6 +503,8 @@ def socket_candidates(name):
     if window:
         wanted = "app-%s.i%s.sock" % window.groups()
         return [os.path.join(d, wanted) for d in SOCKET_DIRS if os.path.exists(os.path.join(d, wanted))]
+    if app_id_of(name) is None:
+        return []    # no name of an app: a path, a dot, a sign
     names = [ALIASES.get(key, key)]
     if key not in ALIASES and not key.startswith("app-"):
         # `notes` should try `app-notes` before the `notes` service, because a person

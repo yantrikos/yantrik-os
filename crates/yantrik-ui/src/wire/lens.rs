@@ -420,14 +420,6 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
     ui.on_open_lens(move || {
         tracing::debug!("Lens opened");
         if let Some(ui) = ui_weak_open.upgrade() {
-            // The chat is part of the shell's own window, behind any app in front of it: from
-            // the Editor, the taskbar's Chat button opened a Lens nobody could see (#241, the
-            // same as the Apps button in #219). Bring the shell forward when it opens.
-            if ui.get_lens_open() {
-                if let Err(why) = crate::windows::raise_shell() {
-                    tracing::warn!(%why, "The chat opened, but the shell could not be brought in front of the window over it");
-                }
-            }
             // An empty Lens is one the shell has just started under: put the conversation back
             // from the saved session before anything else looks at it (#246).
             crate::lens_history::restore_if_empty(&ui);
@@ -435,6 +427,13 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
             // Always the chat, an empty one too: it says what a desk is and offers three ways to begin. The search
             // field that stood here for an empty one had not listed anything for months (#2082).
             ui.set_lens_chat_mode(true);
+
+            // The live inset includes both margins only once chat mode is set.
+            if ui.get_lens_open() && !super::dock::chat::focus_beside(&ui) {
+                if let Err(why) = crate::windows::raise_shell() {
+                    tracing::warn!(%why, "The chat opened, but the shell could not be brought in front of the window over it");
+                }
+            }
 
             // Build contextual suggestions from current system state
             let snap = snapshot.borrow();

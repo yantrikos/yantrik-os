@@ -1674,6 +1674,7 @@ pub fn publish(
             // if that did not take, `lens_open` comes back false and the caller knows.
             Action::new("open_lens", "Open the ask bar (the Lens) and put the cursor in it")
                 .risk("safe")
+                .arg(Param::flag("toggle").optional().describe("Toggle chat beside the front app (Super+K). Ignored with text."))
                 .arg(
                     Param::text("text")
                         .optional()
@@ -1684,6 +1685,21 @@ pub fn publish(
                 crate::shell_view::refuse_for_mind("the ask bar")?;
                 let ui = lens_ui()?;
                 let text = args["text"].as_str().unwrap_or_default().to_string();
+
+                let toggle = text.is_empty() && args["toggle"].as_bool() == Some(true)
+                    && !crate::card_watch::waiting() && crate::vault_unlock::pending().is_none()
+                    && slint::Model::row_count(&ui.get_pending_approvals()) == 0;
+                // The chat can still be open behind an app after Alt+Tab.
+                if toggle && ui.get_current_screen() == 1 && ui.get_lens_open() && ui.get_lens_chat_mode()
+                    && crate::toplevel_watch::front_title().as_deref() == Some(crate::windows::SHELL_WINDOW_TITLE)
+                {
+                    ui.set_lens_open(false);
+                    ui.invoke_close_lens();
+                    return Ok(serde_json::json!({
+                        "lens_open": false, "screen": screen_name(ui.get_current_screen()),
+                        "text": ui.get_lens_input_text().to_string(),
+                    }));
+                }
 
                 // The Lens lives on the desktop screen. Set-then-invoke, the pair every caller
                 // in the shell uses: the property shows the screen, `navigate` loads it.
@@ -1705,28 +1721,9 @@ pub fn publish(
                 if crate::wire::shell_overlays::OverlayCoordinator::make_room(&ui, crate::wire::shell_overlays::Overlay::Lens) {
                     ui.set_lens_open(true);
                 }
-                ui.invoke_open_lens();
-
-                // Whoever calls this is, by construction, somewhere else: Ctrl+K already works
-                // when the shell has the keyboard, so this action is what Super+K reaches for
-                // from inside another window. The first time it ran on a machine with Notes in
-                // front, it answered `lens_open: true` and was right — the Lens had opened,
-                // underneath Notes, where nobody could see it or type into it. The shell is an
-                // ordinary toplevel to the compositor, so it is asked to come forward the way
-                // the taskbar asks for any other window. Off the UI thread: wlrctl is a process.
-                std::thread::spawn(|| {
-                    match std::process::Command::new("wlrctl")
-                        .args(["toplevel", "focus", "title:Yantrik OS"])
-                        .status()
-                    {
-                        Ok(status) if status.success() => {}
-                        Ok(status) => tracing::warn!(
-                            code = status.code().unwrap_or(-1),
-                            "the Lens is open but the shell could not be brought in front of it"
-                        ),
-                        Err(e) => tracing::warn!(error = %e, "could not run wlrctl to raise the shell"),
-                    }
-                });
+                // The Lens callback owns focus. An extra wlrctl here would raise the
+                // whole desktop over the window we just kept beside the chat.
+                crate::wire::dock::chat::open_lens(&ui, toggle);
 
                 Ok(serde_json::json!({
                     "lens_open": ui.get_lens_open(),
@@ -4089,6 +4086,19 @@ mod mind_preference_tests {
 
 #[cfg(test)]
 mod open_lens_tests {
+    #[test]
+    fn super_k_toggles_but_a_prefill_or_card_cannot_dismiss_the_chat() {
+        let rc = include_str!("../../../config/labwc/rc.xml");
+        let key = rc.split_once("<keybind key=\"W-k\">").unwrap().1.split_once("</keybind>").unwrap().0;
+        assert!(key.contains("open_lens toggle=true || /opt/yantrik/bin/yos act shell open_lens"));
+        let src = include_str!("control.rs");
+        let open = src.split_once("Action::new(\"open_lens\"").unwrap().1.split_once("Action::new(").unwrap().0;
+        assert!(open.contains("text.is_empty() && args[\"toggle\"]"));
+        assert!(open.contains("!crate::card_watch::waiting()") && open.contains("vault_unlock::pending().is_none()"));
+        assert!(open.contains("front_title().as_deref() == Some(crate::windows::SHELL_WINDOW_TITLE)"));
+        assert!(open.contains("ui.invoke_close_lens()") && !open.contains("Command::new(\"wlrctl\")"));
+    }
+
     /// `open_lens text=` is typing done by a program: Enter then sends those words. The keyword search
     /// puts rows in the feed, and with a row in the feed Enter takes the row.
     #[test]

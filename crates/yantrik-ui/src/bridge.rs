@@ -3059,7 +3059,7 @@ fn worker_loop(
                     .active_context
                     .sections_by_priority()
                     .into_iter()
-                    .filter(|s| s.id != "time") // Skip raw time — not useful in card
+                    .filter(|s| s.id != "time" && !s.content.trim().is_empty())
                     .map(|s| {
                         let icon = match s.id.as_str() {
                             "weather" => "🌤",
@@ -3093,21 +3093,7 @@ fn worker_loop(
                     })
                     .collect();
 
-                let snapshot = if sections.is_empty() {
-                    MorningBriefSnapshot {
-                        greeting,
-                        sections: vec![MorningBriefSectionData {
-                            icon: "☀".into(),
-                            label: "Today".into(),
-                            content: "Looks like a quiet day ahead. Enjoy it!".into(),
-                            expanded: true,
-                            action_id: String::new(),
-                        }],
-                    }
-                } else {
-                    MorningBriefSnapshot { greeting, sections }
-                };
-
+                let snapshot = MorningBriefSnapshot { greeting, sections };
                 let _ = reply_tx.send(snapshot);
             }
             Ok(CompanionCommand::RenameUser { name }) => {

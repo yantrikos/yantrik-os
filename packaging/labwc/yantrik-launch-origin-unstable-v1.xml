@@ -60,7 +60,7 @@
     backward incompatible changes may be made.
   </description>
 
-  <interface name="zyantrik_launch_origin_v1" version="6">
+  <interface name="zyantrik_launch_origin_v1" version="7">
     <description summary="offers launch origins to the compositor">
       offer is answered by exactly one accepted or refused event carrying the
       same serial, in order. A refused offer stores nothing and changes no
@@ -174,6 +174,13 @@
       <description summary="update the space reserved for an open chat">
         Update active placements and pending offers in logical pixels without
         moving any window or changing focus. Closing uses beside_chat("", 0).
+      </description>
+      <arg name="right" type="int"/>
+    </request>
+    <request name="open_chat" since="7">
+      <description summary="open chat beside the focused app">
+        Give the startup shell the keyboard. Keep windows clear of the
+        right inset visible and offer the focused normal app the space left.
       </description>
       <arg name="right" type="int"/>
     </request>

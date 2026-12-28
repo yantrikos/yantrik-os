@@ -189,9 +189,10 @@ fn wire_brief_card(ui: &App, ctx: &AppContext) {
             }
 
             if let Ok(snapshot) = reply_rx.try_recv() {
-                populate_brief_card(&weak, &snapshot);
-                // Auto-dismiss after 5 minutes
-                schedule_auto_dismiss(weak.clone());
+                if !snapshot.sections.is_empty() {
+                    populate_brief_card(&weak, &snapshot);
+                    schedule_auto_dismiss(weak.clone());
+                }
                 // Stop polling
                 if let Some(t) = slot.borrow_mut().take() {
                     t.stop();

@@ -571,10 +571,15 @@ pub fn raise_shell_for_a_queued_screen() -> Result<(), String> {
 /// The shell raised because the stack says it is in front (a screen on top, or nothing visible),
 /// not because anything asked for it: the stack stays as it is.
 pub fn raise_shell_as_stack() -> Result<(), String> {
+    restore_shell();
+    ask_compositor(vec![toplevel_args("focus", SHELL_WINDOW_TITLE)])
+}
+
+/// Restoring alone leaves the compositor free to focus chat beside an app.
+pub(crate) fn restore_shell() {
     if let Err(why) = ask_compositor(vec![restore_args(SHELL_WINDOW_TITLE)]) {
         tracing::debug!(reason = %why, "nothing to un-minimize before raising the shell");
     }
-    ask_compositor(vec![toplevel_args("focus", SHELL_WINDOW_TITLE)])
 }
 
 /// Ask the window called `title` to close, the way pressing its × does.

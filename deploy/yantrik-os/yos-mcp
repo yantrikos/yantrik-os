@@ -1165,6 +1165,8 @@ TERMINAL_OPENS = ("new_tab", "open_directory")
 TERMINAL_WINDOW_ACTS = TERMINAL_OPENS + ("send_input", "set_layout", "split_pane", "focus_pane", "set_opacity")
 WINDOW_NAME_REFUSED = ("Only a Terminal window of your own has a number: `terminal#2` to `terminal#9999`, with no leading "
                        "zero. Nothing was done; name the app without a number for the person's.")
+NO_SUCH_NAME = ("No app or service can be called that: a name is letters, digits and dashes, as os_apps lists them. "
+                "Nothing was done.")
 NO_TERMINAL_WINDOW = ("You have no Terminal window of your own open, so nothing was done. `new_tab` or `open_directory` "
                       "opens one, and so does `open_app terminal` (it answers with the window's name, `terminal#N`: "
                       "name it in `act terminal#N <action>`). The person's own Terminal is never acted on by an agent.")
@@ -2176,7 +2178,34 @@ def window_name(app):
 
     What is sent keeps its number (#1742): `notes#2` is never the person's `notes`."""
     name = re.sub(r"[\s_]+", "-", str(app or "").strip().lower())
-    return name[len("app-"):] if name.startswith("app-") else name
+    # Every `app-` in front, not one: with one off, `app-app-shell` was `app-shell` here, which no rule knows, and `yos` took that to the
+    # shell: a screen read left no mark.
+    while name.startswith("app-"):
+        name = name[len("app-"):]
+    return name if "#" in name else app_id(name)
+
+
+# A name that was just resolved, for the few seconds one call takes: every rule asks for it again.
+_APP_IDS = {}
+_APP_ID_KEPT = 3.0
+
+
+def app_id(name):
+    """The app's own id for any name `yos` knows it by (`yos.app_id_of`: a link, an alias, its `.desktop` file), or "" when nothing can be
+    called that: no rule has a name for `./app-browser`, and `yos` used to reach the browser by it."""
+    now = time.monotonic()
+    known = _APP_IDS.get(name)
+    if known is not None and now - known[1] < _APP_ID_KEPT:
+        return known[0]
+    module = _yos_module()
+    if module is not None and hasattr(module, "app_id_of"):
+        found = module.app_id_of(name) or ""
+    else:
+        found = name if SURFACE_NAME.match(name) else ""
+    if len(_APP_IDS) > 200:
+        _APP_IDS.clear()
+    _APP_IDS[name] = (found, now)
+    return found
 
 
 def surface_name(app):
@@ -3719,7 +3748,7 @@ def report_unasked(audit, outcome):
 # code, output and exit status. Nothing else does (#1882, round 2): not a mind's own `os_describe` or
 # `os_apps` (they were in this process under one lock with no limit, #41, and a slow one stood in front of
 # the guard), not the act, not a card, a poll or a record. Those run as programs, as on main, and a program
-# is also what a timeout can end.
+# is also what a timeout can end. What an app is called (`app_id`) is looked up here too: files only, no app asked.
 #
 # `yos` is loaded only when it is a module that can be imported safely: its source must guard
 # its entry point with `if __name__ == "__main__":` and dispatch through `COMMANDS`. Anything
@@ -4041,6 +4070,13 @@ def run_tool_once(tool, args, present=None):
             tool["name"], " and ".join(repr(k) for k in missing),
             "Say which app, e.g. {\"app\": \"shell\"} for the desktop." if "app" in missing else "",
         )).strip()), False
+
+    if tool["name"] in ("os_act", "os_describe"):
+        called = window_name(args["app"])
+        if not called:
+            return policy_answer(NO_SUCH_NAME), False
+        if tool["name"] == "os_describe":
+            args = dict(args, app=called)   # what is read is what the rules saw
 
     # What the person said, when they were asked — or that they were not asked at all. Carried
     # back on the successful path too, so a mind reporting "done" also reports how it was allowed
