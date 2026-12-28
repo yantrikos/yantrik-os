@@ -50,6 +50,7 @@ component Chip inherits Rectangle {
     in property <string> a11y;
     in property <bool> enabled: true;
     in property <bool> chevron: true;
+    in property <bool> pointer-only: false;
     in property <string> icon: "";
     // What this chip's mark is (#1745): `brand-kind` is the lookup its id goes through ("mind", or
     // "brand" for a model, whose brand Rust chose); "" draws no mark.
@@ -70,8 +71,8 @@ component Chip inherits Rectangle {
     opacity: root.enabled ? 1 : 0.55;
     accessible-role: button;
     accessible-label: root.a11y;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    accessible-enabled: root.enabled && !root.pointer-only;
+    accessible-action-default => { if (root.enabled && !root.pointer-only) { root.clicked(); } }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -450,6 +451,7 @@ export component ModelPicker inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                     if root.pick-ticket != "" : Chip {
                         label: "Use it";
+                        pointer-only: true;
                         background: Theme.accent-dim;
                         border-color: Theme.accent;
                         chevron: false;

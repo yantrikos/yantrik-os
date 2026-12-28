@@ -143,7 +143,7 @@ pub(crate) fn before_send(
             streaming::say(&weak, None, "desktop", line);
             if !locked() && line != held_question::OTHER_MIND && line != BACK {
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_lens_input_text(returned(&original, &ui.get_lens_input_text()).into());
+                    restore_draft(&ui, &original);
                 }
             }
         } else {
@@ -163,6 +163,12 @@ fn decision(press: &str, lane: bool) -> (Option<Sharing>, Option<&'static str>) 
         "Keep it here" => (Some(Sharing::Off), Some(ADD)),
         _ => (None, Some("Your message is back in the composer. Nothing was sent.")),
     }
+}
+
+/// Both a dismissed permission card and a failed model change return
+/// unsent words through the composer's fill path, preserving newer typing.
+pub(crate) fn restore_draft(ui: &App, original: &str) {
+    ui.set_lens_input_text(returned(original, &ui.get_lens_input_text()).into());
 }
 
 fn returned(original: &str, draft: &str) -> String {

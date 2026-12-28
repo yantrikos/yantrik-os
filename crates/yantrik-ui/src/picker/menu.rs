@@ -144,6 +144,7 @@ pub enum Why {
     PrivateMode,
     /// The mind sends private context and the person has not allowed this account to get it.
     SharingOff,
+    MissingPrivateModel,
 }
 
 /// The ids of the screens a press of a held-back row can open.
@@ -156,7 +157,7 @@ impl Why {
         match self {
             Why::OwnModels => FIX_MINDS,
             Why::PrivateMode => "",
-            Why::SharingOff => FIX_AI_ACCOUNTS,
+            Why::SharingOff | Why::MissingPrivateModel => FIX_AI_ACCOUNTS,
         }
     }
 
@@ -168,6 +169,7 @@ impl Why {
                 None => format!("{} uses its own models. Use Yantrik models (Settings → Minds) to pick here.", mind.name),
             },
             Why::PrivateMode => "Private mode: only models on this machine or network.".into(),
+            Why::MissingPrivateModel => "This account needs a private model. Choose one in AI accounts first.".into(),
             Why::SharingOff if lane_set => format!("Allow sharing with {} in AI accounts, or choose your private lane for it there.", account.name),
             Why::SharingOff => format!("Set up a private lane, or allow sharing with {} in AI accounts.", account.name),
         }
@@ -196,12 +198,18 @@ pub(crate) fn chat_model(id: &str) -> bool {
         && !name.split(['-', '/', ':']).any(|part| matches!(part, "tts" | "asr" | "guard"))
 }
 
+pub(super) fn uses_lane(mind: &MindSeen, a: &Account, consent: &Consent, j: &crate::gateway::forwards::Judged) -> bool {
+    mind.private_context && (!a.local || j.forwards) && !j.unasked
+        && j.sharing.unwrap_or_else(|| consent.sharing_for(a)) == crate::ai_accounts::consent::Sharing::Lane
+}
+
 /// The menu can offer a local confirmation for switching and sharing.
 /// Agent actions continue to use the stricter rule without that exception.
 pub(crate) fn held_for_press(mind: &MindSeen, a: &Account, consent: &Consent, private: bool,
-    j: &crate::gateway::forwards::Judged) -> Option<Why> {
+    j: &crate::gateway::forwards::Judged, lane_set: bool) -> Option<Why> {
     if private && (!a.local || j.forwards) { return Some(Why::PrivateMode); }
     if !mind.on_gateway && crate::provider_handoff::adapter_for(&mind.id).is_none() { return Some(Why::OwnModels); }
+    if !lane_set && uses_lane(mind, a, consent, j) { return Some(Why::MissingPrivateModel); }
     if a.trains_on_prompts && mind.private_context && consent.sharing_for(a) == crate::ai_accounts::consent::Sharing::Off {
         return Some(Why::SharingOff);
     }
@@ -240,7 +248,7 @@ pub fn model_rows(
     let answers = crate::ai_accounts::forwarded::load(&crate::ai_accounts::forwarded::path());
     let row = |m: &crate::ai_accounts::models::CatalogueModel, a: &Account| {
         let j = crate::gateway::forwards::listed(a, m, &answers);
-        let held = held_for_press(mind, a, consent, private_mode, &j);
+        let held = held_for_press(mind, a, consent, private_mode, &j, lane_set);
         let said = held.map(|w| match w {
             _ if blocker => String::new(),
             Why::SharingOff if a.trains_on_prompts => "This service may train on messages. Set up a private model in AI accounts.".into(),

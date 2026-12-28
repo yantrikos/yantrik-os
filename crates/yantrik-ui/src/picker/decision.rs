@@ -61,7 +61,8 @@ impl Pick {
     pub fn new(mind: &MindSeen, source: &str, a: &Account, m: &CatalogueModel, consent: &Consent, private: bool) -> Result<Self, String> {
         let answers = forwarded::load(&forwarded::path());
         let judged = forwards::listed(a, m, &answers);
-        if let Some(why) = menu::held_for_press(mind, a, consent, private, &judged) {
+        let lane = consent::lane(consent, &ai_accounts::accounts());
+        if let Some(why) = menu::held_for_press(mind, a, consent, private, &judged, lane.is_some()) {
             return Err(why.words(mind, a, consent.lane.is_some()));
         }
         if a.local && answers.unreadable {
@@ -91,7 +92,15 @@ impl Pick {
             } else {
                 format!("{name} answers with {} through its own settings.", label(source))
             };
-            lines.push(format!("{now} From now on it uses {model} through your {account} account. Its memory stays."));
+            if menu::uses_lane(mind, a, consent, &judged) {
+                lines.push(format!("{now} It will use Yantrik models. Its memory stays."));
+            } else {
+                lines.push(format!("{now} From now on it uses {model} through your {account} account. Its memory stays."));
+            }
+        }
+        if menu::uses_lane(mind, a, consent, &judged) {
+            let id = lane.ok_or(CHANGED)?;
+            lines.push(format!("Your private model {} will answer instead of {model}. Nothing goes to {account}.", label(&id)));
         }
         if share {
             if declined {
@@ -101,6 +110,9 @@ impl Pick {
                 lines.push(d.line.clone());
             }
             lines.push(format!("What you ask {name}, and what it knows about you, goes to {account}."));
+            if lock(&super::SEEN).as_ref().is_some_and(|(_, seen)| seen.iter().any(|other| other.id != mind.id && other.on_gateway)) {
+                lines.push(format!("Your other minds may then use {account} too."));
+            }
         }
         Ok(Self {
             mind: mind.id.clone(),
@@ -146,7 +158,7 @@ impl Pick {
         let (old, next) = {
             let mut picks = lock(&CHOICES);
             let mut next = picks.clone();
-            next.pick_model(&self.mind, &self.model.id);
+            next.pick_model_for(&self.mind, &self.model.id);
             let efforts = &self.model.caps.efforts;
             if !efforts.iter().any(|e| e.as_str() == next.of(&self.mind).effort) {
                 next.pick_effort(&self.mind, efforts.get(1).or(efforts.first()).map(|e| e.as_str()).unwrap_or(""));

@@ -32,6 +32,7 @@ pub(super) fn reset(ui: &App) {
     g.set_key_optional(false);
     g.set_no_key(false);
     g.set_share(false);
+    g.set_companion_on_gateway(crate::direct::uses_gateway(&crate::wire::harness_provider::home_dir()));
     g.set_share_note(SharedString::default());
 }
 

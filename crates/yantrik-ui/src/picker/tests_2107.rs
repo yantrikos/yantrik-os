@@ -205,6 +205,8 @@ fn check_old_mind(new: bool) {
     .unwrap();
     assert_eq!(consent::load(&consent::path()).sharing.get(&a.id), Some(&Sharing::Share));
     assert_eq!(choices::load(&choices::path()).of("mind").model, m.id);
+    assert_eq!(choices::load(&choices::path()).of("hermes").model, "previous/choice", "Hermes follows the unchanged default");
+    assert_eq!(super::choice_of("hermes").model, "previous/choice");
     let reply = chat();
     assert!(reply.contains("Hello from the chosen model"), "{reply}");
     assert_eq!(replies.0.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -243,4 +245,57 @@ impl crate::provider_vault::KeyVault for TestVault {
     fn remove(&self, _: &str) -> Result<(), crate::provider_vault::VaultError> {
         Ok(())
     }
+}
+
+#[test]
+fn choose_here_confirmations_require_a_pointer() {
+    let kit = include_str!("../../../yantrik-ui-kit/slint/model_picker.slint");
+    let form = include_str!("../../../yantrik-ui-slint/ui/add_provider_panel.slint");
+    for (source, label) in [(kit, "Use it"), (form, "Save and let my minds use it")] {
+        let button = source.split_once(&format!("label: \"{label}\";")[..]).unwrap().1.split_once("clicked =>").unwrap().0;
+        assert!(button.contains("pointer-only: true;"), "{label}");
+    }
+    assert!(kit.contains("accessible-action-default => { if (root.enabled && !root.pointer-only)"));
+}
+
+#[test]
+fn choose_here_a_lane_without_a_private_model_is_held() {
+    let (catalogue, accounts) = fixture();
+    let c = Consent { sharing: [("openai".to_owned(), Sharing::Lane)].into_iter().collect(), ..Default::default() };
+    let who = mind("mind", true, true);
+    let rows = model_rows(&who, &catalogue, &accounts, &c, false, "", &[], "");
+    let row = rows.iter().find(|r| r.id == "openai/o4-mini").unwrap();
+    assert!(row.disabled && row.reason.contains("private model"));
+}
+
+#[test]
+fn choose_here_a_valid_lane_names_what_will_answer() {
+    let _home = crate::test_home::Home::new("picker_lane");
+    let (catalogue, accounts) = fixture();
+    crate::ai_accounts::set_listing_for_test(accounts.clone(), catalogue.clone());
+    let c = Consent {
+        sharing: [("openai".to_owned(), Sharing::Lane)].into_iter().collect(),
+        lane: Some("home/qwen3:8b".into()),
+        ..Default::default()
+    };
+    let who = mind("mind", true, true);
+    let p = super::decision::Pick::new(&who, "", &accounts[0], catalogue.find("openai/o4-mini").unwrap(), &c, false).unwrap();
+    crate::ai_accounts::set_listing_for_test(vec![], Default::default());
+    assert!(!p.share && !p.switch);
+    assert!(p.words.contains("private model") && p.words.contains("qwen3:8b"), "{}", p.words);
+}
+
+#[test]
+fn choose_here_sharing_names_the_other_minds_but_a_pick_does_not_change_them() {
+    let _home = crate::test_home::Home::new("picker_others");
+    let (catalogue, accounts) = fixture();
+    let who = mind("mind", true, true);
+    let old = super::lock(&super::SEEN).take();
+    for on_gateway in [false, true] {
+        *super::lock(&super::SEEN) = Some((std::time::Instant::now(), vec![who.clone(), mind("hermes", on_gateway, true)]));
+        let p =
+            super::decision::Pick::new(&who, "", &accounts[0], catalogue.find("openai/o4-mini").unwrap(), &Consent::default(), false).unwrap();
+        assert_eq!(p.words.contains("Your other minds may then use OpenAI too."), on_gateway);
+    }
+    *super::lock(&super::SEEN) = old;
 }

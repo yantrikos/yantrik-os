@@ -454,6 +454,7 @@ export component AddProviderPanel inherits Rectangle {
                 }
                 YButton {
                     label: "Save and let my minds use it";
+                    pointer-only: true;
                     clicked => {
                         ProviderForm.share = true;
                         root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
@@ -461,7 +462,7 @@ export component AddProviderPanel inherits Rectangle {
                     }
                 }
                 YButton {
-                    label: "Save for the built-in companion only";
+                    label: ProviderForm.companion-on-gateway ? "Save without sharing" : "Save for the built-in companion only";
                     variant: 1;
                     clicked => {
                         ProviderForm.share = false;
@@ -501,7 +502,7 @@ export component AddProviderPanel inherits Rectangle {
                 }
 
                 if root.editing-provider-id == "" && !root.provider-form-connected && root.provider-form-url != "" : YButton {
-                    label: "Save for companion only";
+                    label: ProviderForm.companion-on-gateway ? "Save without sharing" : "Save for companion only";
                     variant: 1;
                     size: 0;
                     clicked => {

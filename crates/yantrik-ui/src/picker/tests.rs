@@ -124,22 +124,22 @@ fn models_a_mind_cannot_use_are_disabled_with_the_reason() {
     assert!(!home.disabled, "a model on this network takes private context");
     let groq = rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap();
     assert!(!groq.disabled && groq.reason.is_empty());
-    // Shared, or kept on this computer through the private lane: usable either way.
+    // Shared works at once. A private route must have a destination first.
     use crate::ai_accounts::consent::Sharing;
     let allowed = Consent { sharing: [("openai".to_string(), Sharing::Share), ("free-groq".to_string(), Sharing::Lane)].into_iter().collect(), ..Consent::default() };
     let rows = model_rows(&the_mind, &catalogue, &accounts, &allowed, false, "", &[], "");
     assert!(!rows.iter().find(|r| r.id == "openai/o4-mini").unwrap().disabled);
-    assert!(!rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap().disabled);
+    assert!(rows.iter().find(|r| r.id.starts_with("free-groq/")).unwrap().disabled);
     let kilo = rows.iter().find(|r| r.id.starts_with("free-kilo/")).unwrap();
     assert!(kilo.disabled, "a tier that trains on prompts cannot be given private context");
     let shared_by_default = Consent { default: Some(Sharing::Share), ..Consent::default() };
     let rows = model_rows(&the_mind, &catalogue, &accounts, &shared_by_default, false, "", &[], "");
-    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| !r.disabled), "agreed at onboarding: every account is usable");
+    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled == r.id.starts_with("free-kilo/")), "sharing never overrides a training restriction");
     // Private mode: only what is on this network.
     let rows = model_rows(&mind("pi", true, false), &catalogue, &accounts, &allowed, true, "", &[], "");
     assert!(rows.iter().find(|r| r.id == "openai/o4-mini").unwrap().reason.starts_with("Private mode"));
     let rows = model_rows(&mind("hermes", false, true), &catalogue, &accounts, &allowed, false, "", &[], "");
-    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled == r.id.starts_with("free-kilo/")));
+    assert!(rows.iter().filter(|r| r.kind == "model").all(|r| r.disabled == (r.id.starts_with("free-kilo/") || r.id.starts_with("free-groq/"))));
     assert_eq!(caps_words(&catalogue.find("openai/o4-mini").unwrap().caps), "thinks · 200K context");
 }
 

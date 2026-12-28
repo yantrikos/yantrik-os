@@ -482,6 +482,10 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
     // A queued turn and a reply to an agent question also supersede a held message.
     if crate::turn_source::typed() { supersede(ui_weak); }
     let composer = super::lens_queue::Composer::active();
+    if crate::picker::choose::changing() && composer.agent.is_some() && !text.trim_start().starts_with('/') {
+        if let Some(ui) = ui_weak.upgrade() { super::lens_queue::hold(&ui, text, &composer); }
+        return;
+    }
     match composer.enter(text) {
         super::lens_queue::Enter::Send => {
             if let (Some(why), Some(agent)) = (super::lens_queue::closes_questions(text), composer.agent.as_ref()) {

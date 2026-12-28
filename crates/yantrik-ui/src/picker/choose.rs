@@ -14,6 +14,10 @@ thread_local! {
     static RETURN: RefCell<Option<Added>> = const { RefCell::new(None) };
 }
 
+pub(crate) fn changing() -> bool {
+    BUSY.get()
+}
+
 pub(crate) fn locked() -> bool {
     crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked()
 }
@@ -62,7 +66,7 @@ fn begin(ui: &App, bridge: &Arc<CompanionBridge>, id: &str, from_save: bool) {
             return;
         }
     };
-    if !pick.switch && !pick.share {
+    if pick.words.is_empty() {
         run(ui, bridge, pick);
         return;
     }
@@ -105,7 +109,10 @@ fn run(ui: &App, bridge: &Arc<CompanionBridge>, pick: Pick) {
                         g.set_focus_after_pick(g.get_focus_after_pick().wrapping_add(1));
                     }
                 }
-                Err(reason) => g.set_pick_notice(reason.into()),
+                Err(reason) => {
+                    crate::wire::lens_queue::switch_failed(&ui);
+                    g.set_pick_notice(reason.into());
+                }
             }
             crate::wire::runs_on_card::publish(&ui);
             crate::wire::ai_accounts_card::render(&ui);
@@ -193,7 +200,11 @@ pub(crate) fn saved(ui: &App, entry: &ProviderStoreEntry, mind: &str, share: boo
     }
     let g = ui.global::<PickerState>();
     if !share {
-        g.set_pick_notice("Account saved for the built-in companion only.".into());
+        g.set_pick_notice(if crate::direct::uses_gateway(&home()) {
+            "Account saved without sharing. The built-in companion uses Yantrik models.".into()
+        } else {
+            "Account saved for the built-in companion only.".into()
+        });
         return;
     }
     g.set_pick_notice("Account saved. Checking the model…".into());
@@ -288,4 +299,26 @@ fn choose_here_ignore_old_listing_and_other_endpoints_after_save() {
     added.address.push_str("/other");
     assert!(added.listed().is_none());
     ai_accounts::set_listing_for_test(vec![], Default::default());
+}
+
+#[test]
+fn choose_here_messages_wait_for_the_switch_and_never_fall_back_to_the_previous_provider() {
+    use crate::agents::AgentId;
+    let mut q = crate::wire::lens_queue::Queue::default();
+    let agent = AgentId::new("mind", AgentId::MAIN);
+    for success in [true, false] {
+        BUSY.set(true);
+        q.hold("hello", &agent, "Yantrik Mind", 3, true, || 0);
+        assert!(q.due(|_| false, 3).is_none());
+        BUSY.set(false);
+        if success {
+            assert_eq!(q.due(|_| false, 3).unwrap().text, "hello");
+        } else {
+            assert_eq!(q.after_failed_switch().unwrap().text, "hello");
+        }
+        assert!(q.due(|_| false, 3).is_none());
+    }
+    q.hold("another turn", &agent, "Yantrik Mind", 3, true, || 0);
+    assert!(q.after_failed_switch().is_none());
+    assert!(q.held().is_some());
 }
