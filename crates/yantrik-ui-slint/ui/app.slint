@@ -1499,7 +1499,9 @@ export component App inherits Window {
     callback fr-look-nearby();
     in property <string> fr-connect-status: "";
     in property <string> fr-connect-words: "";
+    in property <string> fr-room-note: "";
     in property <[FirstRunModel]> fr-models: [];
+    in property <[FirstRunModel]> fr-more-models: [];
     in-out property <string> fr-chosen-model: "";
     in property <string> fr-chosen-key-placeholder: "";
     in property <bool> fr-chosen-browser-sign-in: false;
@@ -1532,6 +1534,7 @@ export component App inherits Window {
     callback fr-text-scale-changed(float);
     callback fr-read-aloud(string);
     callback fr-choose-provider(string);
+    callback fr-cancel-connect();
     callback fr-sign-in-browser(string);
     callback fr-show-key-help(string);
     callback fr-submit-key(string, string);
@@ -1735,7 +1738,9 @@ export component App inherits Window {
             look-nearby => { root.fr-look-nearby(); }
             connect-status: root.fr-connect-status;
             connect-words: root.fr-connect-words;
+            room-note: root.fr-room-note;
             models: root.fr-models;
+            more-models: root.fr-more-models;
             chosen-model <=> root.fr-chosen-model;
             chosen-key-placeholder: root.fr-chosen-key-placeholder;
             chosen-browser-sign-in: root.fr-chosen-browser-sign-in;
@@ -1753,6 +1758,7 @@ export component App inherits Window {
             text-scale-changed(f) => { root.fr-text-scale-changed(f); }
             read-aloud(t) => { root.fr-read-aloud(t); }
             choose-provider(id) => { root.fr-choose-provider(id); }
+            cancel-connect => { root.fr-cancel-connect(); }
             sign-in-browser(id) => { root.fr-sign-in-browser(id); }
             show-key-help(id) => { root.fr-show-key-help(id); }
             submit-key(id, key) => { root.fr-submit-key(id, key); }
