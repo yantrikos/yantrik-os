@@ -316,6 +316,24 @@ mod tests {
             assert_eq!((r.status, r.code), (503, code));
         }
     }
+
+    /// The free row's key and one typed in are the same server's: its minute fills evenly for both. An address that only
+    /// looks like it is not, and neither is any other server until somebody has measured it.
+    #[test]
+    fn a_typed_in_key_comes_back_as_its_server_does() {
+        use yantrik_ml::provider::pool::tiers::{Refill, FREE_TIERS};
+        let kept = ["groq", "openrouter"].map(String::from).into();
+        let row = |id: &str| ai_accounts::account::accounts(&[], FREE_TIERS, &kept, &Default::default()).into_iter().find(|a| a.provider_type == id).unwrap();
+        let refill = |a: &ai_accounts::account::Account| room_for(a, "openai/gpt-oss-120b").refill;
+        let mut groq = row("groq");
+        assert_eq!(refill(&groq), Refill::Steady);
+        groq.source = ai_accounts::account::Source::Saved;
+        groq.id = "groq-onboarding".into();
+        assert_eq!(refill(&groq), Refill::Steady, "typed in on the first run");
+        groq.base_url = "https://api.groq.com.example.org/openai/v1".into();
+        assert_eq!(refill(&groq), Refill::Fixed);
+        assert_eq!(refill(&row("openrouter")), Refill::Fixed);
+    }
 }
 
 /// A stated minute under this is nonsense (a 0 for "no limit"), and is not taken for one.
@@ -350,6 +368,11 @@ pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> 
     // What the account said itself stands before what its tier publishes: the same provider sells more.
     if let Some(minute) = super::windows::minute(&account.id, &account.base_url, model) {
         room.per_minute = Some(minute);
+    }
+    // How a minute comes back is a matter of whose server it is, not of how the key was given: a Groq key somebody typed
+    // in waited a whole minute for every third answer (first run on a test machine, 28 December 2026).
+    if let Some(tier) = yantrik_ml::provider::pool::tiers::tier_at(&account.base_url) {
+        room.refill = tier.minute_refill();
     }
     room
 }
