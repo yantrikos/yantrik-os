@@ -13,6 +13,14 @@
 #                  ago; <user>'s password is still the one enrolled at install; and the disk's
 #                  LUKS header still has exactly the one keyslot enrolled with it and no token,
 #                  so the only secret that opens the disk is still that password
+#   typed <user> <key>
+#                  the same, and the desktop reads this longer line (its share/ has a root-owned
+#                  `reads-boot-key`, so a rolled-back desktop never gets it), `key` is there (the
+#                  vault's key the disk's password made in the initramfs, 64 lower-case hex digits,
+#                  see boot-key and local-bottom), nothing but zram is swap, and boot-key --peer says
+#                  that the process on the connection is the one the instance name names. The helper
+#                  saying another process or none: `no`. It cannot tell, or any other condition
+#                  fails: the short line.
 #   no             anything else: the shell starts locked, as it always has
 #
 # The desktop's own shell: the asker's process (the PID in the instance name) is in the cgroup
@@ -27,8 +35,13 @@
 # whoever asks first gets it, and every later question in this boot is `no`. An asker that is
 # not <user> is answered `no` and leaves the marker alone.
 #
+# `key` is taken by a rename too, straight after the marker, and deleted on every way out: each `no`
+# after the marker was taken, the short line, the long one, and a stop (trap). It goes from its file
+# to the answer by `cat`, never through a variable, an argument or a trace. A consume that is killed
+# outright leaves `key.taken.*`, which `expire` deletes.
+#
 # `consume expire` (yantrik-boot-unlock-expire.service) waits out the marker's WINDOW and deletes
-# it, so an unused marker never outlives its five minutes.
+# it, and `key` with it; the unit also runs when only `key` is left.
 #
 # Nothing here reads, holds or compares a password. The enrolment is a digest of the account's
 # /etc/shadow entry and one of the LUKS header's keyslots and tokens (enrol): a changed password,
@@ -42,6 +55,10 @@ BOOT_ID="${YANTRIK_UNLOCK_BOOT_ID:-/proc/sys/kernel/random/boot_id}"
 ROOT_UID="${YANTRIK_UNLOCK_ROOT_UID:-0}"
 PROC="${YANTRIK_UNLOCK_PROC:-/proc}"
 SYSTEMCTL="${YANTRIK_UNLOCK_SYSTEMCTL:-systemctl}"
+READS="${YANTRIK_UNLOCK_READS:-/opt/yantrik/share/reads-boot-key}"
+SHARE_TOP="${YANTRIK_UNLOCK_SHARE_TOP:-/}"
+SWAPS="${YANTRIK_UNLOCK_SWAPS:-/proc/swaps}"
+HELPER="${YANTRIK_UNLOCK_BOOT_KEY:-/usr/lib/yantrik/boot-unlock/boot-key}"
 SESSION_UNIT=yantrik-session.service
 SHELL_EXE=/opt/yantrik/bin/yantrik-ui
 NAME=yantrik-root
@@ -68,6 +85,32 @@ is_session_shell() { # pid
     [ "$(cgroup_of "$1")" = "$want_cg" ] && [ "$(readlink "$PROC/$1/exe" 2>/dev/null)" = "$SHELL_EXE" ]
 }
 
+# The desktop says that it reads the longer line: a root-owned, 0644 file in its share/, no link, no
+# folder from there up to SHARE_TOP (the root) that is a link, not root's or writable by others.
+reads_boot_key() {
+    [ ! -L "$READS" ] && [ -f "$READS" ] && [ "$(stat -c '%u %a' "$READS" 2>/dev/null)" = "$ROOT_UID 644" ] || return 1
+    d="$(dirname "$READS")"
+    while :; do
+        [ ! -L "$d" ] && [ -d "$d" ] || return 1
+        set -- $(stat -c '%u %a' "$d" 2>/dev/null)
+        [ "${1:-}" = "$ROOT_UID" ] && [ -n "${2:-}" ] && [ $((0$2 & 022)) -eq 0 ] || return 1
+        if [ "$d" = "$SHARE_TOP" ] || [ "$d" = / ]; then return 0; fi
+        d="$(dirname "$d")"
+    done
+}
+
+# Nothing but zram is swap: whatever else is (a device, a file on the open root) could hold the key
+# in clear on a disk, and /proc/swaps that cannot be read says nothing.
+only_zram_swap() {
+    [ -r "$SWAPS" ] || return 1
+    awk 'NR > 1 && NF && $1 !~ /^\/dev\/zram[0-9]+$/ { bad = 1 } END { exit bad }' "$SWAPS"
+}
+
+# The taken key file is whole: root's, 0600, no link, 64 lower-case hex digits and a line end.
+key_whole() {
+    owned_private "$1" 600 && [ "$(wc -c < "$1")" = 65 ] && grep -qE '^[0-9a-f]{64}$' "$1"
+}
+
 uptime_now() {
     now="$(awk '{ sub(/\..*/, "", $1); print $1; exit }' "$UPTIME" 2>/dev/null)"
     case "$now" in ''|*[!0-9]*) return 1 ;; esac
@@ -91,7 +134,7 @@ if [ "${1:-}" = expire ]; then
     if [ -n "$at" ] && [ -n "$now" ] && [ $((at + WINDOW - now)) -gt 0 ]; then
         ${YANTRIK_UNLOCK_SLEEP:-sleep} $((at + WINDOW - now))
     fi
-    rm -f "$RUN_DIR/typed"
+    rm -f "$RUN_DIR/typed" "$RUN_DIR/key" "$RUN_DIR"/key.taken.*
     exit 0
 fi
 
@@ -115,7 +158,12 @@ is_session_shell "$pid" || no
 
 [ -d "$RUN_DIR" ] && owned_private "$RUN_DIR" 700 || no
 taken="$RUN_DIR/typed.taken.$$"
+ktaken="$RUN_DIR/key.taken.$$"
 mv "$RUN_DIR/typed" "$taken" 2>/dev/null || no
+# The marker is ours: from here the key goes with it, on every way out.
+trap 'rm -f "$taken" "$ktaken"' EXIT
+trap 'exit 1' HUP INT TERM
+mv "$RUN_DIR/key" "$ktaken" 2>/dev/null
 ok=1
 owned_private "$taken" 600 || ok=0
 at="$(sed -n 's/^uptime=\([0-9][0-9]*\)$/\1/p' "$taken" 2>/dev/null | head -n1)"
@@ -130,4 +178,13 @@ now="$(uptime_now)" || no
 have="$(awk -F: -v u="$user" '$1 == u { print $2; exit }' "$SHADOW" 2>/dev/null | sha256sum | cut -d' ' -f1)"
 [ "$have" = "$want" ] || no
 [ "$(luks_header)" = "$header" ] || no
+
+# The longer line, when everything that lets the key out holds; the asker looked at once more.
+if reads_boot_key && only_zram_swap && key_whole "$ktaken" && [ -x "$HELPER" ]; then
+    "$HELPER" --peer "$pid" >/dev/null 2>&1
+    case $? in
+        0) printf 'typed %s ' "$user"; cat "$ktaken"; exit 0 ;;
+        1) no ;;
+    esac
+fi
 echo "typed $user"
