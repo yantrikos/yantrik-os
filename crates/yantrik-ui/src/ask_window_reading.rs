@@ -234,8 +234,9 @@ pub(crate) fn closed_to_reading(surface: &str, app: &str) -> bool {
 /// [`closed_to_reading`] against a private list the caller gives.
 pub(crate) fn closed_in(private: &[String], surface: &str, app: &str) -> bool {
     use yantrik_ipc_contracts::framework_apps::by_id;
-    let surface = surface.trim().to_lowercase();
-    let app = app.trim().to_lowercase();
+    // A mind's own instance is the app it is one of.
+    let surface = yantrik_ipc_contracts::framework_apps::without_instance(surface.trim()).to_lowercase();
+    let app = yantrik_ipc_contracts::framework_apps::without_instance(app.trim()).to_lowercase();
     if private.is_empty() || surface == "shell" || surface == "yantrik" {
         return true;
     }
@@ -250,7 +251,10 @@ pub(crate) fn closed_in(private: &[String], surface: &str, app: &str) -> bool {
 
 /// The surface a window's app answers on: the shell's own resolution against what is installed,
 /// then against the entries compiled into this build (our apps' names whatever is installed).
+/// A mind's numbered instance (`yantrik-terminal.i2`) is one of ours like the plain one: taken for a foreign app, its screen
+/// was read through the accessibility tree (review of #2084). Whose window it is the describe's own check of the pid says.
 pub(crate) fn surface_name(app: &str) -> Option<String> {
+    let app = yantrik_ipc_contracts::framework_apps::without_instance(app.trim());
     crate::control_approvals::surface_for(app).or_else(|| {
         let key = app.trim().to_lowercase();
         crate::wire::dock::surface_for(&key, &crate::surfaces::shipped())

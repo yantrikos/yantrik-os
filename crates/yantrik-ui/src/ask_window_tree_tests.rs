@@ -321,6 +321,8 @@ fn only_a_title_only_window_with_no_surface_goes_on_to_the_tree() {
     assert_eq!(after_surface(Reading::Refused("pid"), "notepad", "t", 1, &never, &|_| true), Reading::Refused("pid"));
     // A Yantrik app whose describe failed stays the title: its window is not "foreign".
     assert_eq!(after_surface(Reading::TitleOnly, "yantrik-calendar", "t", 1, &never, &|_| true), Reading::TitleOnly);
+    // A mind's own Terminal declares its number, and is one of ours all the same (#2083).
+    assert_eq!(after_surface(Reading::TitleOnly, "yantrik-terminal.i2", "Terminal", 1, &never, &|_| true), Reading::TitleOnly);
 }
 
 #[test]

@@ -106,6 +106,17 @@ pub fn instance_of_window(declared: &str) -> Option<String> {
     window_number(n).map(|n| format!("{}.i{n}", app.id))
 }
 
+/// The app behind a numbered instance, by whichever name `id` is: `yantrik-terminal` for the window's `yantrik-terminal.i2`,
+/// `terminal` for the shell's `terminal.i2`. Any other id is itself. For every question about what the app IS (its icon, what
+/// it may show, whether it is one of ours): the number says whose it is, and nothing else.
+pub fn without_instance(id: &str) -> &str {
+    match id.rsplit_once(['.']) {
+        Some((app, n)) if n.strip_prefix(['i', 'I']).and_then(window_number).is_some()
+            && FRAMEWORK_APPS.iter().any(|a| a.program.eq_ignore_ascii_case(app.trim()) || a.id.eq_ignore_ascii_case(app.trim())) => app,
+        _ => id,
+    }
+}
+
 /// What a Mind's describe is told while the app is starting. Word for word; the apps that say it
 /// themselves (Email's first describe) build it from here.
 pub fn describe_while_starting(name: &str) -> String {
@@ -190,6 +201,16 @@ mod window_id_tests {
         }
         for other in ["yantrik-terminal", "yantrik-terminal.i1", "terminal.i2", "foot.i2", ".i2", ""] {
             assert_eq!(instance_of_window(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_app_behind_a_number_is_named_either_way_and_nobody_elses_id_is_cut() {
+        assert_eq!(without_instance("yantrik-terminal.i2"), "yantrik-terminal");
+        assert_eq!(without_instance("Yantrik-Terminal.I2"), "Yantrik-Terminal");
+        assert_eq!(without_instance("terminal.i2"), "terminal");
+        for other in ["yantrik-terminal", "terminal.i1", "org.gnome.i3", "foot.i2", "yantrik-terminal.x2", "", ".i2"] {
+            assert_eq!(without_instance(other), other);
         }
     }
 
