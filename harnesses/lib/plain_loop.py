@@ -132,6 +132,9 @@ GATEWAY_HOSTS = ("127.0.0.1:7460", "localhost:7460")
 FOR_A_PERSON = ("offline", "upstream_413", "pick_too_small")
 # A spent day (#2095) and a busy minute: the gateway's own sentence too, on a 429.
 FOR_A_PERSON_ON_429 = ("day_spent", "upstream_429", "no_credit")
+# The gateway sent nothing, and why is its own sentence as well (#2118): a choice that no account has, an account that is not shared or not
+# asked about yet, Private mode, locked keys. Each only with the status the gateway gives it.
+NOTHING_SENT = (("pick_gone", 404), ("private_context_not_shared", 403), ("not_asked_yet", 403), ("private_mode", 403), ("vault_locked", 423))
 
 
 def _gateway_sentence(body: str, status: int) -> Optional[str]:
@@ -141,8 +144,9 @@ def _gateway_sentence(body: str, status: int) -> Optional[str]:
         error = json.loads(body).get("error")
     except (ValueError, AttributeError):
         return None
-    if (isinstance(error, dict) and error.get("code") in FOR_A_PERSON + FOR_A_PERSON_ON_429 and (status == 413 or error["code"] == "offline" or (status == 429 and error["code"] in FOR_A_PERSON_ON_429))
-            and isinstance(error.get("message"), str)):
+    code = error.get("code") if isinstance(error, dict) else None
+    if ((code in FOR_A_PERSON and (status == 413 or code == "offline") or (status == 429 and code in FOR_A_PERSON_ON_429)
+         or (code, status) in NOTHING_SENT) and isinstance(error.get("message"), str)):
         return error["message"].strip() or None
     return None
 

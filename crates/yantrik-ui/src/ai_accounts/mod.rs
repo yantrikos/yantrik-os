@@ -4,6 +4,7 @@
 //!
 //! - `account`: the accounts, from the saved providers and the free tiers switched on (pure).
 //! - `added`: what a provider the person adds starts as for their helpers ("Let my helpers use it").
+//! - `away`: looking again at a service that could not be reached (a home server that starts later).
 //! - `models`: each account's models and capabilities (pure; capabilities from yantrik_ml).
 //! - `keys`: an account's key and address at the moment of use (the vault, or the saved entry).
 //! - `store`: the catalogue in memory and its cache file, which holds no key.
@@ -17,6 +18,7 @@
 
 pub mod account;
 pub mod added;
+pub(crate) mod away;
 pub mod consent;
 pub mod forwarded;
 pub mod keys;
@@ -120,6 +122,7 @@ pub fn refresh(bridge: Arc<CompanionBridge>) {
         }) {
             waits |= rebuild(&bridge);
         }
+        away::after_a_listing(&bridge);
     });
 }
 
@@ -271,9 +274,12 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
             (out, why == keys::Missing::Vault)
         }
     };
-    if a.local {
+    if a.local || out.away {
         if let Some(old) = catalogue().accounts.iter().find(|old| old.account == a.id) {
-            out.carry_origins(old);
+            out.keep(old);
+            if a.local {
+                out.carry_origins(old);
+            }
         }
     }
     (out, waits)

@@ -50,19 +50,11 @@ fn requested(mind: &str) -> Option<(Destination, bool)> {
     Destination::new(&account, &model).map(|d| (d, false))
 }
 
-/// An Ollama server may have come up since login. Retry a failed listing
-/// once on opening chat. Until it answers the normal send guard still applies.
+/// A model server may have come up since login: a service that was away is looked at again when the chat opens (#2118). Until it
+/// answers the normal send guard still applies.
 pub(crate) fn recheck(bridge: &Arc<CompanionBridge>) {
-    use crate::ai_accounts::{self, models::Listing};
-    thread_local! {
-        static TRIED: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
-    }
-    if locked() || !ai_accounts::read() { return; }
-    let Some((to, _)) = requested(&active()) else { return };
-    if to.answer().is_some() || !ai_accounts::catalogue().accounts.iter()
-        .any(|a| a.account == to.id && matches!(a.listing, Listing::Failed(_))) { return; }
-    if TRIED.with(|s| s.borrow_mut().insert(to.address)) {
-        ai_accounts::refresh(bridge.clone());
+    if !locked() {
+        crate::ai_accounts::away::look_again(bridge);
     }
 }
 

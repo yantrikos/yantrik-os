@@ -444,7 +444,7 @@ mod tests {
         let catalogue = Catalogue {
             accounts: vec![
                 build(&a, &[], Some(Ok(listed))),
-                AccountModels { endpoint: String::new(), ollama: false, remembered: Default::default(), account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), models: vec![] },
+                AccountModels { endpoint: String::new(), ollama: false, remembered: Default::default(), account: "broken".into(), name: "broken".into(), listing: Listing::Failed("The key was refused.".into()), away: false, models: vec![] },
             ],
             at: 0,
         };

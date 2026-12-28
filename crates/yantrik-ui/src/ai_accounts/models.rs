@@ -52,6 +52,9 @@ pub struct AccountModels {
     pub account: String,
     pub name: String,
     pub listing: Listing,
+    /// Its service could not be reached at the last listing. The models are the ones it had then ([`AccountModels::keep`]).
+    #[serde(default)]
+    pub away: bool,
     pub models: Vec<CatalogueModel>,
 }
 
@@ -80,7 +83,7 @@ pub fn needs_no_listing(account: &Account, free: &[FreeTier]) -> bool {
 /// The account's models from what was found: `listed` is the provider's answer, `None` when it
 /// was not asked (a free tier, or a provider with no list).
 pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<ListedModel>, ListError>>) -> AccountModels {
-    let mut out = AccountModels { endpoint: endpoint(account), ollama: false, remembered: Default::default(), account: account.id.clone(), name: account.name.clone(), listing: Listing::Pending, models: Vec::new() };
+    let mut out = AccountModels { endpoint: endpoint(account), ollama: false, remembered: Default::default(), account: account.id.clone(), name: account.name.clone(), listing: Listing::Pending, away: false, models: Vec::new() };
     if account.source == Source::Free {
         if let Some(t) = free.iter().find(|t| t.id == account.provider_type) {
             out.listing = Listing::Curated;
@@ -101,7 +104,10 @@ pub fn build(account: &Account, free: &[FreeTier], listed: Option<Result<Vec<Lis
                 remote: (m.native || m.remote).then_some(m.remote), ..model(account, &m.id, &m.name, None, None)
             }).collect();
         }
-        Some(Err(e)) => out.listing = Listing::Failed(e.to_string()),
+        Some(Err(e)) => {
+            out.away = matches!(e, ListError::Unreachable { .. } | ListError::TimedOut { .. } | ListError::Status(500..=599));
+            out.listing = Listing::Failed(e.to_string());
+        }
         None => {}
     }
     // The model the person chose in Settings is always there, listed or not.
@@ -123,6 +129,17 @@ pub fn ollama_name(name: &str) -> &str {
 }
 
 impl AccountModels {
+    /// A service that is away has not taken its models back: the ones it had at the last listing stay, so that a choice stands (#2118).
+    /// Only of the same address; what is sent there is still checked when it is sent.
+    pub fn keep(&mut self, previous: &Self) {
+        if !self.away || self.endpoint != previous.endpoint { return; }
+        for old in &previous.models {
+            if !self.models.iter().any(|m| m.id == old.id) {
+                self.models.push(old.clone());
+            }
+        }
+    }
+
     /// Only a fresh native answer for the same name supersedes earlier evidence.
     pub fn carry_origins(&mut self, previous: &Self) {
         if self.endpoint != previous.endpoint { return; }

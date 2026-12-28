@@ -620,6 +620,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     g.on_opened(move |_| {
         if let Some(ui) = w.upgrade() {
             choose::opened(&ui);
+            ai_accounts::away::look_again(&b);
             *lock(&QUERY) = String::new();
             render(&ui, &b);
         }

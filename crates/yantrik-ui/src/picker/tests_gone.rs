@@ -71,6 +71,7 @@ impl World {
             account: id.into(),
             name: format!("Box {id}"),
             listing: Listing::Curated,
+            away: false,
             models: models
                 .iter()
                 .map(|m| CatalogueModel {

@@ -418,6 +418,11 @@ class DeepSeekTests(unittest.TestCase):
             self.assertEqual(_gateway_sentence(json.dumps({"error": {"code": code, "message": says, "type": "invalid_request_error"}}), 413), says)
             other = _gateway_sentence(json.dumps({"error": {"code": code, "message": says}}), 502)
             self.assertEqual(other, says if code == "offline" else None, code)
+        # What the gateway did not send, and why (#2118): its own sentence, with its own status only.
+        for code, status in (("pick_gone", 404), ("private_context_not_shared", 403), ("not_asked_yet", 403), ("private_mode", 403), ("vault_locked", 423)):
+            body = json.dumps({"error": {"code": code, "message": says}})
+            self.assertEqual(_gateway_sentence(body, status), says, code)
+            self.assertIsNone(_gateway_sentence(body, 400), code)
         for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
             self.assertIsNone(_gateway_sentence(body, 413))
         # The two that are the gateway's stand in its source, so that a new name there fails here.
