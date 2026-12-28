@@ -76,6 +76,7 @@ fn builtin_turn(
     typed: bool,
 ) {
     let sent = crate::briefing::builtin_text(handover, text, typed); // the companion's own path for "What's going on" (#1416)
+    let sent = crate::setting_places::with_directory(sent, text, typed);
     let (answer, by_model) = bridge.send_message_reporting(sent, false, typed);
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
     let bridge = bridge.clone();
@@ -354,6 +355,7 @@ fn hand_over(
         None => (text.to_string(), context),
     };
     // What the person picked — model, effort, the files they handed over — goes with the turn.
+    let sent = crate::setting_places::with_directory(sent, text, typed);
     let mut turn = crate::briefing::desk_turn(sent, context, typed); // + "What's going on" when the person typed it (#1416)
     if let Some(options) = crate::picker::turn_options(&active, "lens") {
         turn = turn.with_options(options);

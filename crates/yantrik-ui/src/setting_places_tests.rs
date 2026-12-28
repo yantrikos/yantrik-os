@@ -86,7 +86,7 @@ fn guide_walk() {
     for (words, status) in [
         ("wallpaper", "matched"),
         ("appearance", "ambiguous"),
-        ("wifi", "no_place_yet"),
+        ("wifi", "matched"),
         ("unindexed", "no_match"),
     ] {
         assert_eq!(show_where(&ui, &json!({"words":words})).unwrap()["status"], status);
@@ -216,7 +216,7 @@ fn guide_walk() {
     guide.invoke_measured(moved);
     assert_eq!(guide.get_target(), 0);
 
-    for p in &PLACES[1..] {
+    for p in &PLACES[1..3] {
         point(&ui, p, true);
         settle();
         assert!(rect(&ui, p).is_some(), "{:?}", guide.get_layout());
@@ -263,7 +263,7 @@ fn guide_walk() {
     }
     window.set_size(slint::PhysicalSize::new(800, 600));
     settle();
-    for p in &PLACES {
+    for p in &PLACES[..3] {
         point(&ui, p, true);
         settle();
         assert!(rect(&ui, p).is_some(), "compact {:?} {:?}", p.id, guide.get_layout());
@@ -326,11 +326,12 @@ fn guide_walk() {
 
 #[test]
 fn every_published_word_names_its_control_and_a_search_page() {
-    for p in &PLACES {
+    for p in PLACES {
         assert_eq!(by_id(p.id), Some(p));
+        assert_eq!(numbered(p.target), Some(p));
         for words in p.words {
             assert_eq!(lookup(words), Found::One(p), "{words}");
-            assert!(crate::config_store::search_categories(words).contains(&0), "{words}");
+            assert!(crate::config_store::search_categories(words).contains(&p.page), "{words}");
         }
     }
     for query in [
@@ -341,6 +342,7 @@ fn every_published_word_names_its_control_and_a_search_page() {
     ] {
         assert_eq!(question(query), Some(Found::One(&PLACES[0])), "{query}");
     }
+    assert_eq!(question("How do I turn off dark mode?"), Some(Found::One(&PLACES[2])));
     assert_eq!(question("Where do I turn on dark mode?"), Some(Found::One(&PLACES[1])));
     assert_eq!(
         question("Show me where to switch to light mode"),
@@ -350,8 +352,8 @@ fn every_published_word_names_its_control_and_a_search_page() {
 
 #[test]
 fn two_choices_and_missing_places_never_point() {
-    assert_eq!(question("Where do I change my appearance?"), Some(Found::Pair));
-    assert_eq!(lookup("wi-fi"), Found::Page(3));
+    assert!(matches!(question("Where do I change my appearance?"), Some(Found::Pair(..))));
+    assert!(matches!(lookup("wi-fi"), Found::One(p) if p.page == 3));
     for s in [
         "change wallpaper",
         "where do I change wallpaper and delete files?",
@@ -362,8 +364,8 @@ fn two_choices_and_missing_places_never_point() {
     ] {
         assert_eq!(question(s), None, "{s}");
     }
-    assert_eq!(lookup("notifications"), Found::Pages(5, 6));
-    assert_eq!(lookup("accent color"), Found::Page(0));
+    assert!(matches!(lookup("notifications"), Found::Pair(a,b,_) if (a.page,b.page)==(5,6)));
+    assert!(matches!(lookup("accent color"), Found::One(p) if p.page == 0));
     assert_eq!(question("Where do I work?"), None);
     assert_eq!(question("Where do I start?"), None);
     assert_eq!(lookup("unknown"), Found::None);
@@ -388,14 +390,11 @@ fn the_sidebar_is_not_a_reason_to_answer_a_person() {
         "where do I change it",
         "where can I change the wallpaper in Teams",
         "where can I change the wallpaper on my phone",
-        "where can I change notifications",
-        "where do I change the accent color",
-        "where can I change Wi-Fi?",
     ] {
         assert_eq!(question(s), None, "{s}");
     }
-    for p in &PLACES {
-        assert!(p.instruction.starts_with("In Settings, under Appearance,"));
+    for p in PLACES {
+        assert!(p.instruction.starts_with(&format!("In Settings, under {},", PAGES[p.page as usize])));
     }
 }
 
@@ -458,3 +457,6 @@ fn the_question_cannot_call_a_mind_or_apply_a_change() {
     assert!(show.contains("show_line(ui_weak, line, Vec::new(), false, asked, None)"));
     assert!(lane[at..].contains("if !ordinary || !lane::could_be("));
 }
+
+#[path = "setting_walk.rs"]
+mod walk;

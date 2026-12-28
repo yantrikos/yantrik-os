@@ -875,7 +875,10 @@ export component App inherits Window {
         || root.alt-tab-open || root.ai-quick-switcher-open || root.app-window-in-front
         || root.mind-panel-peeking || (root.mind-panel-open && !root.mind-panel-docks)
         || root.minimized || !SettingGuide.focused || SettingGuide.occluded;
-    property <bool> guide-page: root.current-screen == 7 && root.settings-category == 0;
+    property <bool> guide-page: root.current-screen == 7;
+    changed settings-category => {
+        if SettingGuide.page != root.settings-category { SettingGuide.invalidate(); }
+    }
     changed guide-page => { if (!root.guide-page) { SettingGuide.measured-on-page = false; } }
     out property <bool> guide-clear: root.guide-page && !root.guide-blocked;
     changed guide-clear => { if (!root.guide-clear) { SettingGuide.invalidate(); } }

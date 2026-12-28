@@ -1,0 +1,181 @@
+use super::*;
+
+// The shipped paths, with the actual font scale and Settings viewport.
+#[test]
+fn thirty_questions_on_all_pages() {
+    std::thread::Builder::new()
+        .stack_size(24 * 1024 * 1024)
+        .spawn(all_pages)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+const QUESTIONS: [(&str, i32, bool); 30] = [
+    ("Where do I change my wallpaper?", 1, true),
+    ("How do I turn on dark mode?", 2, true),
+    ("Show me where to switch to light mode", 3, true),
+    ("How do I make the text bigger?", 4, true),
+    ("Where can I change my accent colour?", 5, true),
+    ("Where do I add a provider?", 10, true),
+    ("Show me where to refresh models", 11, true),
+    ("Where do I change my name?", 12, true),
+    ("Where can I find the memory browser?", 16, true),
+    ("How do I turn off sharing?", 17, false),
+    ("Where do I change tool permissions?", 20, false),
+    ("Where can I change bypass mode?", 21, false),
+    ("Where do I change my workspace?", 30, false),
+    ("Show me where to personalize my desktop", 31, true),
+    ("Where can I find my IP address?", 41, true),
+    ("Where can I change Wi-Fi?", 42, true),
+    ("How do I change the search engine?", 43, false),
+    ("Where do I add an account?", 50, true),
+    ("Where do I find my vendor accounts?", 51, false),
+    ("Where can I turn on Incognito?", 60, false),
+    ("How do I turn off Do Not Disturb?", 61, false),
+    ("Where do I change my lock timeout?", 64, false),
+    ("Where can I review permissions?", 65, false),
+    ("Where can I see my OS version?", 70, true),
+    ("Where can I see running processes?", 72, true),
+    ("Where do I find notification history?", 73, true),
+    ("Show me where to search skills", 80, true),
+    ("Where can I change quiet hours?", 92, true),
+    ("How do I turn off meeting briefs?", 93, false),
+    ("Where can I change which mind answers?", 90, false),
+];
+
+fn all_pages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(1));
+    slint::platform::set_platform(Box::new(Screen(window.clone(), clock.clone()))).unwrap();
+    let ui = App::new().unwrap();
+    wire(&ui);
+    let guide = ui.global::<SettingGuide>();
+    guide.set_focused(true);
+    ui.set_settings_categories(slint::ModelRc::new(slint::VecModel::from(
+        PAGES
+            .iter()
+            .enumerate()
+            .map(|(id, label)| crate::SettingsCategoryItem {
+                id: id as i32,
+                label: (*label).into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_current_screen(1);
+    ui.show().unwrap();
+    let settle = || {
+        for ms in [1, 105, 105, 170] {
+            clock.set(clock.get() + ms);
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    // Slint constructs a conditional page (and its timer) on its first
+    // frame. Present that frame before advancing the virtual clock.
+    let present = || {
+        let slint::PhysicalSize { width, height } = window.size();
+        let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
+        ui.window().request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(pixels.make_mut_slice(), width as usize);
+        });
+        pixels
+    };
+    let mut misses = Vec::new();
+    for (w, h) in [(1280, 800), (1920, 1200)] {
+        window.set_size(slint::PhysicalSize::new(w, h));
+        for scale in [1., 1.5] {
+            ui.global::<crate::TextScale>().set_factor(scale);
+            for (query, target, ring) in QUESTIONS {
+                ui.set_current_screen(1);
+                settle();
+                let p = numbered(target).unwrap();
+                assert_eq!(take(&ui.as_weak(), query), Some(p.instruction), "{query}");
+                present();
+                settle();
+                let pixels = present();
+                let hit = rect(&ui, p);
+                if let Some(b) = &hit {
+                    // Check the painted outline, not just the state machine.
+                    let painted = pixels
+                        .as_slice()
+                        .chunks(w as usize)
+                        .skip(b.y as usize)
+                        .take(b.h as usize)
+                        .flat_map(|row| row.iter().take(b.x as usize).rev().take(6))
+                        .any(|px| {
+                            px.r > 240 && px.g > 200 && px.g < 230 && px.b > 140 && px.b < 180
+                        });
+                    if ring && !painted {
+                        misses.push(format!("{w}x{h} {scale} {} missing paint {b:?}", p.id));
+                    }
+                }
+                let lit = guide.get_phase() == 3;
+                if ui.get_settings_category() != p.page
+                    || guide.get_instruction() != p.instruction
+                    || lit != ring
+                    || hit.is_some() != ring
+                {
+                    misses.push(format!(
+                        "{w}x{h} {scale} {} page={} phase={} hit={:?} port={:?}",
+                        p.id,
+                        ui.get_settings_category(),
+                        guide.get_phase(),
+                        guide.get_hit(),
+                        guide.get_layout().port
+                    ));
+                }
+                if !ring {
+                    assert_eq!(
+                        show_where(&ui, &json!({"id":p.id})).unwrap()["pointing"],
+                        false
+                    );
+                }
+                guide.invoke_stop();
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+    for second in [false, true] {
+        ui.set_current_screen(1);
+        settle();
+        take(&ui.as_weak(), "Where can I change notifications?").unwrap();
+        settle();
+        assert_eq!(guide.get_first(), "Do Not Disturb");
+        assert_eq!(guide.get_second(), "Notifications");
+        assert_eq!(guide.get_phase(), 0);
+        guide.invoke_choose(second);
+        present();
+        settle();
+        assert_eq!(ui.get_settings_category(), if second { 6 } else { 5 });
+        assert_eq!(guide.get_phase() == 3, second);
+        guide.invoke_stop();
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn unknown_questions_get_static_names_and_pages_only() {
+    let text = "Where can I change the wallpaper on my phone?";
+    let intro = with_directory(text.into(), text, true);
+    assert!(intro.ends_with(text));
+    for name in PAGES {
+        assert!(intro.contains(name));
+    }
+    for p in PLACES {
+        assert!(intro.contains(p.name));
+    }
+    assert_eq!(with_directory(text.into(), text, false), text);
+    assert_eq!(with_directory("Hi".into(), "Hi", true), "Hi");
+}
+
+#[test]
+fn grants_modes_and_personal_data_choices_have_no_geometry() {
+    let layout = crate::PlaceLayout::default();
+    for p in PLACES {
+        if matches!(p.target, 17..=25 | 30 | 43 | 51 | 60..=66 | 82 | 90..=91 | 93..=100) {
+            assert!(bounds(p.target, &layout).is_none(), "{}", p.id);
+        }
+    }
+}

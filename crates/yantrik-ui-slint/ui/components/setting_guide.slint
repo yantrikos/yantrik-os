@@ -4,7 +4,36 @@ import { YButton } from "y_button.slint";
 
 export struct PlaceBox { x: length, y: length, w: length, h: length }
 export struct PlaceLayout {
-    port: PlaceBox, wallpaper: PlaceBox, dark: PlaceBox, light: PlaceBox,
+    page: int, port: PlaceBox,
+    wallpaper: PlaceBox,
+    dark: PlaceBox,
+    light: PlaceBox,
+    text-size: PlaceBox,
+    accent: PlaceBox,
+    themes: PlaceBox,
+    resolution: PlaceBox,
+    provider: PlaceBox,
+    refresh: PlaceBox,
+    user: PlaceBox,
+    companion: PlaceBox,
+    history: PlaceBox,
+    personality: PlaceBox,
+    memory: PlaceBox,
+    personalize: PlaceBox,
+    find: PlaceBox,
+    connection: PlaceBox,
+    ip: PlaceBox,
+    network: PlaceBox,
+    account: PlaceBox,
+    providers: PlaceBox,
+    minds: PlaceBox,
+    version: PlaceBox,
+    display: PlaceBox,
+    monitor: PlaceBox,
+    notifications: PlaceBox,
+    about: PlaceBox,
+    skills: PlaceBox,
+    hours: PlaceBox,
 }
 
 export global SettingGuide {
@@ -17,17 +46,30 @@ export global SettingGuide {
     in-out property <int> target;
     in-out property <string> instruction;
     in-out property <bool> asking: false;
+    in-out property <bool> has-action: false;
     in-out property <bool> focused: false;
     in-out property <bool> occluded: false;
     // 1 scroll, 2 measure again, 3 pointing. Zero stops the ring without eating
     // the key or press meant for the control or either of the two answers.
     in-out property <int> phase;
-    out property <PlaceBox> hit: target == 1 ? layout.wallpaper : target == 2 ? layout.dark : layout.light;
+    in-out property <int> page: -1;
+    in-out property <string> first;
+    in-out property <string> second;
+    in-out property <int> alternative;
+    callback choose(bool);
+    pure callback locate(int, PlaceLayout) -> PlaceBox;
+    out property <PlaceBox> hit: locate(target, layout);
+    in-out property <length> help-overlap;
     callback answer(bool);
     public function stop() {
         phase = 0;
         target = 0;
         asking = false;
+        has-action = false;
+        first = "";
+        second = "";
+        alternative = 0;
+        page = -1;
         instruction = "";
     }
     public function invalidate() {
@@ -73,9 +115,13 @@ export component SettingRing inherits Rectangle {
 }
 
 export component SettingHelp inherits Rectangle {
-    out property <bool> holds-focus: accept-button.keyboard-focus || thanks.keyboard-focus;
+    property <bool> pair: SettingGuide.first != "";
+    property <bool> can-do: !root.pair && !SettingGuide.asking && SettingGuide.has-action;
+    out property <bool> holds-focus: accept-button.keyboard-focus || thanks.keyboard-focus
+        || first.keyboard-focus || second.keyboard-focus;
     public function focus-answer() {
-        if (SettingGuide.asking) { thanks.focus-button(); }
+        if (root.pair) { first.focus-button(); }
+        else if (!root.can-do) { thanks.focus-button(); }
         else { accept-button.focus-button(); }
     }
     background: Theme.bg-elevated;
@@ -87,13 +133,64 @@ export component SettingHelp inherits Rectangle {
             vertical-alignment: center; color: Theme.text-primary;
             font-size: Theme.fs-body; wrap: word-wrap; horizontal-stretch: 1;
         }
+        first := YButton {
+            visible: root.pair; disabled: !root.pair;
+            label: SettingGuide.first; size: 0;
+            clicked => { SettingGuide.choose(false); }
+        }
+        second := YButton {
+            visible: root.pair; disabled: !root.pair;
+            label: SettingGuide.second; size: 0;
+            clicked => { SettingGuide.choose(true); }
+        }
         accept-button := YButton {
-            visible: !SettingGuide.asking;
-            disabled: SettingGuide.asking;
+            visible: root.can-do;
+            disabled: !root.can-do;
             label: "Do it"; size: 0; clicked => { SettingGuide.answer(true); }
         }
         thanks := YButton {
             label: "Thanks"; variant: 1; size: 0; clicked => { SettingGuide.answer(false); }
+        }
+    }
+}
+
+// A page reports its own measured controls. Only a person's question starts
+// the scroll timer. A program may point at a complete, already visible hit.
+export component GuideMeasure inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <PlaceLayout> places;
+    in-out property <length> offset;
+    in property <length> content-height: self.height;
+    out property <PlaceBox> port: { x: self.absolute-position.x, y: self.absolute-position.y,
+        w: self.width - Theme.sp-3, h: self.height - SettingGuide.help-overlap };
+    changed places => { if root.enabled { SettingGuide.measured(root.places); } }
+    init => { if root.enabled { SettingGuide.measured(root.places); } }
+    // Only while guiding. Scroll once from the measured position, then
+    // remeasure after layout. Never draw over a clipped or stale hit.
+    Timer {
+        interval: 100ms;
+        running: root.enabled && root.places.page == SettingGuide.page
+            && (SettingGuide.phase == 1 || SettingGuide.phase == 2);
+        triggered => {
+            SettingGuide.measured(root.places);
+            if (SettingGuide.phase == 1) {
+                // Center a complete group. In a very short window show the
+                // pictures first, then the input row when a picture is asked for.
+                let spare = root.places.port.h - SettingGuide.hit.h;
+                root.offset = clamp(root.offset + root.places.port.y
+                    + (spare >= 0px ? spare / 2 : SettingGuide.asking ? spare : 0px)
+                    - SettingGuide.hit.y,
+                    min(0px, root.height - root.content-height), 0px);
+                SettingGuide.phase = 2;
+            } else if (SettingGuide.phase == 2) {
+                if (SettingGuide.hit.w > 0px && SettingGuide.hit.h > 0px
+                    && SettingGuide.hit.x >= root.places.port.x
+                    && SettingGuide.hit.y >= root.places.port.y
+                    && SettingGuide.hit.x + SettingGuide.hit.w <= root.places.port.x + root.places.port.w
+                    && SettingGuide.hit.y + SettingGuide.hit.h <= root.places.port.y + root.places.port.h) {
+                    SettingGuide.phase = 3;
+                } else { SettingGuide.unlight(); }
+            }
         }
     }
 }

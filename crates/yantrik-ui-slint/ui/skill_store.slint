@@ -1,3 +1,4 @@
+import { GuideMeasure } from "components/setting_guide.slint";
 // Skill Store — data-driven skill management UI.
 // Skills are loaded from SkillRegistry manifests via Rust backend.
 
@@ -35,6 +36,10 @@ export component SkillStore inherits Rectangle {
     property <int> total-count: skills.length;
 
     background: transparent;
+    GuideMeasure {
+        places: {page: 7, port: self.port, skills: {x: field.absolute-position.x,
+            y: field.absolute-position.y, w: field.width, h: field.height}};
+    }
 
     VerticalLayout {
         padding: 20px;
@@ -93,6 +98,7 @@ export component SkillStore inherits Rectangle {
             background: Theme.hover-fill;
             border-width: 1px;
             border-color: search-input.has-focus ? Theme.accent-dim : Theme.hover-fill-strong;
+            field := Rectangle { }
             clip: true;
 
             HorizontalLayout {
