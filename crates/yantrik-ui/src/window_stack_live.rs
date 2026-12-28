@@ -396,6 +396,15 @@ pub fn chose_window(title: &str) {
     }
 }
 
+/// [`chose_window`] for one of several windows with the same title: the one that declares `declared`.
+pub fn chose_one(title: &str, declared: &str) {
+    let one = crate::toplevel_watch::windows().and_then(|all| all.into_iter().find(|w| w.title.trim() == title.trim() && w.app_id == declared));
+    match one {
+        Some(w) if !crate::windows::is_shell_surface(title.trim()) => app_brought_forward(w.id),
+        _ => chose_window(title),
+    }
+}
+
 /// The app window of this shell id (`notes`, `files` …), found in what the stream knows: no
 /// subprocess. The launcher's choice reaches the stack before its close hook.
 pub fn chose_app(app_id: &str) {
@@ -404,8 +413,8 @@ pub fn chose_app(app_id: &str) {
         let id = crate::windows::shell_app_id(w.app_id.trim(), w.title.trim());
         id == app_id || crate::dock_model::dock_id(&id) == app_id
     });
-    if let Some(w) = found {
-        chose_window(&w.title);
+    if let Some(w) = found.filter(|w| !crate::windows::is_shell_surface(w.title.trim())) {
+        app_brought_forward(w.id);
     }
 }
 

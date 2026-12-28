@@ -172,7 +172,7 @@ pub(crate) fn merge_windows(
     front: Option<&str>,
 ) -> Vec<WindowEntry> {
     // Decided on the whole reading, before any window is taken from it.
-    let listed: Vec<&crate::running::RunningApp> = launched.iter().filter(|app| instance_has_window(app, launched, &discovered)).collect();
+    let listed: Vec<&crate::running::RunningApp> = launched.iter().filter(|app| instance_has_window(app, &discovered)).collect();
     let mut merged: Vec<WindowEntry> = listed
         .into_iter()
         .map(|app| {
@@ -205,15 +205,11 @@ pub(crate) fn merge_windows(
 }
 
 /// Whether a launch record may be listed: a Mind's numbered instance (`terminal.i3`) on the
-/// person's desktop only when the compositor has a window for it (#2083). Windows carry no process,
-/// so they are matched by program, and only when each record of the program has one; else the window
-/// is the person's and the instance is not listed.
-fn instance_has_window(app: &crate::running::RunningApp, launched: &[crate::running::RunningApp], discovered: &[WindowEntry]) -> bool {
-    let is_instance = yantrik_shell_core::framework::by_program(&app.binary)
-        .is_some_and(|f| yantrik_shell_core::seats::instance_number(&app.app_id, f.id).is_some());
-    let windows = discovered.iter().filter(|w| same_program(&app.binary, &w.wayland_app_id)).count();
-    let records = launched.iter().filter(|a| a.binary == app.binary).count();
-    yantrik_shell_core::seats::instance_listed(is_instance, windows, records)
+/// person's desktop only when the compositor has its window (#2083), which declares the number
+/// (`yantrik-terminal.i3`). Never a tile that stands for nothing. The person's own launch is listed
+/// before its window maps.
+fn instance_has_window(app: &crate::running::RunningApp, discovered: &[WindowEntry]) -> bool {
+    !yantrik_shell_core::seats::is_instance(&app.app_id) || discovered.iter().any(|w| w.app_id == app.app_id)
 }
 
 /// Move the window titled `front` to index 0, leaving the rest in order. Does nothing when
@@ -475,6 +471,23 @@ fn ask_compositor(commands: Vec<Vec<String>>) -> Result<(), String> {
     }
 }
 
+/// [`present`] for a window from the list: by the id it declares when another open window has the same title (a mind's
+/// Terminal and the person's are both called "Terminal").
+pub fn present_window(window: &WindowEntry) -> bool {
+    crate::window_stack_live::chose_one(&window.title, &window.wayland_app_id);
+    focus_specs(&window.title, &specs_of(window, &shell_windows()))
+}
+
+/// What names `window` to wlrctl: its id alone where the title would name two.
+fn specs_of(window: &WindowEntry, open: &[WindowEntry]) -> Vec<String> {
+    let id = &window.wayland_app_id;
+    let with = |same: &dyn Fn(&WindowEntry) -> bool| open.iter().filter(|w| same(w)).count();
+    if with(&|w| w.title == window.title) > 1 && !id.is_empty() && with(&|w| &w.wayland_app_id == id) == 1 {
+        return vec![format!("app_id:{id}")];
+    }
+    matchspecs(&window.title, open)
+}
+
 /// Bring the window called `title` to the front, restoring it first if it was minimized. Says
 /// whether the compositor had such a window.
 pub fn present(title: &str) -> bool {
@@ -523,12 +536,10 @@ fn focus_specs(title: &str, specs: &[String]) -> bool {
 /// the compositor's next reading) is still asked for by its display name, which is the title it
 /// will have if it is one of ours.
 pub fn present_app(app_id: &str) -> bool {
-    let title = shell_windows()
-        .into_iter()
-        .find(|w| w.app_id == app_id)
-        .map(|w| w.title)
-        .unwrap_or_else(|| display_name(app_id));
-    present(&title)
+    match shell_windows().into_iter().find(|w| w.app_id == app_id) {
+        Some(window) => present_window(&window),
+        None => present(&display_name(app_id)),
+    }
 }
 
 /// Bring the shell's own window to the front. `Err` says why it is still behind something.
@@ -900,6 +911,9 @@ pub(crate) fn shell_app_id(declared_id: &str, title: &str) -> String {
         // it itself ("wlroots - WL-1", or "labwc - WL-1" on labwc 0.8) and the title is kept as
         // it is, because the title is what the taskbar hands `wlrctl` to find it again.
         crate::mind_view::APP_ID.to_string()
+    } else if let Some(instance) = yantrik_ipc_contracts::framework_apps::instance_of_window(declared_id) {
+        // A Mind's own, by the number it declares: never the app the person asks for (#2083).
+        instance
     } else if is_ours(declared_id) {
         crate::wire::dock::window_id(&declared_id.to_lowercase())
     } else if crate::window_ids::is_browser_id(declared_id) {
@@ -926,8 +940,7 @@ pub(crate) fn is_ours(declared_id: &str) -> bool {
 /// started keeps the id it was started under. Without this a Chromium the dock opened as `browser`
 /// was the Browser on the dock and "Chromium" in the window overview.
 pub(crate) fn stream_app_id(declared_id: &str, title: &str) -> String {
-    // The person's own: an instance drawing in Mind View is not on this compositor (#2083), and which window is that of one
-    // on the desktop cannot be told from here, so no window is given a mind's name.
+    // The person's own: a window without a number is never a mind's (#2083); one with a number names itself.
     crate::running::persons(&crate::mind_view::app_pids())
         .into_iter()
         .filter(|app| !yantrik_shell_core::seats::is_instance(&app.app_id))
@@ -1096,6 +1109,27 @@ mod tests {
         assert_eq!(merged.iter().map(|w|w.app_id.as_str()).collect::<Vec<_>>(),["editor","terminal","notes"]);
     }
 
+
+    /// #2083: a mind's Terminal beside the person's, both titled "Terminal". Each record has its own window by the number
+    /// that window declares, whatever order they are listed in, and one without a window is not listed.
+    #[test]
+    fn a_minds_terminal_and_the_persons_are_told_apart_by_what_they_declare() {
+        let records = [launched("terminal", "/opt/yantrik/bin/yantrik-terminal"), launched("terminal.i2", "/opt/yantrik/bin/yantrik-terminal")];
+        let ids = |list: &[WindowEntry]| list.iter().map(|w| (w.app_id.clone(), w.wayland_app_id.clone())).collect::<Vec<_>>();
+        let (mine, minds) = (("terminal".to_string(), "yantrik-terminal".to_string()), ("terminal.i2".to_string(), "yantrik-terminal.i2".to_string()));
+        for lines in [["yantrik-terminal: Terminal", "yantrik-terminal.i2: Terminal"], ["yantrik-terminal.i2: Terminal", "yantrik-terminal: Terminal"]] {
+            let merged = merge_windows(&records, seen(&lines), None);
+            assert_eq!(ids(&merged), [mine.clone(), minds.clone()]);
+            assert_eq!(specs_of(&merged[0], &merged), ["app_id:yantrik-terminal"], "the title names both");
+            assert_eq!(specs_of(&merged[1], &merged), ["app_id:yantrik-terminal.i2"]);
+        }
+        let merged = merge_windows(&records, seen(&["yantrik-terminal: Terminal"]), None);
+        assert_eq!(ids(&merged), [mine.clone()], "no tile that stands for nothing");
+        assert_eq!(specs_of(&merged[0], &merged), ["title:Terminal", "app_id:yantrik-terminal"], "alone: as ever");
+        // The shell started again: no record, and still each by its own name.
+        let merged = merge_windows(&[], seen(&["yantrik-terminal.i2: Terminal", "yantrik-terminal: Terminal"]), None);
+        assert_eq!(ids(&merged), [minds, mine]);
+    }
 
     /// The case the shell used to get wrong: the launch registry is empty because this process
     /// has just started, and four apps are on screen because the compositor did not restart.

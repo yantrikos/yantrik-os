@@ -34,18 +34,7 @@ pub struct Record {
     pub since_unix: u64,
 }
 
-/// The first number a Mind's window has: 1 is the person's.
-pub const FIRST_INSTANCE: u32 = 2;
-
-/// The number in a Mind's window spelling, as `terminal#2` and `terminal.i2` both carry it: ASCII
-/// digits only, no sign, no leading zero, `2..=9999`. The one rule everywhere a window is named.
-pub fn window_number(digits: &str) -> Option<u32> {
-    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: u32 = digits.parse().ok()?;
-    (FIRST_INSTANCE..=9999).contains(&n).then_some(n)
-}
+pub use yantrik_ipc_contracts::framework_apps::{window_number, FIRST_INSTANCE};
 
 /// The number of the Mind-window instance `app_id` (`<framework_id>.i<N>`), or `None`.
 pub fn instance_number(app_id: &str, framework_id: &str) -> Option<u32> {
@@ -127,16 +116,6 @@ impl Seats {
         });
         out
     }
-}
-
-/// Whether a launch record may be listed once the desktop's compositor has been asked. The
-/// compositor gives no process for a window, so windows are matched to records by program: a
-/// numbered instance (`is_instance`) is listed only when there are as many `windows` of its program
-/// as `records`. One window more is one the shell has no record of (it started again meanwhile). Otherwise it cannot be told which window is whose, the
-/// window is the person's, and the instance is not listed: never a tile that stands for nothing.
-/// The person's own launch is listed before its window maps.
-pub fn instance_listed(is_instance: bool, windows: usize, records: usize) -> bool {
-    !is_instance || (records > 0 && windows == records)
 }
 
 /// The report the instance of the framework app `app` (default profile) keeps in `dir`, the

@@ -271,6 +271,8 @@ pub fn window_name(w: &Located) -> String {
 /// A name a person reads for an app id: `org.yantrik.Editor` → `Editor`, `foot` → `Foot`. An
 /// empty id is "this window".
 pub fn app_name(app: &str) -> String {
+    // A mind's own instance of one of ours (`yantrik-terminal.i2`) is called what the app is.
+    let app = if app.starts_with("yantrik-") { yantrik_ui_kit::app_names::without_number(app) } else { app };
     let last = app.rsplit(['.', '/']).find(|s| !s.is_empty()).unwrap_or("");
     let last = last.strip_prefix("yantrik-").unwrap_or(last);
     let mut chars = last.chars();
@@ -444,6 +446,7 @@ mod tests {
     fn the_scope_line_names_the_app() {
         assert_eq!(app_name("org.yantrik.Editor"), "Editor");
         assert_eq!(app_name("yantrik-terminal"), "Terminal");
+        assert_eq!(app_name("yantrik-terminal.i2"), "Terminal", "a mind's own");
         assert_eq!(app_name("firefox"), "Firefox");
         assert_eq!(app_name(""), "this window");
     }

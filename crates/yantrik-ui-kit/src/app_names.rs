@@ -54,6 +54,14 @@ pub fn app_id_for_title(title: &str) -> Option<&'static str> {
         .map(|(id, _)| *id)
 }
 
+/// A program without the number of a Mind's own instance: `terminal` for `terminal.i2`.
+pub fn without_number(program: &str) -> &str {
+    match program.rsplit_once(".i") {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => program,
+    }
+}
+
 /// The id the icon set is keyed by, for one of the apps this OS ships.
 ///
 /// Two naming schemes meet here and neither is wrong. A freedesktop entry needs a name unique
@@ -64,7 +72,7 @@ pub fn app_id_for_title(title: &str) -> Option<&'static str> {
 /// Anything not listed keeps its own id, so a third-party app is unaffected and a new app that
 /// happens to match an icon name works without an entry.
 pub fn icon_id_for(app_id: &str) -> String {
-    let bare = app_id.strip_prefix("yantrik-").unwrap_or(app_id);
+    let bare = app_id.strip_prefix("yantrik-").map_or(app_id, without_number);
     let mapped = match bare {
         "container-manager" => "containers",
         "document-editor" => "documents",
@@ -83,6 +91,13 @@ pub fn icon_id_for(app_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_minds_own_instance_wears_its_apps_icon() {
+        assert_eq!(icon_id_for("yantrik-terminal.i2"), "terminal");
+        assert_eq!(icon_id_for("yantrik-system-monitor.i12"), "sysmonitor");
+        assert_eq!(icon_id_for("org.gnome.i3"), "org.gnome.i3", "nobody else's id is cut");
+    }
 
     #[test]
     fn a_window_of_ours_is_known_by_its_exact_title() {
