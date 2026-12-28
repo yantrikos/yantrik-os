@@ -13,6 +13,11 @@
 # Never a marker when the root could have been opened without the person at the keyboard: a key
 # file or another keyscript in crypttab, clevis (TPM, network), or a remote unlock over an SSH
 # server in the initramfs (dropbear, tinyssh, openssh).
+#
+# The key the disk's password makes for the vault (#2065): the keyscript's boot-key leaves a child
+# that writes `key.new`. Here it is waited for (up to 3 s, then the child is ended whatever it is
+# doing), and renamed to `key` in the one branch that writes `typed`. On every other way out it is
+# deleted, `asked` missing included. Nothing of this outlives the initramfs.
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "${1:-}" in prereqs) prereqs; exit 0 ;; esac
@@ -24,6 +29,38 @@ NAME=yantrik-root
 KEYSCRIPT=/usr/lib/yantrik/boot-unlock/askpass
 
 asked="$RUN_DIR/asked"
+KEY_NEW="$RUN_DIR/key.new"
+PID_FILE="$RUN_DIR/child.pid"
+
+# The child that derives, ended by its pid when that process is boot-key.
+end_child() {
+    pid="$(cat "$PID_FILE" 2>/dev/null)"
+    case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = boot-key ] && kill -9 "$pid" 2>/dev/null
+    return 0
+}
+
+# Nothing of boot-key's is left, whatever way out is taken.
+tidy() { end_child; rm -f "$KEY_NEW" "$PID_FILE" "$RUN_DIR/boot-key.try" 2>/dev/null; }
+trap tidy EXIT
+
+# A finished key: root's, 0600, no link, 64 lower-case hex digits and a line end, nothing else.
+key_new_whole() {
+    [ -f "$KEY_NEW" ] && [ ! -L "$KEY_NEW" ] && [ "$(stat -c '%a' "$KEY_NEW" 2>/dev/null)" = 600 ] \
+        && [ "$(wc -c < "$KEY_NEW")" = 65 ] && grep -qE '^[0-9a-f]{64}$' "$KEY_NEW"
+}
+
+# Up to 3 s for a child that is still working: only when there is one, or a key.new it is making.
+wait_for_key() {
+    [ -e "$PID_FILE" ] || [ -e "$KEY_NEW" ] || return 0
+    tick=0
+    while [ "$tick" -lt 30 ]; do
+        key_new_whole && return 0
+        if sleep 0.1 2>/dev/null; then tick=$((tick + 1)); else sleep 1; tick=$((tick + 10)); fi
+    done
+    return 0
+}
+
 [ -e "$asked" ] || exit 0
 rm -f "$asked"
 
@@ -65,11 +102,15 @@ if root_open && person_only_crypttab && ! other_unlockers; then
     case "$up" in ''|*[!0-9]*) exit 0 ;; esac
     boot="$(cat "$BOOT_ID" 2>/dev/null)"
     [ -n "$boot" ] || exit 0
+    wait_for_key
+    end_child
     (
         umask 077
         mkdir -p "$RUN_DIR" && chmod 0700 "$RUN_DIR" \
             && printf 'uptime=%s\nboot_id=%s\n' "$up" "$boot" > "$RUN_DIR/typed.new" \
             && mv -f "$RUN_DIR/typed.new" "$RUN_DIR/typed"
     ) 2>/dev/null
+    # The key goes with the marker, and only if it is whole; the exit trap deletes whatever is left.
+    if key_new_whole; then mv -f "$KEY_NEW" "$RUN_DIR/key" 2>/dev/null; fi
 fi
 exit 0

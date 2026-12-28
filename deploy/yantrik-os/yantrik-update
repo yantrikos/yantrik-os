@@ -3644,7 +3644,8 @@ reconcile_helpers() {
 # when the tree's own is not in it or a line main has is gone. A variable only so the selftest can
 # name its own.
 WITHIN_SHIPPED="boot-unlock/consume 510d982a01b6db0ccde0a1fec2e463610cc5efa2ea6c3693d4d769e8597bf50c
-boot-unlock/consume 2b5810aea7430fc5f24c2d54edc8786f6fcd2cbf0625b296ce022f4c88c0955b"
+boot-unlock/consume 2b5810aea7430fc5f24c2d54edc8786f6fcd2cbf0625b296ce022f4c88c0955b
+boot-unlock/consume 20f83109a673d621218691d5ef7d0c95360c11cd429d4d90ca2e8be4636deae2"
 
 # The files root-helpers.list carries `within` a directory (`within <dir> <name> <source>`), put at
 # $HELPERS_DEST/<dir>/<name> root-owned 0755 and nowhere else: only where that directory and that file

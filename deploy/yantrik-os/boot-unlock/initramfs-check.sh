@@ -12,6 +12,9 @@
 #              naming the theme;
 #   text       the same build with plymouth's label plugin hidden: plymouthd.conf names the
 #              text `details` theme, its plugin is there, and the keyscript and prompt still are;
+#   boot-key   with YANTRIK_BOOT_KEY_BIN naming the built program (#2065), it is in the graphical and the text
+#              initramfs, in neither of the others; and an initramfs built without the program works as
+#              today (the keyscript, the prompt and the marker script, no boot-key);
 #   untouched  a crypttab without the keyscript: none of it, and cryptsetup's own prompt;
 #   splash     no crypttab at all and the Yantrik theme the default, as the image sets it (an
 #              unencrypted install, the live ISO): plymouth's own hook carries the theme and the
@@ -55,6 +58,13 @@ has() { grep -qE "$1" "$T/list" && ok "$2" || bad "$2"; }
 lacks() { grep -qE "$1" "$T/list" && bad "$2" || ok "$2"; }
 
 sh "$HERE/../stage-boot-unlock.sh" / >/dev/null || { echo "staging failed" >&2; exit 1; }
+# The program, as the image build puts it (build-debian-iso.sh): root's, 0755, beside askpass.
+BOOT_KEY=/usr/lib/yantrik/boot-unlock/boot-key
+if [ -n "${YANTRIK_BOOT_KEY_BIN:-}" ]; then
+    install -m 0755 -o root -g root "$YANTRIK_BOOT_KEY_BIN" "$BOOT_KEY" || { echo "could not stage boot-key" >&2; exit 1; }
+else
+    echo "skip boot-key (no YANTRIK_BOOT_KEY_BIN: build it with cargo build --release -p yantrik-boot-key)"
+fi
 
 # The person: a German keyboard, and an account with a name and a password, enrolled.
 printf 'XKBMODEL="pc105"\nXKBLAYOUT="de"\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n' > /etc/default/keyboard
@@ -102,6 +112,7 @@ echo "── graphical"
 build "luks,initramfs,keyscript=$KS"
 has "^(usr/)?lib/yantrik/boot-unlock/askpass$" "the keyscript is in the initramfs"
 has "cryptsetup/askpass$" "and cryptsetup's text prompt it falls back to"
+[ -x "$BOOT_KEY" ] && has "^(usr/)?lib/yantrik/boot-unlock/boot-key$" "boot-key, which derives the vault's key"
 has "^scripts/local-bottom/yantrik-unlock$" "the signed-in marker script"
 has "^scripts/init-top/00-yantrik-quiet-keys$" "the script that keeps early keys off the screen"
 has "bin/(stty|busybox)$" "and the stty it needs"
@@ -158,13 +169,26 @@ grep -qx 'Theme=details' "$ROOT/etc/plymouth/plymouthd.conf" 2>/dev/null \
 has "plymouth/details.so$" "the text theme's plugin"
 has "^(usr/)?lib/yantrik/boot-unlock/askpass$" "the keyscript, with its words"
 has "cryptsetup/askpass$" "and cryptsetup's text prompt"
+[ -x "$BOOT_KEY" ] && has "^(usr/)?lib/yantrik/boot-unlock/boot-key$" "boot-key in the text build too"
 has "(etc/console-setup/cached_.*\.kmap(\.gz)?|etc/boottime\.kmap\.gz)$" "the console keymap"
 grep -q "W: yantrik-unlock: plymouth has no label plugin" "$T/mkinitramfs.log" \
     && ok "the build says why" || bad "the build says why"
 
+if [ -x "$BOOT_KEY" ]; then
+    echo "── without boot-key (a machine whose image has none: the initramfs is as it was)"
+    mv "$BOOT_KEY" "$T/boot-key.hidden"
+    build "luks,initramfs,keyscript=$KS"
+    mv "$T/boot-key.hidden" "$BOOT_KEY"
+    lacks "boot-unlock/boot-key" "no boot-key in it"
+    has "^(usr/)?lib/yantrik/boot-unlock/askpass$" "the keyscript is there all the same"
+    has "cryptsetup/askpass$" "and cryptsetup's text prompt"
+    has "^scripts/local-bottom/yantrik-unlock$" "and the marker script"
+    grep -q "^W: yantrik-unlock" "$T/mkinitramfs.log" && bad "the build warns of nothing for it" || ok "the build warns of nothing for it"
+fi
+
 echo "── untouched (crypttab without the keyscript)"
 build "luks,initramfs"
-lacks "boot-unlock/askpass|themes/yantrik" "nothing of the Yantrik prompt"
+lacks "boot-unlock/askpass|boot-unlock/boot-key|themes/yantrik" "nothing of the Yantrik prompt"
 grep -q "keyscript" "$ROOT/cryptroot/crypttab" 2>/dev/null && bad "the initramfs crypttab is cryptsetup's own" || ok "the initramfs crypttab is cryptsetup's own"
 # The marker script is always there and does nothing without the keyscript (selftest holds it).
 has "cryptsetup/askpass$" "cryptsetup's own prompt"
@@ -189,7 +213,7 @@ if ln -s /usr/share/plymouth/themes/yantrik/yantrik.plymouth "$D" \
         has "plymouth/renderers/(drm|frame-buffer).so$" "a renderer for simpledrm or efifb"
         has "^usr/share/plymouth/themes/yantrik/yantrik.script$" "the Yantrik theme"
         has "^usr/share/plymouth/themes/yantrik/emblem.png$" "the emblem the splash draws"
-        lacks "boot-unlock/askpass" "nothing of the prompt"
+        lacks "boot-unlock/askpass|boot-unlock/boot-key" "nothing of the prompt"
         grep -q "I: yantrik-unlock: the boot splash" "$T/mkinitramfs.log" \
             && ok "the build says the splash is in" || bad "the build says the splash is in"
     else
