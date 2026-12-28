@@ -19,7 +19,7 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
 # Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
-REVISION=22
+REVISION=23
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -93,6 +93,7 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '  * Voice (1yantrik17) sends a physical shortcut only to the startup client (#1786).\n'
   printf '  * Mind View (1yantrik18) finishes pending frames while hidden (#1816).\n'
   printf '  * Chat and keyboard focus (1yantrik22): leave the panel its space and keyboard on a chat launch (#2059).\n'
+  printf '  * Chat (1yantrik23): follow the panel width when deciding whether to raise the shell (#2059).\n'
   printf '  * Voice (1yantrik19): launch origin protocol 3 tells the startup client when the push-to-talk\n'
   printf '    key goes down and comes up (voice_down, voice_up); every down is followed by one up,\n'
   printf '    also on a lock, a lost keyboard, a reconfigure and shutdown. Version 2 clients get the\n'

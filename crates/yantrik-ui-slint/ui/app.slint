@@ -460,6 +460,8 @@ export component App inherits Window {
     in-out property <length> chat-width: Theme.chat-panel-width;
     out property <length> chat-inset: root.current-screen == 1 && root.lens-open && root.lens-chat-mode
         ? root.chat-width + 2 * Theme.chat-panel-gap : 0px;
+    callback chat-inset-changed(length);
+    changed chat-inset => { root.chat-inset-changed(root.chat-inset); }
     /// What is typed in the Lens, readable and writable from outside the window.
     ///
     /// The Lens owned this string privately, so the shell's control surface could open the ask

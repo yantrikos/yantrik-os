@@ -39,8 +39,8 @@ global(void *data, struct wl_registry *registry, uint32_t id, const char *type, 
 		w->wm = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
 	} else if (!strcmp(type, "zwlr_virtual_pointer_manager_v1")) {
 		w->pointer = wl_registry_bind(registry, id, &zwlr_virtual_pointer_manager_v1_interface, 1);
-	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 5) {
-		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 5);
+	} else if (!strcmp(type, "zyantrik_launch_origin_v1") && version >= 6) {
+		w->origin = wl_registry_bind(registry, id, &zyantrik_launch_origin_v1_interface, 6);
 	}
 }
 
@@ -255,6 +255,17 @@ int main(void)
 	settle(&shell, &calc);
 	printf("second launch active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
 	assert(shell.active && !calc.active && !calc.maximized && calc.width <= 1280 - 420);
+	/* Narrowing again must leave the calculator reachable. Widening from
+	 * 380 to 560 plus margins covers its edge, so a click raises chat. */
+	zyantrik_launch_origin_v1_chat_inset(shell.origin, 584);
+	zyantrik_launch_origin_v1_chat_inset(shell.origin, 404);
+	click(pointer, &shell, &calc, 1100);
+	click(pointer, &shell, &calc, 300);
+	assert(calc.active && !shell.active);
+	zyantrik_launch_origin_v1_chat_inset(shell.origin, 584);
+	click(pointer, &shell, &calc, 1100);
+	click(pointer, &shell, &calc, 300);
+	assert(shell.active && !calc.active && calc.width == 860);
 	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
 	settle(&shell, &calc);
 	printf("restored active %d, maximized %d width %d\n", calc.active, calc.maximized, calc.width);
@@ -265,12 +276,14 @@ int main(void)
 	zyantrik_launch_origin_v1_focus_chat(shell.origin);
 	settle(&shell, &calc);
 	assert(shell.active);
+	/* A drag while the app is starting also updates its pending offer. */
 	zyantrik_launch_origin_v1_beside_chat(shell.origin, "yantrik-video", 420);
+	zyantrik_launch_origin_v1_chat_inset(shell.origin, 584);
 	settle(&shell, NULL);
 	open_window(&video, "yantrik-video");
 	settle(&shell, &video);
 	printf("video active %d, fullscreen %d width %d\n", video.active, video.fullscreen, video.width);
-	assert(shell.active && !video.active && !video.fullscreen && video.width <= 860);
+	assert(shell.active && !video.active && !video.fullscreen && video.width == 1280 - 584);
 	zyantrik_launch_origin_v1_beside_chat(shell.origin, "", 0);
 	settle(&shell, &video);
 	printf("restored video active %d, fullscreen %d width %d\n", video.active, video.fullscreen, video.width);
