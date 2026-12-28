@@ -129,10 +129,10 @@ pub fn ollama_name(name: &str) -> &str {
 }
 
 impl AccountModels {
-    /// A service that is away has not taken its models back: the ones it had at the last listing stay, so that a choice stands (#2118).
-    /// Only of the same address; what is sent there is still checked when it is sent.
+    /// A service that is away, or whose key lies in a shut vault, has not taken its models back: the ones it had at the last listing
+    /// stay, so that a choice stands (#2118). Only of the same address; what is sent there is still checked when it is sent.
     pub fn keep(&mut self, previous: &Self) {
-        if !self.away || self.endpoint != previous.endpoint { return; }
+        if self.endpoint != previous.endpoint { return; }
         for old in &previous.models {
             if !self.models.iter().any(|m| m.id == old.id) {
                 self.models.push(old.clone());

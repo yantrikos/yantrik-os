@@ -423,6 +423,7 @@ class DeepSeekTests(unittest.TestCase):
             body = json.dumps({"error": {"code": code, "message": says}})
             self.assertEqual(_gateway_sentence(body, status), says, code)
             self.assertIsNone(_gateway_sentence(body, 400), code)
+            self.assertIsNone(_gateway_sentence(body, status, "groq/some-model"), "a provider that uses the gateway's own code")
         for body in ('{"error":{"code":"invalid_api_key","message":"gsk_x is wrong"}}', '{"error":"upstream_413"}', "upstream_413", ""):
             self.assertIsNone(_gateway_sentence(body, 413))
         # The two that are the gateway's stand in its source, so that a new name there fails here.

@@ -101,6 +101,11 @@ pub fn vault_value(bridge: &CompanionBridge, id: &str) -> Option<String> {
 /// Read the accounts again and ask each for its models, off the UI thread. An account whose key
 /// could not be read because the vault was shut is listed again when the vault opens, once.
 pub fn refresh(bridge: Arc<CompanionBridge>) {
+    refresh_some(bridge, false);
+}
+
+/// [`refresh`]; with `only_away`, only the services that could not be reached are asked, the others keep the list they have.
+fn refresh_some(bridge: Arc<CompanionBridge>, only_away: bool) {
     if !claim_or_ask_again() {
         // A listing is running and may have read what was shared before this change: it lists
         // again when it ends. Until then its stale list can stand; the gateway's check at each
@@ -108,7 +113,7 @@ pub fn refresh(bridge: Arc<CompanionBridge>) {
         return;
     }
     let _ = std::thread::Builder::new().name("ai-accounts".into()).spawn(move || {
-        let mut waits = rebuild(&bridge);
+        let mut waits = rebuild(&bridge, only_away);
         // The wait for the vault is queued before the slot is freed, so a listing that is seen to
         // be over has already queued it (`wait_idle_for_test` relies on that).
         while again_or_release(|| {
@@ -120,7 +125,7 @@ pub fn refresh(bridge: Arc<CompanionBridge>) {
                 });
             }
         }) {
-            waits |= rebuild(&bridge);
+            waits |= rebuild(&bridge, false);
         }
         away::after_a_listing(&bridge);
     });
@@ -145,7 +150,7 @@ static WAITING_FOR_THE_VAULT: AtomicBool = AtomicBool::new(false);
 /// [`refresh`], waited for: an account added a moment ago is in the catalogue when this returns,
 /// so it can be picked from (the first run's model step). A refresh already running is waited
 /// out first, since it may have read the accounts before the new one was saved. Off the UI thread.
-pub fn refresh_now(bridge: &CompanionBridge) {
+pub fn refresh_now(bridge: &Arc<CompanionBridge>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !claim() {
         if std::time::Instant::now() > deadline {
@@ -153,10 +158,11 @@ pub fn refresh_now(bridge: &CompanionBridge) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = rebuild(bridge);
+    let _ = rebuild(bridge, false);
     while again_or_release(|| {}) {
-        let _ = rebuild(bridge);
+        let _ = rebuild(bridge, false);
     }
+    away::after_a_listing(bridge);
 }
 
 /// Take the one refresh slot; false when a refresh is already running.
@@ -196,8 +202,9 @@ fn again_or_release(finishing: impl FnOnce()) -> bool {
     false
 }
 
-/// List every account again. True when some account's key could not be read from the vault.
-fn rebuild(bridge: &CompanionBridge) -> bool {
+/// List every account again, or `only_away` the ones that could not be reached. True when some account's key could not be read from the
+/// vault.
+fn rebuild(bridge: &CompanionBridge, only_away: bool) -> bool {
     let saved = ProviderStore::load().entries;
     // Which free tiers have their values kept: asked of the vault now, since the card's own
     // read may not have come back yet at start. What is read is kept where the card and the
@@ -213,7 +220,10 @@ fn rebuild(bridge: &CompanionBridge) -> bool {
     // and the gateway's check at each call (`shared::refusal`) holds in the meantime.
     *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = list.clone();
     let vault = |id: &str| vault_value(bridge, id);
-    let (built, waits): (Vec<AccountModels>, Vec<bool>) = list.iter().map(|a| list_one(a, &saved, &vault)).unzip();
+    let before = catalogue();
+    let as_it_was = |a: &Account| before.accounts.iter().find(|old| only_away && !old.away && old.account == a.id && old.endpoint == models::endpoint(a));
+    let (built, waits): (Vec<AccountModels>, Vec<bool>) =
+        list.iter().map(|a| as_it_was(a).map_or_else(|| list_one(a, &saved, &vault), |old| (old.clone(), false))).unzip();
     let catalogue = Catalogue { accounts: built, at: chrono::Utc::now().timestamp() };
     if let Err(e) = store::save(&store::path(), &catalogue) {
         tracing::warn!(error = %e, "the model catalogue was not cached");
@@ -274,9 +284,11 @@ fn list_one(a: &Account, saved: &[crate::wire::settings::ProviderStoreEntry], va
             (out, why == keys::Missing::Vault)
         }
     };
-    if a.local || out.away {
+    if a.local || out.away || waits {
         if let Some(old) = catalogue().accounts.iter().find(|old| old.account == a.id) {
-            out.keep(old);
+            if out.away || waits {
+                out.keep(old);
+            }
             if a.local {
                 out.carry_origins(old);
             }
