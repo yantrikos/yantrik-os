@@ -1,7 +1,7 @@
 """The closing comes with the act (#2066): the rules.
 
-The model may say, with an act, that this one act finishes everything that was asked (`finishes: true` in the schema of `os_act`). It
-never writes the closing: when the act is on a short list, the desktop's answer says it was done and nothing else of the turn went
+With every act the model says what of the request is still left after it (`still_to_do` in the schema of `os_act`). It never writes
+the closing: when nothing is left, the act is on a short list, the desktop's answer says it was done and nothing else of the turn went
 wrong, the turn ends there with no further call to the model, and the desktop says what it did, from its own answer
 (`closing_lines`). Only the Mind's loop (`plain_loop`, switched on by `MindFront`) knows the field; the bridge, the cards, the trail and
 the conversation never see it. Rules over words, no model in them; `YANTRIK_MIND_CLOSING=0` switches it all off.
@@ -18,11 +18,13 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 import closing_lines
 
-FIELD = "finishes"
+FIELD = "still_to_do"
 SWITCH = "YANTRIK_MIND_CLOSING"
-DESCRIPTION = ("Always say it. true when this one act completes everything the person asked for and they wrote in English: the desktop "
-               "then tells them that it is done and shows it, and you are not called again (opening the app to show the result is not "
-               "needed). false when anything else was asked, when they asked a question, or when you must see the result.")
+DESCRIPTION = ("Always say it: what of the person's request is still to do or to answer after this act, in a few words (\"book the "
+               "haircut\", \"tell them what else is on that day\"), or \"nothing\". With \"nothing\" the desktop itself tells them that it "
+               "is done and shows it, and you are not called again. Opening an app to show the result, or saying that it is done, is not "
+               "something left.")
+_NOTHING = frozenset(("nothing", "none", "nothing left", "nothing else", "nothing more"))
 MOST_DEPTH = 24
 # What a bridge answer says of a settled act, and of one that the person was asked about first.
 _DONE = re.compile(r"^accepted: True, settled: True$", re.M)
@@ -64,14 +66,15 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def with_field(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The tools as the model gets them: `os_act` with one more field. The others, and the bridge's own list, as they are. It is asked
-    for with every act: left to choose, a model never gave it (seven requests of seven, 28 December). One that is missing is `false`."""
+    """The tools as the model gets them: `os_act` with one more field, asked for with every act. The others, and the bridge's own list, as
+    they are. A yes or no did not do (28 December): left to choose, the model never gave it, and asked, it said no to a request that it
+    had just done. Naming what is left makes it look at the request again; missing or empty, the loop goes on."""
     out = []
     for schema in schemas:
         if (schema.get("function") or {}).get("name") == "os_act":
             schema = copy.deepcopy(schema)
             parameters = schema["function"].setdefault("parameters", {"type": "object"})
-            parameters.setdefault("properties", {})[FIELD] = {"type": "boolean", "description": DESCRIPTION}
+            parameters.setdefault("properties", {})[FIELD] = {"type": "string", "description": DESCRIPTION}
             parameters["required"] = [*parameters.get("required", []), FIELD]
         out.append(schema)
     return out
@@ -109,9 +112,13 @@ def _strip(value: Any, found: List[Any], depth: int = 0) -> Any:
     return kept
 
 
+def _nothing_left(value: Any) -> bool:
+    return isinstance(value, str) and value.strip(" .!\"'").lower() in _NOTHING
+
+
 def take_out(calls: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], Set[str]]:
-    """The calls of a step without the field anywhere in their arguments, and the ids of the calls that said `true`: any other value
-    counts as absent. A call that does not hold the field is the same bytes."""
+    """The calls of a step without the field anywhere in their arguments, and the ids of the calls after which nothing is
+    left. More than one answer in a call must all say so. A call that does not hold the field is the same bytes."""
     out, finishing = [], set()
     for call in calls:
         try:
@@ -121,7 +128,7 @@ def take_out(calls: List[Dict[str, str]]) -> Tuple[List[Dict[str, str]], Set[str
         found: List[Any] = []
         clean = _strip(given, found) if isinstance(given, dict) else given
         if found:
-            if any(value is True for value in found):
+            if all(_nothing_left(value) for value in found):
                 finishing.add(call["id"])
             call = dict(call, arguments=json.dumps(clean, ensure_ascii=False))
         out.append(call)
@@ -180,7 +187,7 @@ class Ledger:
 
 def close(calls: List[Dict[str, str]], told: Mapping[str, str], finishing: Set[str], ledger: Ledger, words: str = "",
           clear: bool = True, refused: bool = False, now: Optional[datetime] = None) -> Outcome:
-    """Whether this step ends the turn, and with what. `told` is each call's stored result, `finishing` the ids that said `true`, `words`
+    """Whether this step ends the turn, and with what. `told` is each call's stored result, `finishing` the ids after which nothing is left, `words`
     the person's own, `clear` whether the loop itself has nothing pending (no cut-off reply, Stop, push, circle or file asked for). The
     ledger is told of the step afterwards, whatever the answer."""
     now = now or datetime.now()
@@ -198,7 +205,7 @@ def _decide(calls, told, finishing, ledger, words, clear, refused, now) -> Outco
         return goes_on("several_calls")
     call = calls[0]
     if call["id"] not in finishing:
-        return goes_on("not_finishing")
+        return goes_on("still_to_do")
     act = _act_of(call)
     listed = closing_lines.ACTS.get(act[:2]) if act else None
     if listed is None or not listed.allowed(act[2], now):

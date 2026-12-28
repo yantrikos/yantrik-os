@@ -151,11 +151,11 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
     def test_the_model_says_that_this_act_finishes_it(self):
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).why, "")
         out = run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False)
-        self.assertEqual((out.text, out.why), ("", "not_finishing"))
+        self.assertEqual((out.text, out.why), ("", "still_to_do"))
 
     def test_the_log_line(self):
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE).log(), "closing: ended (notes.new_note)")
-        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False).log(), "closing: goes on (not_finishing)")
+        self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, finishes=False).log(), "closing: goes on (still_to_do)")
 
     def test_two_calls_in_one_answer(self):
         calls = [call("notes", "new_note", {"title": "Clouds"}, "c1"), call("calendar", "add_event", CAL_ARGS, "c2")]

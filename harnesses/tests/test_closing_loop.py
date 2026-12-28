@@ -35,16 +35,16 @@ def words(rec):
     return "".join(d for d in rec.deltas if "⚙️" not in d).strip()
 
 
-def act(app, action, args, finishes=None, inside=False, **more):
+def act(app, action, args, left=None, inside=False, **more):
     given = {"app": app, "action": action, "args": dict(args)}
-    if finishes is not None:
-        (given["args"] if inside else given)["finishes"] = finishes
+    if left is not None:
+        (given["args"] if inside else given)["still_to_do"] = left
     given.update(more)
     return ("os_act", given)
 
 
-def note(finishes=True, **more):
-    return act("notes", "new_note", {"title": "Clouds"}, finishes, **more)
+def note(left="nothing", **more):
+    return act("notes", "new_note", {"title": "Clouds"}, left, **more)
 
 
 class Rig(unittest.TestCase):
@@ -97,57 +97,62 @@ class TheTurnEndsWithTheAct(Rig):
     def test_the_field_is_in_the_schema_of_os_act_alone_as_a_flag(self):
         self.ask(script=["ok"])
         tools = {t["function"]["name"]: t["function"] for t in self.upstream.bodies[0]["tools"]}
-        self.assertIn("finishes", tools["os_act"]["parameters"]["properties"])
-        field = tools["os_act"]["parameters"]["properties"]["finishes"]
-        self.assertEqual(field["type"], "boolean")
-        self.assertIn("completes everything the person asked for", field["description"])
-        self.assertIn("they wrote in English", field["description"])
-        self.assertIn("finishes", tools["os_act"]["parameters"]["required"], "a model that may leave it out always does")
+        self.assertIn("still_to_do", tools["os_act"]["parameters"]["properties"])
+        field = tools["os_act"]["parameters"]["properties"]["still_to_do"]
+        self.assertEqual(field["type"], "string")
+        self.assertIn("still to do or to answer after this act", field["description"])
+        self.assertIn("still_to_do", tools["os_act"]["parameters"]["required"], "a model that may leave it out always does")
         for name, tool in tools.items():
             self.assertNotIn("then_say", json.dumps(tool), name)
             if name != "os_act":
-                self.assertNotIn("finishes", json.dumps(tool), name)
+                self.assertNotIn("still_to_do", json.dumps(tool), name)
 
     def test_the_field_reaches_nothing_wherever_the_model_puts_it(self):
-        inside_a_text = {"app": "notes", "action": "new_note", "args": json.dumps({"title": "Clouds", "finishes": True})}
+        inside_a_text = {"app": "notes", "action": "new_note", "args": json.dumps({"title": "Clouds", "still_to_do": "nothing"})}
         # As a model at home writes it: a real line break inside the text, which yos-mcp reads and a strict reading does not.
-        loose = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "text": "one\ntwo", "finishes": true}'}
+        loose = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "text": "one\ntwo", "still_to_do": "nothing"}'}
         for script in (note(), note(inside=True), ("os_act", inside_a_text),
-                       act("notes", "new_note", {"title": "Clouds", "extra": [{"finishes": True}]}, True), ("os_act", loose)):
+                       act("notes", "new_note", {"title": "Clouds", "extra": [{"still_to_do": "nothing"}]}, "nothing"), ("os_act", loose)):
             self.ask(script=[script])
         sent = self.bridge()
         self.assertEqual(len(sent), 5)
         self.assertEqual(json.loads(sent[4]["arguments"]["args"]), {"title": "Clouds", "text": "one\ntwo"})
         for one in sent:
-            self.assertNotIn("finishes", json.dumps(one))
+            self.assertNotIn("still_to_do", json.dumps(one))
         self.assertEqual(sent[0]["arguments"], {"app": "notes", "action": "new_note", "args": {"title": "Clouds"}})
         self.assertEqual(sent[2]["arguments"]["args"], json.dumps({"title": "Clouds"}, ensure_ascii=False))
-        self.assertNotIn("finishes", json.dumps(self.mind.messages))
+        self.assertNotIn("still_to_do", json.dumps(self.mind.messages))
         self.assertEqual(self.closings(), ["closing: ended (notes.new_note)"] * 5)
 
     def test_a_text_that_does_not_parse_goes_on_as_it_is(self):
-        broken = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "finishes": true'}
+        broken = {"app": "notes", "action": "new_note", "args": '{"title": "Clouds", "still_to_do": "nothing"'}
         self.ask(script=[("os_act", broken), "Done."])
         self.assertEqual(self.bridge()[0]["arguments"]["args"], broken["args"])
         self.assertEqual(len(self.upstream.bodies), 2)
 
     def test_the_field_is_in_no_card_and_no_trail_line(self):
         _, rec = self.ask(script=[note()])
-        self.assertNotIn("finishes", json.dumps(rec.events))
-        self.assertNotIn("finishes", said(rec))
+        self.assertNotIn("still_to_do", json.dumps(rec.events))
+        self.assertNotIn("still_to_do", said(rec))
 
     def test_the_field_inside_another_tool_never_reaches_it(self):
-        self.ask(script=[("web_read", {"url": "http://x", "finishes": True}), "Read it."])
+        self.ask(script=[("web_read", {"url": "http://x", "still_to_do": "nothing"}), "Read it."])
         self.assertEqual(self.bridge(), [{"name": "web_read", "arguments": {"url": "http://x"}}])
         self.assertEqual(len(self.upstream.bodies), 2, "a page was read: the model sees it and says the last word")
-        self.assertNotIn("finishes", json.dumps(self.upstream.bodies[1]["messages"]))
+        self.assertNotIn("still_to_do", json.dumps(self.upstream.bodies[1]["messages"]))
 
-    def test_anything_but_true_is_absent(self):
-        for value in ("true", "yes", 1, [True], {"a": True}, False, None, 0):
+    def test_nothing_is_said_in_a_few_ways(self):
+        for value in ("nothing", "Nothing.", "none", " nothing left "):
+            self.upstream.bodies.clear()
+            self.ask(script=[act("notes", "new_note", {"title": "Clouds"}, value)])
+            self.assertEqual((len(self.upstream.bodies), self.closings()[-1]), (1, "closing: ended (notes.new_note)"), repr(value))
+
+    def test_anything_else_is_something_left(self):
+        for value in ("book the haircut", "nothing but the haircut", "", "true", "yes", 1, ["nothing"], {"a": "nothing"}, True, False, None, 0):
             self.upstream.bodies.clear()
             self.ask(script=[act("notes", "new_note", {"title": "Clouds"}, value), "Made."])
             self.assertEqual(len(self.upstream.bodies), 2, repr(value))
-            self.assertEqual(self.closings()[-1], "closing: goes on (not_finishing)", repr(value))
+            self.assertEqual(self.closings()[-1], "closing: goes on (still_to_do)", repr(value))
 
     def test_the_conversation_holds_an_ordinary_finished_turn(self):
         self.ask(script=[note()], text="note it")
@@ -161,17 +166,17 @@ class TheTurnEndsWithTheAct(Rig):
         keyed = bridge("notes", "new_note", {"filename": "n.md", "title": KEY, "saved": True})
         with open(os.path.join(self.dir, "answers.json"), "w") as f:
             json.dump(dict(ANSWERS, **{"notes.new_note": keyed}), f)
-        _, rec = self.ask(script=[act("notes", "new_note", {"title": KEY}, True)])
+        _, rec = self.ask(script=[act("notes", "new_note", {"title": KEY}, "nothing")])
         self.assertNotIn(KEY, words(rec))
         self.assertNotIn(KEY, json.dumps(self.mind.messages))
         self.assertIn("<redacted>", words(rec))
 
     def test_the_event_is_said_from_the_answer(self):
-        _, rec = self.ask(script=[act("calendar", "add_event", {"title": "Dentist", "date": TOMORROW, "time": "15:00"}, True)])
+        _, rec = self.ask(script=[act("calendar", "add_event", {"title": "Dentist", "date": TOMORROW, "time": "15:00"}, "nothing")])
         self.assertEqual(words(rec), "The event “Dentist” is on your calendar for %s at 15:00." % WEEKDAY)
 
     def test_a_listing_and_a_look_at_the_apps_before_it_do_not_stop_it(self):
-        self.ask(script=[("os_apps", {}), ("os_describe", {"app": "calendar"}), act("shell", "set_volume", {"level": 80}, True)])
+        self.ask(script=[("os_apps", {}), ("os_describe", {"app": "calendar"}), act("shell", "set_volume", {"level": 80}, "nothing")])
         self.assertEqual(len(self.upstream.bodies), 3)
         self.assertEqual(self.closings()[-1], "closing: ended (shell.set_volume)")
 
@@ -179,7 +184,7 @@ class TheTurnEndsWithTheAct(Rig):
         """The review's examples: nothing the model writes beside the act reaches the person as the closing."""
         for said_by_the_model in ("Volume is at eighty percent.", "Done, every Tuesday, and I also told Anna.", "I'll add the haircut now.",
                                   "It is in your Work folder and you are free that day."):
-            _, rec = self.ask(script=[act("shell", "set_volume", {"level": 80}, True, then_say=said_by_the_model,
+            _, rec = self.ask(script=[act("shell", "set_volume", {"level": 80}, "nothing", then_say=said_by_the_model,
                                           say=said_by_the_model)])
             self.assertEqual(words(rec), "Volume is at 65 percent.", said_by_the_model)
             self.assertEqual(self.mind.messages[-1], {"role": "assistant", "content": "Volume is at 65 percent."})
@@ -200,7 +205,7 @@ class TheTurnGoesOn(Rig):
         return len(self.upstream.bodies)
 
     def test_without_the_field(self):
-        self.assertEqual(self.goes_on([note(None)], why="not_finishing"), 2)
+        self.assertEqual(self.goes_on([note(None)], why="still_to_do"), 2)
 
     def test_two_calls_in_one_answer(self):
         calls = [note(), act("calendar", "add_event", {"title": "Dentist", "date": TOMORROW, "time": "15:00"})]
@@ -218,10 +223,10 @@ class TheTurnGoesOn(Rig):
         self.assertEqual(self.goes_on([("os_describe", {"app": "email"}), note()], why="earlier_step"), 3)
 
     def test_an_act_that_is_not_on_the_list(self):
-        self.assertEqual(self.goes_on([act("shell", "files_go", {"path": "~"}, True)], why="not_listed"), 2)
+        self.assertEqual(self.goes_on([act("shell", "files_go", {"path": "~"}, "nothing")], why="not_listed"), 2)
 
     def test_an_act_that_was_refused(self):
-        self.assertEqual(self.goes_on([act("email", "send_mail", {"to": "a@b.c"}, True)], why="not_listed"), 2)
+        self.assertEqual(self.goes_on([act("email", "send_mail", {"to": "a@b.c"}, "nothing")], why="not_listed"), 2)
 
     def test_an_act_that_is_not_settled(self):
         with open(os.path.join(self.dir, "answers.json"), "w") as f:
@@ -275,7 +280,7 @@ class TheSwitchIsOff(Rig):
         _, rec = self.ask(script=[note(), "Made it."])
         self.assertEqual(len(sent.bodies), 2, "the act and then the model's own last word")
         self.assertEqual(json.dumps(sent.bodies[0]["tools"]), json.dumps(self.tools.as_openai_tools()))
-        self.assertNotIn("finishes", json.dumps(sent.bodies[0]))
+        self.assertNotIn("still_to_do", json.dumps(sent.bodies[0]))
         self.assertEqual(self.closings(), [])
         self.assertEqual(words(rec), "Made it.")
 
