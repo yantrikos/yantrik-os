@@ -101,9 +101,11 @@ pub fn refuse_go(app: &str, action: &str, args: &serde_json::Value) -> Option<St
 }
 
 /// What the person said in the turn now open in their chat with this mind: the one place "the person's own words name that site" is read.
+/// Only the person's words: a hand-over paragraph in front of them holds another mind's reply, and a name in it never counts.
 fn persons_words(agent: &crate::agents::AgentId) -> String {
     let main = crate::agents::AgentId::new(agent.harness(), crate::agents::AgentId::MAIN);
-    crate::agents::store().read(|s| s.agent(&main).and_then(|a| a.open_turn().map(|t| t.prompt.clone())).unwrap_or_default())
+    let prompt = crate::agents::store().read(|s| s.agent(&main).and_then(|a| a.open_turn().map(|t| t.prompt.clone())).unwrap_or_default());
+    crate::agents::handover_words::persons_words(&prompt).to_string()
 }
 
 #[cfg(test)]
@@ -163,6 +165,34 @@ mod tests {
         assert!(refusal(RECIPE, false, "look it up on bing").is_some(), "another site's name is not this one's");
         assert!(refusal(RECIPE, false, "").is_some());
         assert_eq!(refusal("https://duckduckgo.com/?q=x", false, "use duck duck go"), None);
+    }
+
+    /// A mind that took the conversation over has a hand-over paragraph in front of the person's words, and the paragraph holds the
+    /// other mind's reply, which names google.com. Only the person's own words count: the results page is refused, from the open turn's
+    /// prompt as the store keeps it. The person's own words naming the site still let it through.
+    #[test]
+    fn a_site_named_in_a_hand_over_paragraph_is_not_the_persons() {
+        use crate::agents::{handover, AgentId};
+        let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+        let tick = clock.clone();
+        let mut store = crate::agents::store::Store::with_clock(Box::new(move || tick.load(std::sync::atomic::Ordering::SeqCst)));
+        let previous = AgentId::new("sp-from", AgentId::MAIN);
+        store.open_turn(&previous, "find a recipe for dal");
+        store.text(&previous, "I searched google.com and bing.com for it; open https://www.google.com/search?q=dal to see.");
+        store.close_turn(&previous, true);
+        clock.store(1_010, std::sync::atomic::Ordering::SeqCst);
+        let handed = handover::for_turn(&store, "sp-to", 1_010).expect("a hand-over");
+        assert!(handed.told.contains("google.com"), "the paragraph does name it: {}", handed.told);
+
+        let (to, persons) = (AgentId::new("sp-to", AgentId::MAIN), AgentId::new("sp-to", "c-1"));
+        for (said, goes_through) in [("go on with the recipe", false), ("open Google and go on with the recipe", true)] {
+            crate::agents::store().upsert_agent(crate::agents::AgentMeta::new(to.clone(), "sp-to"));
+            crate::agents::store().open_turn(&to, &handover::with_handover(&handed, said));
+            let words = persons_words(&persons);
+            assert_eq!(words, said, "only the person's own words");
+            assert_eq!(refusal(RECIPE, false, &words).is_none(), goes_through, "{said}");
+            crate::agents::store().close_turn(&to, true);
+        }
     }
 
     #[test]

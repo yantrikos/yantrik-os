@@ -34,6 +34,7 @@ pub(crate) mod durable;
 mod erasing;
 pub mod feed;
 pub mod handover;
+pub mod handover_words;
 pub mod launch;
 pub mod model;
 pub mod progress;

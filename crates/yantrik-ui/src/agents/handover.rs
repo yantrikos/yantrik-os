@@ -71,8 +71,9 @@ fn last_spoke(agent: &Agent) -> u64 {
 fn told(previous: &Agent, turns: &[Turn], now: u64) -> String {
     let mind = &previous.meta.mind;
     let mut out = format!(
-        "[From the desktop: you are taking this conversation over from {mind}. The person expects \
-         you to know what was said; it was:"
+        "{}{mind}. The person expects \
+         you to know what was said; it was:",
+        super::handover_words::OPENS
     );
     let skip = turns.len().saturating_sub(TURNS_HANDED);
     for turn in &turns[skip..] {
@@ -88,7 +89,7 @@ fn told(previous: &Agent, turns: &[Turn], now: u64) -> String {
             working.told(mind).replace('\n', " ")
         ));
     }
-    out.push_str("\nCarry on from here.]");
+    out.push_str(super::handover_words::CLOSES);
     out
 }
 
@@ -169,6 +170,7 @@ mod tests {
         assert!(handed.told.contains("  hermes: Starting with the roads."), "{}", handed.told);
         assert!(handed.told.contains("hermes is still at work on the last of these."), "{}", handed.told);
         assert!(handed.told.ends_with("Carry on from here.]"), "{}", handed.told);
+        assert_eq!(crate::agents::handover_words::persons_words(&with_handover(&handed, "can you continue?")), "can you continue?", "the paragraph is not the person's words");
         assert_eq!(
             with_handover(&handed, "can you continue the town model?"),
             format!("{}\n\ncan you continue the town model?", handed.told)
