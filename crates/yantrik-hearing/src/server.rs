@@ -14,13 +14,18 @@ pub(super) fn serve(
         .map_err(|_| Error::Stopped)?;
     for turn in 1..=u64::MAX {
         let mut header = [0; Header::SIZE];
-        if input.read(&mut header[..1]).map_err(|_| Error::Stopped)? == 0 {
-            return Ok(());
+        loop {
+            match input.read(&mut header[..1]) {
+                Ok(0) => return Ok(()),
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Error::Stopped),
+            }
         }
         input
             .read_exact(&mut header[1..])
             .map_err(|_| Error::Invalid)?;
-        let count = Header::decode(header, turn, MAX_SAMPLES)?;
+        let count = Header::decode(header, turn, 1..=MAX_SAMPLES)?;
         let mut samples = Zeroizing::new(Vec::with_capacity(count));
         let mut buf = Zeroizing::new([0u8; 8192]);
         while samples.len() < count {
@@ -37,9 +42,14 @@ pub(super) fn serve(
             }
         }
         let reply = Zeroizing::new(decode(&samples)?);
-        if !(1..=MAX_TEXT).contains(&reply.len()) {
+        if reply.len() > MAX_TEXT {
             return Err(Error::Invalid);
         }
+        let reply = if reply.trim().is_empty() {
+            ""
+        } else {
+            reply.as_str()
+        };
         output
             .write_all(&Header::encode(turn, reply.len()))
             .and_then(|_| output.write_all(reply.as_bytes()))
@@ -104,8 +114,35 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_header_and_silent_turns_preserve_framing() {
+        struct Interrupted<R>(bool, R);
+        impl<R: Read> Read for Interrupted<R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.1.read(buf)
+            }
+        }
+        let input: Vec<_> = (1..=3).flat_map(|turn| frame(turn, &[0.0])).collect();
+        let mut replies = ["", " \n\t", "ok"].into_iter();
+        let mut out = Vec::new();
+        serve(Interrupted(false, &input[..]), &mut out, |_| {
+            Ok(replies.next().unwrap().into())
+        })
+        .unwrap();
+        let mut expected = READY.to_vec();
+        expected.extend(Header::encode(1, 0));
+        expected.extend(Header::encode(2, 0));
+        expected.extend(Header::encode(3, 2));
+        expected.extend(b"ok");
+        assert_eq!(out, expected);
+    }
+
+    #[test]
     fn failed_decoder_cannot_publish_a_partial_reply() {
-        for len in [None, Some(0), Some(MAX_TEXT + 1)] {
+        for len in [None, Some(MAX_TEXT + 1)] {
             let mut out = Vec::new();
             assert!(serve(&frame(1, &[0.0])[..], &mut out, |_| len
                 .map(|n| "a".repeat(n))

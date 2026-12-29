@@ -18,14 +18,14 @@ impl Header {
     pub(crate) fn decode(
         bytes: [u8; Self::SIZE],
         expected: u64,
-        max: usize,
+        counts: std::ops::RangeInclusive<usize>,
     ) -> Result<usize, Error> {
         let turn = u64::from_le_bytes(bytes[..8].try_into().unwrap());
         if turn != expected {
             return Err(Error::Stale);
         }
         let n = u32::from_le_bytes(bytes[8..].try_into().unwrap()) as usize;
-        if !(1..=max).contains(&n) {
+        if !counts.contains(&n) {
             return Err(Error::Invalid);
         }
         Ok(n)

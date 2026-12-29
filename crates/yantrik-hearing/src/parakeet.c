@@ -24,18 +24,20 @@ void hearing_close(Model *model) {
     SherpaOnnxDestroyOfflineRecognizer(model);
 }
 
+// Zero is a successful decode of silence. Reserve SIZE_MAX for failure.
 size_t hearing_decode(Model *model, const float *pcm, int32_t n, uint8_t *out, size_t cap) {
     const SherpaOnnxOfflineStream *stream = SherpaOnnxCreateOfflineStream(model);
-    if (!stream) return 0;
+    if (!stream) return SIZE_MAX;
     SherpaOnnxAcceptWaveformOffline(stream, 16000, pcm, n);
     SherpaOnnxDecodeOfflineStream(model, stream);
     const SherpaOnnxOfflineRecognizerResult *r = SherpaOnnxGetOfflineStreamResult(stream);
-    size_t len = 0;
+    size_t len = SIZE_MAX;
     if (r) {
         if (r->text) {
+            len = 0;
             while (len < cap && r->text[len]) ++len;
             if (len < cap || r->text[len] == 0) memcpy(out, r->text, len);
-            else len = 0;
+            else len = SIZE_MAX;
         }
         SherpaOnnxDestroyOfflineRecognizerResult(r);
     }

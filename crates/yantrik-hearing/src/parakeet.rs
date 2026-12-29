@@ -41,7 +41,7 @@ impl Parakeet {
                 text.len(),
             )
         };
-        if n == 0 || n > text.len() {
+        if n > text.len() {
             return Err(Error::Invalid);
         }
         std::str::from_utf8(&text[..n])

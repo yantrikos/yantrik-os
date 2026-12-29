@@ -8,8 +8,16 @@ Start `Worker::start` on a background thread alongside capture. Wait for
 readiness there, check the press is still valid and call `transcribe` once
 with the complete audio. The predicate must reflect cancellation and session
 changes during both calls. The caller must check the ticket again at delivery.
-One worker serves sequential turns. Drop it on disarm, pressure or idle expiry.
-An error retires the process. There is no automatic retry.
+One worker serves sequential turns. Its own thread launches the child and
+stays alive so bubblewrap's `--die-with-parent` survives handoff from a
+short-lived startup thread. Drop the worker on disarm, pressure or idle
+expiry. **Always drop off the UI thread.** Drop waits for the child to be
+reaped and joins its owner thread.
+
+Empty or invalid audio, or a cancellation or timeout before any byte goes
+out, leaves a ready worker usable. A broken pipe, a malformed response or
+an interrupted exchange after sending starts retires it. No automatic retry.
+Silence (including whitespace alone) returns `Ok("")` and keeps the worker.
 
 ## Boundary
 
@@ -26,9 +34,10 @@ A private Unix socket pair connects the parent to stdin and stdout. There is
 no listener. The worker sends `YH01` once ready. Each request starts with a
 little-endian u64 sequence starting at 1 and a u32 count of finite 16 kHz
 mono f32 samples, followed by the samples in little-endian order. The reply
-uses the same sequence with a u32 byte count and UTF-8 text. Limits are 30 s
+uses the same sequence with a u32 byte count and UTF-8 text. A zero count
+is legal only in a reply and means no speech was heard. Limits are 30 s
 of speech, 16 KiB of text, 20 s to start and 15 s per exchange. The worker
-disables core dumps and limits virtual address space to 1.5 GiB. Rust scratch
+disables core dumps and limits virtual address space to 2,304 MiB. Rust scratch
 buffers are cleared on normal return. Nothing writes transcripts or recordings
 to disk. The SDK manages its own allocations.
 
@@ -57,5 +66,15 @@ cp crates/yantrik-ui/src/voice/open-notes.wav "$HEARING_FIXTURE/"
 cargo test --locked -p yantrik-hearing -- --include-ignored
 ```
 
-The ignored test uses the real sandbox and decodes the existing synthetic
-clip twice through one process. It never opens Notes.
+The ignored test starts a sealed worker on a thread that exits. It sends
+two seconds of silence, the synthetic Notes clip, then two 30 s turns of
+the repeated clip, clean and with seeded uniform noise at about 10 dB SNR.
+It never opens Notes. Add `--nocapture` to see exchange times.
+
+On Ubuntu WSL x86-64 with two inference threads, the original 1,536 MiB
+limit left only 50 MiB free. The runtime used more space when given room.
+At 2,304 MiB the clean exchange took 2.17 s and the noisy one 2.11 s.
+Peak virtual size reached 2,009 MiB and peak resident size reached
+1,445 MiB (Linux `VmPeak` and `VmHWM`). The limit leaves about 295 MiB
+above that virtual peak. In a separate run with six full-length turns,
+neither peak grew after the second long turn.

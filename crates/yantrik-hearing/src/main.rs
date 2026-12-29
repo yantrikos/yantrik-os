@@ -22,7 +22,8 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Error> {
     for (resource, bytes) in [
         (libc::RLIMIT_CORE, 0),
-        (libc::RLIMIT_AS, 1536 * 1024 * 1024),
+        // Allow headroom for a full 30 s turn (see the measured peak in README).
+        (libc::RLIMIT_AS, 2304 * 1024 * 1024),
     ] {
         let lim = libc::rlimit {
             rlim_cur: bytes,
