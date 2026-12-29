@@ -630,10 +630,11 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
             // The words of "Ask the Mind instead" go as they were said, with no file picked since: set aside for the send.
             let aside = bare.then(crate::picker::set_files_aside);
             // A message the person said aloud is answered aloud when its turn comes, as it would have been at once.
+            let send = || dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
             if spoken {
-                crate::turn_source::spoken(|| dispatch(&ui_weak, &bridge, &text, &streams, true, typed));
+                crate::turn_source::spoken(send);
             } else {
-                dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
+                send();
             }
             drop(aside);
             crate::picker::files_sent(&ui_weak);
