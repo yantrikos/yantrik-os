@@ -133,6 +133,7 @@ mod tests {
             ("control_files_look_tests.rs", include_str!("control_files_look_tests.rs")),
             ("control_files_make.rs", include_str!("control_files_make.rs")),
             ("control_files_open.rs", include_str!("control_files_open.rs")),
+            ("control_files_show.rs", include_str!("control_files_show.rs")),
             ("control_files_mind.rs", include_str!("control_files_mind.rs")),
             ("control_files_mind_tests.rs", include_str!("control_files_mind_tests.rs")),
             ("control_files_paste.rs", include_str!("control_files_paste.rs")),

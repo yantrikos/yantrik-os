@@ -80,36 +80,19 @@ fn shelved_refusal(
 /// the one place a Mind's call moves the person's view, on purpose, so `shell_view`'s mover test
 /// names it (#1774).
 fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<serde_json::Value, String> {
-    use yantrik_shell_core::show_app::{decide, Caller, Situation};
-    // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
-    // token it carries is believed, and it is the one issued for the person's turn in flight now.
-    let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
-    let caller = match crate::mind_view::requester_now() {
-        crate::mind_view::Requester::Person => Caller::Person,
-        crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
-        crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
-        crate::mind_view::Requester::Mind(_) => Caller::OtherMind,
-    };
-    let situation = Situation {
-        caller,
-        persons_turn: match caller {
-            Caller::AttachedMind => attached.is_some(),
-            _ => crate::turn_source::a_persons_turn_is_running(),
-        },
-        shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
-        locked: locked_screen(ui.get_current_screen()) || crate::session_lock::lock_asked_or_up(),
-        private: crate::private_mode::is_on(),
-        installed: catalogue,
-    };
+    use yantrik_shell_core::show_app::decide;
+    // The browser is a route of the dock, not a catalogue entry: added so "browser" finds it (#2153).
+    let with_browser = yantrik_shell_core::show_browser::with_browser(catalogue, crate::wire::browser_launch::find_browser().is_some());
+    let (attached, situation) = crate::show_turn::place(ui, &with_browser);
     let shown = decide(name, &situation)?;
-    check_launchable(name, catalogue)?;
+    check_launchable(&shown.app_id, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown(attached.as_ref());
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
-    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into())));
+    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(shown.app_id.as_str().into())));
     Ok(serde_json::json!({
         "shown": shown.app_id,
         "receipt": shown.receipt,
@@ -1343,6 +1326,14 @@ pub fn publish(
                 // after this function has already reported the launch as under way — and a known
                 // app whose program is not installed used to be answered "launching" as well.
                 let catalogue = installed.get();
+                // "Open it in the browser", said in the person's turn, is for the person's own browser,
+                // the one the person has; not the mind's, which `web_*` drives (#2153).
+                if yantrik_shell_core::show_browser::names_the_browser(&name)
+                    && crate::control_files_mind::a_mind_is_calling()
+                    && crate::turn_source::a_persons_turn_is_running_for_caller()
+                {
+                    return show_to_person(&ui, &name, &catalogue);
+                }
                 check_launchable(&name, &catalogue)?;
                 // A screen of the shell is the person's view, and a Mind is never sent there: it
                 // reads it with `describe shell` and drives it with the shell's actions (#1033).

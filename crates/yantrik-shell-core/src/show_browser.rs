@@ -8,6 +8,12 @@ use crate::apps::DesktopEntry;
 /// The names a person says for the browser they have.
 const NAMES: &[&str] = &["browser", "web-browser", "the-browser", "my-browser", "chromium", "chrome", "google-chrome", "firefox"];
 
+/// Whether `name` is one of the words a person says for their browser.
+pub fn names_the_browser(name: &str) -> bool {
+    let want = name.trim().to_lowercase().replace([' ', '_'], "-");
+    NAMES.contains(&want.as_str())
+}
+
 /// `installed` with the browser route added as an entry, when this machine has a browser. It goes
 /// last, so an entry the catalogue has under a name is found first and launched as it always was.
 pub fn with_browser(installed: &[DesktopEntry], has_browser: bool) -> Vec<DesktopEntry> {

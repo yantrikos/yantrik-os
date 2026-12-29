@@ -350,6 +350,8 @@ mod vault_lane;
 mod vault_unlock;
 mod turn_now;
 mod turn_source;
+mod show_turn;
+mod control_files_show;
 mod voice;
 mod dock_model;
 mod dock_rects;

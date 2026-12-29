@@ -211,7 +211,7 @@ thread_local! {
 /// the app opens a window there, exactly as after a dock click (an agent's launch would go to Mind
 /// View, where a framework app's windowed copy is refused and no window reaches the person).
 /// A scope in the shell's code, not a flag on any action or argument, so no agent can ask for it;
-/// its one caller is `control::show_to_person`, after the shell has decided to show (#1774).
+/// its callers are `control::show_to_person` and `control_files_show` (a file shown, #2153), each only after the shell has decided to show (#1774).
 pub fn as_persons_launch<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {

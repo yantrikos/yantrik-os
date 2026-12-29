@@ -67,7 +67,7 @@ pub fn may_open_in_default_app(
 }
 
 /// The handler the one MIME rule picked, as the rule that refuses a mind names it.
-fn handler_of(action: &crate::mime_dispatch::FileAction) -> yantrik_shell_core::agent_open::Handler<'_> {
+pub(crate) fn handler_of(action: &crate::mime_dispatch::FileAction) -> yantrik_shell_core::agent_open::Handler<'_> {
     use crate::mime_dispatch::FileAction;
     use yantrik_shell_core::agent_open::Handler;
     match action {

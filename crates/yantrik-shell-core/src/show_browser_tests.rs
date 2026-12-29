@@ -39,3 +39,13 @@ fn no_other_word_becomes_the_browser() {
         assert!(ask(said, &apps).is_err(), "{said}");
     }
 }
+
+#[test]
+fn the_words_for_the_browser_are_told_apart_from_other_apps() {
+    for said in ["browser", "Web Browser", "web_browser", " chromium ", "my browser"] {
+        assert!(names_the_browser(said), "{said}");
+    }
+    for said in ["notes", "terminal", "browsers", ""] {
+        assert!(!names_the_browser(said), "{said}");
+    }
+}

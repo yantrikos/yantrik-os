@@ -17,6 +17,7 @@ use crate::control_files_cursor as files_cursor;
 use crate::control_files_make::make_here;
 use crate::control_files_find as files_find;
 use crate::control_files_open as files_open;
+use crate::control_files_show as files_show;
 use crate::control_files_mind as mind;
 use crate::App;
 
@@ -195,7 +196,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. A mind is refused for every file, with the act of its own that opens that one")
+            Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser); in any other turn it is refused, with the act of its own that opens that one")
                 .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
                 .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
                 .arg(Param::text("parent").describe("The folder `name` is in").optional())
@@ -219,11 +220,28 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // A whole path: every check, then the launch by that path, and the person's
                 // screen is neither read nor moved (a Mind's never is).
                 let (answer, app) = if let Some(whole) = whole {
-                    let action = files_open::check(&whole, for_mind, &home, &crate::apps::Catalogue::shared().get(), &crate::mime_dispatch::MimeDefaults::read())?;
+                    let installed = crate::apps::Catalogue::shared().get();
+                    let defaults = crate::mime_dispatch::MimeDefaults::read();
+                    // A mind in a turn the person started may have the file shown to them (#2153);
+                    // anyone else, and any other turn, is judged as it always was.
+                    let shown = if for_mind { files_show::decide(&ui, &whole, &home, &installed, &defaults) } else { None };
+                    let shown = shown.transpose()?;
+                    let action = match &shown {
+                        Some(approved) => approved.action.clone(),
+                        None => files_open::check(&whole, for_mind, &home, &installed, &defaults)?,
+                    };
                     let app = crate::mime_dispatch::app_name(&action);
                     crate::running::clear_launch_failure(&app);
-                    crate::wire::open_with::launch(&action, &whole.name, &whole.full, if for_mind { None } else { Some(&ui) });
-                    let answer = files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()).to_string());
+                    let answer = if let Some(approved) = &shown {
+                        files_show::launch(approved, &whole);
+                        let mut said = files_open::answered(&whole, &app, true, String::new);
+                        said["receipt"] = approved.opened.receipt.clone().into();
+                        said["answer"] = approved.opened.answer.clone().into();
+                        said
+                    } else {
+                        crate::wire::open_with::launch(&action, &whole.name, &whole.full, if for_mind { None } else { Some(&ui) });
+                        files_open::answered(&whole, &app, for_mind, || crate::control::screen_name(ui.get_current_screen()).to_string())
+                    };
                     (answer, app)
                 } else {
                     let name = args["name"].as_str().unwrap_or_default().to_string();
