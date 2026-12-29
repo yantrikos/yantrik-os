@@ -111,7 +111,7 @@ const LOCKED: &str = "the screen is locked, so nothing was sent.";
 /// The same four once the request was out: it may have been sent, and what came of it is not shown.
 const STOPPED_LATE: &str = "the turn was stopped, or the person's turn ended, while this was under way. It may already have been sent. Nothing is shown.";
 const PRIVATE_LATE: &str = "Private mode was turned on while this was under way. It may already have been sent. Nothing is shown.";
-const PLAN_LATE: &str = "this desktop is in plan mode since this was under way. It may already have been sent. Nothing is shown.";
+const PLAN_LATE: &str = "this desktop is in plan mode now, set while this was under way. It may already have been sent. Nothing is shown.";
 const LOCKED_LATE: &str = "the screen was locked while this was under way. It may already have been sent. Nothing is shown.";
 const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. You cannot search the web from here; the person can ask for it in the chat.";
 const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. You can ask for this at the computer.";
