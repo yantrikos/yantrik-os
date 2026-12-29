@@ -61,6 +61,18 @@ impl Kept {
         }
     }
 
+    /// Forget what is kept for each of `ids` of `grant` (a chat whose kept blocks the API would not take).
+    pub(crate) fn forget(&self, grant: &str, ids: &[String]) {
+        let mut g = self.inner();
+        for id in ids {
+            let key = (grant.to_string(), id.clone());
+            if let Some((_, n)) = g.by_id.remove(&key) {
+                g.bytes -= n;
+                g.order.retain(|k| *k != key);
+            }
+        }
+    }
+
     pub(crate) fn get(&self, grant: &str, id: &str) -> Option<Vec<Value>> {
         self.inner().by_id.get(&(grant.to_string(), id.to_string())).map(|(b, _)| b.as_ref().clone())
     }

@@ -135,6 +135,19 @@ class _Chat(BaseHTTPRequestHandler):
                     DONE,
                 ]
             return [frame({"content": "Put it on the calendar."}), DONE]
+        if model in ("words-first", "words-always"):
+            # A model that thinks and, asked for one pinned action, answers in words instead (Claude may). `words-first` then does
+            # the act when it is asked again with every tool; `words-always` never does.
+            if model == "words-first" and nth == 2:
+                return [
+                    frame({"tool_calls": [{"index": 0, "id": "call_free", "type": "function",
+                                           "function": {"name": "os_act", "arguments":
+                                                        '{"app": "calendar", "action": "add_event", "args": {"title": "Dentist"}}'}}]}),
+                    DONE,
+                ]
+            if model == "words-first" and nth >= 3:
+                return [frame({"content": "Done, it is on the calendar."}), DONE]
+            return [frame({"content": "I will put it on the calendar."}), DONE]
         if model == "loop":
             return [
                 frame({"tool_calls": [{"index": 0, "id": "call_%d" % nth, "type": "function",

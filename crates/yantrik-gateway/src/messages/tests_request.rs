@@ -138,8 +138,8 @@ fn max_tokens_is_ours_when_given_else_a_sensible_one_and_never_below_a_budget() 
         b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         native(b)["max_tokens"].as_u64().unwrap()
     };
-    assert_eq!(m(json!({"max_tokens": 777})), 777);
-    assert_eq!(m(json!({"max_completion_tokens": 555})), 555);
+    assert_eq!(m(json!({"max_tokens": 1777})), 1777);
+    assert_eq!(m(json!({"max_completion_tokens": 1555})), 1555);
     assert!(m(json!({})) >= 8192);
     assert!(m(json!({"effort": "high"})) >= m(json!({})));
 }

@@ -29,17 +29,24 @@ fn call_of(id: &str) -> Value {
 }
 
 #[test]
-fn opus_4_6_to_4_8_and_sonnet_4_6_are_sent_no_thinking_at_all() {
+fn opus_4_6_to_4_8_and_sonnet_4_6_think_again_adaptive_and_bound_except_for_easy_or_a_small_room() {
     for m in ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6", "claude-opus-4-8-20260101"] {
-        for effort in [None, Some("easy"), Some("medium"), Some("high")] {
+        for effort in [None, Some("medium"), Some("high")] {
             let mut body = json!({"model": m, "messages": [user("hi")]});
             if let Some(e) = effort {
                 body["effort"] = json!(e);
             }
             let b = built(body);
-            assert!(b.body.get("thinking").is_none(), "{m} at {effort:?}: {}", b.body["thinking"]);
-            assert!(!b.bound, "{m}: nothing to bind without thinking");
+            assert_eq!(b.body["thinking"]["type"], "adaptive", "{m} at {effort:?}: {}", b.body);
+            assert_eq!(b.body["thinking"]["display"], "summarized", "{m}");
+            assert_eq!(b.body["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block", "{m}: bound like the others");
+            assert!(b.bound, "{m}");
         }
+        let easy = built(json!({"model": m, "effort": "easy", "messages": [user("hi")]}));
+        assert!(easy.body.get("thinking").is_none() && !easy.bound, "{m} at easy: {}", easy.body);
+        let small = built(json!({"model": m, "effort": "high", "max_tokens": 1023, "messages": [user("hi")]}));
+        assert!(small.body.get("thinking").is_none() && !small.bound, "{m} with 1023 tokens: {}", small.body);
+        assert_eq!(small.body["max_tokens"], 1023);
     }
 }
 
@@ -50,21 +57,42 @@ fn a_call_with_less_than_1024_tokens_of_room_gets_no_thinking_where_the_model_al
         assert!(n.get("thinking").is_none(), "{m}: {}", n["thinking"]);
         assert_eq!(n["max_tokens"], 200, "{m}: the caller's room is the caller's");
     }
-    // Where the field left out means adaptive thinking, off is said.
+    // Where the field left out means adaptive thinking, off is said, and the picked effort goes along (up to high).
     for m in ["claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"] {
         for room in [16, 512, 1023] {
-            let n = native(json!({"model": m, "effort": "medium", "max_tokens": room, "messages": [user("hi")]}));
-            assert_eq!(n["thinking"], json!({"type": "disabled"}), "{m} with {room} tokens");
-            assert_eq!(n["max_tokens"], room, "{m}");
-            assert!(n.get("output_config").is_none(), "no effort rides on a call that does not think: {n}");
+            for (pick, word) in [("easy", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "high")] {
+                let n = native(json!({"model": m, "effort": pick, "max_tokens": room, "messages": [user("hi")]}));
+                assert_eq!(n["thinking"], json!({"type": "disabled"}), "{m} with {room} tokens");
+                assert_eq!(n["max_tokens"], room, "{m}");
+                assert_eq!(n["output_config"], json!({"effort": word}), "{m} picked {pick}: {n}");
+            }
+            let none = native(json!({"model": m, "max_tokens": room, "messages": [user("hi")]}));
+            assert!(none.get("output_config").is_none(), "{m}: the default only without a pick: {none}");
         }
     }
-    // A model that cannot be off is still sent what it takes.
-    let n = native(json!({"model": "claude-sonnet-5-6", "max_tokens": 512, "messages": [user("hi")]}));
-    assert_eq!(n["thinking"]["type"], "adaptive");
     // Room enough: unchanged.
     let n = native(json!({"model": "claude-haiku-4-5-20251001", "effort": "medium", "max_tokens": 4000, "messages": [user("hi")]}));
     assert_eq!(n["thinking"]["type"], "enabled");
+}
+
+#[test]
+fn a_model_that_cannot_stop_thinking_gets_effort_low_and_1024_more_room_when_the_room_is_small() {
+    for m in ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"] {
+        for room in [16u64, 512, 1023] {
+            for pick in [Some("high"), Some("xhigh"), None] {
+                let mut body = json!({"model": m, "max_tokens": room, "messages": [user("hi")]});
+                if let Some(p) = pick {
+                    body["effort"] = json!(p);
+                }
+                let n = native(body);
+                assert_eq!(n["thinking"]["type"], "adaptive", "{m}");
+                assert_eq!(n["output_config"], json!({"effort": "low"}), "{m} {room} {pick:?}: {n}");
+                assert_eq!(n["max_tokens"], room + 1024, "{m} {room}: thinking counts in the room");
+            }
+        }
+        let roomy = native(json!({"model": m, "effort": "high", "max_tokens": 1024, "messages": [user("hi")]}));
+        assert_eq!(roomy["output_config"], json!({"effort": "high"}), "{m}: 1,024 is room enough");
+    }
 }
 
 #[test]
@@ -224,4 +252,31 @@ fn the_stand_in_refuses_as_the_pages_do_beyond_round_2() {
     assert!(ask(order.clone()).is_some(), "a 1 h point after a 5 min one");
     order["tools"] = json!([{"name": "read", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]);
     assert!(ask(order).is_none());
+}
+
+#[test]
+fn a_late_system_text_after_the_models_answer_becomes_a_message_of_its_own_and_stays() {
+    // question, answer "a", system text, answer "b", next question: the text stands where it came, over every step.
+    let front = json!({"role": "system", "content": "front"});
+    let steps = [
+        vec![front.clone(), user("q1"), json!({"role": "assistant", "content": "a"}), json!({"role": "system", "content": "LATE x"})],
+        vec![front.clone(), user("q1"), json!({"role": "assistant", "content": "a"}), json!({"role": "system", "content": "LATE x"}), json!({"role": "assistant", "content": "b"})],
+        vec![front.clone(), user("q1"), json!({"role": "assistant", "content": "a"}), json!({"role": "system", "content": "LATE x"}), json!({"role": "assistant", "content": "b"}), user("q2")],
+        vec![front, user("q1"), json!({"role": "assistant", "content": "a"}), json!({"role": "system", "content": "LATE x"}), json!({"role": "assistant", "content": "b"}), user("q2"), json!({"role": "assistant", "content": "c"}), user("q3")],
+    ];
+    let seen: Vec<Value> = steps.iter().map(|m| native(json!({"model": "claude-sonnet-5-6", "messages": m}))).collect();
+    for (i, n) in seen.iter().enumerate().skip(1) {
+        assert_eq!(placement(n, "LATE x"), vec![(2, 0)], "step {i}: its own message, between the answers: {}", n["messages"]);
+        assert_eq!(n["messages"][2]["role"], "user");
+        assert_eq!(n["messages"][2]["content"].as_array().unwrap().len(), 1, "step {i}: nothing else on it");
+    }
+    for w in seen.windows(2) {
+        let (a, b) = (without_cache(&w[0]), without_cache(&w[1]));
+        let (a, b) = (a.as_array().unwrap(), b.as_array().unwrap());
+        assert_eq!(&b[..a.len() - 1], &a[..a.len() - 1], "earlier messages are byte-equal");
+    }
+}
+
+fn without_cache(n: &Value) -> Value {
+    json!(n["messages"].as_array().unwrap().iter().map(|m| json!({"role": m["role"], "content": m["content"].as_array().unwrap().iter().map(|b| { let mut b = b.clone(); b.as_object_mut().unwrap().remove("cache_control"); b }).collect::<Vec<_>>()})).collect::<Vec<_>>())
 }

@@ -82,8 +82,24 @@ fn an_invalid_signature_and_a_block_that_cannot_be_modified_each_get_one_try_wit
         assert_eq!(once(&stand, &refused, &kept, &body), 200);
         let sent = stand.sent();
         assert!(!has_thinking(&sent[1]), "{words}: the second try sends no kept block");
-        assert!(has_thinking(&sent[2]) && sent[2].header("anthropic-beta").is_some(), "{words}: and nothing is remembered");
+        assert!(sent[2].header("anthropic-beta").is_some(), "{words}: the account is not marked");
     }
+}
+
+#[test]
+fn a_bad_signature_costs_two_sends_once_and_then_one_send_a_step() {
+    let stand = StandIn::saying(vec![error("messages.1.content.0: Invalid `signature` in `thinking` block"), fine(), fine(), fine(), fine()]);
+    let (kept, body) = history("claude-sonnet-5-6");
+    let refused = Refused::default();
+    for step in 0..4 {
+        assert_eq!(once(&stand, &refused, &kept, &body), 200, "step {step}");
+    }
+    let sent = stand.sent();
+    assert_eq!(sent.len(), 5, "four calls are five sends, not eight");
+    assert!(sent.iter().skip(1).all(|s| !has_thinking(s)), "that chat's kept blocks are forgotten");
+    // Another chat's kept blocks are not touched.
+    kept.put("pi", &["toolu_other".to_string()], vec![json!({"type": "thinking", "thinking": "o", "signature": "S2"})]);
+    assert!(kept.get("pi", "toolu_other").is_some());
 }
 
 #[test]

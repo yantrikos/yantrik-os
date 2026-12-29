@@ -126,7 +126,13 @@ pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>,
                 blocks.extend(user_blocks(&m["content"]));
                 ("user", blocks)
             }
-            Some("assistant") => ("assistant", assistant_blocks(m, ctx, keep)),
+            Some("assistant") => {
+                // A text told after the model's answer, with no call open, is a message of its own where it stood.
+                if !later.is_empty() && out.last().is_some_and(|(r, b)| *r == "assistant" && !b.iter().any(|x| x["type"] == "tool_use")) {
+                    out.push(("user", std::mem::take(&mut later)));
+                }
+                ("assistant", assistant_blocks(m, ctx, keep))
+            }
             Some("tool") => {
                 let mut blocks: Vec<Value> = tool_result(m).into_iter().collect();
                 if !blocks.is_empty() {

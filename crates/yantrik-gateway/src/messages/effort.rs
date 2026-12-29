@@ -1,8 +1,9 @@
 //! The person's pick (easy, medium, hard …) in the model's own words. Documentation: build-with-claude/effort, thinking/adaptive,
 //! extended-thinking (platform.claude.com/docs, read 29 Dec 2026).
 //!
-//! The models since Claude 4.6 think adaptively and take `output_config.effort`; `thinking` is then left out (on the newest, `disabled`
-//! is a 400 and thinking is on by default). The earlier ones (Haiku 4.5, Opus 4.5 …) take a token budget, and nothing for easy.
+//! The models since Claude 4.6 think adaptively and take `output_config.effort`; on the newest, `disabled` is a 400 and thinking is on
+//! by default. The earlier ones (Haiku 4.5, Opus 4.5 …) take a token budget, and nothing for easy. What each model is sent is on
+//! [`apply`].
 
 use serde_json::{json, Value};
 use yantrik_ml::model_caps::effort::anthropic_budget;
@@ -65,28 +66,42 @@ fn word(model: &str, effort: Effort) -> &'static str {
 /// What to put in the body for `effort`: the fields to set, and the least `max_tokens` they need (thinking counts in `max_tokens`:
 /// the budget and room for the answer, as the old way, `body.rs`, has it). `named` is the room the caller left.
 ///
-/// Opus 4.6 to 4.8 and Sonnet 4.6 are sent no thinking (round 3: they do not think unasked, and their kept blocks cannot be bound). A
-/// call that leaves less than 1,024 tokens (the companion's, 16 to 512) is not given thinking by a model that may be off: the field
-/// is left out where that means off, and is `disabled` where the model thinks unless told. The models since 5.5 that cannot be off
-/// are always sent `thinking: adaptive`, `display: summarized`, which brings the thinking, and Claude's short notes between tool calls,
-/// as the other accounts show them (their default is `omitted`).
+/// What goes out today, by model:
+/// - Opus 4.6 to 4.8 and Sonnet 4.6 (off unless asked): `thinking: adaptive` with the effort, bound like the others; nothing for easy,
+///   or when the call leaves under 1,024 tokens (the effort word still goes along).
+/// - Haiku 5.5, Opus 5, Sonnet 5 (think unless told, may be off): the same, but a call under 1,024 tokens says `disabled` and carries
+///   the picked effort up to `high` (the default only without a pick).
+/// - Sonnet and Opus 5.5 and 5.6, Fable, Mythos (cannot be off): always `adaptive`; under 1,024 tokens the effort is `low` whatever was
+///   picked and 1,024 tokens are added to the room, so that thinking cannot leave the answer empty.
+/// - Haiku 4.5, Opus 4.5 and the like: a token budget, nothing for easy or for a small room.
+///
+/// `display: summarized` brings the thinking, and Claude's short notes between tool calls, as the other accounts show them (the
+/// default is `omitted`).
 pub(crate) fn apply(body: &mut Value, model: &str, effort: Option<Effort>, named: Option<u64>) -> Option<u64> {
     let tight = named.is_some_and(|n| n < THINKING_ROOM);
     if adaptive(model) {
-        match off(model) {
-            Off::Absent => {
-                if let Some(e) = effort {
-                    body["output_config"] = json!({ "effort": word(model, e) });
-                }
-                return None;
-            }
-            Off::Disabled if tight => {
+        let kind = off(model);
+        let quiet = match kind {
+            Off::Absent => tight || effort == Some(Effort::Easy),
+            Off::Disabled => tight,
+            Off::Never => false,
+        };
+        if quiet {
+            if matches!(kind, Off::Disabled) {
                 body["thinking"] = json!({ "type": "disabled" });
-                return None;
             }
-            _ => {}
+            // Where the field is left out the effort word still rides (it is a hint for the answer); `disabled` takes up to `high`.
+            if let Some(e) = effort {
+                let e = if matches!(kind, Off::Disabled) && e == Effort::XHigh { Effort::High } else { e };
+                body["output_config"] = json!({ "effort": word(model, e) });
+            }
+            return None;
         }
         body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+        if tight && matches!(kind, Off::Never) {
+            body["output_config"] = json!({ "effort": "low" });
+            return named.map(|n| n + THINKING_ROOM);
+        }
         let effort = effort?;
         body["output_config"] = json!({ "effort": word(model, effort) });
         return (effort != Effort::Easy).then(|| anthropic_budget(effort) as u64 + 4096);

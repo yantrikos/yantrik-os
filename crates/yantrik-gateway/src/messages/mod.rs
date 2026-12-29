@@ -116,6 +116,12 @@ fn messages_url(address: &str) -> Option<String> {
     Some(format!("{}://{host}{port}/v1/messages", u.scheme()))
 }
 
+/// The ids of the calls the model made in this chat, which is what its kept thinking is held by.
+fn call_ids(openai: &Value) -> Vec<String> {
+    let all = openai["messages"].as_array().into_iter().flatten().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten());
+    all.filter_map(|c| c["id"].as_str().map(str::to_string)).collect()
+}
+
 fn header<'a>(raw: &'a Raw, name: &str) -> Option<&'a str> {
     raw.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
@@ -172,6 +178,10 @@ pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>
                 tracing::warn!(model = %model, why = trouble.word(), "thinking kept for this chat was left out and the call is sent again");
                 if trouble == binding::Trouble::Controls {
                     ctx.refused.note(account);
+                }
+                if trouble == binding::Trouble::Signature {
+                    // The next step of this chat would be refused the same way, and sent twice: forget what is kept for it.
+                    ctx.kept.forget(ctx.grant, &call_ids(&openai));
                 }
                 plan = request::Plan { bind: false };
                 continue;
