@@ -6,7 +6,7 @@
 
 use crate::allow;
 use crate::budget::{Admit, Budget};
-use crate::codes::{self, Watch};
+use crate::codes;
 use crate::marks;
 use crate::prose::Prose;
 use crate::queue::Aloud;
@@ -31,11 +31,15 @@ pub struct Turn {
     screen_only: bool,
     /// The chat is told that it is private, once; the shell says when that has been done.
     announce: bool,
-    /// A sentence of this answer was left out for a secret, and the screen was named for it.
+    /// The screen was named for what was left out of this answer.
     code_named: bool,
-    watch: Watch,
-    /// The question named a secret: the whole answer stays on the screen.
-    secret_question: bool,
+    /// The person's question, for the judge.
+    question: String,
+    /// Finished sentences that wait for the judge: they are let go when the last letter or digit of the kept text is a letter, or the
+    /// answer has ended.
+    waiting: Vec<String>,
+    /// The judge said yes: nothing that waited is said, nor anything after it in this answer.
+    hidden: bool,
     /// A mind that writes no marks answers (the built-in companion, and every mind but Yantrik Mind in 1a): its answers stay on the
     /// screen, with no word about it, since nothing can judge them.
     unmarked: bool,
@@ -46,7 +50,7 @@ impl Aloud {
     pub fn begin_turn(&self, origin: Origin) -> Turn {
         let epoch = self.begin();
         let aloud = (origin == Origin::Spoken).then(|| self.clone());
-        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, watch: Watch::default(), secret_question: false, unmarked: false }
+        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, question: String::new(), waiting: Vec::new(), hidden: false, unmarked: false }
     }
 }
 
@@ -64,11 +68,10 @@ impl Turn {
         }
     }
 
-    /// The person's question: a secret word in it keeps the whole answer on the screen.
+    /// The person's question, for the judge: a secret word in it keeps the whole answer on the screen.
     pub fn question(&mut self, question: &str) {
-        let asked = codes::question_asks_for(question);
-        self.secret_question |= asked == codes::Asked::Secret;
-        self.watch.question(asked);
+        self.question.push(' ');
+        self.question.push_str(question);
     }
 
     /// A mind that writes no marks answers this turn (`marks::reads_aloud_for` says which): its answers stay on the screen, always, and nothing is said about it.
@@ -94,7 +97,8 @@ impl Turn {
             return;
         }
         let sentences = self.prose.push(chunk);
-        self.say(sentences);
+        self.waiting.extend(sentences);
+        self.judge(false);
     }
 
     /// A mind took back what it had streamed and wrote this instead: what was queued or said of the first is dropped, and
@@ -108,7 +112,8 @@ impl Turn {
         self.prose = Prose::default();
         self.budget = Budget::default();
         self.code_named = false;
-        self.watch.restart();
+        self.waiting.clear();
+        self.hidden = false;
         self.push(whole);
     }
 
@@ -118,7 +123,8 @@ impl Turn {
             return false;
         }
         let sentences = self.prose.finish();
-        self.say(sentences);
+        self.waiting.extend(sentences);
+        self.judge(true);
         if self.screen_only && !self.unmarked && std::mem::take(&mut self.announce) {
             self.notice(PRIVATE_CHAT.to_string());
             return true;
@@ -139,25 +145,57 @@ impl Turn {
         true
     }
 
-    fn say(&mut self, sentences: Vec<String>) {
-        if self.screen_only {
+    /// Asks the judge about the whole kept text, up to its last complete word (at the end: all of it), before anything that waits is said.
+    /// Not while the last letter or digit of the kept text is a digit: a run of digits is never half spoken.
+    fn judge(&mut self, ended: bool) {
+        if self.screen_only || (self.waiting.is_empty() && !ended) {
             return;
         }
-        for raw in sentences {
-            // Both are judged: the sentence as written and as the voice would say it; and the desktop's own voice and "Allow" never.
-            let (spoken, left) = speak(&raw);
-            let hidden = self.watch.leaves_out(&raw, spoken.as_deref()) | self.secret_question | spoken.as_deref().is_some_and(allow::refuses);
-            // A secret is not said and nor is a whole sentence that was left out: the screen is named once, in its place. A sentence that
-            // lost a word on the way (a formula) is said, and the screen is named after it.
-            let text = spoken.filter(|_| !hidden);
-            let name_screen = (hidden || left) && !std::mem::replace(&mut self.code_named, true);
-            for line in text.into_iter().chain(name_screen.then(|| CODE_ON_SCREEN.to_string())) {
-                match self.budget.admit(&line) {
-                    Admit::Say => self.queue(line),
-                    Admit::TellRest => self.queue(THE_REST.to_string()),
-                    Admit::Nothing => {}
-                }
+        let kept = self.prose.kept();
+        if !ended && kept.chars().rev().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_alphabetic()) {
+            return;
+        }
+        let whole = if ended || !kept.ends_with(char::is_alphanumeric) { kept } else { kept.trim_end_matches(char::is_alphanumeric) };
+        if self.hidden || codes::hidden(&self.question, whole) {
+            let anything = self.hidden || !self.waiting.is_empty() || !kept.trim().is_empty();
+            self.hidden = true;
+            self.waiting.clear();
+            if anything {
+                self.name_the_screen();
             }
+            return;
+        }
+        for raw in std::mem::take(&mut self.waiting) {
+            self.say(&raw);
+        }
+    }
+
+    /// "It's on the screen.", once per answer.
+    fn name_the_screen(&mut self) {
+        if !std::mem::replace(&mut self.code_named, true) {
+            self.admit(CODE_ON_SCREEN.to_string());
+        }
+    }
+
+    /// One sentence that the judge let go: as the voice would say it, unless it is "Allow" or the desktop's voice. A sentence that was left
+    /// out whole, or lost a word on the way (a formula), has the screen named for it.
+    fn say(&mut self, raw: &str) {
+        let (spoken, left) = speak(raw);
+        let refused = spoken.as_deref().is_some_and(allow::refuses);
+        let text = spoken.filter(|_| !refused);
+        if let Some(text) = text {
+            self.admit(text);
+        }
+        if refused || left {
+            self.name_the_screen();
+        }
+    }
+
+    fn admit(&mut self, line: String) {
+        match self.budget.admit(&line) {
+            Admit::Say => self.queue(line),
+            Admit::TellRest => self.queue(THE_REST.to_string()),
+            Admit::Nothing => {}
         }
     }
 

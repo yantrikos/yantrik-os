@@ -102,7 +102,7 @@ impl Sentencer {
         while self.pos < len {
             let i = self.pos;
             if self.chars >= MAX_CHARS {
-                return Some(self.out_of_a_run(self.space_at.unwrap_or(i)));
+                return Some(self.space_at.unwrap_or(i));
             }
             let c = self.buf[i..].chars().next()?;
             if let Some(end) = self.in_stop(c) {
@@ -185,26 +185,7 @@ impl Sentencer {
 
     /// No end in forty words: cut at the last comma, or here.
     fn cut_at(&self, here: usize) -> usize {
-        self.out_of_a_run(if self.comma_at > 0 { self.comma_at } else { here })
-    }
-
-    /// A cut that falls inside a run of digits (`4111 1111 1111 1111`) is moved back to where the run begins, so that a run is never cut.
-    fn out_of_a_run(&self, at: usize) -> usize {
-        let (before, after) = (&self.buf[..at], &self.buf[at..]);
-        let joins = |c: char| c.is_ascii_digit() || !(c.is_alphanumeric() || c.is_control());
-        let (last, first) = (before.trim_end().chars().next_back(), after.trim_start().chars().next());
-        if !(last.is_some_and(|c| c.is_ascii_digit()) && first.is_some_and(|c| c.is_ascii_digit())) {
-            return at;
-        }
-        match before.char_indices().rev().take(40).take_while(|(_, c)| joins(*c)).last() {
-            Some((start, _)) if start > 0 => start,
-            _ => at,
-        }
-    }
-
-    /// The text held ends in a digit: the line that ended may go on in a run of digits.
-    pub fn ends_in_digits(&self) -> bool {
-        self.buf.trim_end().ends_with(|c: char| c.is_ascii_digit())
+        if self.comma_at > 0 { self.comma_at } else { here }
     }
 
     /// Whether a single full stop after `before` ends the sentence, given the first character of what follows.
@@ -213,10 +194,6 @@ impl Sentencer {
         let word = word.trim_start_matches('.').to_lowercase();
         if word.is_empty() {
             return true;
-        }
-        if word.chars().all(|c| c.is_ascii_digit()) {
-            // `3.` alone is a list's number or the end of a sentence about a number; the line-end rule handles lists.
-            return next.is_uppercase() || !(next.is_alphabetic() || next.is_ascii_digit());
         }
         let mut letters = word.chars().filter(|c| c.is_alphabetic());
         if word.chars().count() == 1 && letters.next().is_some() {

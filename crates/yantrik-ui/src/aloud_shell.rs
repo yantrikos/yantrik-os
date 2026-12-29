@@ -224,6 +224,11 @@ impl Listening {
     fn marks(&mut self) {
         let Some(mind) = self.mind.as_deref().filter(|_| self.marks_recall) else { return };
         let (id, reads) = chat(mind);
+        // A chat handed over from a mind that marks nothing stays on the screen, with no word about it, until New chat.
+        if crate::aloud_handover::is_unmarked(&id) {
+            self.turn.unmarked();
+            return;
+        }
         let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&id);
         self.turn.announce_private(!told);
         self.turn.chat_reads(&reads, crate::taint_scope::READS_KEPT);

@@ -101,6 +101,7 @@ fn a_mind_is_read_aloud_when_it_says_it_marks_what_it_recalls_and_never_by_its_n
     // The row says it.
     let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
     assert!(settings.contains("Yantrik Mind's answers. Other minds answer on the screen for now."));
+    assert!(settings.contains("Passwords, codes and card numbers are kept on the screen where they are recognised."), "the row says what it does and not more");
     // No judging of step lines or calls anywhere in the shell's part, and no check of which apps are ours: an app that calls itself
     // "calendar" counts as one.
     for gone in ["tool_read", "take_tools", "ours_only", "fn ships(", "all_reads"] {
@@ -314,7 +315,7 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     let make = between(voice, "fn make(&self", "fn play(&self");
     assert!(!make.contains(".kill()"), "{make}");
     // A stop before the program was kept is heard right after it is.
-    assert!(make.find("self.keep(child, true)").unwrap() < make.rfind("if !live()").unwrap());
+    assert!(make.find("self.start(&mut command, true)").unwrap() < make.rfind("if !live()").unwrap());
     // The end of the shell ends both and waits, off the drawing thread.
     let shell = include_str!("aloud_shell.rs");
     assert!(between(shell, "pub fn shutdown()", "\n}\n").contains("end_all("));
@@ -343,13 +344,29 @@ fn a_sink_that_our_own_image_makes_is_no_sound_output_and_one_that_appears_later
     // Asked on the thread that draws: it never waits. The thread that makes the sound waits for a look that is out.
     let has_output = between(voice, "pub fn has_output()", "\n}\n");
     assert!(has_output.contains("LOOKING") && !has_output.contains("sleep"), "{has_output}");
-    assert!(between(voice, "fn make(", "let mut child").contains("wait_for_output(live)"), "the maker waits, not the gate");
+    assert!(between(voice, "fn make(", "let mut command").contains("wait_for_output(live)"), "the maker waits, not the gate");
 }
 
 #[test]
 fn the_end_of_the_shell_closes_the_voice_under_the_lock_that_a_program_is_kept_under() {
     let voice = include_str!("aloud_voice.rs");
     assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("closing = true"), "closed first, then taken and waited for");
-    assert!(between(voice, "fn keep(", "\n    }\n").contains("kept.closing"), "checked under the lock where the program is kept");
-    assert!(voice.contains("self.keep(child, true)") && voice.contains("self.keep(child, false)"), "Piper and aplay both");
+    let start = between(voice, "fn start(", "\n    }\n");
+    assert!(start.contains("kept.closing") && start.find("kept.closing") < start.find(".spawn()"), "checked under the lock, before the program is started");
+    assert!(voice.contains("self.start(&mut command, true)") && voice.contains("self.start(&mut command, false)"), "Piper and aplay both");
+    assert!(!voice.contains("fn keep("), "no program is started outside the lock");
+}
+
+#[test]
+fn a_chat_handed_over_from_a_mind_that_marks_nothing_stays_on_the_screen_until_new_chat() {
+    // The hand-over asks the host what the mind it comes from said when it attached, not its name, and keeps the chat it lands in by its id.
+    let seat = include_str!("seat.rs").split("#[cfg(test)]").next().unwrap();
+    let between_minds = between(seat, "pub fn between_minds(", "\n}\n");
+    assert!(between_minds.contains("host.marks_recall(from)") && between_minds.contains("aloud_handover::handed_over(marks, &taint_scope::current(to).id)"), "{between_minds}");
+    assert!(include_str!("wire/chat.rs").contains("crate::seat::between_minds(&handover.from_harness, &active)"), "the hand-over of the chat goes through it");
+    // The speaker asks it with every piece and the end, and says nothing about it.
+    let marks = between(include_str!("aloud_shell.rs"), "fn marks(&mut self)", "\n    }\n");
+    assert!(marks.contains("aloud_handover::is_unmarked(&id)") && marks.contains("self.turn.unmarked()"), "{marks}");
+    // New chat is a new id, so it ends it: the scope the person's + begins has a fresh id.
+    assert!(between(include_str!("taint_scope.rs"), "pub fn begin_by_person(&mut self", "\n    }\n").contains("(self.fresh_id)()"));
 }

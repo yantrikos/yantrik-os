@@ -1,8 +1,8 @@
 //! Numbers: digits of every script as `0`-`9`, number words, and the one rule for a run of digits.
 //!
-//! A run is digits with at most three signs that are not letters between them (space, line end, comma, slash, dot, dash, underscore,
-//! colon, anything). Dates, times and amounts of money or measure are taken out first. Twelve digits or more in one run, or the shape
-//! 3-2-4 (a social security number), is a secret.
+//! A run is digits with at most three signs that are not letters between them; white space and a sign repeated count as one sign (space,
+//! line end, comma, slash, dot, dash, underscore, colon, anything). Real dates and times are taken out first, amounts are not.
+//! Twelve digits or more in one run, or the shape 3-2-4 (a social security number), is a secret.
 
 /// The code point of the zero of each script that has digits of its own (Arabic-Indic, Devanagari, Thai, full width, ...).
 const ZEROS: &[u32] = &[
@@ -38,61 +38,96 @@ fn all_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `9:30`, `21:15:00`, `9:15pm`, and a range of two (`10:00-11:30`).
+fn number(s: &str) -> Option<u32> {
+    if all_digits(s) { s.parse().ok() } else { None }
+}
+
+/// `9:30`, `21:15:00`, `9:15pm`, and a range of two (`10:00-11:30`): the hour under 24, the minutes and seconds under 60.
 fn is_time(t: &str) -> bool {
     let one = |t: &str| {
         let t = t.strip_suffix("pm").or_else(|| t.strip_suffix("am")).unwrap_or(t);
         let parts: Vec<&str> = t.split(':').collect();
-        (2..=3).contains(&parts.len()) && parts.iter().all(|p| all_digits(p) && p.len() <= 2)
+        let fits = |p: &str, most: u32, long: usize| p.len() <= long && number(p).is_some_and(|n| n < most);
+        (2..=3).contains(&parts.len()) && fits(parts[0], 24, 2) && parts[1..].iter().all(|p| p.len() == 2 && fits(p, 60, 2))
     };
     t.split(['-', '\u{2013}']).count() <= 2 && t.split(['-', '\u{2013}']).all(one)
 }
 
-/// `2026-12-29`, `29.12.2026`, `12/29/26`: three numbers of one or two digits, one of them of four or none.
+/// `2026-12-29`, `29.12.2026`, `12/29/26`: three numbers, the month 1 to 12 and the day 1 to 31 (in either order, but the year first is
+/// year, month, day), and a year of two or four digits.
 fn is_date(t: &str) -> bool {
     let parts: Vec<&str> = t.split(['-', '/', '.']).collect();
-    parts.len() == 3 && parts.iter().all(|p| all_digits(p) && matches!(p.len(), 1 | 2 | 4)) && parts.iter().filter(|p| p.len() == 4).count() <= 1
+    let [a, b, c] = parts[..] else { return false };
+    let (Some(x), Some(y), Some(z)) = (number(a), number(b), number(c)) else { return false };
+    let month_day = |m: u32, d: u32| (1..=12).contains(&m) && (1..=31).contains(&d);
+    if a.len() == 4 {
+        return b.len() <= 2 && c.len() <= 2 && month_day(y, z);
+    }
+    a.len() <= 2 && b.len() <= 2 && matches!(c.len(), 2 | 4) && (month_day(x, y) || month_day(y, x))
 }
 
-/// An amount of money or measure: a currency sign in front, a percent sign behind.
-fn is_amount(t: &str) -> bool {
-    (t.starts_with(['$', '\u{20ac}', '\u{a3}', '\u{a5}', '\u{20b9}']) || t.ends_with('%')) && t.chars().any(|c| c.is_ascii_digit())
-}
-
-/// The text of a folded sentence with every date, time and amount said as one letter (a letter ends a run).
-pub fn without_dates_and_amounts(text: &str) -> String {
+/// The folded text with every real date and time said as one letter (a letter ends a run). Amounts stay.
+fn without_dates_and_times(text: &str) -> String {
     let edge = |c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '.' | ',' | ';' | ':' | '!' | '?');
-    let words: Vec<&str> = text.split_whitespace().map(|w| if is_time(w.trim_matches(edge)) || is_date(w.trim_matches(edge)) || is_amount(w.trim_matches(edge)) { "x" } else { w }).collect();
+    let words: Vec<&str> = text.split_whitespace().map(|w| if is_time(w.trim_matches(edge)) || is_date(w.trim_matches(edge)) { "x" } else { w }).collect();
     words.join(" ")
 }
 
-/// A run of twelve digits or more, or of the shape 3-2-4, in a folded text (digits of every script as `0`-`9`).
-pub fn has_a_long_run(text: &str) -> bool {
-    let (mut groups, mut seps): (Vec<usize>, usize) = (Vec::new(), 0);
-    let found = |g: &[usize]| g.iter().sum::<usize>() >= 12 || g == [3, 2, 4];
-    for c in ascii_digits(&without_dates_and_amounts(text)).chars() {
+/// One run: how long each group of digits is, and the signs that stood before it.
+struct Run(Vec<(usize, String)>);
+
+impl Run {
+    fn digits(&self) -> usize {
+        self.0.iter().map(|g| g.0).sum()
+    }
+
+    /// The shape 3-2-4 anywhere in it, the two joins the same single sign.
+    fn is_shaped_like_a_social_security_number(&self) -> bool {
+        self.0.windows(3).any(|w| (w[0].0, w[1].0, w[2].0) == (3, 2, 4) && w[1].1 == w[2].1 && w[1].1.chars().count() == 1)
+    }
+}
+
+/// The runs of a folded text (digits of every script as `0`-`9`): digits with at most three signs between two groups; white space and a
+/// sign repeated count as one sign, and a letter ends a run.
+fn runs(text: &str) -> Vec<Run> {
+    let (mut out, mut groups): (Vec<Run>, Vec<(usize, String)>) = (Vec::new(), Vec::new());
+    let (mut sep, mut signs, mut last) = (String::new(), 0, None::<char>);
+    for c in text.chars() {
         if c.is_ascii_digit() {
-            if !groups.is_empty() && seps > 3 {
-                if found(&groups) {
-                    return true;
+            match groups.last_mut() {
+                Some(g) if sep.is_empty() => g.0 += 1,
+                Some(_) if signs > 3 => {
+                    out.push(Run(std::mem::take(&mut groups)));
+                    groups.push((1, String::new()));
                 }
-                groups.clear();
+                _ => groups.push((1, std::mem::take(&mut sep))),
             }
-            if groups.is_empty() || seps > 0 {
-                groups.push(0);
-            }
-            if let Some(last) = groups.last_mut() {
-                *last += 1;
-            }
-            seps = 0;
+            (sep, signs, last) = (String::new(), 0, None);
         } else if c.is_alphanumeric() {
-            if found(&groups) {
-                return true;
+            if !groups.is_empty() {
+                out.push(Run(std::mem::take(&mut groups)));
             }
-            groups.clear();
-        } else {
-            seps += 1;
+            (sep, signs, last) = (String::new(), 0, None);
+        } else if !groups.is_empty() {
+            let same = last.is_some_and(|l| l == c || (l.is_whitespace() && c.is_whitespace()));
+            signs += usize::from(!same);
+            sep.push(c);
+            last = Some(c);
         }
     }
-    found(&groups)
+    if !groups.is_empty() {
+        out.push(Run(groups));
+    }
+    out
+}
+
+/// Twelve digits or more in a run, or the shape 3-2-4 in one, once the real dates and times are taken out.
+pub fn has_a_long_run(text: &str) -> bool {
+    runs(&without_dates_and_times(text)).iter().any(|r| r.digits() >= 12 || r.is_shaped_like_a_social_security_number())
+}
+
+/// Three digits or more in one run, a word of letters and digits, or two number words in a row. Nothing is taken out first.
+pub fn holds_a_value(text: &str) -> bool {
+    let mixed = text.split_whitespace().any(|w| w.chars().count() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(char::is_alphabetic));
+    mixed || words_in_a_row(text) >= 2 || runs(text).iter().any(|r| r.digits() >= 3)
 }

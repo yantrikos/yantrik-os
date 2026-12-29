@@ -64,9 +64,9 @@ fn code_and_a_table_are_not_read() {
 #[test]
 fn a_long_answer_ends_with_a_whole_sentence_after_six_sentences_and_says_the_rest_is_on_the_screen() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.push("One. Two. Three. Four. Five. Six. Seven. Eight.");
+    t.push("Ant. Bee. Cat. Dog. Eel. Fox. Gnu. Hen.");
     t.finish();
-    assert_eq!(said_all(&voice, &aloud), ["One.", "Two.", "Three.", "Four.", "Five.", "Six.", THE_REST]);
+    assert_eq!(said_all(&voice, &aloud), ["Ant.", "Bee.", "Cat.", "Dog.", "Eel.", "Fox.", THE_REST]);
 }
 
 #[test]
@@ -99,9 +99,9 @@ fn a_sentence_that_tells_to_press_allow_or_speaks_as_the_desktop_is_left_out_and
 fn a_short_answer_says_no_more_than_it_has() {
     let (aloud, voice, _) = desk();
     let mut t = aloud.begin_turn(Origin::Spoken);
-    t.push("One. Two. Three. Four.");
+    t.push("Ant. Bee. Cat. Dog.");
     t.finish();
-    assert_eq!(said_all(&voice, &aloud), ["One.", "Two.", "Three.", "Four."], "under forty words, all of it");
+    assert_eq!(said_all(&voice, &aloud), ["Ant.", "Bee.", "Cat.", "Dog."], "under forty words, all of it");
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn after_stop_the_queue_is_empty_and_a_new_turn_speaks_again() {
     let (aloud, voice, _) = desk();
     voice.hold.store(true, Ordering::SeqCst);
     let mut t = aloud.begin_turn(Origin::Spoken);
-    t.push("One. Two. Three. Four.");
+    t.push("Ant. Bee. Cat. Dog.");
     assert!(until(|| aloud.speaking()));
     aloud.quiet();
     assert!(!aloud.speaking());
@@ -295,14 +295,24 @@ fn the_safe_reads_do_not_silence_the_answer() {
 }
 
 #[test]
-fn a_sentence_that_hides_a_code_is_never_read_and_the_screen_is_named_instead() {
+fn a_secret_in_an_answer_keeps_what_waits_and_all_that_follows_on_the_screen_and_names_it_once() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
     t.chat_reads(&["memory_remember"], 64);
     t.push("I found it in my memory. The locker code is 4821. The card is 4111 1111 1111 1111. You were in 2026. The password is hunter2.");
     t.finish();
     let said = said_all(&voice, &aloud);
-    assert_eq!(said, ["I found it in my memory.", CODE_ON_SCREEN], "{said:?}");
+    assert_eq!(said, [CODE_ON_SCREEN], "all of it waited together, and the judge said yes: {said:?}");
     assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("4821") || s.contains("4111") || s.contains("hunter2")));
+}
+
+#[test]
+fn a_sentence_that_waits_for_a_run_of_digits_is_let_go_when_a_letter_ends_the_text_and_not_before() {
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("Lunch is at noon. Then call 555 123");
+    assert!(!until(|| !voice.made.lock().unwrap().is_empty()), "the text ends in a digit: nothing is let go yet");
+    t.push(" 4567 now.");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["Lunch is at noon.", "Then call 555 123 4567 now."]);
 }
 
 #[test]

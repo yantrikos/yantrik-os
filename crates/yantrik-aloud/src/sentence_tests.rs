@@ -176,13 +176,10 @@ fn a_piece_is_cut_at_three_hundred_characters_at_a_space_if_there_is_one() {
 }
 
 #[test]
-fn a_run_of_digits_is_never_cut_in_two() {
-    // A stop between two groups of digits is no end of a sentence.
-    assert_eq!(cut(&["The card is 4111 1111. 1111 1111. Fine."]), ["The card is 4111 1111. 1111 1111.", "Fine."]);
-    // The cut at 300 characters falls before the run, not inside it.
-    let text = format!("{}4111 1111 1111 1111 end", "word ".repeat(59));
-    assert!(cut(&[&text]).iter().any(|s| s.contains("4111 1111 1111 1111")), "{:?}", cut(&[&text]));
-    // The cut at forty words too.
-    let text = format!("{}4111 1111 1111 1111 end", "w ".repeat(38));
-    assert!(cut(&[&text]).iter().any(|s| s.contains("4111 1111 1111 1111")), "{:?}", cut(&[&text]));
+fn a_stop_between_digits_and_a_line_end_always_end_a_sentence() {
+    // The judge reads the whole text before anything is said, so no cut is held back for digits.
+    assert_eq!(cut(&["The card is 4111 1111. 1111 1111. Fine."]), ["The card is 4111 1111.", "1111 1111.", "Fine."]);
+    let mut s = Sentencer::default();
+    assert!(s.push("4111 1111").is_empty());
+    assert_eq!(s.flush().as_deref(), Some("4111 1111"));
 }

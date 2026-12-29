@@ -1,6 +1,6 @@
 //! Said as a person says it: times, signs, units. Nothing a person may need is dropped without a word, and English only is rewritten.
 
-use crate::codes_tests::always;
+use crate::table_tests::always;
 use crate::CODE_ON_SCREEN;
 
 fn heard(answer: &str) -> Vec<String> {

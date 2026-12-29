@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -151,18 +151,18 @@ impl PiperVoice {
         [kept.piper.take(), kept.aplay.take()].into_iter().flatten().collect()
     }
 
-    /// Keeps a program that was just started, under the same lock that `end_all` closes. Where the shell is ending it is handed back,
-    /// ended and reaped here (on the thread that makes or plays, never the one that draws), and nothing is kept.
-    fn keep(&self, mut child: Child, piper: bool) -> bool {
+    /// Starts a program and keeps it, under the same lock that `end_all` closes, so that nothing is left over: where the shell is ending
+    /// none is started, and one that is started is in `programs` before the lock is let go, where a stop or the end finds it. Its pipes
+    /// are handed back.
+    fn start(&self, command: &mut Command, piper: bool) -> Result<(Option<ChildStdin>, Option<ChildStdout>), String> {
         let mut kept = self.programs();
         if kept.closing {
-            drop(kept);
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
+            return Err("the shell is ending".into());
         }
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let pipes = (child.stdin.take(), child.stdout.take());
         *(if piper { &mut kept.piper } else { &mut kept.aplay }) = Some(child);
-        true
+        Ok(pipes)
     }
 
     /// The shell ends: both programs are ended and waited for, for at most `limit` (never on the thread that draws). A stop that was
@@ -184,11 +184,9 @@ impl Voice for PiperVoice {
         if !wait_for_output(live) {
             return Err("no sound output".into());
         }
-        let mut child = piper.raw_command().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        if !self.keep(child, true) {
-            return Err("the shell is ending".into());
-        }
+        let mut command = piper.raw_command();
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let (stdin, stdout) = self.start(&mut command, true)?;
         // A stop that came before the program was kept here is heard now: it is ended at once, not when the sentence is made.
         if !live() {
             end_in_background(self.take());
@@ -213,14 +211,9 @@ impl Voice for PiperVoice {
         if !live() {
             return;
         }
-        let spawned = Command::new("aplay") // fixed-program: aplay
-            .args(["-r", &sound.rate.to_string(), "-f", "S16_LE", "-t", "raw", "-q", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        let Ok(mut child) = spawned else { return };
-        let stdin = child.stdin.take();
+        let mut command = Command::new("aplay"); // fixed-program: aplay
+        command.args(["-r", &sound.rate.to_string(), "-f", "S16_LE", "-t", "raw", "-q", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        let Ok((stdin, _)) = self.start(&mut command, false) else { return };
         let data = sound.data.clone();
         // On a thread of its own: a pipe that is full must not hold up the stop.
         std::thread::spawn(move || {
@@ -228,9 +221,6 @@ impl Voice for PiperVoice {
                 let _ = stdin.write_all(&data);
             }
         });
-        if !self.keep(child, false) {
-            return;
-        }
         loop {
             let mut kept = self.programs();
             let Some(child) = kept.aplay.as_mut() else { return }; // a stop took it, and ends it
@@ -285,20 +275,43 @@ mod tests {
         assert!(!has_output() && !wait_for_output(&|| true), "no look out, no output: nothing to wait for");
     }
 
+    /// How many programs with this marker in their command line are alive (a reaped program has none).
+    fn alive(marker: &str) -> usize {
+        let cmdline = |e: std::fs::DirEntry| std::fs::read(e.path().join("cmdline")).ok().map(|b| String::from_utf8_lossy(&b).replace('\0', " "));
+        std::fs::read_dir("/proc").map(|d| d.flatten().filter_map(cmdline).filter(|c| c.contains(marker)).count()).unwrap_or(0)
+    }
+
+    /// The program is started under the lock that the end closes: whichever comes first, nothing is left over. Before this, a program
+    /// that was started just as the shell ended was left over in 4 of 600 runs, for Piper and for `aplay` each.
     #[test]
-    fn a_program_started_while_the_shell_ends_is_ended_where_it_stands_and_never_kept() {
+    fn a_program_started_as_the_shell_ends_is_never_left_over() {
+        let marker = format!("31.{}", std::process::id());
+        for n in 0..300 {
+            let voice = Arc::new(PiperVoice::default());
+            let (starter, ender) = (voice.clone(), voice.clone());
+            let arg = marker.clone();
+            let start = std::thread::spawn(move || {
+                let mut command = Command::new("sleep"); // fixed-program: sleep
+                command.arg(&arg).stdin(Stdio::piped()).stdout(Stdio::piped());
+                starter.start(&mut command, n % 2 == 0).is_ok()
+            });
+            let end = std::thread::spawn(move || ender.end_all(Duration::from_secs(2)));
+            let started = start.join().unwrap();
+            end.join().unwrap();
+            assert!(voice.take().is_empty() || started, "nothing is kept that was not started");
+            end_in_background(voice.take());
+            wait_for_endings(Duration::from_secs(2));
+            assert_eq!(alive(&marker), 0, "run {n}: left over (started: {started})");
+        }
+    }
+
+    #[test]
+    fn nothing_is_started_once_the_shell_has_ended() {
         let voice = PiperVoice::default();
-        let sleeper = || Command::new("sleep").arg("30").stdin(Stdio::null()).spawn().expect("sleep"); // fixed-program: sleep
-        let before = sleeper();
-        assert!(voice.keep(before, true), "kept before the end");
         voice.end_all(Duration::from_secs(1));
-        let (late, pid) = {
-            let child = sleeper();
-            let pid = child.id();
-            (child, pid)
-        };
-        assert!(!voice.keep(late, false), "not kept once the shell is ending");
-        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "and ended and reaped when it was handed back");
+        let mut command = Command::new("sleep"); // fixed-program: sleep
+        command.arg("30");
+        assert!(voice.start(&mut command, true).is_err() && voice.start(&mut command, false).is_err());
         assert!(voice.take().is_empty());
     }
 }

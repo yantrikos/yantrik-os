@@ -1,7 +1,10 @@
 //! What a reply says for a person, as it arrives: its sentences, with no thinking, code, table, rule or step line.
 //!
 //! The reply comes in pieces of any size. A line is judged from its first characters (a fence, a pipe, a step
-//! mark, an indent), so that the first sentence of a line can be spoken before the line ends.
+//! mark, an indent), so that the first sentence of a line can be spoken before the line ends. A call inside a line
+//! (`web_search(query="x")`) is left out where it stands. Besides the sentences it keeps the **kept text**: every character of
+//! the lines handed to the cutter, each line end as `\n`, list marks taken off, nothing glued and nothing rewritten. The judge
+//! of `codes` reads that, and not the sentences.
 
 use crate::sentence::Sentencer;
 use crate::speakable::is_emoji;
@@ -31,38 +34,55 @@ pub struct Prose {
     block: Option<Block>,
     /// The line that was just decided to be skipped is a call that may go on over the next lines.
     opens_block: bool,
+    /// A word of a line that may turn out to be the name of a call (`web_search(query=`), held until it is known. A call is a name with
+    /// `_`, `.` or `:` in it and a bracket whose first thing is a quote, `{`, `[` or `name=`.
+    pending: String,
+    /// Everything that was handed to the cutter.
+    kept: String,
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')
 }
 
 impl Default for Prose {
     fn default() -> Self {
-        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false }
+        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false, pending: String::new(), kept: String::new() }
     }
 }
 
-/// Brackets and braces of a call, with the strings inside them: it closes when the first one does.
+/// Brackets and braces of a call, with the strings inside them: it closes when the first one does (a call of a name, when its bracket does).
 #[derive(Debug, Default)]
 struct Block {
     depth: usize,
-    in_string: bool,
+    quote: Option<char>,
     escaped: bool,
+    /// A call `name(...)`: round brackets count, and a string may be in single quotes.
+    parens: bool,
 }
 
 impl Block {
     /// One more character of it. True when it has closed.
     fn feed(&mut self, c: char) -> bool {
-        if self.in_string {
+        if let Some(quote) = self.quote {
             match (self.escaped, c) {
                 (true, _) => self.escaped = false,
                 (false, '\\') => self.escaped = true,
-                (false, '"') => self.in_string = false,
+                (false, c) if c == quote => self.quote = None,
                 _ => {}
             }
             return false;
         }
         match c {
-            '"' => self.in_string = true,
+            '"' => self.quote = Some('"'),
+            '\'' if self.parens => self.quote = Some('\''),
             '{' | '[' => self.depth += 1,
+            '(' if self.parens => self.depth += 1,
             '}' | ']' => {
+                self.depth = self.depth.saturating_sub(1);
+                return self.depth == 0;
+            }
+            ')' if self.parens => {
                 self.depth = self.depth.saturating_sub(1);
                 return self.depth == 0;
             }
@@ -83,7 +103,7 @@ impl Prose {
     pub fn finish(&mut self) -> Vec<String> {
         let rest = self.think.finish();
         let mut out = self.take(&rest);
-        self.end_line(&mut out, true);
+        self.end_line(&mut out);
         out
     }
 
@@ -97,7 +117,7 @@ impl Prose {
                 continue;
             }
             if ch == '\n' {
-                self.end_line(&mut out, false);
+                self.end_line(&mut out);
                 continue;
             }
             match self.kind {
@@ -110,7 +130,7 @@ impl Prose {
                         self.block = Some(block);
                     }
                 }
-                Kind::Say => out.extend(self.cut.push(ch.encode_utf8(&mut [0; 4]))),
+                Kind::Say => self.feed(ch, &mut out),
                 Kind::Undecided => {
                     if self.line.is_empty() && ch.is_whitespace() {
                         self.lead_tab |= self.lead == 0 && ch == '\t';
@@ -122,7 +142,7 @@ impl Prose {
                         self.kind = kind;
                         if kind == Kind::Say {
                             let body = strip_marker(&self.line).to_string();
-                            out.extend(self.cut.push(&body));
+                            body.chars().for_each(|c| self.feed(c, &mut out));
                         } else if std::mem::take(&mut self.opens_block) {
                             // A call or a list of values (`{ ... }`, `web_search({ ... })`, `Action Input: { ... }`): skipped to the end of
                             // it, wherever that is. It begins at the first brace or bracket of the line.
@@ -142,22 +162,68 @@ impl Prose {
         out
     }
 
-    fn end_line(&mut self, out: &mut Vec<String>, last: bool) {
+    fn end_line(&mut self, out: &mut Vec<String>) {
+        let mut said = self.kind == Kind::Say;
         if self.kind == Kind::Undecided {
             if let Some(Kind::Say) = self.decide(true) {
                 let body = strip_marker(&self.line).to_string();
-                out.extend(self.cut.push(&body));
+                body.chars().for_each(|c| self.feed(c, out));
+                said = true;
             }
         }
-        // A line that ends inside a run of digits is held back until the next text or the end is there.
-        if last || !self.cut.ends_in_digits() {
-            out.extend(self.cut.flush());
+        // What was held back as a call's name is words after all. A line end always ends the sentence.
+        self.let_go(out);
+        out.extend(self.cut.flush());
+        if said {
+            self.kept.push('\n');
         }
         self.line.clear();
         self.lead = 0;
         self.lead_tab = false;
         self.opens_block = false;
         self.kind = Kind::Undecided;
+    }
+
+    /// The kept text so far: every character handed to the cutter.
+    pub fn kept(&self) -> &str {
+        &self.kept
+    }
+
+    fn emit(&mut self, c: char, out: &mut Vec<String>) {
+        self.kept.push(c);
+        out.extend(self.cut.push(c.encode_utf8(&mut [0; 4])));
+    }
+
+    /// What was held back is handed to the cutter as it is.
+    fn let_go(&mut self, out: &mut Vec<String>) {
+        std::mem::take(&mut self.pending).chars().for_each(|c| self.emit(c, out));
+    }
+
+    /// One more character of a line that is for a person. A call inside it is dropped with all it holds, over as many lines as it takes.
+    fn feed(&mut self, ch: char, out: &mut Vec<String>) {
+        let open = self.pending.find('(');
+        let arg = open.map_or("", |at| &self.pending[at + 1..]);
+        let call = match open {
+            None => false,
+            Some(_) if arg.is_empty() => matches!(ch, '"' | '\'' | '{' | '['),
+            Some(_) => ch == '=',
+        };
+        if call {
+            let mut block = Block { depth: 1, parens: true, ..Block::default() };
+            block.feed(ch);
+            self.block = Some(block);
+            self.pending.clear();
+        } else if self.pending.len() < 64
+            && match open {
+                None => is_name_char(ch) || (ch == '(' && self.pending.contains(['_', '.', ':'])),
+                Some(_) => ch.is_ascii_alphabetic() || ch == '_' || (!arg.is_empty() && ch.is_ascii_alphanumeric()),
+            }
+        {
+            self.pending.push(ch);
+        } else {
+            self.let_go(out);
+            if is_name_char(ch) { self.pending.push(ch) } else { self.emit(ch, out) }
+        }
     }
 
     /// What the line is, once enough of it is here (`ended`: it is all here).
@@ -179,13 +245,13 @@ impl Prose {
             self.opens_block = matches!(first, '{' | '[');
             return Some(Kind::Skip);
         }
-        match call_line(t, ended) {
-            CallLine::Maybe => return None,
-            CallLine::Yes => {
-                self.opens_block = true;
-                return Some(Kind::Skip);
-            }
-            CallLine::No => {}
+        let lower = t.to_lowercase();
+        if lower.starts_with(LABEL) {
+            self.opens_block = true;
+            return Some(Kind::Skip);
+        }
+        if !ended && LABEL.starts_with(lower.as_str()) {
+            return None;
         }
         let count = t.chars().take(7).count();
         if count < 4 && !ended {
@@ -211,36 +277,8 @@ impl Prose {
     }
 }
 
-/// Whether a line begins a call that a mind printed in its text.
-enum CallLine {
-    /// Not enough of the line is here to tell.
-    Maybe,
-    Yes,
-    No,
-}
-
-/// `web_search({`, `shell.run([`, `web_search(query="...")`, `Action Input: {`: a name with a bracket and anything inside it, and the arguments may
-/// follow on the next lines. An ordinary word, `f(x)` or `web_search is a tool` is not a call: the name has `_`, `.` or `:` in it.
-fn call_line(t: &str, ended: bool) -> CallLine {
-    const LABEL: &str = "action input";
-    let lower = t.to_lowercase();
-    if lower.starts_with(LABEL) {
-        return CallLine::Yes;
-    }
-    if !ended && LABEL.starts_with(lower.as_str()) {
-        return CallLine::Maybe;
-    }
-    let name = t.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))).unwrap_or(t.len());
-    // A name that is all there is so far could still become a call; a long one is a word.
-    if name == t.len() {
-        return if ended || name > 40 { CallLine::No } else { CallLine::Maybe };
-    }
-    if t[name..].starts_with('(') && t[..name].contains(['_', '.', ':']) {
-        CallLine::Yes
-    } else {
-        CallLine::No
-    }
-}
+/// The label of a call printed as a line (`Action Input: {`).
+const LABEL: &str = "action input";
 
 /// A receipt line of a tool or a shop: `Receipt: ...`, `✓ Done`.
 fn is_receipt(t: &str) -> bool {

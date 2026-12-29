@@ -2,7 +2,7 @@
 //!
 //! * [`prose`] and [`sentence`]: what a reply says for a person, as it arrives, cut into sentences;
 //! * [`speakable`] (with `speech`): one sentence made fit to be heard, and what was left out of it;
-//! * [`marks`]: the safe reads, by name; [`codes`] (with `digits`): secrets, never read; `allow`: "Allow" and the desktop's voice, never;
+//! * [`marks`]: the safe reads, by name; [`codes`] (with `digits`): one judge over the answer as written, asked before anything is said: secrets stay on the screen; `allow`: "Allow" and the desktop's voice, never;
 //! * [`budget`]: how much is read before "The rest is on the screen."; [`ending`]: the voice's programs, ended off the thread that asks;
 //! * [`queue`]: one queue, one voice, the next sentence made while one is said, quiet at once; [`turn`]: one turn, begun, answered, ended.
 
@@ -29,11 +29,7 @@ pub const PRIVATE_CHAT: &str = "There is something private in this chat, so I an
 pub const CODE_ON_SCREEN: &str = "It's on the screen.";
 
 #[cfg(test)]
-pub(crate) mod codes_tests;
-#[cfg(test)]
 mod ending_tests;
-#[cfg(test)]
-mod numbers_tests;
 #[cfg(test)]
 mod speech_tests;
 #[cfg(test)]
@@ -50,3 +46,5 @@ mod speakable_tests;
 mod turn_tests;
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod table_tests;

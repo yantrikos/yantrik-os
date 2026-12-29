@@ -1,21 +1,22 @@
-//! What is never read aloud, whatever the marks of the chat say: secrets. The rule is the same whether the text comes whole, letter by
-//! letter or split anywhere (it is judged sentence by sentence, after the cut), on the text as written and on what the voice would say.
+//! What is never read aloud, whatever the marks of the chat say: secrets. One pure judge, [`hidden`], asked over the answer as it was
+//! written (the text of the lines the cutter was given, nothing glued or rewritten) before anything of it is spoken; the same text gives
+//! the same answer however it was cut or arrived. Yes means nothing that waits is said, nor anything after it ([`crate::CODE_ON_SCREEN`], once).
 //!
-//! From the first sentence that holds one of these, the rest of the answer stays on the screen ([`crate::CODE_ON_SCREEN`], once):
+//! It says yes to:
 //!
 //! * a secret word (`password`, `PIN`, `OTP`, `CVV`, `API key`, `seed phrase`, ...; whole words, any case, accents folded; in German
-//!   also as the beginning or end of a compound: `Routerpasswort`). In the person's question: the whole answer stays on the screen;
-//! * `code`, `key`, `combination` and `verification` with a value, in the same sentence or the next: three digits or more, a word of
-//!   letters and digits, or two number words ("nine fifteen"). "The codebase has 12 crates" is spoken. `code` as the end of a word
-//!   only in German (`Türcode`). In the question they only arm the rule ("what is my locker code" with "It's 4821.");
-//! * a run of twelve digits or more, or the shape 3-2-4 ([`crate::digits`]), and four number words in a row.
+//!   also as the beginning or end of a compound: `Routerpasswort`), in the question or in the text;
+//! * twelve digits or more in a run, or the shape 3-2-4 in one ([`crate::digits`]), and four number words in a row;
+//! * a weak word (`code`, `key`, `combination`, `verification`, and any word that ends in `code`) with a value: in the question, a value
+//!   anywhere in the answer; in the text, a value within 100 characters after it or 40 before it. Nothing is taken out before this count
+//!   but a few harmless phrases (`error code`, `dress code`, `key points`).
 //!
-//! Signs of no width and soft hyphens are taken out before anything is judged. A named limit: the rule only looks forward. "It is 4821.
-//! That is your locker code." is spoken up to the second sentence. It errs toward the screen ("pin it to the top"); number words are
-//! listed in English, German and Spanish only.
+//! Named limits: it errs toward the screen ("pin it to the top", "Unicode 15 has 149,813 characters"). It misses a value said well before
+//! its word ("It is 4821. That is your locker code." is spoken up to the second sentence), a password after an everyday word ("pass is
+//! bluehorse"), a code of two digits, and a bank account number with letters in it. Number words are listed in English, German and Spanish
+//! only; dates and times that are real are not counted as runs.
 
-use crate::digits::{ascii_digits, has_a_long_run, without_dates_and_amounts, words_in_a_row};
-use crate::speech::english;
+use crate::digits::{ascii_digits, has_a_long_run, holds_a_value, words_in_a_row};
 
 /// Whole words and phrases (accents folded, any case) that introduce a secret, in the languages that ship with the desktop: English,
 /// German, Spanish, French and Portuguese for the words; digit words in English, German and Spanish only (the others are not checked).
@@ -40,30 +41,24 @@ const SECRET_RUN: &[&str] = &[
 ];
 
 /// Words that are a secret only when a value goes with them.
-const WEAK_SPACED: &[&str] = &["code", "codes", "key", "keys", "combination", "combinations", "combinacion", "verification", "codigo", "clave", "schlussel", "cle"];
-/// The same, joined in German (`Turcode`, `Zugangscode`, `Zahlenkombination`): as the end of a word `code`, and only where the text is not English.
-const WEAK_JOINED: &[&str] = &["code", "schlussel", "kombination"];
+const WEAK_SPACED: &[&str] = &["code", "codes", "key", "keys", "combination", "combinations", "combinacion", "verification", "codigo", "clave", "schlussel", "cle", "kombination"];
+/// The same as the end of a word, in every language (`keycode`, `Turcode`, `Zugangscode`, `Zahlenkombination`). `keyboard` is a word of its own.
+const WEAK_ENDS: &[&str] = &["code", "codes", "schlussel", "kombination"];
 const WEAK_RUN: &[&str] = &["\u{915}\u{94b}\u{921}", "\u{643}\u{631}\u{645}\u{632}", "\u{30b3}\u{30fc}\u{30c9}", "\u{ce54}\u{b4dc}", "\u{4ee3}\u{7801}", "\u{4ee3}\u{78bc}"];
 
-/// What was judged of the sentences so far in one answer.
-#[derive(Debug, Default)]
-pub struct Watch {
-    /// A secret was met: the rest of the answer stays on the screen.
-    hidden: bool,
-    /// The sentence before held `code` or `key`: a value in this one makes it a secret.
-    weak_before: bool,
-    /// The question named `code` or `key`: the first sentence that holds a value is a secret.
-    question_weak: bool,
-}
 
-/// Lower case, white space collapsed, digits of every script as `0`-`9`, accents and combining signs folded away (`contraseña` written
-/// with a separate sign too): the same word whichever way it was typed.
+/// Phrases that look like a weak word and are not a secret: taken out whole before the weak words are looked for.
+const HARMLESS_CODES: &[&str] = &["error", "area", "country", "postal", "zip", "dress", "source", "status", "exit", "bar", "qr"];
+const HARMLESS_KEYS: &[&str] = &["point", "points", "date", "dates", "thing", "things", "idea", "ideas", "figure", "figures", "person", "people"];
+
+/// Lower case, white space collapsed, digits of every script as `0`-`9`, accents and combining signs folded away, signs of no width and
+/// `*`, backticks and `~` taken out ("pass**word**", "**4111** 1111"), and the dots between single letters ("P.I.N."): the text as it is heard.
 fn fold(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+    let mut out: Vec<char> = Vec::with_capacity(s.len());
     for c in ascii_digits(s).chars().flat_map(char::to_lowercase) {
         match c {
             '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => {}
-            '\u{300}'..='\u{36f}' => {}
+            '\u{300}'..='\u{36f}' | '*' | '`' | '~' => {}
             '\u{e0}'..='\u{e5}' => out.push('a'),
             '\u{e7}' => out.push('c'),
             '\u{e8}'..='\u{eb}' => out.push('e'),
@@ -72,31 +67,40 @@ fn fold(s: &str) -> String {
             '\u{f2}'..='\u{f6}' => out.push('o'),
             '\u{f9}'..='\u{fc}' => out.push('u'),
             '\u{fd}' | '\u{ff}' => out.push('y'),
-            '\u{df}' => out.push_str("ss"),
+            '\u{df}' => out.extend(['s', 's']),
             c => out.push(c),
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let single = |i: usize| out[i].is_alphabetic() && (i == 0 || !out[i - 1].is_alphabetic());
+    let spelled: String = (0..out.len())
+        .filter(|&i| !(out[i] == '.' && i > 0 && single(i - 1) && out.get(i + 1).is_some_and(|c| c.is_alphabetic())))
+        .map(|i| out[i])
+        .collect();
+    spelled.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-/// Whether `phrase` stands in `text` as whole words.
-fn has_phrase(text: &str, phrase: &str) -> bool {
-    let mut from = 0;
+/// Where `phrase` stands in `text` as whole words (byte indices).
+fn phrase_at(text: &str, phrase: &str) -> Vec<usize> {
+    let (mut from, mut found) = (0, Vec::new());
     while let Some(at) = text[from..].find(phrase) {
         let start = from + at;
         let end = start + phrase.len();
         let before = text[..start].chars().next_back().is_none_or(|c| !is_word_char(c));
         let after = text[end..].chars().next().is_none_or(|c| !is_word_char(c));
         if before && after {
-            return true;
+            found.push(start);
         }
         from = start + text[start..].chars().next().map_or(1, char::len_utf8);
     }
-    false
+    found
+}
+
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    !phrase_at(text, phrase).is_empty()
 }
 
 /// Whether a word of the text begins or ends with one of the parts.
@@ -108,80 +112,56 @@ fn strong_in(text: &str) -> bool {
     SECRET_SPACED.iter().any(|w| has_phrase(text, w)) || has_joined(text, SECRET_JOINED) || SECRET_RUN.iter().any(|w| text.contains(w))
 }
 
-/// `code` and its kin; a German compound only in a text that is not English (`Türcode`, but not `codebase`, `coder` or `barcode`).
-fn weak_in(text: &str) -> bool {
-    WEAK_SPACED.iter().any(|w| has_phrase(text, w)) || WEAK_RUN.iter().any(|w| text.contains(w)) || (!english(text) && has_joined(text, WEAK_JOINED))
-}
-
-/// What a question asks about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Asked {
-    Nothing,
-    /// `code` or `key`: the answer is left out from the first sentence that holds a value.
-    Code,
-    /// A secret word: the whole answer stays on the screen.
-    Secret,
-}
-
-pub fn question_asks_for(question: &str) -> Asked {
-    let text = fold(question);
-    if strong_in(&text) {
-        Asked::Secret
-    } else if weak_in(&text) {
-        Asked::Code
-    } else {
-        Asked::Nothing
-    }
-}
-
-/// Three digits or more (dates, times and amounts do not count), a word of letters and digits, or two number words ("nine fifteen").
-fn holds_a_value(text: &str, words: bool) -> bool {
-    let plain = without_dates_and_amounts(text);
-    let mixed = plain.split_whitespace().any(|w| w.chars().count() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(char::is_alphabetic));
-    plain.chars().filter(char::is_ascii_digit).count() >= 3 || mixed || (words && words_in_a_row(&plain) >= 2)
-}
-
-/// What one text (the raw sentence, or what the voice would say of it) holds.
-#[derive(Default)]
-struct Facts {
-    strong: bool,
-    weak: bool,
-    value: bool,
-    pattern: bool,
-}
-
-impl Facts {
-    /// `said`: what the voice would say of a sentence (its times are words by then, and are no value).
-    fn of(text: &str, said: bool) -> Facts {
-        let folded = fold(text);
-        Facts { strong: strong_in(&folded), weak: weak_in(&folded), value: holds_a_value(&folded, !said), pattern: has_a_long_run(&folded) || words_in_a_row(&folded) >= 4 }
-    }
-
-    fn or(self, other: Facts) -> Facts {
-        Facts { strong: self.strong | other.strong, weak: self.weak | other.weak, value: self.value | other.value, pattern: self.pattern | other.pattern }
-    }
-}
-
-impl Watch {
-    /// The person's question, asked before the answer: what it names arms the rule.
-    pub fn question(&mut self, asked: Asked) {
-        self.question_weak |= asked == Asked::Code;
-    }
-
-    /// A new start of the same answer (a mind took back what it streamed): what was met is forgotten, what was asked is not.
-    pub fn restart(&mut self) {
-        *self = Watch { question_weak: self.question_weak, ..Watch::default() };
-    }
-
-    /// Whether this sentence of the answer is left out. Asked once for every sentence, in order, with the sentence as written and what
-    /// the voice would say of it (`None`: nothing).
-    pub fn leaves_out(&mut self, raw: &str, spoken: Option<&str>) -> bool {
-        if self.hidden {
-            return true;
+/// The text with the harmless phrases taken out (each is a space).
+fn without_harmless(text: &str) -> String {
+    let phrases = HARMLESS_CODES.iter().flat_map(|w| [format!("{w} code"), format!("{w} codes")]).chain(HARMLESS_KEYS.iter().map(|w| format!("key {w}")));
+    let mut text = text.to_string();
+    for phrase in phrases {
+        for at in phrase_at(&text.clone(), &phrase).into_iter().rev() {
+            text.replace_range(at..at + phrase.len(), &" ".repeat(phrase.len()));
         }
-        let facts = spoken.map_or_else(|| Facts::of(raw, false), |s| Facts::of(raw, false).or(Facts::of(s, true)));
-        self.hidden = facts.strong || facts.pattern || (facts.weak || self.weak_before || self.question_weak) && facts.value;
-        self.weak_before = facts.weak;
-        self.hidden
     }
+    text
+}
+
+/// Where the weak words of a text are, as the characters before and after which a value counts: 40 before, 100 after.
+fn near_a_weak_word(text: &str, value: impl Fn(&str) -> bool) -> bool {
+    let text = without_harmless(text);
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, c) in chars.iter().copied().chain(std::iter::once(' ')).enumerate() {
+        match (is_word_char(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                let word: String = chars[s..i].iter().collect();
+                if WEAK_SPACED.contains(&word.as_str()) || WEAK_ENDS.iter().any(|e| word.ends_with(e)) {
+                    words.push((s, i));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    for run in WEAK_RUN {
+        let width = run.chars().count();
+        words.extend(text.match_indices(run).map(|(b, _)| text[..b].chars().count()).map(|s| (s, s + width)));
+    }
+    words.iter().any(|&(s, e)| value(&chars[s.saturating_sub(40)..(e + 100).min(chars.len())].iter().collect::<String>()))
+}
+
+fn has_weak(text: &str) -> bool {
+    near_a_weak_word(text, |_| true)
+}
+
+/// Whether this answer, as it was written, stays on the screen. `question` is the person's, `text` is the kept text of the answer (every
+/// line the cutter was given, line ends as `\n`), or the part of it that is whole words. No memory: the same two texts, the same answer.
+pub fn hidden(question: &str, text: &str) -> bool {
+    let (question, text) = (fold(question), fold(text));
+    strong_in(&question)
+        || strong_in(&text)
+        || has_a_long_run(&text)
+        || words_in_a_row(&text) >= 4
+        || (has_weak(&question) && holds_a_value(&text))
+        || near_a_weak_word(&text, holds_a_value)
 }

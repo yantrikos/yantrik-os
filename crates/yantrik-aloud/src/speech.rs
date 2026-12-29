@@ -24,7 +24,7 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 
 const UNITS: &[(&str, &str)] = &[
     ("\u{b0}C", "degrees Celsius"), ("\u{2103}", "degrees Celsius"), ("\u{b0}F", "degrees Fahrenheit"), ("\u{2109}", "degrees Fahrenheit"), ("\u{b0}", "degrees"),
-    ("km/h", "kilometres per hour"), ("kmh", "kilometres per hour"), ("kph", "kilometres per hour"), ("mph", "miles per hour"), ("m/s", "metres per second"),
+    ("m/s\u{b2}", "metres per second squared"), ("km/h", "kilometres per hour"), ("kmh", "kilometres per hour"), ("kph", "kilometres per hour"), ("mph", "miles per hour"), ("m/s", "metres per second"),
     ("GB", "gigabytes"), ("MB", "megabytes"), ("KB", "kilobytes"), ("kB", "kilobytes"), ("TB", "terabytes"), ("GHz", "gigahertz"), ("MHz", "megahertz"),
     ("m\u{b2}", "square metres"), ("km\u{b2}", "square kilometres"), ("cm\u{b2}", "square centimetres"), ("m\u{b3}", "cubic metres"), ("cm\u{b3}", "cubic centimetres"),
     ("kg", "kilograms"), ("km", "kilometres"), ("cm", "centimetres"), ("mm", "millimetres"), ("%", "percent"),
@@ -37,7 +37,7 @@ fn is_unsayable(c: char) -> bool {
 
 /// A real formula: a word with `/`, `^`, `=` or `_` together with a sign no voice can say (`1/λ⁴`, `k_B^2`). A Greek word is a word.
 fn is_formula(token: &str) -> bool {
-    token.contains(['/', '^', '=', '_']) && token.chars().any(is_unsayable)
+    token.contains(['/', '^', '=', '_']) && token.chars().any(is_unsayable) && unit(token).is_none()
 }
 
 /// Whether the words of a text are not more of another language than of English: the words that English has the most of (`the`, `and`,
