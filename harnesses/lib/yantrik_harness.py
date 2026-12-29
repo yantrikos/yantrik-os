@@ -80,8 +80,7 @@ EVENT = "harness.event"
 # The conversation every turn is in when a harness holds only one, or the desktop is older than
 # conversations.
 MAIN = "main"
-# The desktop refuses an event heavier than this, as JSON (crates/yantrik-harness protocol.rs).
-# A long output is sent as several `tool_output` events, each well under it.
+# A long output is sent as several `tool_output` events, each below the desktop's 64 KiB JSON limit.
 MAX_EVENT_BYTES = 64 * 1024
 EVENT_PIECE_BYTES = 48 * 1024
 # What one `redact` may carry (crates/yantrik-harness/src/redact.rs): at most this many needles,
