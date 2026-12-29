@@ -1094,6 +1094,49 @@ chat, a stop, a lock or a new search); anything else asks. One search at a time 
 one card waiting per agent. Each turn leaves one receipt line (`receipts::Web`), written before the
 first request leaves: the person reads the words and the addresses, an agent only the counts.
 
+**Where a search goes (#2121).** The person's own SearXNG when it is set. Else the search of a model
+account that is shared, is Groq, has its key within reach and has room left today (`web_place.rs`):
+the card and the receipt say "Groq, or DuckDuckGo and Google if that fails". Else the browser's engines,
+as before. The shell asks; a mind never does. The request is `POST /v1/search` on the gateway, answered
+only to the token of the harness `yantrik-shell`, which the shell mints in memory and gives to nobody
+(a mind's own token is a 403). It carries the words only: the gateway sends Groq the words, one fixed
+instruction and the `browser_search` tool, and reads only `executed_tools[].search_results.results[]`;
+the model's own answer is thrown away. Up to ten results (title 120, extract 400 characters, no hidden or
+direction signs, no private or local address, each address once) go on in the shape the engines' results
+have, as outside text. A spent day, no answer or no results ask the engines, because the card said so.
+Round 2: only an account at `https://api.groq.com` is taken, and the card says "Groq" whatever it is
+called (`account_search::as_groq`). A mind cannot search through an account by the chat route either:
+`/v1/chat/completions` passes only tools of the type `function`, and refuses `web_search_options`,
+`plugins`, any setting or model name that searches (`:online`, `compound`, `sonar`, `search`) in one
+sentence before any account is asked (`own_search.rs`). After a 429 the account rests for the time Groq
+names and the next search goes to the engines at once. The place on the card is read from what was last
+found (`gateway/search.rs`), never from the vault on the drawing thread; a worker finds it again. An
+account with no room when the card is answered is not a changed setting: the card named the engines too.
+A Stop, Plan mode, a lock or Private mode ends the running request at Groq.
+
+Web 3b: the two tools for every mind (`yos-mcp`, `web_search` and `web_fetch`).
+
+- **The bridge passes on only that.** It sends the shell's action the arguments it takes (`words`; `number` or `address` and `from`) and,
+  for `web_fetch`, one it alone knows: `carry`, the bytes the way to the mind can carry (`YOS_MCP_CARRY_BYTES`, set by the Mind and
+  DeepSeek to what they keep of a result; the bridge's own 24,000 less the fence otherwise). It raises no card and takes no approval id:
+  the shell's is the one, also in a conversation that has read private things. Neither is in `mark_act` (the shell marked `outside`
+  before the request left; a `read` would make every later command ask).
+- **Nothing is lost on the way.** A part is cut in bytes (`page_part.rs`), so text outside ASCII fits too, and the `from` it names is where
+  the text the mind got ended. The part is in the fence outside content has (`--- page begins ... ---`, `--- page ends ---`), with a page's
+  own line that looks like a fence prefixed.
+- **Time.** The shell holds both for as long as a card, the browser's start and the request take, each named once in `web_send.rs`. Every harness's call limit is 300 s (the Mind and DeepSeek 300 s,
+  Pi `CALL_TIMEOUT_MS`, Hermes `timeout: 300`), so none gives up first; a test holds each to it. OpenClaw's own tool limit is its
+  own setting and was not found here.
+- **Steering.** `web_go` to the results page of a known search engine (`search_pages.rs`: one short list) is refused before any card and
+  names `web_search`; it goes through, with its usual card, when `web_search` failed in this turn or the person's own words in the turn
+  name that site. After the person's no, the answer says to try no other way (not `web_go`, not a command).
+- **The others.** A phone's turn: "You can ask for this at the computer." A helper (no turn of the person's open for it): "You cannot
+  search the web from here; the person can ask for it in the chat." Another search running: "Another search is running; try again in a minute."
+- **Hermes.** Its own `web` and `browser` toolsets stay off (`hermes_config.py check` fails on them, on the platform's list and in
+  `delegation.toolsets`), so there is one `web_search` on offer: the desktop's. Hermes's scheduled jobs run on the platform's toolsets,
+  which the same check reads; anything its config does not say is Hermes's. OpenClaw has no toolset of this name here; its tool list
+  is the bridge's.
+
 Web 2b (the security review of the first cut):
 
 - **Every request counts.** The place among the three free pages is taken under the lock before the request

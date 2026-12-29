@@ -197,6 +197,24 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         crate::private_mode::is_on()
     }
 
+    /// The account whose own search the shell uses (#2121, step 1): a Groq account (the free row or one typed in) that the person
+    /// shares with, and whose key is within reach. Another that costs money for a search is not used in this step.
+    fn search_account(&self) -> Result<Target, Refusal> {
+        let mut why = None;
+        for a in ai_accounts::accounts().iter().filter(|a| a.provider_type == "groq") {
+            match self.target(&a.id, yantrik_gateway::account_search::MODEL) {
+                // Only Groq's own address gets the key, and the card says "Groq" whatever the person called the account.
+                Ok(target) if target.sharing == Sharing::Share && !target.unasked => match yantrik_gateway::account_search::as_groq(target) {
+                    Ok(target) => return Ok(target),
+                    Err(refusal) => why = Some(refusal),
+                },
+                Ok(target) => why = Some(yantrik_gateway::policy::not_shared(&target.provider)),
+                Err(refusal) => why = Some(refusal),
+            }
+        }
+        Err(why.unwrap_or_else(|| Refusal::new(404, "no_search_account", "No Groq account of yours does a search for this desktop.")))
+    }
+
     fn room(&self, account: &str, model: &str) -> yantrik_gateway::Room {
         room_of(account, model)
     }
@@ -245,6 +263,16 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             Err(Unpicked::TooSmall(words)) => Err(Refusal::new(413, "pick_too_small", words)),
             Err(Unpicked::Nothing(_)) => Err(yantrik_gateway::server::no_pick()),
         }
+    }
+
+    /// What the person themselves picked: this mind's stored pick and the default pick. Never what `picked` falls to when nothing is picked
+    /// or the pick is too small (the first usable model): a model that searches by itself is sent only on these (#2121).
+    fn picked_by_person(&self, harness: &str) -> Vec<String> {
+        [crate::picker::remembered_model(harness), crate::picker::default_model()].into_iter().flatten().collect()
+    }
+
+    fn address(&self, account: &str) -> Option<String> {
+        ai_accounts::accounts().iter().find(|a| a.id == account).map(|a| a.base_url.clone())
     }
 
     fn private_lane(&self) -> Option<String> {

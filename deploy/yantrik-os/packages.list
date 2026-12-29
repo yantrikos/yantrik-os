@@ -17,7 +17,7 @@
 # arguments, never through a shell, and only names the mirror has exactly: apt-get would read
 # any other name with `.` or `+` in it as a regex.
 #
-# What is NOT here: the kernel, the boot loader, live-boot, firmware, mbpfan, guest tools and the
+# What is NOT here: the kernel, the boot loader, live-boot, firmware (but for sound), mbpfan, guest tools and the
 # installer's own tools. The image installs those in its own steps, some only where they fit the
 # hardware, and an installed machine must never be given live-boot or the other boot loader.
 
@@ -32,6 +32,11 @@ wireplumber
 # device; without this it opens the card directly, and a USB webcam mic refuses the format.
 pipewire-alsa
 pulseaudio-utils
+# Sound on Intel laptops from about 2018 on (#2139): their microphone, and often all sound, goes through a signal
+# processor that is mute without its firmware. Here, not in the image's firmware step, so that a machine that is
+# already installed gets it too. The kernel loads it at the next start.
+firmware-sof-signed
+firmware-intel-sound
 python3-websocket
 fontconfig
 # The capture bar (design/capture-2026-10-15.md): the screenshot, the region a person drags, the

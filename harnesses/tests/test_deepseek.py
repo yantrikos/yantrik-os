@@ -387,7 +387,7 @@ class DeepSeekTests(unittest.TestCase):
         handler = yantrik_deepseek.handler(config, log=self.logged.append)
         turn, _ = recording_turn("hi", conversation="c-aaaaaa", agent_token="a" * 32)
         tools = handler._for(turn).tools
-        self.assertEqual(tools.env, {"YANTRIK_AGENT_TOKEN": "a" * 32})
+        self.assertEqual(tools.env, {"YANTRIK_AGENT_TOKEN": "a" * 32, "YOS_MCP_CARRY_BYTES": "6000"}, "and how much of a result it keeps (#2049)")
         handler.close()
 
     # ── failures a person can act on ────────────────────────────────────

@@ -5,9 +5,9 @@ use yantrik_ipc_transport::gate::{self, Authority, Mode as GateMode};
 use super::*;
 use crate::mind_mode::{Decision, Mode};
 
-/// The most one web action may take, card and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is never given up on
-/// while the shell is still going to send.
-const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + 50);
+/// The most one web action may take, card, the browser's start and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is
+/// never given up on while the shell is still going to send. Ten seconds for the answer to travel.
+const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 10);
 
 fn production() -> &'static str {
     include_str!("control_web.rs").split("#[cfg(test)]").next().unwrap()
@@ -119,7 +119,12 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
     assert_eq!(may_go(false, false, false, false), Some(STOPPED), "a Stop, or a turn that is not open any more");
     for said in [PRIVATE, PLAN, LOCKED, STOPPED] {
         assert!(said.to_lowercase().contains("nothing was sent"), "{said}");
+        // The same once the request was out: never that nothing was sent, and read by the person as the same thing.
+        assert!(late(said).contains("may already have been sent") && !late(said).contains("nothing was sent"), "{}", late(said));
+        let read = |words: &str| crate::assistant_words::refusal_sentence(words, "use web search");
+        assert_eq!(read(late(said)), read(said));
     }
+    assert_eq!([late(PRIVATE), late(PLAN), late(LOCKED), late(STOPPED)], [PRIVATE_LATE, PLAN_LATE, LOCKED_LATE, STOPPED_LATE]);
 }
 
 /// An Allow, and then a Stop at once: both the send and the answer look again, in `web_send::send` (its order is tested there with
@@ -128,9 +133,12 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
 #[test]
 fn an_allow_and_then_a_stop_sends_nothing() {
     let (send, read) = (body("send_search"), body("read_page"));
+    assert!(send.contains("web_send::send(&gates, crate::web_place::limit_of(place), request)"), "a search's time is its place's");
+    assert!(read.contains("web_send::send(&gates, REQUEST_MOST, request)"), "a page's is the engines' own");
     for (what, code) in [("send_search", send), ("read_page", read)] {
-        assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)?"), "{what}: the one way a request leaves");
+        assert!(code.contains("web_send::send(&gates, "), "{what}: the one way a request leaves");
         assert!(code.contains("may_go: &|| may_go_now(&c.agent, c.turn)"), "{what}: Private, Plan, a lock and a Stop are read as the gate's");
+        assert!(code.contains("may_show: &|| may_show_now(&c.agent, c.turn)"), "{what}: and once more when the request has ended");
         assert!(code.contains("receipt: &||") && code.contains("mark_outside: &||"), "{what}");
     }
     assert!(send.find("web_send::send(").unwrap() < send.find(".searched(").unwrap(), "what is remembered comes out of the send");
@@ -142,7 +150,7 @@ fn an_allow_and_then_a_stop_sends_nothing() {
 #[test]
 fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
     let send = body("send_search");
-    assert!(send.contains("&Place::now() != place") && send.contains("SETTING_CHANGED"));
+    assert!(send.contains("!place.card_names(&crate::web_place::now_fresh())") && send.contains("SETTING_CHANGED"));
     assert_ne!(Place::Browser, Place::Unusable("x".into()));
     assert!(SETTING_CHANGED.contains("nothing was sent"));
     let asked = body("search_asked");
@@ -152,11 +160,11 @@ fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
 #[test]
 fn the_words_are_judged_before_any_card_and_the_card_before_anything_is_sent() {
     let asked = body("search_asked");
-    let order = ["Words::new(", "Place::now()", "quiet_left::<WebAsk>(", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
+    let order = ["Words::new(", "web_place::now()", "held_back(&c.agent", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
     let at: Vec<usize> = order.iter().map(|n| asked.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     let fetch = body("fetch_asked");
-    let order = ["caller()", "address_of(", "PageText::unreadable(", ".plan(", "Asking::<WebAsk>::enter(", ".claim(", "quiet_left::<WebAsk>(", "raise(&c, FETCH_QUESTION", "answered(&c, id", "read_page("];
+    let order = ["caller()", "address_of(", "PageText::unreadable(", ".plan(", "Asking::<WebAsk>::enter(", ".claim(", "held_back(&c.agent", "raise(&c, FETCH_QUESTION", "answered(&c, id", "read_page("];
     let at: Vec<usize> = order.iter().map(|n| fetch.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
 }
@@ -234,6 +242,14 @@ fn every_word_for_a_mind_is_one_sentence_that_says_what_to_do_next() {
         assert!(!said.contains('\n'));
     }
     assert!(NO.contains("do not ask again") && SETTING_CHANGED.contains("Ask again"));
+    // Web 3b: what the others are told, in the words the spec gives, and after a no no other way is offered.
+    assert!(PHONE.ends_with("You can ask for this at the computer."), "{PHONE}");
+    assert!(NO_TURN.contains("Nothing was sent") || NO_TURN.contains("nothing was sent"));
+    assert!(NO_TURN.ends_with("You cannot search the web from here; the person can ask for it in the chat."), "{NO_TURN}");
+    assert!(!NO_TURN.contains("gave you this work"), "it names no agent the reader may not have: {NO_TURN}");
+    for no in [NO.to_string(), outcome(Some(Status::Denied), "search").unwrap(), outcome(Some(Status::Denied), "page").unwrap()] {
+        assert!(no.contains("not web_go, not a command"), "after a no, no other way is offered: {no}");
+    }
     assert!(outcome(Some(Status::Denied), "page").unwrap().contains("said no to this page"));
     assert!(outcome(Some(Status::Granted), "page").is_none());
     for status in [Some(Status::Pending), Some(Status::Expired), None] {
@@ -260,13 +276,34 @@ fn the_receipt_comes_first_and_the_outside_text_goes_to_its_own_list() {
 
 #[test]
 fn the_longest_wait_is_pinned_as_mails_is() {
-    assert_eq!(LONGEST, Duration::from_secs(175));
+    assert_eq!(LONGEST, Duration::from_secs(315), "the card 125, the account 25, the browser's start 75, the request 80, and ten to travel");
     let yos = include_str!("../../../deploy/yantrik-os/yos");
-    assert!(yos.contains("\"web_search\": 175") && yos.contains("\"web_fetch\": 175"), "yos waits at least as long as the whole of one");
+    assert!(yos.contains("\"web_search\": 320") && yos.contains("\"web_fetch\": 290"), "yos waits at least as long as the whole of one");
     assert!(yos.contains("WEB_ASKED = (\"web_search\", \"web_fetch\")"));
     assert!(LONGEST > WAIT, "the request has time after the card");
-    assert!(WAIT + REQUEST_MOST <= LONGEST, "a card's wait and the request's own time fit in what `yos` waits, so the mind hears the true end");
-    assert_eq!(REQUEST_MOST, Duration::from_secs(45));
+    assert!(WAIT + crate::web_place::ACCOUNT_MOST + START_MOST + REQUEST_MOST <= LONGEST, "a card's wait, the browser's start and the request's own time fit in what `yos` waits, so the mind hears the true end");
+}
+
+/// The browser's start has a time of its own, apart from the request's: warmed before the request's clock starts (#2049, round 6), by the
+/// one name each, and the sums fit: the start, both engines and the plain page, then the card, in what the bridge waits.
+#[test]
+fn the_browsers_start_is_warmed_before_the_requests_clock_and_the_times_add_up() {
+    assert_eq!(START_MOST, yantrik_companion::tools::browser::START_MOST);
+    assert_eq!(REQUEST_MOST, yantrik_companion::tools::browser::REQUEST_MOST);
+    assert!(START_MOST > Duration::from_secs(60), "the start is allowed more than the sixty seconds it was never given");
+    assert!(REQUEST_MOST > Duration::from_secs(45), "two engines and the plain page do not fit in forty-five seconds");
+    let asked = body("search_asked");
+    let (warm, answered_at, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("answered(&c, id").unwrap(), asked.find("send_search(").unwrap());
+    assert!(answered_at < warm && warm < send_at, "warmed after the Allow and before the request leaves, so its clock does not hold the start");
+    assert!(body("warm_first").contains("web_send::warmed(START_MOST"), "with the start's own time");
+    assert!(!body("send_search").contains("warm"), "the request's own clock never holds the start");
+    let yos = include_str!("../../../deploy/yantrik-os/yos");
+    let bridge: u64 = yos.split("\"web_search\": ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("web_search's wait in yos");
+    assert!(WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() <= bridge, "card + the account + start + engines + plain page fit in what `yos` waits");
+    // And what the bridge (`yos-mcp`) waits for `yos` is more than `yos` waits, by `yos`'s own margin.
+    let bridge_waits: u64 = include_str!("../../../deploy/yantrik-os/yos-mcp").split("WEB_ASKED_TIMEOUT = ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("WEB_ASKED_TIMEOUT in yos-mcp");
+    assert!(bridge_waits >= bridge + 20, "the bridge waits longer than `yos` does, with its margin: {bridge_waits}");
+    assert!(bridge_waits >= WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 20);
 }
 
 /// The one desktop-wide gate is the one in `web_turn`, and every search takes it.
@@ -308,6 +345,21 @@ fn the_wait_for_a_card_ends_with_the_agents_turn() {
     assert!(wait.contains("Waited::Gone") && wait.contains("STOPPED"), "gone is not a no, and the agent is not left alone for it");
 }
 
+/// Round 7: a failed start is passed on (the request does not start the browser again), and a Stop in the start lets the place go.
+#[test]
+fn a_failed_start_is_said_once_and_a_stop_during_it_lets_the_place_go() {
+    let asked = body("search_asked");
+    let (warm, send_at) = (asked.find("warm_first(").expect("warmed"), asked.find("send_search(").unwrap());
+    assert!(warm < send_at);
+    assert!(asked.contains("Warm::Failed(said) => Some(said)") && asked.contains("Warm::Gone => return Err(STOPPED"), "both ends are answered, not dropped");
+    // Round 8: a browser that did not start is no end of the search; the plain page is still asked, and the start is said if that fails too.
+    assert!(asked.contains("search_unstarted(&asked, &at, wanted, said)"), "the failure goes into the search, which skips the browser and asks the plain page");
+    assert!(!asked.contains("{why}. Nothing"), "the search is not ended in the shell");
+    let warm = body("warm_first");
+    assert!(warm.contains("web_send::warmed(START_MOST") && warm.contains("persons_turn_number_for(&agent) == Some(turn)"), "the wait ends with the turn");
+    assert!(!warm.contains("let _ ="), "the result of the start is not thrown away");
+}
+
 /// The receipt's key holds the run, and what a search leaves is its own answer.
 #[test]
 fn the_receipt_is_keyed_by_the_run_and_each_search_keeps_its_own_answer() {
@@ -346,4 +398,42 @@ fn a_card_is_the_card_of_the_agent_whose_turn_it_answers() {
 #[test]
 fn a_kept_text_is_looked_at_before_the_mode() {
     assert!(body("fetch_asked").contains("Plan::Kept = before"), "the plan is asked first, and a kept text answers without a card");
+}
+
+/// Web 3b: the bridge says how much it can carry (`carry`, bytes); a part fits it, counted in bytes, and the shell never gives more.
+#[test]
+fn the_bridge_says_how_much_it_can_carry_and_a_part_fits_it() {
+    let said = slice_of(&serde_json::json!({ "from": 40, "carry": 6000 }));
+    assert_eq!((said.from, said.most), (40, 6000));
+    assert_eq!(slice_of(&serde_json::json!({ "from": "40", "carry": "6000" })).most, 6000, "a text of digits is a number");
+    for none in [serde_json::json!({}), serde_json::json!({ "carry": "lots" }), serde_json::json!({ "carry": -5 })] {
+        assert_eq!(slice_of(&none).most, usize::MAX, "{none}: no limit said, a part is what it always was");
+    }
+    let kept = Kept { address: "https://example.com/a".to_string(), text: "नमस्ते दुनिया ".repeat(5_000), cut: false };
+    let part = part_of(&kept, Slice { from: 0, most: 6_000 });
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    assert!(part.lines().next().unwrap().contains("continue with from="), "it goes on, from where this one ended");
+}
+
+/// The no of one turn is kept for that turn through the real recording (`answered` -> `remember_answer`) and the real check
+/// (`search_asked`, `fetch_asked` -> `held_back`): a new turn of the person is put a card again, and says "a moment ago" only for
+/// the turn the no was given in.
+#[test]
+fn a_no_is_kept_for_its_turn_and_a_later_turn_of_the_person_asks_afresh() {
+    let (agent, now) = ("hermes:test-2049-web-turns", Instant::now());
+    assert!(held_back(agent, 7, now).is_none());
+    remember_answer(agent, 7, Some(Status::Denied));
+    let said = held_back(agent, 7, Instant::now()).expect("held within its turn");
+    assert!(said.contains("said no") && said.contains("a moment ago"), "{said}");
+    assert!(held_back(agent, 8, Instant::now()).is_none(), "the next turn of the person asks again");
+    let other = "hermes:test-2049-web-unanswered";
+    remember_answer(other, 3, Some(Status::Expired));
+    assert!(held_back(other, 3, Instant::now()).is_some() && held_back(other, 4, Instant::now()).is_none());
+    remember_answer("hermes:test-2049-granted", 1, Some(Status::Granted));
+    assert!(held_back("hermes:test-2049-granted", 1, Instant::now()).is_none(), "a yes leaves nothing behind");
+    for name in ["search_asked", "fetch_asked"] {
+        let code = body(name);
+        assert!(code.contains("held_back(&c.agent, c.turn,"), "{name}: the turn of the call is what is asked");
+    }
+    assert!(body("answered").contains("remember_answer(&agent, turn,"), "the turn the card was asked in is what is kept");
 }

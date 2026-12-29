@@ -92,6 +92,11 @@ class ChatsTests(unittest.TestCase):
         self.assertIn("chat_id_for(assignment.get(\"conversation\"))", src)
         self.assertNotIn("self._thread.", src, "one thread per chat, never the shared one")
 
+    def test_the_adapter_says_it_keeps_the_chat_itself(self):
+        """Hermes has its own session store, so after a restart the desktop does not tell it what was said again (#2128)."""
+        src = (PLUGIN / "adapter.py").read_text()
+        self.assertIn('"keeps_chat": True', src)
+
 
 if __name__ == "__main__":
     unittest.main()

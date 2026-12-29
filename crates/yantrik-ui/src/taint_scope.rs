@@ -472,18 +472,28 @@ mod tests {
                 if code.contains("begin_by_person(") {
                     begins.push(name.clone());
                 }
+                if name != "src/control_chat.rs" && code.contains("start_new_chat(") {
+                    let bare: String = code.split("start_new_chat(").nth(1).unwrap().chars().take(90).collect();
+                    assert!(bare.contains("Origin::Typed)") || bare.contains("false)"), "{name}: only the person's own keys are a press: {bare}");
+                }
                 if code.contains("invoke_lens_new_chat(") {
                     invokes.push((name, code.to_string()));
                 }
             }
         }
-        assert_eq!(begins, vec!["src/wire/chat.rs"], "a taint scope is begun by the Lens's + only");
-        let chat = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wire/chat.rs")).unwrap();
-        let at = chat.find("begin_by_person(").unwrap();
-        assert!(
-            chat[..at].rfind("is_press()").is_some_and(|p| at - p < 400),
-            "begin_by_person is called past an is_press() check"
-        );
+        begins.sort();
+        assert_eq!(begins, vec!["src/agents/launch.rs", "src/wire/chat.rs"], "a taint scope is begun by the Lens's + only: at once, or when the mind has done it");
+        // Each place is past the person's press: the check itself, or what was kept of it with the fence of the New chat (`new_confirmed`
+        // runs its closure only for a New chat the person pressed for).
+        for file in &begins {
+            let code = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+            for (at, _) in code.match_indices("begin_by_person(") {
+                assert!(
+                    ["if press {", "new_confirmed("].iter().any(|check| code[..at].rfind(check).is_some_and(|p| at - p < 600)),
+                    "{file}: begin_by_person is called past the person's press"
+                );
+            }
+        }
         assert_eq!(invokes.len(), 1, "invoke_lens_new_chat is called in one place: {:?}", invokes.iter().map(|i| &i.0).collect::<Vec<_>>());
         let (file, code) = &invokes[0];
         let at = code.find("invoke_lens_new_chat(").unwrap();

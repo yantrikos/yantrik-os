@@ -29,6 +29,7 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import lean
+from yantrik_harness import MOST_READ_NAMES, OTHER_READS
 
 HOST = "127.0.0.1"
 PORT = 7440
@@ -38,6 +39,10 @@ TIMEOUT = 2.0
 # A remember may take longer: it is the one call whose answer is the person's trust that something
 # was kept, and a slow write that did land is better than one given up on at 2 s.
 REMEMBER_TIMEOUT = 5.0
+# The second try of starting memory: after this pause, and for no longer than this (#2128).
+RETRY_PAUSE = 0.25
+RETRY_TIMEOUT = 1.0
+MIN_RETRY = 0.2
 # The chat whose reads the desktop can mark (see `reads_here`).
 MAIN_CHAT = "main"
 # The engine's tools the front offers, as `memory_<name>`.
@@ -146,7 +151,7 @@ RECALL_ROWS = 10
 UNSURE_BELOW = 0.6
 
 
-def _said(stamp: Any, now: float) -> str:
+def _said(stamp: Any, now: float, seconds: bool = False) -> str:
     """When it was said, as a person reads it, in this machine's time zone. A bare number is what the
     server keeps, and a model read one of them a year wrong (541, 23 December)."""
     at = float(stamp)
@@ -154,7 +159,7 @@ def _said(stamp: Any, now: float) -> str:
     then, today = time.localtime(at), time.localtime(now)
     days = (calendar.timegm(today[:3] + (0, 0, 0)) - calendar.timegm(then[:3] + (0, 0, 0))) // 86400
     ago = "today" if days == 0 else "yesterday" if days == 1 else "%d days ago" % days if days > 1 else ""
-    words = time.strftime("%A %d %B %Y, %H:%M", then)
+    words = time.strftime("%A %d %B %Y, %H:%M:%S" if seconds else "%A %d %B %Y, %H:%M", then)
     return "%s (%s)" % (words, ago) if ago else words
 
 
@@ -186,7 +191,7 @@ def _noted(row: Dict[str, Any]) -> str:
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
     source = row.get("source")
-    return {NOTED: PLAIN, AFTER_READING: "you noted it, after something was read,"}.get(
+    return {NOTED: PLAIN, AFTER_READING: "you noted it, in a chat where something had been read too,"}.get(
         source if isinstance(source, str) else "", "kept")
 
 
@@ -230,11 +235,14 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _noted(row), when, unsure, key)))
+        found.append((order, when, stamp, "- %s [%s " % (_shown(words), _noted(row)), "%s; %s]" % (unsure, key)))
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
-    return "\n".join(line for _, line in found) or NOTHING
+    # Two of one minute: the seconds too, or nothing says which of them is the newer.
+    minutes = [when for _, when, _, _, _ in found]
+    return "\n".join(head + (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when) + tail
+                     for order, when, stamp, head, tail in found) or NOTHING
 
 
 def only_plain_notes(shown: str) -> bool:
@@ -264,6 +272,8 @@ class MemoryDoor:
         self._session = ""
         self._id = 0
         self.down = not credential
+        # Why memory is not there this turn, as a name for the journal (#2128): never a word of what was said or of what memory holds.
+        self.why = "" if credential else "no_credential"
         self._tools: List[Dict[str, Any]] = []
 
     # ── what is offered ─────────────────────────────────────────────────
@@ -272,18 +282,32 @@ class MemoryDoor:
         """The `memory_*` tool schemas this turn, or none. The whole of it within `timeout`."""
         if self.down:
             return []
-        deadline = self._clock() + self.timeout
+        began = self._clock()
         try:
-            self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                                     "clientInfo": {"name": "Yantrik Mind front", "version": "1.0"}}, deadline)
-            self._notify("notifications/initialized", deadline)
-            listed = self._rpc("tools/list", {}, deadline).get("tools") or []
+            try:
+                listed = self._open(began + self.timeout)
+            except MemoryDown as first:
+                # The desktop that checks the credential can be busy for a quarter of a second (#2128): once more, quickly, and not twice,
+                # and the two together take no longer than one try did: `timeout` in all.
+                left = began + self.timeout - self._clock() - RETRY_PAUSE
+                if left < MIN_RETRY:
+                    raise
+                self._log(self._clean("memory did not answer; asked once more: %s" % first))
+                time.sleep(RETRY_PAUSE)
+                self._session = ""
+                listed = self._open(self._clock() + min(left, RETRY_TIMEOUT))
         except MemoryDown as exc:
             self._fail(exc)
             return []
         self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS
                        and (self.reads or t.get("name") not in READS)]
         return [{"type": "function", "function": dict(self._described(t), name=PREFIX + t["name"])} for t in self._tools]
+
+    def _open(self, deadline: float) -> List[Dict[str, Any]]:
+        self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                 "clientInfo": {"name": "Yantrik Mind front", "version": "1.0"}}, deadline)
+        self._notify("notifications/initialized", deadline)
+        return self._rpc("tools/list", {}, deadline).get("tools") or []
 
     @staticmethod
     def _described(tool: Dict[str, Any]) -> Dict[str, Any]:
@@ -296,6 +320,10 @@ class MemoryDoor:
         return {"description": words, "parameters": {
             "type": "object", "properties": {k: {"type": theirs[k].get("type", "string"), "description": v} for k, v in arguments.items()},
             "required": needed}}
+
+    def mark(self, name: str) -> bool:
+        """The desktop's `taint_mark` for what this conversation read, by the tool's name."""
+        return bool(self._mark(name))
 
     def owns(self, name: str) -> bool:
         return name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS
@@ -369,8 +397,20 @@ class MemoryDoor:
 
     # ── the wire ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _why(exc: Exception) -> str:
+        said = str(exc)
+        if said.startswith("HTTP 4"):
+            return "credential_refused"
+        if said.startswith("HTTP 5"):
+            return "server_error"
+        if said in ("an answer that is not JSON", "no answer to the request") or said.startswith("the server refused"):
+            return "broken_answer"
+        return "no_answer"
+
     def _fail(self, exc: Exception) -> None:
         self.down = True
+        self.why = self._why(exc)
         # `MemoryDown` is made only from a type name or a status; and the credential is taken out
         # of whatever is logged anyway.
         self._log(self._clean("memory is not answering this turn: %s" % exc))
@@ -491,24 +531,14 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
+        self._reads: List[str] = []
+        self._more_reads = False
         self._lean = lean.Lean()
-
-    def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
-        probe = getattr(self.desktop, "would_run", None)
-        return probe is not None and probe(name, arguments) is True
+        self._groups_before: Any = frozenset()
 
     def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
         probe = getattr(self.desktop, "asks_first", None)
         return probe is not None and probe(name, arguments) is True
-
-    def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
-        dispatch = getattr(self.desktop, "call_unasked", None)
-        if dispatch is None:
-            return "NOT RUN: command review unavailable.", True
-        self._read = True
-        if self._door is not None:
-            self._door.read = True
-        return dispatch(name, arguments)
 
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
@@ -527,6 +557,46 @@ class MindTools:
         """The group to ask for, when a provider refused a tool only because it was not on the list."""
         return self._lean.refused(words)
 
+    def memory_missing(self) -> bool:
+        """Whether memory is not there for this turn (no credential, or it did not answer twice): the model is to know."""
+        return self._door is not None and self._door.down
+
+    def fired(self) -> Dict[str, str]:
+        """What the turn's line in the journal says of the Mind's tools: memory, there or not and why, and the groups of tools that were
+        opened in this turn (#2128). Names only."""
+        door = self._door
+        if door is None:
+            memory = "none(not_started)"
+        elif door.down:
+            memory = "none(%s)" % (door.why or "no_answer")
+        else:
+            memory = "there"
+        return {"memory": memory, "groups": ",".join(sorted(self._lean.opened() - self._groups_before))}
+
+    def reads_made(self) -> List[str]:
+        """The names of what this turn used that reads something private, for the record of the chat (#2128)."""
+        return self._reads + ([OTHER_READS] if self._more_reads else [])
+
+    def record_given(self) -> None:
+        """This turn is given the record of the chat, which may hold what was read: it counts as a turn that has read something."""
+        self._read = True
+
+    def mark_earlier(self, names: Any) -> bool:
+        """The record of the chat holds a turn that read something private: mark this conversation as that one was, before anything is
+        sent. False, and nothing taken as read, when any mark cannot be made."""
+        door = self._make_door(self._credential, self._token)
+        if not all(door.mark(name) for name in names):
+            return False
+        self._read = True
+        return True
+
+    def _noted_read(self, name: str) -> None:
+        if name not in self._reads:
+            if len(self._reads) < MOST_READ_NAMES:
+                self._reads.append(name)
+            else:
+                self._more_reads = True
+
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
         """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
@@ -534,6 +604,8 @@ class MindTools:
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
+        self._reads, self._more_reads = [], False
+        self._groups_before = self._lean.opened()
         self._door = None
 
     def end_turn(self) -> None:
@@ -549,9 +621,6 @@ class MindTools:
         self._door.read = self._read
         return out + self._door.start()
 
-    def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
-        return self.desktop.list(refresh)
-
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
         if name == lean.MORE:
@@ -560,12 +629,15 @@ class MindTools:
         if name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
+            if name[len(PREFIX):] in READS:
+                self._noted_read(name)
             result = self._door.call(name, arguments)
             self._read = self._read or self._door.read
             return result
         if name not in self.NOT_READING:
             # From here on a remember in this turn may be of what was read, not of what was said.
             self._read = True
+            self._noted_read(name)
             if self._door is not None:
                 self._door.read = True
         text, wrong = self.desktop.call(name, arguments, timeout)

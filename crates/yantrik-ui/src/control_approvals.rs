@@ -103,8 +103,11 @@ enum RequestKind {
 fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind: RequestKind) -> Result<serde_json::Value, String> {
         let app = required(args, "app")?;
         let action = required(args, "action")?;
-        if kind != RequestKind::Interactive && (app != "shell" || !matches!(action.as_str(), "agent_run" | "agent_job")) {
-            return Err("Only a command in the agent's own terminal or its status can be checked.".into());
+        // A browser `go` may be checked too (`Check` only: nothing recorded), so that the bridge can ask the shell about the results
+        // page of a search engine before an act that raises no card (`search_pages::refuse_go`, #2049).
+        let command = app == "shell" && matches!(action.as_str(), "agent_run" | "agent_job");
+        if kind != RequestKind::Interactive && !command && !(kind == RequestKind::Check && crate::search_pages::is_go(&app, &action)) {
+            return Err("Only a command in the agent's own terminal or its status, or a web address to open, can be checked.".into());
         }
         let caller = crate::control_agent_terminal::calling_agent();
         if kind != RequestKind::Interactive && !matches!(&caller, Some(Ok(_))) {
@@ -143,6 +146,10 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // them: a role may open an app its reach names (#195).
         if let Some(Ok(agent)) = caller {
             crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
+        }
+        // `web_go` to a search engine's results page is refused before any card, and names `web_search` (#2049, web 3b).
+        if let Some(why) = crate::search_pages::refuse_go(&app, &action, &parsed) {
+            return Err(why);
         }
 
         // Whether the app's own sentence says this cannot be taken back. `auto` asks
@@ -1279,11 +1286,17 @@ pub(crate) fn who_is_asking(claimed: &str) -> approvals::Verified {
     let mut verified = who_is_calling(claimed);
     // Which of the person's agents it is for: from the token beside the arguments, checked against
     // the same kernel-verified caller, never from anything the request says (design decision 4).
-    let (agent, doubt) = agent_fact(crate::control_agent_terminal::calling_agent());
+    let calling = crate::control_agent_terminal::calling_agent();
+    let caller = calling.as_ref().and_then(|who| who.as_ref().ok()).map(|agent| agent.to_string());
+    let (agent, doubt) = agent_fact(calling);
     if verified.mind_by_pid {
         verified.attached_mind = background_name(&agent, &verified.attached_mind);
     }
+    // The person's turn it answers, from the shell's own record: a no is kept for that turn and no other (`approvals::same_turn`).
+    verified.turn = (!agent.is_empty()).then(|| crate::turn_now::persons_turn_number_for(&agent)).flatten();
     verified.agent = agent;
+    // The grant is spent by the one that called, which is not the card's agent when the card is the chat's (`asked_as::spender`).
+    verified.caller = crate::asked_as::spender(caller, &verified.agent);
     verified.discrepancies.extend(doubt);
     verified
 }
@@ -1466,6 +1479,8 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
         // The rule `CallerIdentity::line` uses for its terminal prefix, kept as a fact.
         from_terminal: !identity.attached_by_pid && identity.via_shell,
         raised_by_desktop: false,
+        turn: None,
+        caller: String::new(),
     }
 }
 
@@ -2379,6 +2394,15 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 #[cfg(test)]
 mod control_approvals_tests {
     #[test]
+    fn a_web_address_can_be_checked_but_never_recorded_and_only_by_a_verified_agent() {
+        let args = serde_json::json!({"app":"browser","action":"go","grade":"sensitive","args_json":{"url":"https://www.google.com/search?q=dal"}});
+        let checked = super::decide_request(&args, &slint::Weak::default(), super::RequestKind::Check).unwrap_err();
+        assert!(checked.contains("verified agent"), "a check of a go gets as far as the caller: {checked}");
+        let recorded = super::decide_request(&args, &slint::Weak::default(), super::RequestKind::Unasked).unwrap_err();
+        assert!(recorded.contains("Only a command"), "nothing of a go is recorded here: {recorded}");
+    }
+
+    #[test]
     fn an_unattached_caller_cannot_probe_or_record_a_command() {
         let args = serde_json::json!({"app":"shell","action":"agent_run","grade":"sensitive","args_json":{"command":"pwd"}});
         for kind in [super::RequestKind::Check, super::RequestKind::Unasked] {
@@ -3104,6 +3128,8 @@ mod control_approvals_tests {
             from_terminal: false,
             catalogue_identity: None,
             raised_by_desktop: false,
+            turn: None,
+            caller: String::new(),
         }));
         assert!(known.verified.contains("pid 696"), "{}", known.verified);
         // Both disagreements survive. Concatenating them into one elided row would have shown
@@ -3226,6 +3252,18 @@ mod control_approvals_tests {
             let rows = crate::approvals::args_rows(&bound);
             assert!(!rows.join(" ").contains(token), "{rows:?}");
         }
+    }
+
+    /// Round 8: the card is the chat's agent's, and the grant is spent by the one that called: the verified caller is kept on the request
+    /// beside the card's agent, from the token and nothing the request says, and `grant_belongs` is the one rule, untouched.
+    #[test]
+    fn approvals_the_caller_is_kept_beside_the_chats_agent_for_the_spend() {
+        let production = include_str!("control_approvals.rs").split("#[cfg(test)]").next().unwrap();
+        let asking = production.split("pub(crate) fn who_is_asking(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(asking.contains("verified.caller = crate::asked_as::spender(caller, &verified.agent)"), "set beside the card's agent");
+        assert!(asking.contains("calling.as_ref().and_then(|who| who.as_ref().ok())"), "from the believed token alone");
+        let belongs = production.split("fn grant_belongs(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(belongs.contains("yantrik_ipc_transport::gate::grant_belongs(id, asked_for, seen, app, action)"), "the rule is not loosened");
     }
 
     /// The agent on a card comes from the token, and only a believed one: a token that did not

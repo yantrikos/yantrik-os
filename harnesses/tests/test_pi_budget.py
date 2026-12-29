@@ -41,7 +41,8 @@ BUDGET_BYTES = 16000
 # what it measured when this was written, so it cannot grow; it is not yet under BUDGET_BYTES.
 # Raised by 300 bytes for the everyday acts (#1882): the one sentence that saves 3 to 7 model calls of
 # 'open X' is read once, and each of those calls sends this prefix again. The 16,000 above is untouched.
-AGENT_BUDGET_BYTES = 21800
+# Raised by 800 bytes for `web_search` and `web_fetch` (#2049, web 3b), always shown to an agent, in few words.
+AGENT_BUDGET_BYTES = 22600
 
 DUMP = """
 import { pathToFileURL } from "node:url";

@@ -16,17 +16,21 @@ use yantrik_ipc_contracts::mind_view::FOR_MIND_VAR;
 
 use super::browser_side::{self, CDP_HOST};
 
+mod account_route;
 mod duckduckgo;
 mod engines;
 mod headless;
 mod hits;
 mod lookalike;
+mod page_marks;
+mod page_part;
 mod page_text;
 mod search;
 mod words;
+pub use account_route::{search_account_first, Offer};
 pub use hits::{Found, Hit};
 pub use page_text::PageText;
-pub use search::search;
+pub use search::{not_started, search, search_unstarted, warm_browser, REQUEST_MOST, START_MOST};
 pub use words::{Place, Words};
 use duckduckgo::{duckduckgo_html_search, encode_query};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};

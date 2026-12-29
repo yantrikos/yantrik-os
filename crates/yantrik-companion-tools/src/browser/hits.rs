@@ -15,6 +15,8 @@ use super::words::Words;
 const MOST_HITS: usize = 10;
 const TITLE_CHARS: usize = 120;
 const SNIPPET_CHARS: usize = 240;
+/// An account's own search gives a longer extract.
+const EXTRACT_CHARS: usize = 400;
 /// The most characters of an address kept: one longer would take the room of every result after it.
 const ADDRESS_CHARS: usize = 1000;
 /// Hosts that are a search engine's own page, and every host below them: not results.
@@ -44,6 +46,16 @@ impl Found {
     /// its own pages are not results either. A name that is only ever on a local network is dropped
     /// as an address on it is, with no lookup.
     pub fn new(by: &'static str, raw: Vec<Raw>, own_host: Option<&str>) -> Found {
+        Found::build(by, raw, own_host, SNIPPET_CHARS)
+    }
+
+    /// The results of an account's own search (#2121), which the gateway already cut and cleaned: the same checks again, and an
+    /// extract of up to 400 characters. `https` only here, as for every result: an `http` page is not one a mind may read.
+    pub fn from_account(by: &'static str, raw: Vec<Raw>) -> Found {
+        Found::build(by, raw, None, EXTRACT_CHARS)
+    }
+
+    fn build(by: &'static str, raw: Vec<Raw>, own_host: Option<&str>, snippet_chars: usize) -> Found {
         let options = Options::page(0);
         let mut seen = HashSet::new();
         let hits = raw
@@ -57,7 +69,7 @@ impl Found {
                 let host = address.host_str().unwrap_or_default().to_string();
                 let title = one_line(&r.title, TITLE_CHARS);
                 let title = if title.is_empty() { host } else { title };
-                seen.insert(address.as_str().to_string()).then(|| Hit { title, address, snippet: one_line(&r.snippet, SNIPPET_CHARS) })
+                seen.insert(address.as_str().to_string()).then(|| Hit { title, address, snippet: one_line(&r.snippet, snippet_chars) })
             })
             .take(MOST_HITS)
             .collect();

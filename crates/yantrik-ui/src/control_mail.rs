@@ -93,12 +93,12 @@ impl Kind for Mail {
 
 type Waiting = agent_asks::Waiting<Mail>;
 
-fn left_alone(agent: &str, at: Instant, why: Quiet) {
-    agent_asks::left_alone::<Mail>(agent, at, why);
+fn left_alone(agent: &str, at: Instant, why: Quiet, turn: Option<u64>) {
+    agent_asks::left_alone::<Mail>(agent, at, why, turn);
 }
 
-fn quiet_left(agent: &str, now: Instant) -> Option<(u64, Quiet)> {
-    agent_asks::quiet_left::<Mail>(agent, now)
+fn quiet_left(agent: &str, now: Instant, turn: Option<u64>) -> Option<(u64, Quiet)> {
+    agent_asks::quiet_left::<Mail>(agent, now, turn)
 }
 
 fn quiet_sentence(left: u64, why: Quiet) -> String {
@@ -204,8 +204,9 @@ fn refusal_after_allow(code: i32, said: &str, allowed: bool) -> String {
 /// grant unspent: the service spends it, bound to these bytes and to this agent. The caller never
 /// holds an approval id, and learns `sent` or one sentence.
 fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
-    let agent = match crate::control_agent_terminal::calling_agent() {
-        Some(Ok(agent)) => agent.to_string(),
+    // The agent whose turn this answers, found as the web finds it: Hermes calls as `hermes:gateway`, which has no turn number.
+    let agent = match crate::asked_as::who_is_asking() {
+        Some(Ok(agent)) => agent,
         Some(Err(why)) => return Err(format!("{why} Nothing was sent.")),
         None => {
             return Err("this action is for a Mind or another agent. The person's own mail goes with `yos send-mail < mail.json`. \
@@ -214,7 +215,9 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
         }
     };
     let mail = mail_of(args).map_err(|why| if why.to_lowercase().contains("nothing was sent") { why } else { format!("{why} Nothing was sent.") })?;
-    if let Some((left, why)) = quiet_left(&agent, Instant::now()) {
+    // The person's turn this call answers: a no is of that turn, and a later turn of the person asks afresh.
+    let turn = crate::turn_now::persons_turn_number_for(&agent);
+    if let Some((left, why)) = quiet_left(&agent, Instant::now(), turn) {
         return Err(quiet_sentence(left, why));
     }
     if !service_is_up() {
@@ -222,6 +225,8 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
     }
     let waiting = Waiting::enter(&agent)?;
     let card = mail.card_args();
+    // The card is the agent's whose turn it answers, so a Stop of that agent takes it back (as the web's is).
+    let _answering = crate::asked_as::answering(&agent);
     let reply = crate::control_approvals::request_approval(
         &serde_json::json!({
             "app": "shell", "action": ACTION, "grade": GRADE, "args_json": card,
@@ -247,8 +252,8 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
         if let Some(id) = &id {
             let status = agent_asks::answer_of(id, WAIT);
             match status {
-                Some(Status::Denied) => left_alone(&agent_name, Instant::now(), Quiet::Declined),
-                Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered),
+                Some(Status::Denied) => left_alone(&agent_name, Instant::now(), Quiet::Declined, turn),
+                Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered, turn),
                 _ => {}
             }
             if let Some(why) = outcome(status) {
@@ -529,12 +534,12 @@ mod tests {
     fn a_no_silences_the_agent_whatever_the_next_mail_says() {
         let agent = "hermes:test-1672-b";
         let now = Instant::now();
-        assert!(quiet_left(agent, now).is_none());
-        left_alone(agent, now, Quiet::Declined);
-        let (left, why) = quiet_left(agent, now + Duration::from_secs(5)).expect("quiet after a no");
+        assert!(quiet_left(agent, now, Some(1)).is_none());
+        left_alone(agent, now, Quiet::Declined, Some(1));
+        let (left, why) = quiet_left(agent, now + Duration::from_secs(5), Some(1)).expect("quiet after a no");
         assert!(why == Quiet::Declined && left > 100 && left <= approvals::DENIAL_QUIET.as_secs() + 1, "{left}");
-        assert!(quiet_left("hermes:test-1672-other", now).is_none(), "another agent is not silenced");
-        assert!(quiet_left(agent, now + approvals::DENIAL_QUIET + Duration::from_secs(1)).is_none(), "and it lapses");
+        assert!(quiet_left("hermes:test-1672-other", now, Some(1)).is_none(), "another agent is not silenced");
+        assert!(quiet_left(agent, now + approvals::DENIAL_QUIET + Duration::from_secs(1), Some(1)).is_none(), "and it lapses");
         // The check comes before the card, the service check and the wait.
         let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
         let body = production.split("fn send_asked(").nth(1).unwrap();
@@ -542,20 +547,36 @@ mod tests {
         assert!(body.contains("Quiet::Declined"), "a Denied outcome is remembered");
     }
 
+    /// Round 7: mail asked by Hermes (`hermes:gateway`, no turn of its own) is the chat's agent's, found as the web finds it, so a no is
+    /// kept for the person's turn and a later turn typed by the person asks afresh; a call with no open turn is the caller's, as before.
+    #[test]
+    fn mail_asked_by_hermes_keeps_a_no_into_its_turn_and_not_into_the_next() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        let body = production.split("fn send_asked(").nth(1).unwrap();
+        assert!(body.contains("crate::asked_as::who_is_asking()") && !body.contains("calling_agent()"), "one way to find the agent, the web's");
+        assert!(body.contains("crate::asked_as::answering(&agent)"), "the card is the chat's, so its Stop takes it back");
+        let agent = "hermes:main@test-2049-mail";
+        let now = Instant::now();
+        left_alone(agent, now, Quiet::Declined, Some(7));
+        assert!(quiet_left(agent, now, Some(7)).is_some(), "the same turn: quiet");
+        assert!(quiet_left(agent, now, None).is_some(), "a call with no turn: quiet");
+        assert!(quiet_left(agent, now, Some(8)).is_none(), "a new turn typed by the person: a card");
+    }
+
     /// Round 3: a card that expired unanswered quiets the agent for five minutes, with a sentence that says so.
     #[test]
     fn an_unanswered_card_quiets_the_agent_for_five_minutes() {
         let agent = "hermes:test-1672-unanswered";
         let now = Instant::now();
-        left_alone(agent, now, Quiet::Unanswered);
-        let (left, why) = quiet_left(agent, now + Duration::from_secs(60)).expect("quiet");
+        left_alone(agent, now, Quiet::Unanswered, Some(1));
+        let (left, why) = quiet_left(agent, now + Duration::from_secs(60), Some(1)).expect("quiet");
         assert_eq!(why, Quiet::Unanswered);
         assert!(left > 230 && left <= UNANSWERED_QUIET.as_secs() + 1, "{left}");
         let said = quiet_sentence(left, why);
         assert!(said.contains("was not answered") && said.contains("more seconds") && said.contains("Nothing was sent"), "{said}");
-        assert!(quiet_left(agent, now + UNANSWERED_QUIET + Duration::from_secs(1)).is_none());
+        assert!(quiet_left(agent, now + UNANSWERED_QUIET + Duration::from_secs(1), Some(1)).is_none());
         let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered)"));
+        assert!(production.contains("Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered, turn)"));
     }
 
     /// #1672 A: the service is checked before any card, and only the installed service is handed the

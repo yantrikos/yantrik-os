@@ -1219,6 +1219,13 @@ pub fn publish(
                 None => Ok(()),
             }
         })
+        // The same rule for the action answered without the drawing thread (#2128), which cannot
+        // read the screen from here: it is let through where the lock's allow-list names it, which
+        // is every screen, and refused in the lock's own words where it does not.
+        .no_window_state_rule(|action| match allowed_while_locked(action) {
+            true => Ok(()),
+            false => Err(LOCKED_REFUSAL.to_string()),
+        })
         .action(
             Action::new(
                 "report_problem",
@@ -1792,7 +1799,7 @@ pub fn publish(
                 }))
             },
         )
-        .action(
+        .action_no_window(
             // The memory server's question (#447): a mind has shown it a credential, and before
             // anything is recalled or kept the server asks the desktop, the identity authority,
             // whose it is and what it may do. Answered to the person's mind account alone (the
@@ -1807,6 +1814,9 @@ pub fn publish(
             // The answer is about a credential, not about the desktop, and it is asked before
             // every memory call: the shell's whole state beside it was 35 KB the server discards.
             .stateless()
+            // And it is answered on the thread that serves the connection (#2128): the server
+            // waits 250 ms and the drawing thread may be busy longer. Nothing here is a window's.
+            .no_window()
             .arg(Param::text("memory_sha256").describe(
                 "The SHA-256 of what the mind presented, as lowercase hex: never the thing itself",
             )),
@@ -3667,6 +3677,20 @@ pub(crate) mod locked_state_tests {
         assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision", "record_made"]);
         for screen in LOCKED_SCREENS {
             assert_eq!(locked_refusal(*screen, "memory_validate"), None, "the memory server is answered");
+        }
+    }
+
+    /// An action answered without the drawing thread (#2128) is held to the lock's rule without the
+    /// screen being read, so each one the list names must be one the lock lets through on every
+    /// screen: the answer is then the same as the rule reading the screen would give.
+    #[test]
+    fn what_is_answered_without_the_drawing_thread_is_allowed_while_locked() {
+        for (surface, action) in yantrik_surface::NO_WINDOW_ACTIONS {
+            assert_eq!(*surface, "shell", "{action}");
+            assert!(allowed_while_locked(action), "`{action}` is answered off the drawing thread, past the lock's rule");
+            for screen in LOCKED_SCREENS.iter().chain(OPEN_SCREENS) {
+                assert_eq!(locked_refusal(*screen, action), None, "{action} on screen {screen}");
+            }
         }
     }
 

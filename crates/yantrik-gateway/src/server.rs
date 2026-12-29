@@ -134,6 +134,11 @@ pub trait Accounts: Send + Sync {
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;
     fn private_mode(&self) -> bool;
+    /// The account whose own search the shell may use, and its key (#2121): one the person shares with, that has a search we use
+    /// (Groq's), and whose key is within reach. The gateway adds the day's room. A refusal says why not.
+    fn search_account(&self) -> Result<Target, Refusal> {
+        Err(Refusal::new(404, "no_search_account", "No account of yours does a search for this desktop."))
+    }
     /// What this account's model takes in one request ([`crate::fit`]). Unknown unless an
     /// implementation says: a request is then sent as it is.
     fn room(&self, _account: &str, _model: &str) -> crate::fit::Room {
@@ -161,6 +166,16 @@ pub trait Accounts: Send + Sync {
     /// that has gone with no default to use instead.
     fn picked_model(&self, _harness: &str) -> Result<String, Refusal> {
         Err(no_pick())
+    }
+    /// What the person themselves picked for this harness: the stored pick for it and the default pick, `<account>/<model>`, and nothing
+    /// else: never the first model usable when nothing is picked, or when the pick is too small ([`Self::picked_model`] may give that).
+    /// A model that searches by itself is sent only when it is one of these (#2121).
+    fn picked_by_person(&self, _harness: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// The address of this account as the person set it, without its key: what kind of account it is is known by it.
+    fn address(&self, _account: &str) -> Option<String> {
+        None
     }
     /// The private lane, `<account>/<model>`: the model on this machine or network that a call
     /// carrying private context goes to when the person keeps it on this computer for the account
@@ -322,6 +337,8 @@ impl Gateway {
                 let _ = write_json(out, 200, &self.models_for(&grant));
             }
             ("POST", "/v1/chat/completions") => self.chat(&grant, req, out),
+            // The shell's own search through the account (#2121): a mind's token is refused inside.
+            ("POST", "/v1/search") => self.search(&grant, req, out),
             // Which harness this token is (E.SOCK2). The Mind asks it of a token it is offered
             // before it saves it, and takes only its own: a process running as the person could
             // otherwise hand the Mind that process's token, and the Mind's calls would then run
@@ -330,7 +347,7 @@ impl Gateway {
             ("GET", "/v1/whoami") => {
                 let _ = write_json(out, 200, &serde_json::json!({ "harness": grant.harness }));
             }
-            (_, "/v1/models") | (_, "/v1/chat/completions") | (_, "/v1/whoami") => {
+            (_, "/v1/models") | (_, "/v1/chat/completions") | (_, "/v1/whoami") | (_, "/v1/search") => {
                 let _ = write_json(out, 405, &error_body("method_not_allowed", "Not with that method."));
             }
             _ => {
@@ -350,10 +367,13 @@ impl Gateway {
             "owned_by": "yantrik",
             "yantrik": { "name": "The model picked in the ask bar", "picked": self.accounts.picked_model(&grant.harness).ok() },
         })];
+        // A model that searches by itself is offered only when the person picked it: a mind that named it would be refused.
+        let picks = self.accounts.picked_by_person(&grant.harness);
         let listed: Vec<Value> = self
             .accounts
             .models()
             .into_iter()
+            .filter(|m| crate::route::parse(&m.id).is_some_and(|r| self.offers(&r.account, &r.model, &picks)))
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
             .filter(|m| !grant.private_context || m.at_home() || m.unasked || m.sharing != Sharing::Off)
@@ -440,6 +460,12 @@ impl Gateway {
         }
         let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
+        // A mind never searches through an account: before any turn is asked, any account is routed, anything is sent.
+        let left_out = crate::own_search::admit(&mut body)?;
+        if !left_out.is_empty() {
+            tracing::info!(fields = ?left_out, "fields that are not on the safe list were left out of the request");
+            crate::server::note_left_out(call, left_out);
+        }
         // Tool names every provider takes on the way out, the mind's own on the way back.
         let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)
@@ -556,6 +582,8 @@ impl Gateway {
                 (call.account, call.model) = (target.account.clone(), target.model.clone());
             }
         }
+        // Decided on what the call is going to now, after any move: the resolved account and model.
+        self.may_be_sent_to(grant, &target)?;
         if let Some(map) = body.as_object_mut() {
             if !map.contains_key("effort") && !map.contains_key("reasoning_effort") {
                 if let Some(e) = self.accounts.effort_for(&grant.harness, &asked) {
@@ -781,6 +809,15 @@ fn lane(accounts: &dyn Accounts, meant: &Target) -> Result<Target, Refusal> {
     Ok(target)
 }
 
+/// Add the names of the fields left out of a call's body to its log line, once each.
+pub(crate) fn note_left_out(call: &mut Call, names: Vec<String>) {
+    for n in names {
+        if !call.dropped.contains(&n) {
+            call.dropped.push(n);
+        }
+    }
+}
+
 /// Add what was taken out of a call's body to its log line: the parameter's name, never its value.
 pub(crate) fn note_dropped(call: &mut Call, dropped: Vec<&'static str>) {
     for p in dropped {
@@ -822,7 +859,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 

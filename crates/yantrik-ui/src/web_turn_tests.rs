@@ -178,7 +178,7 @@ fn over_two_megabytes_the_oldest_agents_text_goes_and_the_next_fetch_asks() {
 fn one_search_at_a_time_and_the_persons_own_first() {
     let desk = Desk::new();
     let first = desk.mind().expect("the first");
-    assert!(desk.mind().err().unwrap().contains("one at a time"), "a second mind search waits");
+    assert!(desk.mind().err().unwrap().contains("Another search is running; try again in a minute."), "a second mind search waits, in the words web 3b gives");
     drop(first);
     let again = desk.mind().expect("free again once it is over");
     drop(again);

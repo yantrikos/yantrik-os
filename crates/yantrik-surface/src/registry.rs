@@ -137,7 +137,7 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
     /// One thing this surface can be asked to do. A declaration the dispatch cannot check is
     /// logged here, once, so its author hears about it before a caller does.
     pub fn add(&mut self, spec: Action, f: Box<H>) {
-        for problem in declaration_problems(&spec) {
+        for problem in declaration_problems(&spec).into_iter().chain(crate::no_window::problems(&self.app_id, &spec)) {
             tracing::warn!(app = %self.app_id, action = %spec.name, "{problem}");
         }
         self.actions.push((spec, f));
@@ -146,7 +146,16 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
     /// What is wrong with the way this surface declares its actions — see
     /// [`crate::declaration_problems`]. An author's test asserts this is empty.
     pub fn problems(&self) -> Vec<String> {
-        self.actions.iter().flat_map(|(a, _)| declaration_problems(a)).collect()
+        let app = self.app_id.as_str();
+        self.actions
+            .iter()
+            .flat_map(|(a, _)| declaration_problems(a).into_iter().chain(crate::no_window::problems(app, a)))
+            .collect()
+    }
+
+    /// Whether this surface has an action called `name` (a hidden one included).
+    pub fn has_action(&self, name: &str) -> bool {
+        self.actions.iter().any(|(a, _)| a.name == name)
     }
 
     /// The grade an action is published at right now: what it was declared with, unless

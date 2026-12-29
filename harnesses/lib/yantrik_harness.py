@@ -80,9 +80,7 @@ EVENT = "harness.event"
 # The conversation every turn is in when a harness holds only one, or the desktop is older than
 # conversations.
 MAIN = "main"
-# The desktop refuses an event heavier than this, as JSON (crates/yantrik-harness protocol.rs).
-# A long output is sent as several `tool_output` events, each well under it.
-MAX_EVENT_BYTES = 64 * 1024
+# A long output is sent as several `tool_output` events, each below the desktop's 64 KiB JSON limit.
 EVENT_PIECE_BYTES = 48 * 1024
 # What one `redact` may carry (crates/yantrik-harness/src/redact.rs): at most this many needles,
 # each from 1 to this many characters in canonical form (NFC, then lowercased).
@@ -398,13 +396,33 @@ def _pieces(text: str, budget: int = EVENT_PIECE_BYTES) -> List[str]:
 
 #: The newest characters of a conversation's turns kept for a mind that is started again.
 CHAT_RECORD_CHARS = 12000
+MOST_READ_NAMES = 12
+# Kept when one more name of a read would be dropped: the record then counts as having read something more, the careful side.
+OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
+
+
+# The lines `render_turn` writes for a turn that was cut short or failed: quoted words must not be able to write them.
+FRAME_SENTENCES = (
+    ("(This turn was cut short and is NOT finished.)", "(a cut-short mark, quoted)"),
+    ("(This turn failed and is NOT finished.)", "(a failed mark, quoted)"),
+)
+
+
+def quoted(text: str) -> str:
+    """Somebody's words as they stand inside a record, without the frame's own lines for a turn that was cut short or failed. Brackets
+    stay as they are: every line of the record starts with `| ` and it ends at a random mark no text in it can contain (`frame_chat`)."""
+    out = str(text)
+    for sentence, instead in FRAME_SENTENCES:
+        out = out.replace(sentence, instead)
+    return out
 
 
 def render_turn(person: str, answer: str, acts: Sequence[str], end: str) -> str:
     """One finished turn as a few lines of text: what was written, the acts and how each ended,
     what was answered as shown, and, when it did not end well, that it did not. `end` is
     `done`, `cut` or `failed`. Thinking is never part of it."""
+    person, answer, acts = quoted(person), quoted(answer), [quoted(act) for act in acts]
     lines = ["Person: " + person.strip()]
     if acts:
         lines.append("Acts in this turn (already done or tried; do not do them again):")
@@ -504,6 +522,10 @@ class Turn:
         # The chat before this turn, from `PerConversation` (turns as text, and whether older ones
         # were left out), and what this turn has shown so far. Memory only (#1897).
         self.chat: Tuple[Tuple[str, ...], bool] = ((), False)
+        # The tools this turn used that read something private (#2128): kept with the record, so that a loop made again for the chat can
+        # mark its new conversation as the old one was. `chat_read` is the same for the whole record. Names only.
+        self.read_names: List[str] = []
+        self.chat_read: Tuple[str, ...] = ()
         self._shown: List[str] = []
         self._acts: Dict[str, List[str]] = {}
         self._wire = threading.RLock()
@@ -881,8 +903,9 @@ class PerConversation(Handler):
     def answer(self, turn: Turn) -> None:
         mind = self._for(turn)
         with self._lock:
-            chat = self._chat.setdefault(turn.conversation, [[], False, 0])
+            chat = self._chat.setdefault(turn.conversation, [[], False, 0, []])
             turn.chat = (tuple(chat[0]), chat[1])
+            turn.chat_read = tuple(chat[3])
             generation = chat[2]
         end = "failed"
         try:
@@ -900,6 +923,10 @@ class PerConversation(Handler):
             if chat is None or chat[2] != generation:
                 return  # /new or the end of the conversation came in the meantime
             chat[0].append(text)
+            for name in turn.read_names:
+                if name not in chat[3]:
+                    chat[3].append(name if len(chat[3]) < MOST_READ_NAMES else OTHER_READS)
+            chat[3][:] = list(dict.fromkeys(chat[3]))
             while len(chat[0]) > 1 and sum(len(t) for t in chat[0]) > CHAT_RECORD_CHARS:
                 chat[0].pop(0)
                 chat[1] = True
@@ -909,7 +936,7 @@ class PerConversation(Handler):
             for name in ([conversation] if conversation is not None else list(self._chat)):
                 chat = self._chat.get(name)
                 if chat is not None:
-                    chat[0], chat[1], chat[2] = [], False, chat[2] + 1
+                    chat[0], chat[1], chat[2], chat[3] = [], False, chat[2] + 1, []
 
     def cancel(self, turn: Turn) -> None:
         mind = self.mind(turn.conversation)
@@ -1423,8 +1450,8 @@ class Harness:
                 else:
                     self.handler.reset()
             except Exception as exc:
-                turn.emit("could not start a new conversation: %s" % _readable(exc))
-                self._close(turn)
+                # As a failure: the desktop takes any other answer for "forgotten", and lets the old chat's private reads go (#2128).
+                self._close(turn, error="could not start a new conversation: %s" % _readable(exc))
                 return
             turn.emit("new conversation — what came before is forgotten." if not running
                       else "stopped, and started a new conversation.")
@@ -1775,30 +1802,6 @@ class McpTools:
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
-        return self._tool_call("tools/call", name, arguments, timeout)
-
-    def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
-        """Read-only command preflight. A missing extension means no."""
-        return self._preflight(name, arguments).get("would_run") is True
-
-    def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
-        """Would the person see a card for it? Neither a refusal nor silence says so."""
-        return self._preflight(name, arguments).get("asks") is True
-
-    def _preflight(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            self._ensure()
-            result = self._rpc("yantrik/wouldRun", {"name": name, "arguments": arguments}, timeout=10.0)
-            return result if isinstance(result, dict) else {}
-        except McpError:
-            return {}
-
-    def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
-        """Recheck and refuse if a card would be needed. Never retry as tools/call."""
-        return self._tool_call("yantrik/callUnasked", name, arguments, None)
-
-    def _tool_call(self, method: str, name: str, arguments: Optional[Dict[str, Any]],
-                   timeout: Optional[float]) -> Tuple[str, bool]:
         """Run one tool. Returns (text, is_error) — never raises.
 
         `is_error` is the bridge's own flag and means "this did not run". A policy answer — the
@@ -1808,17 +1811,24 @@ class McpTools:
         """
         try:
             self._ensure()
-            result = self._rpc(method, {"name": name, "arguments": arguments or {}},
+            result = self._rpc("tools/call", {"name": name, "arguments": arguments or {}},
                                timeout=(mcp_timeout(name, arguments, self.timeout)
                                         if timeout is None else timeout))
         except McpError as exc:
-            if method == "yantrik/callUnasked":
-                return "The bridge did not confirm the result. The command may have run. Do not retry.", True
             return (str(exc), True)
         parts = result.get("content") or []
         text = "".join(str(p.get("text") or "") for p in parts
                        if isinstance(p, dict) and p.get("type") == "text")
         return (text or "(the tool returned nothing)", bool(result.get("isError")))
+
+    def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
+        """Would the person see a card for it? Neither a refusal nor silence says so."""
+        try:
+            self._ensure()
+            result = self._rpc("yantrik/wouldRun", {"name": name, "arguments": arguments}, timeout=10.0)
+            return isinstance(result, dict) and result.get("asks") is True
+        except McpError:
+            return False
 
     def as_openai_tools(self) -> List[Dict[str, Any]]:
         """The same tools in the shape an OpenAI-compatible chat API wants."""

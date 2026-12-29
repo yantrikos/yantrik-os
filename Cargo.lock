@@ -11625,9 +11625,11 @@ dependencies = [
  "sha2",
  "tracing",
  "ureq 3.2.0",
+ "url",
  "yantrik-invisible",
  "yantrik-ml",
  "yantrik-offline",
+ "yantrik-public-fetch",
  "yantrik-shown-address",
 ]
 
@@ -12321,7 +12323,6 @@ dependencies = [
  "cpal",
  "crossbeam-channel",
  "flate2",
- "html2text",
  "imagesize",
  "imap",
  "lettre",

@@ -201,6 +201,7 @@ impl Gateway {
     /// The call as the new model takes it (its own effort words and parameters), sent once.
     pub(crate) fn answer_once(&self, grant: &crate::tokens::Grant, target: &Target, to: (String, Target, bool), pristine: &Value, call: &mut Call, cause: Cause) -> Result<Fall, Refusal> {
         let (_, lane, account_move) = to;
+        self.may_be_sent_to(grant, &lane)?;
         let asked_id = format!("{}/{}", target.account, target.model);
         let day_spent = {
             let daily = self.accounts.daily(&target.account, &target.model);

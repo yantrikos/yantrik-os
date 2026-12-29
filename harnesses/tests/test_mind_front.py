@@ -603,7 +603,7 @@ class Recalled(unittest.TestCase):
         new = {"kind": "memory", "rid": "r2", "text": "The retreat is in Porto,\n not Lisbon.", "source": "mind", "written_by": MIND, "created_at": self.NOW - 1200}
         self.assertEqual(self.text(old, new).splitlines(), [
             "- The retreat is in Porto, not Lisbon. [you noted it Wednesday 23 December 2026, 20:40 (today); kind memory, target r2]",
-            "- The retreat is in Lisbon. [you noted it, after something was read, Sunday 20 December 2026, 21:00 (3 days ago); kind memory, target r1]"])
+            "- The retreat is in Lisbon. [you noted it, in a chat where something had been read too, Sunday 20 December 2026, 21:00 (3 days ago); kind memory, target r1]"])
 
     def test_yesterday_is_the_calendars_and_not_twenty_four_hours(self):
         late = {"text": "x", "rid": "r", "created_at": time.mktime((2026, 12, 22, 23, 50, 0, 0, 0, -1))}

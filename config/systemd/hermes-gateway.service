@@ -36,8 +36,9 @@ Description=Hermes gateway, attached to the desktop as the mind account
 # person turns it to enforce, held to their policy. Those counts, and that policy, are the
 # ACCOUNT's, not the Mind's: a rule the person adds for one opens it for the other. Required, not
 # wanted: no harness runs unguarded.
-After=network-online.target yantrik-egress.service yantrik-mind-egress.service
-Wants=network-online.target yantrik-egress.service
+# Not after network-online.target (see yantrik-egress.service).
+After=yantrik-egress.service yantrik-mind-egress.service
+Wants=yantrik-egress.service
 Requires=yantrik-mind-egress.service
 # Not in the installer's live session, and not before Hermes is set up (the installer made this file).
 ConditionKernelCommandLine=!yantrik.install=true

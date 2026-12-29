@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -291,6 +292,56 @@ class Front(unittest.TestCase):
         self.assertNotIn("YM_HARNESS", front[2])
 
 
+class Network(unittest.TestCase):
+    """The unit starts without a network (#2152); only a line the engine opens once, at start, waits for one."""
+
+    def waited(self, env, up_after=None, wait=30.0):
+        now = [0.0]
+        up = lambda: up_after is not None and now[0] >= up_after
+        took = launch.wait_for_the_network(env, up=up, wait=wait, clock=lambda: now[0],
+                                           pause=lambda s: now.__setitem__(0, now[0] + s))
+        return took
+
+    def config(self, servers):
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        with f:
+            json.dump({"mcpServers": servers}, f)
+        return f.name
+
+    def test_a_plain_mind_does_not_wait(self):
+        ours = self.config({launch.DESKTOPS_SERVER: {"command": launch.DESKTOPS_BRIDGE}})
+        for env in ({}, {"YM_TELEGRAM_TOKEN": "  "}, {"YM_MCP_CONFIG": ours}, {"YM_MCP_CONFIG": "/nonexistent"}):
+            self.assertEqual(self.waited(env), 0.0)
+
+    def test_a_line_of_its_own_waits_until_there_is_a_way_out(self):
+        added = self.config({"elsewhere": {"url": "https://tools.example"}})
+        for env in ({"YM_TELEGRAM_TOKEN": "x"}, {"YM_MCP_CONFIG": added}):
+            self.assertEqual(self.waited(env, up_after=0), 0.0)
+            self.assertAlmostEqual(self.waited(env, up_after=6), 6.0, delta=0.5)
+
+    def test_it_never_waits_for_ever_and_five_starts_do_not_fit_into_the_units_minute(self):
+        took = self.waited({"YM_TELEGRAM_TOKEN": "x"})
+        self.assertTrue(launch.NETWORK_WAIT <= took < launch.NETWORK_WAIT + 1)
+        self.assertGreater(4 * launch.NETWORK_WAIT, 60)
+
+    def test_a_way_out_is_a_default_route(self):
+        head = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+        near = "eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\n"
+        out = "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\n"
+        zero, some = "0" * 32, "fe80" + "0" * 28
+        six = lambda dest, size, dev: " ".join([dest, size, zero, "00", zero, "00000400", "1", "0", "1", dev]) + "\n"
+        for v4, v6, want in ((head, "", False), (head + near, "", False), (head + near + out, "", True),
+                             ("", six(some, "40", "eth0"), False), ("", six(zero, "00", "lo"), False),
+                             ("", six(zero, "00", "eth0"), True)):
+            with tempfile.TemporaryDirectory() as d:
+                for name, text in (("4", v4), ("6", v6)):
+                    with open(os.path.join(d, name), "w", encoding="ascii") as f:
+                        f.write(text)
+                self.assertIs(launch.way_out(os.path.join(d, "4"), os.path.join(d, "6")), want, (v4, v6))
+        self.assertIs(launch.way_out("/nonexistent", "/nonexistent"), False)
+
+
 class Fallback(unittest.TestCase):
     """A front that cannot start must not take memory and reminders down (#1910, round 2, point 4)."""
 
@@ -448,6 +499,23 @@ def describe_process(pid):
             pid, fields.get("State", "?").strip(), fields.get("PPid", "?").strip(), wchan)
     except OSError:
         return "pid %d: gone" % pid
+
+
+class SaidAttached(unittest.TestCase):
+    """`yantrik-update install-mind` waits for the Mind to say it is attached, and takes the install back when it does not (#2128)."""
+
+    def test_the_update_knows_the_line_of_the_front_and_the_engines(self):
+        with open(os.path.join(HERE, "yantrik-update"), encoding="utf-8") as f:
+            line = re.search(r"^MIND_ATTACHED='(.*)'$", f.read(), re.M).group(1)
+        with open(os.path.join(HERE, "../../harnesses/lib/yantrik_harness.py"), encoding="utf-8") as f:
+            client = f.read()
+        # What the front really writes: the client's words behind the front's name.
+        self.assertIn('self.log("attached as `%s`" % self.id)', client)
+        self.assertRegex("[mind] attached as `mind`", line)
+        self.assertRegex("[harness] attached to the desktop", line)
+        for other in ("[mind] could not attach: harness.attach: [Errno 111]", "[harness] desktop channel disabled (YM_HARNESS=off)",
+                      "said: [mind] attached as `mind`", "[pi] attached as `pi`"):
+            self.assertNotRegex(other, line)
 
 
 class DieWithTheLauncher(unittest.TestCase):

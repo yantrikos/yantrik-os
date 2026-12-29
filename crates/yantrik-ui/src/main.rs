@@ -94,6 +94,7 @@ mod control_web_search;
 mod control_add_provider;
 mod agent_asks;
 mod web_turn;
+mod web_place;
 mod web_send;
 mod control_mail;
 mod control_questions;
@@ -207,6 +208,7 @@ mod frecency;
 mod i18n;
 #[allow(dead_code)]
 mod mime_dispatch;
+mod last_words;
 mod lens;
 /// The Lens's conversation put back from the saved session when it opens empty (#246).
 mod answered_turns;
@@ -218,6 +220,8 @@ mod markdown;
 mod markdown_blocks;
 mod markdown_links;
 /// What the mind may do without being asked: plan / ask / auto / bypass / bypass_all. See its module doc.
+mod marks_held;
+mod gateway_turn;
 mod mind_mode;
 mod mind_mode_words;
 #[cfg(test)]
@@ -229,6 +233,7 @@ mod taint_ask;
 mod mind_panel;
 mod mind_panel_room;
 mod assistant_words;
+mod assistant_words_web;
 mod mind_panel_words;
 /// A desktop of the mind's own, inside one window: where the apps a mind opens are drawn (#239).
 mod mind_desk;
@@ -253,6 +258,8 @@ mod app_glance;
 /// The agent terminal's visible half: a terminal in Mind View showing a mind's commands.
 mod mind_agent_terminal;
 mod open_url;
+mod search_pages;
+mod seat;
 mod session_lock;
 mod session_notice;
 mod update_restart;
@@ -559,10 +566,14 @@ fn main() {
     // frame: the software renderer has no frame callback to hang one on. A zero-delay timer runs
     // on that first pass.
     slint::Timer::single_shot(std::time::Duration::ZERO, || tracing::info!("shell-ready"));
+    last_words::on_term(|| agents::store().save_last(std::time::Duration::from_secs(2)));
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
+    // What changed in the last seconds is not left for the timer: an answer that has just finished is finished in the file, and a New
+    // chat pressed just before the power goes holds. The end does not wait for a disk that does not answer for more than three seconds.
+    agents::store().save_last(std::time::Duration::from_secs(3));
     // A harness's held poll must not keep the shell waiting out its 25 seconds (#1615).
     if let Some(host) = wire::harness::host() {
         host.release_held_polls();

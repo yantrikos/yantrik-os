@@ -382,6 +382,18 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(handler.resets, 1)
         self.assertIn("new conversation", self.desktop.text(turn))
 
+    def test_a_new_that_did_not_work_ends_as_a_failure(self):
+        # The desktop takes any other end for "forgotten", and lets go of what the old chat had read (#2128).
+        class Stuck(Resettable):
+            def reset(self):
+                raise RuntimeError("the session store is locked")
+
+        self.start(Stuck())
+        turn = self.desktop.ask("/new")
+        closed = self.desktop.wait_closed(turn)
+        self.assertNotEqual(closed[1], "complete")
+        self.assertIn("could not start a new conversation", json.dumps(closed, default=str))
+
     # ── staying alive ───────────────────────────────────────────────────
 
     def test_a_slow_turn_keeps_breathing(self):
@@ -491,6 +503,9 @@ class TrailTests(unittest.TestCase):
 class EventTests(unittest.TestCase):
     """What a turn says it is doing, beside the text."""
 
+    # Wire contract in crates/yantrik-harness/src/protocol.rs, independent of the chunk size.
+    MAX_EVENT_BYTES = 64 * 1024
+
     def test_a_tool_call_is_a_card_and_still_a_trail_line(self):
         turn, recorder = recording_turn("add dentist")
         turn.tool_start("t1", "os_act", args={"app": "calendar", "action": "add_event"})
@@ -524,14 +539,14 @@ class EventTests(unittest.TestCase):
             self.assertGreater(len(recorder.events), 1)
             self.assertEqual("".join(e["delta"] for e in recorder.events), text)
             for event in recorder.events:
-                self.assertLess(len(json.dumps(event)), yantrik_harness.MAX_EVENT_BYTES)
+                self.assertLess(len(json.dumps(event)), self.MAX_EVENT_BYTES)
 
     def test_huge_arguments_are_cut_rather_than_the_call_refused(self):
         import json
         turn, recorder = recording_turn("hi")
         turn.tool_start("t1", "os_act", args={"app": "notes", "body": "y" * 100_000}, trail=False)
         event = recorder.events[0]
-        self.assertLess(len(json.dumps(event)), yantrik_harness.MAX_EVENT_BYTES)
+        self.assertLess(len(json.dumps(event)), self.MAX_EVENT_BYTES)
         self.assertTrue(event["args"]["truncated"])
         self.assertEqual(event["target"], "notes")
 

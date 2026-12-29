@@ -9,7 +9,7 @@
 //!   quoted, and where they go (`Place::shown`); the Allow is bound to the words and the place, and `search(&words, &place, wanted)` is
 //!   given the place as it was on the card, so a setting changed meanwhile sends nothing. Right before sending and again before
 //!   answering: Private mode, Plan mode, a lock, a Stop, the turn still open (`web_send::send`, which also gives the request a time of
-//!   its own: at most 45 s). One search at a time for the whole desktop, one card waiting per agent.
+//!   its own: at most [`web_send::REQUEST_MOST`], and the browser's start before it, within [`web_send::START_MOST`]). One search at a time for the whole desktop, one card waiting per agent.
 //! - **Fetch.** A `number`, or an address equal in its parsed form to a result shown, of **this turn's last** search: no card for
 //!   at most three different results, each asked of the site once, while the person's turn is open (`web_turn::Turns::claim`, which
 //!   takes the place before the request leaves and never gives it back, so a page that failed asks next time). `from` reads on in
@@ -28,12 +28,12 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
-use yantrik_companion::tools::browser::{search, Found, PageText, Place, Words};
+use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, Found, PageText, Place, Words};
 
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
 use crate::receipts::{self, Web};
-use crate::web_send::{self, Gates, NotAsked, Waited, REQUEST_MOST};
+use crate::web_send::{self, Gates, NotAsked, Waited, Warm, REQUEST_MOST, START_MOST};
 use crate::web_turn::{Desk, Kept, Plan, Turns, Whose, Why};
 use crate::App;
 
@@ -100,7 +100,7 @@ pub fn forget_all() {
 
 // ── Words for a mind ─────────────────────────────────────────────────────────────────
 
-const NO: &str = "the person said no. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.";
+const NO: &str = "the person said no. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up, and do not try another way to search or read the web (not web_go, not a command): say what you could not find.";
 const NOBODY: &str = "nobody answered the card in time, so nothing was sent.";
 const SPENT: &str = "the Allow for this had already been spent, so nothing was sent.";
 const SETTING_CHANGED: &str = "the web search setting changed while the card was up, so nothing was sent. Ask again.";
@@ -108,15 +108,20 @@ const STOPPED: &str = "the turn was stopped, or the person's turn is not open an
 const PRIVATE: &str = "Private mode is on, so nothing goes to the web. Nothing was sent.";
 const PLAN: &str = "this desktop is in plan mode: nothing is sent to the web. Nothing was sent.";
 const LOCKED: &str = "the screen is locked, so nothing was sent.";
-const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent.";
-const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. Say so, and offer to do it when the person is at the desktop.";
+/// The same four once the request was out: it may have been sent, and what came of it is not shown.
+const STOPPED_LATE: &str = "the turn was stopped, or the person's turn ended, while this was under way. It may already have been sent. Nothing is shown.";
+const PRIVATE_LATE: &str = "Private mode was turned on while this was under way. It may already have been sent. Nothing is shown.";
+const PLAN_LATE: &str = "this desktop is in plan mode now, set while this was under way. It may already have been sent. Nothing is shown.";
+const LOCKED_LATE: &str = "the screen was locked while this was under way. It may already have been sent. Nothing is shown.";
+const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. You cannot search the web from here; the person can ask for it in the chat.";
+const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. You can ask for this at the computer.";
 const NOT_AN_AGENT: &str = "this action is for a Mind or another agent. The companion searches with its own tools. Nothing was asked and nothing was sent.";
 
 /// The sentence for the card's own outcome, or `None` for an Allow.
 fn outcome(status: Option<Status>, what: &str) -> Option<String> {
     match status {
         Some(Status::Granted) => None,
-        Some(Status::Denied) => Some(format!("the person said no to this {what}. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up.")),
+        Some(Status::Denied) => Some(format!("the person said no to this {what}. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up, and do not try another way to search or read the web (not web_go, not a command): say what you could not find.")),
         Some(Status::Consumed) => Some(SPENT.to_string()),
         Some(Status::Pending) | Some(Status::Expired) | None => Some(NOBODY.to_string()),
     }
@@ -166,6 +171,20 @@ fn may_go_now(agent: &str, turn: u64) -> Option<&'static str> {
         crate::session_lock::is_locked(),
         crate::turn_now::persons_turn_number_for(agent) == Some(turn),
     )
+}
+
+/// `may_go_now` after the request has ended, in words that are true then.
+fn may_show_now(agent: &str, turn: u64) -> Option<&'static str> {
+    may_go_now(agent, turn).map(late)
+}
+
+fn late(why: &'static str) -> &'static str {
+    match why {
+        PRIVATE => PRIVATE_LATE,
+        PLAN => PLAN_LATE,
+        LOCKED => LOCKED_LATE,
+        _ => STOPPED_LATE,
+    }
 }
 
 /// "Still wanted?" for the request's own thread, read before each engine and each redirect: no after a Stop, Private mode, Plan mode,
@@ -286,6 +305,21 @@ fn raise(c: &Caller, action: &str, purpose: &str, card: &serde_json::Value, ui: 
     }
 }
 
+/// What a card's answer leaves behind for the agent in this turn of the person: a no, or no answer, leaves it alone for a while.
+fn remember_answer(agent: &str, turn: u64, status: Option<Status>) {
+    match status {
+        Some(Status::Denied) => agent_asks::left_alone::<WebAsk>(agent, Instant::now(), Quiet::Declined, Some(turn)),
+        Some(Status::Pending) | Some(Status::Expired) | None => agent_asks::left_alone::<WebAsk>(agent, Instant::now(), Quiet::Unanswered, Some(turn)),
+        _ => {}
+    }
+}
+
+/// The sentence for a call that is held back because of a no, or a card nobody answered, in this same turn of the person; `None`
+/// when the agent is free to put a card up (a later turn of the person asks afresh).
+fn held_back(agent: &str, turn: u64, now: Instant) -> Option<String> {
+    agent_asks::quiet_left::<WebAsk>(agent, now, Some(turn)).map(|(left, why)| agent_asks::quiet_sentence::<WebAsk>(left, why))
+}
+
 /// The person's answer to a card: waited for (and let go of when the agent's turn is gone), remembered for how long the agent is left
 /// alone, and the Allow spent (once, bound to exactly the card's arguments). `Err` is the sentence for the mind; `Ok` is that an Allow
 /// stood behind it.
@@ -302,11 +336,7 @@ fn answered(c: &Caller, id: &str, action: &str, card: &serde_json::Value, what: 
         return Err(STOPPED.to_string());
     }
     let status = approvals::status(id);
-    match status {
-        Some(Status::Denied) => agent_asks::left_alone::<WebAsk>(&agent, Instant::now(), Quiet::Declined),
-        Some(Status::Pending) | Some(Status::Expired) | None => agent_asks::left_alone::<WebAsk>(&agent, Instant::now(), Quiet::Unanswered),
-        _ => {}
-    }
+    remember_answer(&agent, turn, status);
     if let Some(why) = outcome(status, what) {
         return Err(why);
     }
@@ -318,12 +348,12 @@ fn answered(c: &Caller, id: &str, action: &str, card: &serde_json::Value, what: 
 fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
     let c = caller()?;
     let words = Words::new(args["words"].as_str().unwrap_or_default()).map_err(|why| format!("{why} Nothing was asked and nothing was sent."))?;
-    let place = Place::now();
+    let place = crate::web_place::now();
     if let Place::Unusable(_) = place {
         return Err(format!("web search {}. Nothing was sent.", place.shown()));
     }
-    if let Some((left, why)) = agent_asks::quiet_left::<WebAsk>(&c.agent, Instant::now()) {
-        return Err(agent_asks::quiet_sentence::<WebAsk>(left, why));
+    if let Some(held) = held_back(&c.agent, c.turn, Instant::now()) {
+        return Err(held);
     }
     let desk = DESK.mind().map_err(str::to_string)?;
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
@@ -335,10 +365,32 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
         let allowed = id.is_some();
+        // A browser that did not start is no end of the search: the plain page is still asked, and the start is said if that fails too.
+        let unstarted = match warm_first(&c, &place) {
+            Warm::Up => None,
+            Warm::Gone => return Err(STOPPED.to_string()),
+            Warm::Failed(said) => Some(said),
+        };
         let (asked, at) = (words.clone(), place.clone());
-        send_search(&c, &words, &place, allowed, move |wanted| search(&asked, &at, wanted))
+        send_search(&c, &words, &place, allowed, move |wanted| match (&at, &unstarted) {
+            // The account's own search first; the engines only when the card said so (`web_place::search_in_account`).
+            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, wanted),
+            (_, None) => search(&asked, &at, wanted),
+            (_, Some(said)) => search_unstarted(&asked, &at, wanted, said),
+        })
     };
     agent_asks::off_the_ui_thread(work)
+}
+
+/// The browser is up before the request's clock starts, with a time of its own (`START_MOST`): its start is no part of the request's
+/// time. Nothing is sent to the web by it. A start that fails is passed on (`search_unstarted`), so the request does not start it again, the plain page is still asked
+/// and the person hears why when that fails too; when the turn ends during it (a Stop), the search's place is let go at once, and the start may go on for the next search.
+fn warm_first(c: &Caller, place: &Place) -> Warm {
+    if !matches!(place, Place::Browser) || may_go_now(&c.agent, c.turn).is_some() {
+        return Warm::Up;
+    }
+    let (agent, turn) = (c.agent.clone(), c.turn);
+    web_send::warmed(START_MOST, &|| crate::turn_now::persons_turn_number_for(&agent) == Some(turn), Duration::from_millis(250), warm_browser)
 }
 
 /// The Allow is given (or nothing needed one): `web_send::send` (the checks, the setting, the receipt, the outside text marked, the
@@ -347,13 +399,15 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
 fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
-        setting_changed: &|| &Place::now() != place,
+        may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
+        setting_changed: &|| !place.card_names(&crate::web_place::now_fresh()),
         setting_said: SETTING_CHANGED,
+        failed: crate::assistant_words_web::SEARCH_FAILED,
         receipt: &|| leaving(c, |w| w.searches.push(receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed })),
         mark_outside: &|| c.outside.mark(SEARCH),
         wanted: still_wanted(c),
     };
-    let found = web_send::send(&gates, REQUEST_MOST, request)?;
+    let found = web_send::send(&gates, crate::web_place::limit_of(place), request).inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
     let (text, shown) = found.for_a_mind(words);
     let addresses = found.hits.iter().take(shown).map(|h| normal(h.address.as_str())).collect();
     turns().searched(&c.whose, addresses, Instant::now());
@@ -383,11 +437,28 @@ fn number_of(args: &serde_json::Value) -> Option<usize> {
 }
 
 fn from_of(args: &serde_json::Value) -> usize {
-    match &args["from"] {
-        serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-        serde_json::Value::String(s) => s.trim().parse().unwrap_or(0),
-        _ => 0,
+    whole(&args["from"]).unwrap_or(0)
+}
+
+fn whole(value: &serde_json::Value) -> Option<usize> {
+    match value {
+        serde_json::Value::Number(n) => n.as_u64().map(|n| n as usize),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
     }
+}
+
+/// Which part of a page is wanted, and how much the way to the mind can carry (web 3b): the bridge says `carry`, in bytes, and the
+/// part fits it; the shell never gives more than it was told, and never more than 20,000 characters. Without `carry`, a part is
+/// what it always was.
+#[derive(Clone, Copy)]
+struct Slice {
+    from: usize,
+    most: usize,
+}
+
+fn slice_of(args: &serde_json::Value) -> Slice {
+    Slice { from: from_of(args), most: whole(&args["carry"]).unwrap_or(usize::MAX) }
 }
 
 /// Whether every page asks because of the proxy's mode. The proxy holds the `yantrik-mind` account only and the shell reads a page as
@@ -399,7 +470,7 @@ fn only_approved_places() -> bool {
 
 fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
     let c = caller()?;
-    let from = from_of(args);
+    let slice = slice_of(args);
     let (number, said) = (number_of(args), args["address"].as_str().map(str::trim).filter(|a| !a.is_empty()));
     let address = match (number, said) {
         (Some(_), Some(_)) => return Err("give either `number` or `address`, not both. Nothing was asked and nothing was sent.".to_string()),
@@ -417,7 +488,7 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
     let always = only_approved_places().then_some(Why::OnlyApproved);
     let before = turns().plan(Some(&c.whose), &address, always);
     if let Plan::Kept = before {
-        return kept_answer(&c, &address, from);
+        return kept_answer(&c, &address, slice);
     }
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
     // The place a free page uses is taken here, before anything is sent, and is never given back, whatever comes of the request.
@@ -427,12 +498,12 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
         _ => None,
     };
     if why.is_some() {
-        if let Some((left, quiet)) = agent_asks::quiet_left::<WebAsk>(&c.agent, Instant::now()) {
-            return Err(agent_asks::quiet_sentence::<WebAsk>(left, quiet));
+        if let Some(held) = held_back(&c.agent, c.turn, Instant::now()) {
+            return Err(held);
         }
     }
     if let Plan::Kept = plan {
-        return kept_answer(&c, &address, from);
+        return kept_answer(&c, &address, slice);
     }
     let card = fetch_card(&address, why.unwrap_or(Why::NoSearch));
     let id = match why {
@@ -445,43 +516,45 @@ fn fetch_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_
             answered(&c, id, FETCH_QUESTION, &card, "page").map_err(|said| if said.contains("said no") { format!("{said} (It asked because {}.)", why_it_asks(why)) } else { said })?;
         }
         let at = address.clone();
-        read_page(&c, &address, from, why.is_some() && id.is_some(), move |wanted| PageText::fetch_while(&at, wanted))
+        read_page(&c, &address, slice, why.is_some() && id.is_some(), move |wanted| PageText::fetch_while(&at, wanted))
     };
     agent_asks::off_the_ui_thread(work)
 }
 
 /// A page already read, read on from the kept text: no card and no request, but the lock, Private mode, Plan mode and a Stop are
 /// looked at first, as for any answer.
-fn kept_answer(c: &Caller, address: &str, from: usize) -> Result<serde_json::Value, String> {
+fn kept_answer(c: &Caller, address: &str, slice: Slice) -> Result<serde_json::Value, String> {
     if let Some(why) = may_go_now(&c.agent, c.turn) {
         return Err(why.to_string());
     }
     let page = turns().kept(&c.whose, address).cloned();
     match page {
-        Some(kept) => Ok(serde_json::json!(part_of(&kept, from))),
+        Some(kept) => Ok(serde_json::json!(part_of(&kept, slice))),
         None => Err("the page is not kept any more (the turn changed). Ask for it again. Nothing was sent.".to_string()),
     }
 }
 
-fn part_of(kept: &Kept, from: usize) -> String {
-    PageText { address: kept.address.clone(), text: kept.text.clone(), cut: kept.cut }.part(from)
+fn part_of(kept: &Kept, slice: Slice) -> String {
+    PageText { address: kept.address.clone(), text: kept.text.clone(), cut: kept.cut }.part_within(slice.from, slice.most)
 }
 
 /// The page is allowed (a card's Allow, or a free result): `web_send::send` (the checks, the receipt, the outside text marked, the
 /// request with its own time, the checks again), the text kept for `from`, and then the answer. `request` is the real
 /// `PageText::fetch` (a test hands its own).
-fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
+fn read_page(c: &Caller, address: &str, slice: Slice, carded: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<PageText, String> + Send + 'static) -> Result<serde_json::Value, String> {
     if let Some(why) = may_go_now(&c.agent, c.turn) {
         return Err(why.to_string());
     }
     // Asked of the site once: a page already read (a card for a page that was free before) is read on from the kept text.
     if turns().kept(&c.whose, address).is_some() {
-        return kept_answer(c, address, from);
+        return kept_answer(c, address, slice);
     }
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
+        may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| false,
         setting_said: "",
+        failed: crate::assistant_words_web::PAGE_FAILED,
         receipt: &|| {
             leaving(c, |w| {
                 w.pages.push(address.to_string());
@@ -493,7 +566,7 @@ fn read_page(c: &Caller, address: &str, from: usize, carded: bool, request: impl
     };
     let page = web_send::send(&gates, REQUEST_MOST, request)?;
     let kept = Kept { address: page.address.clone(), text: page.text.clone(), cut: page.cut };
-    let said = part_of(&kept, from);
+    let said = part_of(&kept, slice);
     turns().remember(&c.whose, address, kept, Instant::now());
     Ok(serde_json::json!(said))
 }
@@ -519,7 +592,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 .risk(ASKED_GRADE)
                 .arg(Param::text("number").describe("The number of a result of your last search").optional())
                 .arg(Param::text("address").describe("Or an address, https, as the person is to be asked about it").optional())
-                .arg(Param::text("from").describe("The character to go on from, as the last part said").optional()),
+                .arg(Param::text("from").describe("The character to go on from, as the last part said").optional())
+                .arg(Param::text("carry").describe("How many bytes of text the way to the mind can carry, which the bridge says: the part fits it").optional()),
             move |args| fetch_asked(args, &for_fetch),
         )
         .action(

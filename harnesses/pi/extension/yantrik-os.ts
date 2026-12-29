@@ -258,6 +258,8 @@ const FALLBACK: McpTool[] = [
 	{ name: "web_go", description: "Navigate the browser to a URL.", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
 	{ name: "web_click", description: "Click one referenced control on the page.", inputSchema: { type: "object", properties: { ref: { type: "integer" } }, required: ["ref"] } },
 	{ name: "web_type", description: "Type into one referenced field on the page.", inputSchema: { type: "object", properties: { ref: { type: "integer" }, text: { type: "string" } }, required: ["ref", "text"] } },
+	{ name: "web_search", description: "Search the web with words; the person is asked on one card. Read a result with web_fetch.", inputSchema: { type: "object", properties: { words: { type: "string" } }, required: ["words"] } },
+	{ name: "web_fetch", description: "Read a page as text: the number of a web_search result, or an https address.", inputSchema: { type: "object", properties: { number: { type: "integer" }, address: { type: "string" }, from: { type: "integer" } } } },
 	{ name: "web_listen", description: "What the page says out loud, transcribed.", inputSchema: { type: "object", properties: { seconds: { type: "integer" } } } },
 ];
 

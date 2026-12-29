@@ -28,6 +28,8 @@ GROUPS: Dict[str, Tuple[str, str, Tuple[str, ...]]] = {
     "minds": ("give work to another mind or a role, and follow it",
               r"\b(agents?|hermes|deepseek|claude|codex|openclaw|(an)?other minds?|hand (it|this|that) (over|off)|reviewer)\b",
               ("new_agent", "send_to_agent", "stop_agent", "read_agent", "hand_off")),
+    "running": ("type into, or stop, a command that is still running", r"\b(still running|keeps? running|ctrl-?c|kill (it|the command)|stop (it|the command)|cancel (it|the command))\b",
+                ("command_input", "command_kill")),
     "workshop": ("a private folder of your own to build in, sealed, without a card for each command", r"\bworkshop\b",
                  ("run_sealed_command", "workshop_request", "workshop_show", "workshop_save")),
     "reach": ("run_command_with_reach, for a command that needs a hidden place such as ~/.ssh",
@@ -56,6 +58,10 @@ class Lean:
 
     def new_chat(self) -> None:
         self._open = set()
+
+    def opened(self) -> frozenset:
+        """The groups that are on the list now."""
+        return frozenset(self._open)
 
     def heard(self, words: str) -> None:
         """What was just asked: a group it names is there from the first step, so no step is spent on asking for it."""

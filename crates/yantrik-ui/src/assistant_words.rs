@@ -145,6 +145,9 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
 /// act id (`browser.go`), the same one the old "Couldn't use web go" was made from.
 pub fn refused_step(reason: &str, name: &str, target: &str) -> String {
     let (target, name) = (target.trim(), name.trim());
+    if let Some(failed) = crate::assistant_words_web::failed_step(reason, name, target) {
+        return failed;
+    }
     let doing = if target.contains('.') {
         action_phrase(target)
     } else if name.contains('.') {
@@ -237,6 +240,10 @@ pub fn chip_words(_name: &str, mode: &str) -> String {
 pub fn doing_tile(name: &str) -> String {
     format!("What {} is doing", assistant_name(name))
 }
+
+#[cfg(test)]
+#[path = "assistant_words_web_tests.rs"]
+mod web_tests;
 
 #[cfg(test)]
 mod tests {

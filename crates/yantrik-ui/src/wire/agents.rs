@@ -341,7 +341,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             super::lens_composer::publish(&ui);
             let plan = tick_plan(ui.get_current_screen(), ui.get_lens_open(), ui.get_is_generating());
             if plan.lens_cards {
-                agents::store().read(|s| publish_lens(&ui.global::<AgentsState>(), s));
+                let active = lens_mind();
+                agents::store().read(|s| publish_lens(&ui.global::<AgentsState>(), s, &active));
             }
             if plan.lens_steps {
                 publish_lens_steps(&ui);
@@ -488,6 +489,11 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
     recovery_notices(host);
     for r in agents::durable::take_restored(host) {
+        // A question saved before the last New chat is not the new chat's: it ends as withdrawn, and nothing of it lands there (#2128).
+        if agents::store().read(|s| s.saved_behind_fence(&r.agent, &r.key)) {
+            host.cancel_run(r.id);
+            continue;
+        }
         let mut meta = feed::meta_for(&r.agent);
         meta.mind = r.mind.clone();
         agents::store().upsert_agent(meta);
@@ -503,6 +509,11 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     for r in host.take_resumed() {
         if host.input_owner().is_some() {
             crate::control_agents::watch_remaining(host, &r.agent);
+        }
+        // Asked before a New chat that its mind has not heard of yet: it ends, and nothing of it lands in the new chat (#2128).
+        if agents::store().read(|s| s.new_owed(&r.agent)).is_some() {
+            host.interrupt(&r.agent);
+            continue;
         }
         let lens = feed::main_agent(&host.active_id()) == r.agent;
         tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
@@ -746,6 +757,7 @@ fn refresh(ui: &App, state: &Shared, force: bool) {
     let seen = Seen::now();
     // Read before the store's lock is taken: the terminal has its own.
     let jobs = waiting_input_jobs();
+    let active = lens_mind();
     let mut st = state.borrow_mut();
     let st = &mut *st;
     agents::store().read(|s| {
@@ -776,7 +788,7 @@ fn refresh(ui: &App, state: &Shared, force: bool) {
             g.set_mind_filter_name("".into());
         }
         publish_workroom(&g, &room, st.mind.as_deref());
-        publish_lens(&g, s);
+        publish_lens(&g, s, &active);
     });
     let mode_line = workroom::mode_line(crate::mind_mode::current());
     if g.get_mode_line() != mode_line.as_str() {
@@ -818,12 +830,10 @@ fn refresh(ui: &App, state: &Shared, force: bool) {
 /// the one the Lens is. Each reply draws its own run's work in its timeline (`lens_timeline`); the
 /// card under it and the strip above the composer said the same thing twice more, and are gone
 /// from the Lens. Set only where it changed, so a conversation in which nothing moves asks for no
-/// redraw.
-fn publish_lens(g: &AgentsState, s: &Store) {
-    let host = crate::wire::harness::host();
-    let active = host.map(|h| h.active_id()).unwrap_or_else(|| crate::wire::harness::BUILTIN_ID.to_string());
+/// redraw. `active` is asked of the host before the store is locked: never the host under the store.
+fn publish_lens(g: &AgentsState, s: &Store, active: &str) {
     let works = s
-        .agent(&feed::main_agent(&active))
+        .agent(&feed::main_agent(active))
         .map(|a| lens_work::works_of(a, now()))
         .unwrap_or_default();
     let live = works.iter().filter(|w| w.live).count() as i32;
