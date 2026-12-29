@@ -530,7 +530,12 @@ class PlainLoop(Handler):
             self._forget_thoughts(messages)
             later = getattr(self._local, "later", None)
             if later is not None:
-                later[0]["content"] = later[1]
+                # By what it is, not by which object: a history that was put back (`_stream_until_it_fits`) holds a copy of it.
+                sent = dict(later[0])
+                for m in reversed(messages):
+                    if m == sent:
+                        m["content"] = later[1]
+                        break
             self._local.later = None
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)

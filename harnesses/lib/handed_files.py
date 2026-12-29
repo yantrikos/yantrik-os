@@ -23,11 +23,15 @@ PATH_CHARS = 300
 NAME_CHARS = 80
 
 
+# Signs that Python calls printable and that show nothing, or change the one before (as `yantrik_invisible` has them).
+_BLANK = re.compile("[\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0]")
+
+
 def _json(text: str) -> str:
-    """`text` as a JSON string, with every sign that does not print (control, hidden, direction, line and paragraph breaks) as \\uXXXX."""
+    """`text` as a JSON string, with every sign that does not show (control, hidden, direction, line and paragraph breaks) as \\uXXXX."""
     out = []
     for c in json.dumps(text, ensure_ascii=False):
-        if c.isprintable():
+        if c.isprintable() and not _BLANK.match(c):
             out.append(c)
         else:
             n = ord(c)

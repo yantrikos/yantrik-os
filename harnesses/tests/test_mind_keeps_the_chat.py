@@ -43,7 +43,8 @@ class Chat(ChatRig):
         self.ask("what is my locker code?", script=[("memory_recall", {"query": "locker"}), "It is noted."])
         self.yos.set("fails")
         messages, _ = self.ask("and my bike?", token=OTHER_TOKEN)
-        self.assertEqual(self.user(messages), "and my bike?")
+        self.assertTrue(self.user(messages).endswith("\n\nand my bike?"))
+        self.assertIn("earlier part of this chat is not in front of you", self.user(messages), "and the model is told, as in a side chat")
         self.assertNotIn("locker", json.dumps(messages))
         self.assertNotIn(SECRET_MEMORY, json.dumps(messages))
 
