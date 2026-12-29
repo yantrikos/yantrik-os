@@ -35,7 +35,10 @@ mod erasing;
 pub mod feed;
 pub mod handover;
 pub mod handover_words;
+#[cfg(test)]
+mod handover_round2;
 pub mod launch;
+pub mod outside;
 pub mod model;
 pub mod progress;
 pub mod reaches;
@@ -150,6 +153,11 @@ impl Agents {
     /// A word of `id`'s chat is on its way to attach number `attach` of its harness (`Store::note_attach`).
     pub fn note_attach(&self, id: &AgentId, attach: u64) {
         self.lock().note_attach(id, attach);
+    }
+
+    /// The turn just opened for `id` was asked by a program or by phone and does not stand in the chat on the screen.
+    pub fn mark_outside(&self, id: &AgentId) {
+        self.lock().mark_outside(id);
     }
 
     pub fn new_conversation(&self) {
@@ -303,6 +311,9 @@ impl Agents {
             }
             if let Err(e) = store::write_all(&dir, &writes, &deletes) {
                 tracing::warn!(error = %e, dir = %dir.display(), "Could not save the agents' sessions");
+                // Tried again at the next tick, and at each one until it works: the fence of a New chat is on the disk or it is nothing (#2128).
+                drop(disk);
+                agents.lock().mark_all_dirty(&deletes, &dir);
             }
         });
     }

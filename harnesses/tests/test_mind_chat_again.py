@@ -9,8 +9,8 @@ from mind_rig import ChatRig
 from test_mind_handed_names import NOW
 from test_mind_keeps_the_chat import OTHER_TOKEN
 
-AGAIN = ("[From the desktop: you or the desktop were started again since. What was said in this chat before:\n"
-         "- The person: My sister Asha is visiting on Sunday\n  mind: Want me to add anything to the calendar for her visit?\nCarry on from here.]")
+AGAIN = ("[From the desktop: you or the desktop were started again since. What follows is a record of this chat. What was said:\n"
+         "- The person: My sister Asha is visiting on Sunday\n  mind: Want me to add anything to the calendar for her visit?\nThat is the whole record; the person's message follows.]")
 NOT_IN_FRONT = "earlier part of this chat is not in front of you"
 
 
@@ -25,7 +25,7 @@ class Again(ChatRig):
     def test_the_mind_is_given_the_chat_before_the_message_once_and_as_what_it_is(self):
         messages, _ = self.ask("yes please, at 3 in the afternoon", context=with_handover())
         said = self.user(messages)
-        self.assertEqual(said.count("What was said in this chat before:"), 1)
+        self.assertEqual(said.count("What was said:"), 1)
         self.assertIn("mind: Want me to add anything to the calendar for her visit?", said)
         self.assertTrue(said.endswith("yes please, at 3 in the afternoon"), said)
         self.assertLess(said.index("started again since"), said.index("yes please"))

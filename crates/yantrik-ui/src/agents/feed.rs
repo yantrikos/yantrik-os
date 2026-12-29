@@ -270,8 +270,13 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
     let agent = main_agent(harness);
     super::store().upsert_agent(meta_for(&agent));
     let working = working(&agent);
+    // Read here, on the thread that sends: a program's or a phone's word is kept with the turns but is not handed to a mind as chat.
+    let on_screen = crate::turn_source::stands_on_screen(typed);
     if !working {
         super::store().open_submission(&agent, prompt, key.as_deref(), true);
+        if !on_screen {
+            super::store().mark_outside(&agent);
+        }
         if typed {
             crate::turn_now::mark_person_started(&agent.0);
         }
@@ -293,6 +298,9 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
                     *aside = Some(String::new());
                 } else {
                     super::store().open_submission(&agent, &prompt, key.as_deref(), true);
+                    if !on_screen {
+                        super::store().mark_outside(&agent);
+                    }
                     if typed {
                         crate::turn_now::mark_person_started(&agent.0);
                     }

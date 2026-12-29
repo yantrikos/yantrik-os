@@ -384,10 +384,9 @@ fn hand_over(
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
     let run_of = crate::agents::feed::main_agent(&active);
-    // This attach has now been spoken to: the next word to it is not handed the chat again.
-    if let Some(standing) = standing.filter(|_| !text.trim_start().starts_with('/')) {
-        crate::agents::store().note_attach(&run_of, standing.attach);
-    }
+    // This attach is spoken to once a chunk comes back that is not a failure (`Reached`): a word that never got there leaves the next
+    // one to be handed the chat. A slash command is no word of the chat.
+    let spoken_to = standing.filter(|_| !text.trim_start().starts_with('/')).map(|s| (run_of.clone(), s.attach));
     let (answer, key) = if host.input_owner().is_some() {
         let meta = crate::agents::feed::meta_for(&run_of);
         crate::agents::durable::send_visible(host, &meta, turn, None, None, text, true)
@@ -414,9 +413,15 @@ fn hand_over(
         // first call is on record, not when the answer ends, so the reply names its run (in
         // `describe shell`, and for the Agents screen) while the work it did is still going.
         let mut marked = false;
+        let mut reached = crate::agents::handover::Reached::default();
         // A closed channel is the end of the turn — that is the protocol, and it is why this
         // loop ends on recv() failing rather than on a sentinel.
         while let Ok(chunk) = answer.recv() {
+            if reached.by(matches!(chunk, yantrik_harness::Chunk::Failed(_))) {
+                if let Some((run, attach)) = &spoken_to {
+                    crate::agents::store().note_attach(run, *attach);
+                }
+            }
             let sent = match chunk {
                 yantrik_harness::Chunk::ReplyRestarted => {
                     said = false;

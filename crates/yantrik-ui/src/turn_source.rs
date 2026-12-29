@@ -158,6 +158,12 @@ pub fn spoken_from_press<R>(sure: yantrik_say::heard::Sure, f: impl FnOnce() -> 
     })
 }
 
+/// Whether the words being sent on this thread stand in the person's chat on the screen (`agents::outside`). Read where the send begins:
+/// the thread-locals are this thread's.
+pub fn stands_on_screen(typed: bool) -> bool {
+    crate::agents::outside::stands_on_screen(typed, source(), PRESSED.with(Cell::get).is_some())
+}
+
 /// Where the words being sent on this thread came from, as the direct lane tells them apart.
 pub fn lane_origin() -> yantrik_say::lane::Origin {
     use yantrik_say::lane::Origin;

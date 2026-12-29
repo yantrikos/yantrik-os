@@ -78,6 +78,8 @@ pub struct Store {
     /// Which attach of its harness (`yantrik_harness::ChatStanding::attach`) an agent's chat last sent a word to, in this run of the shell.
     /// In memory only, so that a start of the shell is an attach nobody has spoken to (#2128).
     attach_seen: BTreeMap<AgentId, u64>,
+    /// The turns that did not stand in the chat on the screen: never handed to a mind (`agents/outside.rs`). Kept with the turns.
+    outside: super::outside::Outside,
 }
 
 impl Default for Store {
@@ -104,6 +106,7 @@ impl Store {
             keep: KEEP_AGENTS,
             fence: BTreeMap::new(),
             attach_seen: BTreeMap::new(),
+            outside: Default::default(),
         }
     }
 
@@ -151,6 +154,19 @@ impl Store {
     /// The attach `id`'s chat last sent a word to in this run of the shell; `None` if it has sent none.
     pub fn attach_seen(&self, id: &AgentId) -> Option<u64> {
         self.attach_seen.get(id).copied()
+    }
+
+    /// The last turn of `id` was asked by a program or by phone, and does not stand in the chat on the screen.
+    pub fn mark_outside(&mut self, id: &AgentId) {
+        if let Some(n) = self.agent(id).and_then(|a| a.turns.last()).map(|t| t.n) {
+            self.outside.mark(id, n);
+            self.dirty.insert(id.clone());
+        }
+    }
+
+    /// Whether turn `n` of `id` did not stand in the chat on the screen.
+    pub fn is_outside(&self, id: &AgentId, n: u64) -> bool {
+        self.outside.has(id, n)
     }
 
     /// The number of `id`'s last turn before the last new conversation; 0 if there was none.
@@ -1030,7 +1046,7 @@ impl Store {
         let writes = dirty
             .iter()
             .filter_map(|id| self.agent(id))
-            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent, self.fence(&agent.meta.id))))
+            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent, self.fence(&agent.meta.id), self.outside.of(&agent.meta.id))))
             .collect();
         let mut deletes: Vec<PathBuf> = std::mem::take(&mut self.pending_deletes);
         deletes.extend(removed.iter().map(|id| file_for(dir, id)));
@@ -1041,7 +1057,7 @@ impl Store {
 
     /// One agent's file and what it should hold now, for a write that cannot wait for the timer.
     pub fn file_of(&self, dir: &Path, id: &AgentId) -> Option<(PathBuf, String)> {
-        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent, self.fence(id))))
+        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent, self.fence(id), self.outside.of(id))))
     }
 
     /// Every agent is written again on the next save: what an older save had taken is stale.
@@ -1056,7 +1072,12 @@ impl Store {
     /// Write every change now. For tests and for shutdown; the shell's timer uses `take_dirty`.
     pub fn save(&mut self, dir: &Path) -> std::io::Result<()> {
         let (writes, deletes) = self.take_dirty(dir);
-        write_all(dir, &writes, &deletes)
+        let done = write_all(dir, &writes, &deletes);
+        if done.is_err() {
+            // Not written: every agent, the fence among it, is written again at the next try (the timer's, or the next save).
+            self.mark_all_dirty(&deletes, dir);
+        }
+        done
     }
 
     /// The agents kept in `dir`, the newest [`KEEP_AGENTS`] of them. Older files are deleted, and a
@@ -1072,25 +1093,26 @@ impl Store {
         let mut store = Store::with_clock(clock);
         let now = store.now();
         let Ok(entries) = std::fs::read_dir(dir) else { return store };
-        let mut found: Vec<(PathBuf, Agent, Option<u64>)> = Vec::new();
+        let mut found: Vec<(PathBuf, Agent, Option<u64>, Vec<u64>)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
             match std::fs::read_to_string(&path).ok().and_then(|text| parse(&text, now)) {
-                Some((agent, fence)) => found.push((path, agent, fence)),
+                Some((agent, fence, outside)) => found.push((path, agent, fence, outside)),
                 None => tracing::warn!(path = %path.display(), "An agent's saved session could not be read; left as it is"),
             }
         }
-        found.sort_by(|(_, a, _), (_, b, _)| b.touched.cmp(&a.touched));
-        for (path, _, _) in found.iter().skip(KEEP_AGENTS) {
+        found.sort_by(|(_, a, _, _), (_, b, _, _)| b.touched.cmp(&a.touched));
+        for (path, _, _, _) in found.iter().skip(KEEP_AGENTS) {
             let _ = std::fs::remove_file(path);
         }
         found.truncate(KEEP_AGENTS);
         // Oldest first, so creation order survives the round trip.
         found.reverse();
-        for (_, mut agent, fence) in found {
+        for (_, mut agent, fence, outside) in found {
+            store.outside.set(&agent.meta.id, outside);
             agent.seq = store.next_seq;
             store.next_seq += 1;
             // The fence is read back from the file: a start of the shell is not a new conversation, the chat is on the screen again
@@ -1579,6 +1601,9 @@ struct AgentRecord {
     /// the fence, never the agent: a file without a fence that can be read counts all its turns as before the last new conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fence: Option<serde_json::Value>,
+    /// The numbers of the turns that were asked by a program or by phone and did not stand in the chat on the screen (`agents/outside.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outside: Vec<u64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1695,7 +1720,7 @@ struct CardRecord {
     mask: Option<CardMaskRecord>,
 }
 
-fn serialize(agent: &Agent, fence: u64) -> String {
+fn serialize(agent: &Agent, fence: u64, outside: Vec<u64>) -> String {
     let meta = &agent.meta;
     let head = Line::Agent(AgentRecord {
         id: meta.id.clone(),
@@ -1727,6 +1752,7 @@ fn serialize(agent: &Agent, fence: u64) -> String {
         touched: agent.touched,
         next_turn: agent.next_turn,
         fence: Some(fence.into()),
+        outside,
     });
     let mut lines = vec![serde_json::to_string(&head).unwrap_or_default()];
     let from = agent.turns.len().saturating_sub(PERSIST_TURNS);
@@ -1806,10 +1832,11 @@ const HARNESS_GONE: &str = "Its harness stopped answering.";
 const INTERRUPTED: &str = "The shell stopped while this turn was running.";
 
 /// Read one agent back. `None` when the first line is not an agent: the file is not ours.
-fn parse(text: &str, now: u64) -> Option<(Agent, Option<u64>)> {
+fn parse(text: &str, now: u64) -> Option<(Agent, Option<u64>, Vec<u64>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Line::Agent(record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
+    let Line::Agent(mut record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
     let fence = record.fence.as_ref().and_then(serde_json::Value::as_u64);
+    let record_outside = std::mem::take(&mut record.outside);
     let mut agent = Agent {
         meta: AgentMeta {
             id: record.id,
@@ -1953,7 +1980,7 @@ fn parse(text: &str, now: u64) -> Option<(Agent, Option<u64>)> {
         agent.since = now;
         agent.status = "interrupted when the shell stopped".into();
     }
-    Some((agent, fence))
+    Some((agent, fence, record_outside))
 }
 
 #[cfg(test)]
