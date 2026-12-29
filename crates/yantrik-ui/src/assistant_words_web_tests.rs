@@ -4,7 +4,6 @@ use super::*;
 
 const WEB: &str = include_str!("control_web.rs");
 const SEARCH: &str = include_str!("../../yantrik-companion-tools/src/browser/search.rs");
-const PAGE: &str = include_str!("../../yantrik-companion-tools/src/browser/page_text.rs");
 const BRIDGE: &str = include_str!("../../../deploy/yantrik-os/yos-mcp");
 
 fn step(reason: &str, name: &str, target: &str) -> String {
@@ -38,7 +37,9 @@ const CALLS: &[(&str, &str, &str)] = &[
 #[test]
 fn the_shells_fixed_beginnings_are_in_its_source() {
     assert!(SEARCH.contains("The search could not run: "), "search.rs moved its sentence");
-    assert!(PAGE.contains("This page needs a browser to show its text:"), "page_text.rs moved its sentence");
+    for given in ["failed: crate::assistant_words_web::SEARCH_FAILED,", "failed: crate::assistant_words_web::PAGE_FAILED,"] {
+        assert_eq!(WEB.matches(given).count(), 1, "{given}");
+    }
     assert!(BRIDGE.contains("REFUSED \u{2014} the app answered with an error."));
 }
 
@@ -52,7 +53,7 @@ fn a_search_or_a_page_read_that_failed_says_what_the_shell_said() {
                 "The search could not run: DuckDuckGo asked for a bot check, and Google asked for a bot check.",
             )
         } else {
-            ("This page needs a browser to show its text: use web_go.", "This page needs a browser to show its text: use web_go.")
+            ("The page could not be read: the name you-allowed-this.example.com could not be found. Nothing more was sent.", "The page could not be read.")
         };
         for wrapped in [format!("{lead}{said}"), format!("{lead}Error: {said}")] {
             let got = step(&wrapped, name, target);
@@ -73,9 +74,13 @@ fn the_shells_sentence_is_made_safe_to_read() {
     let got = step(&long, "web_search", "");
     assert!(got.chars().count() <= 200 && got.starts_with("The search could not run: x x") && !got.contains('\n'), "{got}");
     // What the machine said about its own browser is not repeated: the system's words stay out.
-    let start = format!("{lead}Error: the search browser could not be started (cannot make the search browser's profile: /home/me/secret)");
-    let got = step(&start, "web_search", "");
-    assert_eq!(got, "The search browser could not be started.");
+    for (why, shown) in [
+        ("the search browser could not be started (cannot make the search browser's profile: /home/me/secret). Nothing more was sent.", "the search browser could not be started."),
+        ("your SearXNG did not answer (timed out). The search was not sent anywhere else.", "your SearXNG did not answer."),
+        ("the request took longer than 90 seconds, so what it brings, if anything, is not read. Nothing is shown.", "the request took longer than 90 seconds, so what it brings, if anything, is not read."),
+    ] {
+        assert_eq!(step(&format!("{lead}The search could not run: {why}"), "web_search", ""), format!("The search could not run: {shown}"));
+    }
 }
 
 /// A No, a held-back repeat, nobody answering, Plan mode and Private mode, each with the bridge's line in front, read as on main.
@@ -107,11 +112,11 @@ fn the_persons_answer_and_the_modes_read_as_they_do_on_main() {
 #[test]
 fn a_failure_that_begins_like_the_shells_but_comes_from_another_app_does_not_read_as_it() {
     let lead = lead();
-    for said in ["The search could not run: DuckDuckGo asked for a bot check.", "This page needs a browser to show its text: use web_go."] {
+    for said in ["The search could not run: DuckDuckGo asked for a bot check.", "The page could not be read: use web_go."] {
         let reason = format!("{lead}{said}");
         for (name, target) in [("act", "notes.new_note"), ("os_act", "browser.click"), ("notes_search", ""), ("os_act", "shell.agent_run"), ("act", "")] {
             let got = step(&reason, name, target);
-            assert!(!got.starts_with("The search") && !got.starts_with("This page"), "{name} {target}: {got}");
+            assert!(!got.starts_with("The search") && !got.starts_with("The page"), "{name} {target}: {got}");
             if !target.is_empty() {
                 assert_eq!(got, refusal_sentence(&reason, &action_phrase(target)), "{name} {target}");
             }

@@ -48,7 +48,7 @@ impl Stand {
             if self.receipt_fails { Err("the receipt could not be written.".to_string()) } else { Ok(()) }
         };
         let mark = || note(&l4, "outside");
-        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
+        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", failed: "The search could not run", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
         let log = self.log.clone();
         send(&gates, limit, move |wanted| {
             note(&log, "request");
@@ -114,6 +114,23 @@ fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
     assert!(began.elapsed() < Duration::from_millis(400), "not waited for: {:?}", began.elapsed());
     assert!(said.contains("took longer than") && said.contains("Nothing is shown"), "{said}");
     assert_eq!(stand.seen().last(), Some(&"request"), "the answer is not looked at again and nothing is remembered");
+}
+
+/// Whatever ended a request that was sent, its answer begins with the one fixed sentence, said once; what stopped it before does not.
+#[test]
+fn every_request_that_was_sent_and_brought_nothing_begins_the_same() {
+    for (why, whole) in [
+        ("server said HTTP 404", "The search could not run: server said HTTP 404. Nothing more was sent."),
+        ("Error: your SearXNG did not answer (x). It was not sent on.", "The search could not run: your SearXNG did not answer (x). It was not sent on. Nothing more was sent."),
+        ("The search could not run: a bot check. Nothing was found out.", "The search could not run: a bot check. Nothing was found out. Nothing more was sent."),
+    ] {
+        assert_eq!(Stand::new().run(Duration::from_secs(5), move || Err::<&str, _>(why.to_string())).unwrap_err(), whole);
+    }
+    let slow = Stand::new().run(Duration::from_millis(20), || { std::thread::sleep(Duration::from_millis(300)); Ok("late") }).unwrap_err();
+    let crashed = Stand::new().run(Duration::from_secs(5), || -> Result<&str, String> { panic!("as a test") }).unwrap_err();
+    for said in [slow, crashed] {
+        assert!(said.starts_with("The search could not run: the request "), "{said}");
+    }
 }
 
 #[test]
@@ -237,5 +254,5 @@ fn a_request_that_crashes_is_a_failure_not_a_slow_one() {
     let began = Instant::now();
     let said = stand.run(Duration::from_secs(5), || panic!("the page reader crashed")).unwrap_err();
     assert!(began.elapsed() < Duration::from_secs(2), "the end is heard at once, not after the limit: {:?}", began.elapsed());
-    assert!(said.contains("failed") && !said.contains("took longer") && said.contains("Nothing is shown"), "{said}");
+    assert!(said.contains("stopped without an answer") && !said.contains("took longer") && said.contains("Nothing is shown"), "{said}");
 }

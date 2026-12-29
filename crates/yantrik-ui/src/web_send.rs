@@ -24,6 +24,9 @@ pub struct Gates<'a> {
     pub setting_changed: &'a dyn Fn() -> bool,
     /// What is said of that.
     pub setting_said: &'a str,
+    /// What a request that was sent and brought nothing is called ("The search could not run"): every such answer begins with it, so that
+    /// the person's line over the step (`assistant_words_web`) never has to guess from a site's or a server's words.
+    pub failed: &'a str,
     /// The receipt, written before the request leaves. `Err` is why it could not be kept: then nothing is sent.
     pub receipt: &'a dyn Fn() -> Result<(), String>,
     /// The outside text is marked, before the request leaves: what comes back may be a site's own words even in an error.
@@ -58,15 +61,24 @@ pub fn send<T: Send + 'static>(
         Within::Done(answered) => answered,
         Within::TooSlow => {
             let_go.store(true, Ordering::SeqCst);
-            return Err(format!("the request took longer than {} seconds, so what it brings, if anything, is not read. Nothing is shown.", limit.as_secs().max(1)));
+            return Err(failed(gates.failed, &format!("the request took longer than {} seconds, so what it brings, if anything, is not read. Nothing is shown.", limit.as_secs().max(1))));
         }
-        Within::Crashed => return Err("the request failed: it stopped without an answer. Nothing is shown.".to_string()),
+        Within::Crashed => return Err(failed(gates.failed, "the request stopped without an answer. Nothing is shown.")),
     };
-    let answer = answered.map_err(|why| format!("{} Nothing more was sent.", why.trim_end()))?;
+    let answer = answered.map_err(|why| format!("{} Nothing more was sent.", failed(gates.failed, &why)))?;
     if let Some(why) = (gates.may_go)() {
         return Err(format!("{why} Nothing is shown."));
     }
     Ok(answer)
+}
+
+/// `why` behind the fixed beginning, said once.
+fn failed(beginning: &str, why: &str) -> String {
+    let why = why.trim();
+    let why = why.strip_prefix("Error: ").unwrap_or(why);
+    let why = why.strip_prefix(beginning).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(why);
+    let end = if why.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{beginning}: {why}{end}")
 }
 
 /// How work given a time ended.

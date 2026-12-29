@@ -373,6 +373,7 @@ fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request:
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| &Place::now() != place,
         setting_said: SETTING_CHANGED,
+        failed: crate::assistant_words_web::SEARCH_FAILED,
         receipt: &|| leaving(c, |w| w.searches.push(receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed })),
         mark_outside: &|| c.outside.mark(SEARCH),
         wanted: still_wanted(c),
@@ -523,6 +524,7 @@ fn read_page(c: &Caller, address: &str, slice: Slice, carded: bool, request: imp
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| false,
         setting_said: "",
+        failed: crate::assistant_words_web::PAGE_FAILED,
         receipt: &|| {
             leaving(c, |w| {
                 w.pages.push(address.to_string());

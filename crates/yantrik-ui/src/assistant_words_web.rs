@@ -5,15 +5,9 @@
 /// The most the person reads of it, in characters.
 const MOST: usize = 200;
 
-/// The shell's own beginnings of a web action that failed (`search.rs`: `could_not_run`, `NOT_STARTED`, the browser's missing;
-/// `page_text.rs`: `NEEDS_A_BROWSER`). None carries a page's title, an address or a search engine's text; what the machine adds in
-/// brackets after one is left out.
-const BEGINNINGS: &[&str] = &[
-    "the search could not run:",
-    "the search browser could not be started",
-    "web search needs a chromium-based browser",
-    "this page needs a browser to show its text:",
-];
+/// How the shell begins every answer of a request that was sent and brought nothing (`web_send::send`, `Gates::failed`).
+pub(crate) const SEARCH_FAILED: &str = "The search could not run";
+pub(crate) const PAGE_FAILED: &str = "The page could not be read";
 
 /// The bridge's fixed line in front of an error that an action answered with (`yos-mcp`, `app_said_no`).
 const BRIDGE_LINE: &str = "the app answered with an error";
@@ -36,8 +30,13 @@ pub(crate) fn failed_step(reason: &str, name: &str, target: &str) -> Option<Stri
     let (_, said) = reason.split_once("refused:")?;
     let said = said.trim();
     let said = said.strip_prefix("Error:").unwrap_or(said).trim_start();
-    let lower = said.to_ascii_lowercase();
-    BEGINNINGS.iter().any(|start| lower.starts_with(start)).then(|| first_sentence(said))
+    let begins = |start: &str| said.strip_prefix(start).is_some_and(|rest| rest.starts_with(':'));
+    if begins(PAGE_FAILED) {
+        // What follows may hold the site's address or its server's answer: that is for the mind, and in the step's details.
+        return Some(format!("{PAGE_FAILED}."));
+    }
+    // What follows here is the shell's own: which search did not answer, and how.
+    begins(SEARCH_FAILED).then(|| first_sentence(said))
 }
 
 /// The first sentence only, as plain words: control, hidden and direction signs dropped, quote signs made plain, no brackets from the
