@@ -236,8 +236,7 @@ def recalled(text: str, now: Optional[float] = None) -> str:
     found.sort(key=lambda r: -r[0])
     # Two of one minute: the seconds too, or nothing says which of them is the newer.
     minutes = [when for _, when, _, _, _ in found]
-    return "
-".join(head + (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when) + tail
+    return "\n".join(head + (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when) + tail
                      for order, when, stamp, head, tail in found) or NOTHING
 
 
