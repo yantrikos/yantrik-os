@@ -290,7 +290,7 @@ fn speech_is_read_in_the_typed_shape_and_answered_aloud_only_by_the_crates_rules
     assert_eq!(code.matches("crate::aloud_shell::say_line(").count(), 1);
     let aloud = code.split_once("fn aloud(").unwrap().1.split_once("\n}\n").unwrap().0;
     assert!(aloud.contains("heard::aloud(said, screen)"));
-    assert!(aloud.contains("private_mode::is_on()") && aloud.contains("session_lock::is_locked()"));
+    assert!(aloud.contains("private_mode::is_on()") && aloud.contains("session_lock::lock_asked_or_up()") && !aloud.contains("session_lock::is_locked()"), "a lock that is asked for and not yet up is a lock");
     assert!(aloud.contains("shared_or_recorded: true"), "the shell has no signal that nothing is shared, so it never says so");
     // Only a press of the key is answered aloud, and each time through `by_voice`.
     let work = code.split_once("fn work(").unwrap().1.split_once("\n}\n").unwrap().0;
