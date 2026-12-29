@@ -24,7 +24,7 @@ fn only_a_turn_the_person_spoke_is_read_aloud_and_it_is_known_from_the_turn_sour
 #[test]
 fn the_gate_is_shut_on_a_locked_screen_and_in_private_mode() {
     let gate = between(include_str!("aloud_shell.rs"), "impl Gate for ShellGate", "fn speaker()");
-    for must in ["session_lock::lock_asked_or_up()", "private_mode::is_on()", "why_silent().is_none()"] {
+    for must in ["session_lock::lock_asked_or_up()", "private_mode::is_on()", "why_silent().is_none()", "voice::mic_open()"] {
         assert!(gate.contains(must), "{must}");
     }
     // A lock that was asked for and is not up yet is a lock: `is_locked` is only the shell's own screen.
@@ -69,16 +69,48 @@ fn the_voice_stays_on_the_machine() {
 }
 
 #[test]
-fn the_chat_counts_not_the_turn() {
+fn the_chat_counts_not_the_turn_and_it_is_the_chat_of_the_mind_that_answers_kept_from_the_start_of_the_turn() {
     let shell = include_str!("aloud_shell.rs");
     // The reads of the chat of the mind that answers, all of them, before every turn and with every piece: not only those since the turn began.
-    let chat = between(shell, "fn chat()", "\n}\n");
-    assert!(chat.contains("taint_scope::current(") && chat.contains("active_id()"), "{chat}");
+    let chat = between(shell, "fn chat(", "\n}\n");
+    assert!(chat.contains("taint_scope::current(mind)"), "{chat}");
+    assert!(!chat.contains("active_id()"), "the mind is not asked again here");
+    // The mind is read once, when the turn begins, and kept; the marks of every piece are those of that mind.
+    let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
+    assert_eq!(begin.matches("active_id()").count(), 1, "{begin}");
+    let marks = between(shell, "fn marks(&mut self)", "\n    }\n");
+    assert!(marks.contains("chat(self.mind.as_deref())") && !marks.contains("active_id()"), "{marks}");
     assert!(!shell.contains("seen"), "no memory of what was there when the turn began");
     // Told once per chat, by the chat's own id; a new chat is a new id.
     assert!(shell.contains("announce_private(") && shell.contains("TOLD"));
     // Where no mind can be told, every scope counts.
     assert!(chat.contains("all_reads()"));
+    // A list of marks that is full counts as private: the limit is the one the scopes keep.
+    assert!(shell.contains("chat_reads(&reads, crate::taint_scope::READS_KEPT)"));
+    assert!(include_str!("taint_scope.rs").contains("pub(crate) const READS_KEPT: usize = 64;"));
+}
+
+#[test]
+fn the_built_in_companions_answers_stay_on_the_screen_and_an_app_counts_only_when_it_is_ours() {
+    let shell = include_str!("aloud_shell.rs");
+    let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
+    assert!(begin.contains("is_none_or(|m| m == crate::wire::harness::BUILTIN_ID)") && begin.contains("turn.built_in()"), "{begin}");
+    // The shell knows which apps it ships (`APP_NAMES`); the clock is its own surface and no window. Where it did not know, nothing would be built.
+    let chat = between(shell, "fn chat(", "\n}\n");
+    assert!(chat.contains("marks::ours_only(&reads, ships)"), "{chat}");
+    let ships = between(shell, "fn ships(", "\n}\n");
+    assert!(ships.contains("APP_NAMES") && ships.contains("\"clock\""), "{ships}");
+    // No judging of step lines or calls anywhere in the shell's part.
+    assert!(!shell.contains("tool_read") && !shell.contains("take_tools"));
+}
+
+#[test]
+fn the_question_is_known_to_the_turn_it_began() {
+    let shell = include_str!("aloud_shell.rs");
+    assert!(shell.contains("listening.turn.question(&question)"));
+    let chat = include_str!("wire/chat.rs");
+    let hand_over = between(chat, "fn hand_over(", "let words = (!shown)");
+    assert!(hand_over.contains("crate::aloud_shell::asking(text)"), "{hand_over}");
 }
 
 #[test]
@@ -122,7 +154,7 @@ fn esc_makes_quiet_first_and_closes_the_chat_only_when_nothing_is_spoken() {
     assert!(wire.contains("on_aloud_escape(") && wire.contains("crate::aloud_shell::escape()"));
     let shell = include_str!("aloud_shell.rs");
     let esc = between(shell, "pub fn escape()", "\n}\n");
-    assert!(esc.contains("speaker().speaking()") && esc.contains("Quiet::Esc"), "{esc}");
+    assert!(esc.contains("a.speaking()") && esc.contains("Quiet::Esc"), "{esc}");
 }
 
 #[test]
@@ -159,4 +191,103 @@ fn when_the_shell_ends_so_does_the_sound() {
     let voice = include_str!("aloud_voice.rs");
     let play = between(voice, "fn play(", "fn stop(");
     assert!(play.find("if !live()").unwrap() < play.find(".spawn()").unwrap(), "a stop before the program starts is heard");
+}
+
+#[test]
+fn the_switch_is_kept_with_the_other_settings_and_unreadable_settings_count_as_off() {
+    let shell = include_str!("aloud_shell.rs");
+    assert!(!shell.contains("aloud-off") && !shell.contains("beside("), "no file of its own");
+    assert!(shell.contains("crate::wire::settings::answer_aloud()") && shell.contains("crate::wire::settings::set_answer_aloud("));
+    let settings = include_str!("wire/settings.rs");
+    assert!(settings.contains("pub answer_aloud: bool,") && settings.contains("answer_aloud: true,"), "on until the person turns it off");
+    let load = between(settings, "fn load_file()", "thread_local!");
+    assert!(load.contains("UserSettings { answer_aloud: false, ..UserSettings::default() }"), "a file that is corrupt: off");
+    assert!(load.contains("answer_aloud: !unreadable"), "a file that cannot be read: off");
+}
+
+#[test]
+fn a_press_on_the_row_never_switches_in_secret() {
+    let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
+    let row = between(settings, "SettingRow{label:\"Answer aloud when I ask aloud\"", "activated=>");
+    // The row says what the setting is, always, and the note stands beside it.
+    assert!(row.contains("(root.answer-aloud?\"On\":\"Off\")+(root.answer-aloud-note!=\"\""), "{row}");
+    let wire = include_str!("wire/settings.rs");
+    let toggle = between(wire, "ui.on_toggle_answer_aloud(", "});");
+    assert!(toggle.contains("let new_val = !crate::aloud_shell::enabled();"), "from the setting, not the row: {toggle}");
+    assert!(toggle.contains("ui.set_answer_aloud(crate::aloud_shell::enabled())"), "{toggle}");
+}
+
+#[test]
+fn a_spoken_message_held_for_the_vault_or_a_change_of_model_is_still_a_spoken_one_when_it_is_sent() {
+    let chat = include_str!("wire/chat.rs");
+    let dispatch = between(chat, "fn dispatch(", "fn hand_over(");
+    let hand_over = between(chat, "fn hand_over(", "fn builtin_turn(\n").to_string() + dispatch;
+    assert!(chat.matches("crate::turn_source::carried()").count() >= 4, "the lane's hand-over, the vault, the model, the forward");
+    for held in ["held_question::hold(", "picker::choose::wait_out(", "forward_question::before_send("] {
+        let at = chat.find(held).unwrap_or_else(|| panic!("{held}"));
+        assert!(chat[at.saturating_sub(400)..at + 400].contains("how.run(") || chat[at.saturating_sub(400)..at + 400].contains("carried()"), "{held}");
+    }
+    assert!(!hand_over.is_empty());
+    let source = include_str!("turn_source.rs");
+    assert!(source.contains("pub fn carried()") && source.contains("scoped(self.0, f)"));
+}
+
+#[test]
+fn while_the_microphone_is_open_no_answer_begins() {
+    let voice = include_str!("voice.rs");
+    assert!(voice.contains("pub fn mic_open()"));
+    let press = between(voice, "pub fn press(", "let worker = weak.clone();");
+    assert!(press.contains("MIC_OPEN.store(true, Ordering::SeqCst);") && press.find("MIC_OPEN.store(true").unwrap() < press.find("ui.set_voice_active(true)").unwrap());
+    assert!(between(voice, "fn hide(", "}").contains("MIC_OPEN.store(false, Ordering::SeqCst);"));
+}
+
+#[test]
+fn the_speaker_sign_is_for_the_answer_only() {
+    let shell = include_str!("aloud_shell.rs");
+    let watch = between(shell, "pub fn watch(", "/// The note in the Settings row");
+    assert!(watch.contains("Aloud::speaking_answer"), "{watch}");
+    let queue = include_str!("../../yantrik-aloud/src/queue.rs");
+    assert!(!queue.contains("fn instruction(") && !queue.contains("redo"), "what nothing uses is gone");
+}
+
+#[test]
+fn the_lines_of_plain_commands_ask_whether_the_lock_is_asked_for_or_up() {
+    let lane = include_str!("say_lane.rs");
+    let aloud = between(lane, "fn aloud(", "\n}\n");
+    assert!(aloud.contains("lock_asked_or_up()") && !aloud.contains("is_locked()"), "{aloud}");
+}
+
+#[test]
+fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
+    let voice = include_str!("aloud_voice.rs");
+    assert!(voice.contains("piper: Option<Child>") && voice.contains("aplay: Option<Child>"), "both programs are kept");
+    assert!(voice.contains("fn make(&self, sentence: &str, live: &dyn Fn() -> bool)") && voice.contains("raw_command()"));
+    // The ending (`kill` and `wait`) is in `end`, which runs a thread of its own, and in `play`, which runs on the player's thread.
+    let stop = between(voice, "fn stop(&self)", "\n    }\n");
+    assert!(stop.contains("end(self.take())") && !stop.contains(".kill()") && !stop.contains(".wait()"), "{stop}");
+    let end = between(voice, "fn end(children", "\n}\n");
+    assert!(end.contains("thread::Builder") && end.contains(".kill()") && end.contains(".wait()"), "{end}");
+    let make = between(voice, "fn make(&self", "fn play(&self");
+    assert!(!make.contains(".kill()"), "{make}");
+    // A stop before the program was kept is heard right after it is.
+    assert!(make.find("self.programs().piper = Some(child)").unwrap() < make.rfind("if !live()").unwrap());
+    // The end of the shell ends both and waits, off the drawing thread.
+    let shell = include_str!("aloud_shell.rs");
+    assert!(between(shell, "pub fn shutdown()", "\n}\n").contains("end_all("));
+    assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("end(self.take())"));
+}
+
+#[test]
+fn it_is_asked_whether_there_is_a_sound_output_and_not_whether_a_program_exists() {
+    let voice = include_str!("aloud_voice.rs");
+    assert!(!voice.contains("--version"), "the program is not the output");
+    assert!(voice.contains("/proc/asound/cards") && voice.contains("\"sinks\""), "a card or a sink");
+    let shell = include_str!("aloud_shell.rs");
+    assert!(between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.").contains("look_again()"), "at the start of a spoken answer");
+    assert!(between(shell, "pub fn say_why_in_settings(", "\n}\n").contains("look_now()"), "when Settings opens");
+    // The row asks when it is shown, and once at the start.
+    assert!(include_str!("../../yantrik-ui-slint/ui/settings.slint").contains("init=>{root.aloud-shown();}"));
+    assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("aloud-shown => { root.aloud-shown(); }"));
+    assert!(include_str!("wire/settings.rs").contains("ui.on_aloud_shown(move || crate::aloud_shell::say_why_in_settings("));
+    assert!(include_str!("app_context.rs").contains("say_why_in_settings("));
 }

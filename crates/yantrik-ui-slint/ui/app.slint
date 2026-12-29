@@ -785,6 +785,7 @@ export component App inherits Window {
     in-out property <bool> answer-aloud: true;
     in property <string> answer-aloud-note;
     callback toggle-answer-aloud();
+    callback aloud-shown();
     // Resident (experimental, #1946)
     in-out property <bool> resident-on: false;
     callback toggle-resident();
@@ -2332,6 +2333,7 @@ export component App inherits Window {
                 toggle-dnd-mode => { root.toggle-dnd-mode(); }
                 toggle-plain-commands => { root.toggle-plain-commands(); }
                 toggle-answer-aloud => { root.toggle-answer-aloud(); }
+                aloud-shown => { root.aloud-shown(); }
                 toggle-resident => { root.toggle-resident(); }
                 cycle-accent-color => { root.cycle-accent-color(); }
                 cycle-tool-permission => { root.cycle-tool-permission(); }

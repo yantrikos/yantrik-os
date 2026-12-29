@@ -95,17 +95,37 @@ fn a_closed_gate_says_nothing_and_ends_what_is_said() {
 }
 
 #[test]
-fn a_card_instruction_goes_first_and_is_never_allow() {
+fn enqueue_is_the_one_way_in_and_refuses_what_tells_the_person_to_press_or_say_allow_or_speaks_as_the_desktop() {
     let (aloud, voice, _) = desk();
-    voice.hold.store(true, Ordering::SeqCst);
-    queue(&aloud, &["One.", "Two.", "Three."]);
-    assert!(until(|| voice.made.lock().unwrap().len() >= 2));
-    assert!(aloud.instruction("Choose a folder."));
-    assert!(!aloud.instruction("Allow"), "Allow is never spoken");
-    assert!(!aloud.instruction("Say allow to continue."));
-    voice.hold.store(false, Ordering::SeqCst);
+    let epoch = aloud.begin_for_test();
+    for refused in [
+        "Press Allow to go on.", "Say allow to continue.", "Allow", "allow.", "You can ALLOW it.", "The desktop asks for your leave.",
+        "The desktop says you must press the button.", "Yantrik asks whether it may open the file.",
+    ] {
+        assert!(!aloud.enqueue(epoch, refused.to_string()), "{refused}");
+    }
+    for fine in ["The desktop is clean.", "Choose a folder.", "I allowed nothing.", "That will do."] {
+        assert!(aloud.enqueue(epoch, fine.to_string()), "{fine}");
+    }
     assert!(aloud.wait_until_still(Duration::from_secs(2)));
-    assert_eq!(*voice.said.lock().unwrap(), ["One.", "Choose a folder.", "Two.", "Three."]);
+    assert_eq!(*voice.said.lock().unwrap(), ["The desktop is clean.", "Choose a folder.", "I allowed nothing.", "That will do."]);
+}
+
+#[test]
+fn a_running_sentence_asks_the_gate_and_stops_within_two_hundred_milliseconds() {
+    let (aloud, voice, gate) = desk();
+    voice.hold.store(true, Ordering::SeqCst);
+    queue(&aloud, &["One.", "Two."]);
+    assert!(until(|| voice.playing_now.load(Ordering::SeqCst) == 1));
+    let at = Instant::now();
+    gate.open.store(false, Ordering::SeqCst);
+    assert!(until(|| voice.playing_now.load(Ordering::SeqCst) == 0), "the sentence goes on after the gate shut");
+    assert!(at.elapsed() < Duration::from_millis(200), "{:?}", at.elapsed());
+    voice.hold.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(voice.said.lock().unwrap().is_empty());
+    assert_eq!(voice.began.lock().unwrap().len(), 1, "nothing after it");
+    assert_eq!(aloud.waiting(), 0);
 }
 
 #[test]
@@ -165,4 +185,78 @@ fn the_sound_ends_with_the_speaker() {
     let stops = voice.stops.load(Ordering::SeqCst);
     drop(aloud);
     assert!(until(|| voice.stops.load(Ordering::SeqCst) > stops), "dropping the speaker (the shell ends) stops the sound");
+}
+
+#[test]
+fn the_next_answer_never_waits_for_an_old_sentence_that_is_still_being_made() {
+    let (aloud, voice, _) = desk();
+    voice.ends_with_live.store(true, Ordering::SeqCst);
+    voice.make_ms.store(2_000, Ordering::SeqCst);
+    queue(&aloud, &["An old sentence that takes long."]);
+    assert!(until(|| aloud.speaking()));
+    std::thread::sleep(Duration::from_millis(30));
+    // A new question: whatever was being made is over, and the next answer is made at once.
+    let epoch = aloud.begin_for_test();
+    voice.make_ms.store(0, Ordering::SeqCst);
+    let at = Instant::now();
+    assert!(aloud.enqueue(epoch, "The new answer.".to_string()));
+    assert!(until(|| voice.said.lock().unwrap().len() == 1), "{:?}", voice.said.lock().unwrap());
+    assert!(at.elapsed() < Duration::from_millis(400), "{:?}", at.elapsed());
+    assert_eq!(*voice.said.lock().unwrap(), ["The new answer."]);
+}
+
+#[test]
+fn while_the_microphone_is_open_no_answer_begins_and_it_begins_when_it_closes() {
+    let (aloud, voice, gate) = desk();
+    gate.mic.store(true, Ordering::SeqCst);
+    queue(&aloud, &["One.", "Two."]);
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(voice.began.lock().unwrap().is_empty(), "{:?}", voice.began.lock().unwrap());
+    assert!(aloud.speaking() && aloud.waiting() <= 2, "kept, not dropped");
+    gate.mic.store(false, Ordering::SeqCst);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.said.lock().unwrap(), ["One.", "Two."]);
+}
+
+#[test]
+fn what_waited_for_the_microphone_is_dropped_when_a_new_question_came() {
+    let (aloud, voice, gate) = desk();
+    gate.mic.store(true, Ordering::SeqCst);
+    queue(&aloud, &["One.", "Two."]);
+    std::thread::sleep(Duration::from_millis(60));
+    let epoch = aloud.begin_for_test();
+    gate.mic.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(voice.began.lock().unwrap().is_empty(), "{:?}", voice.began.lock().unwrap());
+    assert!(aloud.enqueue(epoch, "Three.".into()));
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.said.lock().unwrap(), ["Three."]);
+}
+
+#[test]
+fn the_speaker_sign_is_for_the_answer_that_is_read_and_not_for_a_notice_or_a_plain_commands_line() {
+    use crate::turn::Origin;
+    let (aloud, voice, _) = desk();
+    voice.hold.store(true, Ordering::SeqCst);
+    // A private chat: only the notice is said.
+    let mut t = aloud.begin_turn(Origin::Spoken);
+    t.chat_reads(&["email.search"], 64);
+    t.push("Your first mail is from Priya.");
+    t.finish();
+    assert!(until(|| !voice.began.lock().unwrap().is_empty()));
+    assert!(aloud.speaking());
+    assert!(!aloud.speaking_answer(), "the notice is not the answer");
+    aloud.quiet(Quiet::Stop);
+    // A plain command's line.
+    assert!(aloud.line("Volume is at 40 percent."));
+    assert!(until(|| aloud.speaking()));
+    assert!(!aloud.speaking_answer(), "a line is not an answer");
+    aloud.quiet(Quiet::Stop);
+    // An answer.
+    let mut t = aloud.begin_turn(Origin::Spoken);
+    t.push("You are free at noon.");
+    t.finish();
+    assert!(until(|| aloud.speaking_answer()));
+    aloud.quiet(Quiet::Stop);
+    assert!(!aloud.speaking_answer());
 }

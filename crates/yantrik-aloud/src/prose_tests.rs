@@ -60,14 +60,6 @@ fn lines_that_are_json_a_list_a_tag_or_a_status_sign_are_not_speech() {
 }
 
 #[test]
-fn the_tools_a_reply_names_are_handed_over_once() {
-    let mut p = Prose::default();
-    p.push("\u{2699}\u{fe0f} os_act calendar.list {\"args\":{}}\nYou are free.\n\u{2699} web_search...\n");
-    assert_eq!(p.take_tools(), ["\u{2699}\u{fe0f} os_act calendar.list {\"args\":{}}", "\u{2699} web_search..."]);
-    assert!(p.take_tools().is_empty());
-}
-
-#[test]
 fn forty_thousand_letters_in_pieces_of_one_do_not_freeze_a_reply() {
     let start = std::time::Instant::now();
     let mut p = Prose::default();
@@ -80,11 +72,65 @@ fn forty_thousand_letters_in_pieces_of_one_do_not_freeze_a_reply() {
 }
 
 #[test]
-fn a_tool_call_in_the_text_is_handed_over_as_the_step_it_stands_for() {
+fn a_call_printed_over_several_lines_is_skipped_until_it_closes() {
+    assert_eq!(said(&["Ok.\n{\n  \"name\": \"x\",\n  \"text\": \"Hello there. It is a } day.\"\n}\nDone."]), ["Ok.", "Done."]);
+    assert_eq!(said(&["Ok.\n[\n  1,\n  2\n]\nDone."]), ["Ok.", "Done."]);
+    assert_eq!(said(&["Ok.\n<function=get_weather>\n<parameter=city>Pune. Rain</parameter>\n</function>\nDone."]), ["Ok.", "Done."]);
+    assert_eq!(said(&["Ok.\n<tool_call>\n{\"name\": \"x\"}\n</tool_call>\nDone."]), ["Ok.", "Done."]);
+    // Letter by letter, the same.
+    let text = "Ok.\n{\n  \"name\": \"x\"\n}\n<function=a>\nb\n</function>\nDone.";
+    let letters: Vec<String> = text.chars().map(String::from).collect();
+    let pieces: Vec<&str> = letters.iter().map(String::as_str).collect();
+    assert_eq!(said(&pieces), ["Ok.", "Done."]);
+}
+
+#[test]
+fn a_call_that_never_closes_ends_the_speech_of_that_answer() {
+    assert_eq!(said(&["Ok.\n{\n  \"name\": \"x\",\nIt goes on. And on.\nMore here."]), ["Ok."]);
+    assert_eq!(said(&["Ok.\n<function=get_weather>\nIt goes on. And on.\nMore here."]), ["Ok."]);
+    assert_eq!(said(&["Ok.\n<tool_call>\nIt goes on. And on.\nMore here."]), ["Ok."]);
+}
+
+/// A run of one sign, forty thousand long, as the pieces of one character arrive: under a second in a debug build.
+fn no_freeze(sign: &str) {
+    let start = std::time::Instant::now();
     let mut p = Prose::default();
-    p.push("Ok. <tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Pune\"}}</tool_call> ");
-    p.push("<tool_call>{\"name\": \"os_act\", \"arguments\": {\"app\": \"email\", \"action\": \"search\"}}</tool_call>");
-    p.push("<tool_call>{\"name\":\"read_file\",\"arg");
-    p.finish();
-    assert_eq!(p.take_tools(), ["\u{2699} get_weather", "\u{2699} os_act email.search", "\u{2699} read_file"]);
+    let mut n = 0;
+    for _ in 0..40_000 {
+        n += p.push(sign).len();
+    }
+    n += p.finish().len();
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{sign:?}: {took:?}");
+    let _ = n;
+}
+
+#[test]
+fn a_run_of_one_sign_does_not_freeze_a_reply() {
+    for sign in [" ", "\t", ".", "\"", "[", "]", "(", ")", ",", "\u{3002}", "a", "<", "{", "-", "`", "!", "\u{300d}"] {
+        no_freeze(sign);
+    }
+}
+
+#[test]
+fn a_run_of_one_sign_in_one_piece_does_not_freeze_a_reply() {
+    for sign in [" ", "\t", ".", "\"", "[", ",", "\u{3002}", "a"] {
+        let start = std::time::Instant::now();
+        let mut p = Prose::default();
+        let pieces = p.push(&sign.repeat(40_000)).len() + p.finish().len();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{sign:?}: {:?}", start.elapsed());
+        let _ = pieces;
+    }
+}
+
+#[test]
+fn a_piece_is_never_longer_than_three_hundred_characters() {
+    let mut p = Prose::default();
+    let mut all = p.push(&"a".repeat(1000));
+    all.extend(p.finish());
+    assert!(all.len() >= 3 && all.iter().all(|s| s.chars().count() <= 300), "{:?}", all.iter().map(|s| s.len()).collect::<Vec<_>>());
+    let mut p = Prose::default();
+    let mut all = p.push(&"word ".repeat(200));
+    all.extend(p.finish());
+    assert!(all.iter().all(|s| s.chars().count() <= 300 && !s.starts_with(' ') && s.ends_with("word")), "cut at a space: {all:?}");
 }

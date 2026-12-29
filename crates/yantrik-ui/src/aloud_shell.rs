@@ -7,38 +7,27 @@
 //! marks the shell wrote where the read happened: the chat counts, not the turn, so every answer of a chat that holds a
 //! read that is not on the safe list (`yantrik_aloud::marks`) stays on the screen until New chat.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use yantrik_aloud::queue::Quiet;
-use yantrik_aloud::{Aloud, Gate, Origin, Turn};
+use yantrik_aloud::{marks, Aloud, Gate, Origin, Turn};
 
 use crate::turn_source::Source;
 
-/// The setting under Voice, "Answer aloud when I ask aloud": on unless this file exists beside the shell's data.
-const OFF_FILE: &str = "aloud-off";
-
-fn setting_path() -> std::path::PathBuf {
-    crate::taint_scope::beside(OFF_FILE)
-}
-
+/// The setting under Voice, "Answer aloud when I ask aloud": kept with the other settings of the shell (`wire::settings`), on unless
+/// the person turned it off. Settings that cannot be read count as off.
 pub fn enabled() -> bool {
-    !setting_path().exists()
+    crate::wire::settings::answer_aloud()
 }
 
-/// The switch in Settings, "Answer aloud when I ask aloud".
-pub fn set_enabled(on: bool) -> std::io::Result<()> {
+/// The switch in Settings, "Answer aloud when I ask aloud". Where the setting could not be saved, it is what it was.
+pub fn set_enabled(on: bool) -> Result<(), String> {
     if !on {
         quiet(Quiet::Stop);
     }
-    if on {
-        match std::fs::remove_file(setting_path()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    } else {
-        std::fs::write(setting_path(), b"")
-    }
+    crate::wire::settings::set_answer_aloud(on)
 }
 
 /// Why it is silent, in words for Settings, or `None` when it would speak.
@@ -57,30 +46,36 @@ impl Gate for ShellGate {
     fn may_speak(&self) -> bool {
         !crate::session_lock::lock_asked_or_up() && !crate::private_mode::is_on() && why_silent().is_none()
     }
+
+    /// While the microphone is open no answer begins to speak.
+    fn hold(&self) -> bool {
+        crate::voice::mic_open()
+    }
 }
+
+static ALOUD: OnceLock<Aloud> = OnceLock::new();
 
 fn speaker() -> &'static Aloud {
-    static ALOUD: OnceLock<Aloud> = OnceLock::new();
-    ALOUD.get_or_init(|| Aloud::new(Arc::new(crate::aloud_voice::PiperVoice::default()), Arc::new(ShellGate)))
+    ALOUD.get_or_init(|| Aloud::new(crate::aloud_voice::voice(), Arc::new(ShellGate)))
 }
 
-/// Quiet at once. Cheap, and safe to call from any thread and at any time (the speaker starts on the first call).
+/// Quiet at once. Cheap, and safe to call from any thread and at any time (what is not there is not started to be quieted).
 pub fn quiet(why: Quiet) {
-    speaker().quiet(why);
+    if let Some(aloud) = ALOUD.get() {
+        aloud.quiet(why);
+    }
 }
 
-/// Whether the desktop is speaking now: the speaker sign shows, and the microphone does not listen while it is.
+/// Whether the desktop is speaking now: the microphone does not listen while it is.
 pub fn speaking() -> bool {
-    speaker().speaking()
+    ALOUD.get().is_some_and(Aloud::speaking)
 }
 
 /// Esc: quiet first. True when something was being said (Esc has done its work and the chat stays open); false when nothing
 /// was, and Esc closes the chat as it always did.
 pub fn escape() -> bool {
-    if !speaker().speaking() {
-        return false;
-    }
-    speaker().quiet(Quiet::Esc);
+    let Some(aloud) = ALOUD.get().filter(|a| a.speaking()) else { return false };
+    aloud.quiet(Quiet::Esc);
     true
 }
 
@@ -92,21 +87,48 @@ pub fn say_line(words: String) {
     }
 }
 
-/// The shell ends: so does the sound.
+/// The shell ends: so does the sound, and the programs that make and play it are ended and waited for (off the thread that draws).
 pub fn shutdown() {
     quiet(Quiet::ChatClosed);
+    crate::aloud_voice::voice().end_all(std::time::Duration::from_secs(1));
 }
 
-/// The chat of the mind that answers: its id (a new chat is a new id) and everything it has read, by name. Where no mind can be
-/// told, every chat's reads count.
-fn chat() -> (String, Vec<String>) {
-    match crate::wire::harness::host() {
-        Some(host) => {
-            let scope = crate::taint_scope::current(&host.active_id());
+thread_local! {
+    /// The words of the person that are being sent on this thread, for as long as `Asking` lives.
+    static QUESTION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The person's words are being sent: the turn that begins before this ends is the answer to them.
+pub struct Asking;
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        QUESTION.with(|q| q.borrow_mut().take());
+    }
+}
+
+pub fn asking(words: &str) -> Asking {
+    QUESTION.with(|q| *q.borrow_mut() = Some(words.to_string()));
+    Asking
+}
+
+/// The id of the chat of the mind that answers and everything that chat has read, by name. Where no mind can be told, every chat's
+/// reads count. An app entry of the safe list counts only for an app that this desktop ships.
+fn chat(mind: Option<&str>) -> (String, Vec<String>) {
+    let (id, reads) = match mind {
+        Some(mind) => {
+            let scope = crate::taint_scope::current(mind);
             (scope.id, scope.read)
         }
         None => (String::new(), crate::taint_scope::all_reads()),
-    }
+    };
+    (id, marks::ours_only(&reads, ships))
+}
+
+/// Whether an app of this name is one that this desktop ships. The shell knows its apps by `APP_NAMES`; the clock is no window but a
+/// surface of the shell's own (`control.rs`, the `clock` of describe).
+fn ships(app: &str) -> bool {
+    app == "clock" || yantrik_ui_kit::app_names::APP_NAMES.iter().any(|(id, _)| *id == app)
 }
 
 /// The chat that was told, once, that it is private (`yantrik_aloud::PRIVATE_CHAT`).
@@ -124,8 +146,19 @@ pub fn begin(source: Source) -> Option<Listening> {
     };
     let turn = speaker().begin_turn(origin);
     (origin == Origin::Spoken).then(|| {
+        // Is there a sound output? Asked again at the start of every spoken answer.
+        crate::aloud_voice::look_again();
         LISTENING.fetch_add(1, Ordering::SeqCst);
-        let mut listening = Listening { turn, chat: String::new() };
+        // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn).
+        let mind = crate::wire::harness::host().map(|host| host.active_id());
+        let mut listening = Listening { turn, mind, chat: String::new() };
+        if listening.mind.as_deref().is_none_or(|m| m == crate::wire::harness::BUILTIN_ID) {
+            // The built-in companion writes no marks, so nothing can judge what it did: its answers stay on the screen in 1a.
+            listening.turn.built_in();
+        }
+        if let Some(question) = QUESTION.with(|q| q.borrow().clone()) {
+            listening.turn.question(&question);
+        }
         listening.marks();
         listening
     })
@@ -134,6 +167,8 @@ pub fn begin(source: Source) -> Option<Listening> {
 /// A spoken turn as the answer arrives.
 pub struct Listening {
     turn: Turn,
+    /// The mind that answers, as it was when the turn began (`None`: no mind can be told).
+    mind: Option<String>,
     /// The chat it answers in, by the id of its taint scope.
     chat: String,
 }
@@ -145,12 +180,12 @@ impl Drop for Listening {
 }
 
 impl Listening {
-    /// What the chat has read, all of it: asked again with every piece, so that a read made while the answer is coming counts.
+    /// What the chat of that mind has read, all of it: asked again with every piece, so that a read made while the answer is coming counts.
     fn marks(&mut self) {
-        let (id, reads) = chat();
+        let (id, reads) = chat(self.mind.as_deref());
         let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(id.as_str());
         self.turn.announce_private(!told);
-        self.turn.chat_reads(&reads);
+        self.turn.chat_reads(&reads, crate::taint_scope::READS_KEPT);
         self.chat = id;
     }
 
@@ -177,7 +212,7 @@ thread_local! {
     static SIGN: std::cell::RefCell<Option<crate::at_rest::Ticker>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Show the speaker sign beside the answer while it is being read: watched while a spoken turn is answered and while the
+/// Show the speaker sign beside the answer while that answer is being read: watched while a spoken turn is answered and while the
 /// speaker speaks, and not otherwise. On the UI thread.
 pub fn watch(ui: &slint::Weak<crate::App>) {
     use slint::ComponentHandle;
@@ -187,11 +222,12 @@ pub fn watch(ui: &slint::Weak<crate::App>) {
             .get_or_insert_with(|| {
                 let ui = ui.clone();
                 crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(200), move || {
-                    let on = speaker().speaking();
+                    // Beside the answer only while a sentence of the answer is read: not for a notice, not for a plain command's line.
+                    let on = ALOUD.get().is_some_and(Aloud::speaking_answer);
                     if let Some(ui) = ui.upgrade() {
                         ui.global::<crate::ReplyActions>().set_aloud_speaking(on);
                     }
-                    on || LISTENING.load(Ordering::SeqCst) > 0
+                    on || speaking() || LISTENING.load(Ordering::SeqCst) > 0
                 })
             })
             .clone();
@@ -200,9 +236,10 @@ pub fn watch(ui: &slint::Weak<crate::App>) {
 }
 
 /// The note in the Settings row when it cannot speak: no voice, no sound output. Found off the UI thread (the voice is loaded to
-/// know), and put in the row when it is known.
+/// know, the sound output is asked again), and put in the row when it is known.
 pub fn say_why_in_settings(ui: slint::Weak<crate::App>) {
     let _ = std::thread::Builder::new().name("yos-aloud-note".into()).spawn(move || {
+        crate::aloud_voice::look_now();
         let note = crate::aloud_voice::unavailable().unwrap_or_default().to_string();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = ui.upgrade() {

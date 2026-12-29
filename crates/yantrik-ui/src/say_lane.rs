@@ -355,7 +355,7 @@ fn a_mind_can_think() -> bool {
 /// The shell has no signal that the screen is shared, so it is never known that nothing is: the screen counts as
 /// shared until one exists, and a note is never read out and the calendar only as "It is on your screen."
 fn aloud(said: &heard::Said<'_>) {
-    let screen = heard::Screen { locked: crate::session_lock::is_locked(), shared_or_recorded: true };
+    let screen = heard::Screen { locked: crate::session_lock::lock_asked_or_up(), shared_or_recorded: true };
     if crate::private_mode::is_on() {
         return;
     }

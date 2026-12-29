@@ -130,6 +130,9 @@ fn looks_like_an_id(w: &str) -> bool {
     if n < 12 || w.chars().any(|c| c.is_whitespace()) {
         return false;
     }
+    if w.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        return false; // a phone number is said, digit by digit
+    }
     let alnum = w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let digits = w.chars().filter(|c| c.is_ascii_digit()).count();
     let hex = w.chars().all(|c| c.is_ascii_hexdigit() || c == '-');

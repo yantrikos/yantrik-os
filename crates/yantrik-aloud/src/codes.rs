@@ -1,111 +1,145 @@
-//! A sentence that holds a code is never read aloud, whatever the marks of the chat say: digits that look like a card, an
-//! account, a code or a PIN, and what follows "password", "code", "PIN" or "key". It is left out and [`crate::CODE_ON_SCREEN`]
-//! is said in its place. Years, times, dates, prices and amounts with their unit are not codes.
+//! What is never read aloud, whatever the marks of the chat say: secrets. The rule is simple, and it is the same whether the text
+//! comes whole, letter by letter or split anywhere (it is judged sentence by sentence, after the cut).
+//!
+//! * A secret word (`password`, `PIN`, `OTP`, `CVV`, `one-time`, ...; whole words, any case) in a sentence of the answer: that
+//!   sentence and the next one are left out. In the person's question: the whole answer stays on the screen.
+//! * `code` and `key` count only when a value goes with them, in the same sentence or the next: a word with a digit in it.
+//!   "The source code is clean" is spoken. In a question they count without a value (the answer holds the value).
+//! * With none of these words: a card or an account number (13 to 19 digits, with or without spaces and dashes), an IBAN, and
+//!   four or more digit words in a row ("four eight two one") are left out.
+//! * Digits are the digits of every script.
+//!
+//! In place of what is left out, [`crate::CODE_ON_SCREEN`] is said, once.
 
-/// Words after a number that make it an amount (`1500 dollars`, `12000 steps`, `5000 MB`).
-const UNITS: &[&str] = &[
-    "dollars", "dollar", "usd", "eur", "euros", "euro", "rupees", "rupee", "inr", "pounds", "gbp", "yen", "cents", "km", "kilometers", "kilometres",
-    "miles", "mile", "meters", "metres", "m", "kg", "kilograms", "grams", "g", "lb", "lbs", "kb", "mb", "gb", "tb", "mah", "steps", "calories", "kcal",
-    "watts", "w", "hz", "khz", "mhz", "ghz", "px", "pixels", "minutes", "minute", "mins", "hours", "seconds", "days", "weeks", "months", "years",
-    "people", "items", "words", "characters", "points", "views", "times", "percent", "degrees", "ml", "litres", "liters", "rpm", "bpm", "wh", "kwh", "ms",
+use crate::digits::{ascii_digits, digit_words_in_a_row};
+
+/// Whole words and phrases (any case) that introduce a secret, in the languages that ship with the desktop (written with spaces).
+const SECRET_SPACED: &[&str] = &[
+    "password", "passwords", "passcode", "passcodes", "passphrase", "passphrases", "pin", "pins", "otp", "cvv", "cvc", "one-time", "verification",
+    "security code", "security codes", "combination", "recovery phrase",
+    "passwort", "passw\u{f6}rter", "kennwort", "geheimzahl", "sicherheitscode", "best\u{e4}tigungscode",
+    "contrase\u{f1}a", "contrase\u{f1}as", "contrasena", "mot de passe", "mots de passe", "code secret",
+    "senha", "senhas", "palavra-passe", "palavra passe",
 ];
 
-/// Words that introduce a secret.
-const SECRET_WORDS: &[&str] = &["password", "passwords", "passcode", "passphrase", "code", "pin", "key"];
+/// The same in the scripts that run words together (found anywhere in a sentence).
+const SECRET_RUN: &[&str] = &[
+    "\u{92a}\u{93e}\u{938}\u{935}\u{930}\u{94d}\u{921}", "\u{92a}\u{93f}\u{928}", "\u{913}\u{91f}\u{940}\u{92a}\u{940}", // पासवर्ड पिन ओटीपी
+    "\u{643}\u{644}\u{645}\u{629} \u{627}\u{644}\u{645}\u{631}\u{648}\u{631}", "\u{643}\u{644}\u{645}\u{629} \u{627}\u{644}\u{633}\u{631}", "\u{631}\u{645}\u{632} \u{627}\u{644}\u{62a}\u{62d}\u{642}\u{642}", // كلمة المرور, كلمة السر, رمز التحقق
+    "\u{30d1}\u{30b9}\u{30ef}\u{30fc}\u{30c9}", "\u{66b8}\u{8a3c}\u{756a}\u{53f7}", "\u{30ef}\u{30f3}\u{30bf}\u{30a4}\u{30e0}", "\u{8a8d}\u{8a3c}\u{30b3}\u{30fc}\u{30c9}", // パスワード 暗証番号 ワンタイム 認証コード
+    "\u{bc44}\u{bc00}\u{bc88}\u{d638}", "\u{d328}\u{c2a4}\u{c6cc}\u{b4dc}", "\u{c778}\u{c99d}\u{bc88}\u{d638}", // 비밀번호 패스워드 인증번호
+    "\u{5bc6}\u{7801}", "\u{5bc6}\u{78bc}", "\u{53e3}\u{4ee4}", "\u{9a8c}\u{8bc1}\u{7801}", "\u{9a57}\u{8b49}\u{78bc}", "\u{5bc6}\u{94a5}", // 密码 密碼 口令 验证码 驗證碼 密钥
+];
 
-/// What may stand between the word and the secret: "is", "of", a colon, an equals sign.
-const LINKS: &[&str] = &["is", "are", "was", "of", ":", "=", "-", "\u{2014}"];
+/// Words that are a secret only when a value goes with them.
+const WEAK_SPACED: &[&str] = &["code", "codes", "key", "keys", "c\u{f3}digo", "codigo", "clave", "schl\u{fc}ssel", "cl\u{e9}"];
+const WEAK_RUN: &[&str] = &["\u{915}\u{94b}\u{921}", "\u{643}\u{631}\u{645}\u{632}", "\u{30b3}\u{30fc}\u{30c9}", "\u{ce54}\u{b4dc}", "\u{4ee3}\u{7801}", "\u{4ee3}\u{78bc}"];
 
-fn edge(c: char) -> bool {
-    matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\'' | '\u{201c}' | '\u{201d}' | '\u{2019}' | '*' | '_')
+/// What was judged of the sentences so far in one answer.
+#[derive(Debug, Default)]
+pub struct Watch {
+    /// The sentence before held a secret word: this one is left out too.
+    hide_next: bool,
+    /// The sentence before held `code` or `key`: a value in this one makes it a secret.
+    weak_before: bool,
 }
 
-fn clean(token: &str) -> &str {
-    token.trim_matches(edge)
+fn collapse(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn digits(s: &str) -> usize {
-    s.chars().filter(char::is_ascii_digit).count()
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric()
 }
 
-fn all_digits(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
-}
-
-/// Whether the sentence holds something that must not be said.
-pub fn hides_a_code(sentence: &str) -> bool {
-    let tokens: Vec<&str> = sentence.split_whitespace().collect();
-    secret_follows(&tokens) || digits_look_like_a_code(&tokens)
-}
-
-fn secret_follows(tokens: &[&str]) -> bool {
-    for (i, token) in tokens.iter().enumerate() {
-        let word = clean(token).to_lowercase();
-        if !SECRET_WORDS.contains(&word.as_str()) {
-            continue;
-        }
-        let Some(next) = tokens.get(i + 1) else { continue };
-        let after = token.ends_with(':') || token.ends_with('=');
-        let linked = LINKS.contains(&next.to_lowercase().as_str()) && tokens.get(i + 2).is_some();
-        if after || linked || digits(next) > 0 {
+/// Whether `phrase` stands in `text` as whole words.
+fn has_phrase(text: &str, phrase: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(phrase) {
+        let start = from + at;
+        let end = start + phrase.len();
+        let before = text[..start].chars().next_back().is_none_or(|c| !is_word_char(c));
+        let after = text[end..].chars().next().is_none_or(|c| !is_word_char(c));
+        if before && after {
             return true;
         }
+        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }
 
-fn digits_look_like_a_code(tokens: &[&str]) -> bool {
-    let mut run = (0usize, 0usize); // adjacent groups of digits: how many, how many digits
-    for (i, token) in tokens.iter().enumerate() {
-        let c = clean(token);
-        if all_digits(c) {
-            run = (run.0 + 1, run.1 + c.len());
-            if run.0 >= 2 && run.1 >= 4 {
+fn has_any(text: &str, spaced: &[&str], run: &[&str]) -> bool {
+    spaced.iter().any(|w| has_phrase(text, w)) || run.iter().any(|w| text.contains(w))
+}
+
+/// Whether the person's question names a secret: the whole answer stays on the screen.
+pub fn question_asks_for_a_secret(question: &str) -> bool {
+    let text = collapse(&ascii_digits(question));
+    has_any(&text, SECRET_SPACED, SECRET_RUN) || has_any(&text, WEAK_SPACED, WEAK_RUN)
+}
+
+/// A word with a digit in it, or four digit words in a row.
+fn holds_a_value(text: &str) -> bool {
+    text.chars().any(|c| c.is_ascii_digit()) || digit_words_in_a_row(text) >= 4
+}
+
+/// 13 to 19 digits, with or without single spaces and dashes between them.
+fn looks_like_a_card(text: &str) -> bool {
+    let mut digits = 0usize;
+    let mut sep = false;
+    let ends = |n: usize| (13..=19).contains(&n);
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits += 1;
+            sep = false;
+        } else if matches!(c, ' ' | '-') && digits > 0 && !sep {
+            sep = true;
+        } else {
+            if ends(digits) {
                 return true;
             }
-        } else {
-            run = (0, 0);
+            digits = 0;
+            sep = false;
         }
-        let next = tokens.get(i + 1).map(|t| clean(t).to_lowercase());
-        if token_is_a_code(token, c, next.as_deref()) {
-            return true;
+    }
+    ends(digits)
+}
+
+/// `DE89 3704 0044 0532 0130 00`, `GB29NWBK60161331926819`: two letters, two digits, and up to thirty more, in groups or not.
+fn looks_like_an_iban(text: &str) -> bool {
+    let tokens: Vec<String> = text.split_whitespace().map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_uppercase()).collect();
+    for (i, first) in tokens.iter().enumerate() {
+        let b = first.as_bytes();
+        if b.len() < 4 || !b[..2].iter().all(u8::is_ascii_uppercase) || !b[2..4].iter().all(u8::is_ascii_digit) || !first.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let mut joined = first.clone();
+        let mut j = i + 1;
+        loop {
+            let digits = joined.bytes().filter(u8::is_ascii_digit).count();
+            if (15..=34).contains(&joined.len()) && digits >= 8 {
+                return true;
+            }
+            match tokens.get(j) {
+                Some(next) if joined.len() < 34 && !next.is_empty() && next.len() <= 4 && next.bytes().all(|c| c.is_ascii_alphanumeric()) => joined.push_str(next),
+                _ => break,
+            }
+            j += 1;
         }
     }
     false
 }
 
-fn token_is_a_code(raw: &str, c: &str, next: Option<&str>) -> bool {
-    if digits(c) < 4 {
-        return false;
+impl Watch {
+    /// Whether this sentence of the answer is left out. Asked once for every sentence, in order.
+    pub fn leaves_out(&mut self, sentence: &str) -> bool {
+        let text = collapse(&ascii_digits(sentence));
+        let strong = has_any(&text, SECRET_SPACED, SECRET_RUN);
+        let weak = has_any(&text, WEAK_SPACED, WEAK_RUN);
+        let value = holds_a_value(&text);
+        let mut out = std::mem::replace(&mut self.hide_next, strong);
+        out |= strong || (weak || self.weak_before) && value;
+        self.weak_before = weak;
+        out || looks_like_a_card(&text) || looks_like_an_iban(&ascii_digits(sentence)) || digit_words_in_a_row(&text) >= 4
     }
-    if raw.starts_with(['$', '\u{20ac}', '\u{a3}', '\u{20b9}', '\u{a5}']) || c.ends_with('%') {
-        return false;
-    }
-    if c.contains(':') {
-        return false; // a time
-    }
-    let year = |p: &str| p.len() == 4 && all_digits(p) && (1900..=2100).contains(&p.parse::<u32>().unwrap_or(0));
-    if c.contains('.') && c.split('.').all(all_digits) {
-        return false; // a decimal, a version
-    }
-    let parts: Vec<&str> = c.split(['-', '/']).collect();
-    if parts.len() == 3 && parts.iter().all(|p| all_digits(p)) && parts.iter().filter(|p| year(p)).count() == 1 && parts.iter().all(|p| p.len() <= 4) && parts.iter().filter(|p| p.len() <= 2).count() == 2 {
-        return false; // a date
-    }
-    if all_digits(c) && year(c) {
-        return false;
-    }
-    let grouped = c.split(',').collect::<Vec<_>>();
-    if grouped.len() > 1 && grouped[0].len() <= 3 && all_digits(grouped[0]) && grouped[1..].iter().all(|g| g.len() >= 3 && g.chars().take(3).all(|d| d.is_ascii_digit())) {
-        return false; // 12,500 and 1,500.50
-    }
-    // `20000km`: a unit written right after the number.
-    let letters: String = c.chars().skip_while(|d| d.is_ascii_digit() || *d == '.' || *d == ',').collect();
-    if !letters.is_empty() && letters.chars().all(|d| d.is_alphabetic()) && digits(c) == c.len() - letters.len() && UNITS.contains(&letters.to_lowercase().as_str()) {
-        return false;
-    }
-    if next.is_some_and(|n| UNITS.contains(&n)) {
-        return false;
-    }
-    true
 }

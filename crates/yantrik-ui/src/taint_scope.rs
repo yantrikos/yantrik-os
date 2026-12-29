@@ -50,7 +50,7 @@ const FILE: &str = "taint-scopes.json";
 
 /// A scope's reads are names (`os_describe`, `shell.read_screen`), not data, and a handful at
 /// most; the bound is so a mind marking in a loop cannot grow the file without end.
-const READS_KEPT: usize = 64;
+pub(crate) const READS_KEPT: usize = 64;
 /// And a read is a name, not a paragraph.
 const READ_CHARS: usize = 80;
 

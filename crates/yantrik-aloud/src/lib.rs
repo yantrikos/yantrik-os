@@ -5,11 +5,14 @@
 //! * [`speakable`]: one sentence made fit to be heard (a link is "a link", no marks, no emoji);
 //! * [`budget`]: how much is read before "The rest is on the screen.";
 //! * [`marks`]: the safe reads, by name; any other read of a chat keeps its answers on the screen;
-//! * [`codes`]: a sentence that holds a card, an account, a code or a PIN is never read, whatever the marks say;
+//! * [`codes`]: secrets (a password, a PIN, a code with its value, a card, an account) are never read, whatever the marks say;
+//! * `allow`: "Allow" and the desktop's own voice are never spoken;
 //! * [`queue`]: one queue, one voice, the next sentence made while one is said, quiet at once.
 
+mod allow;
 pub mod budget;
 pub mod codes;
+mod digits;
 pub mod marks;
 pub mod prose;
 pub mod queue;

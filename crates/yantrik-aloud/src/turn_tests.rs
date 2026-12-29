@@ -235,7 +235,7 @@ fn the_chat_counts_and_not_the_turn_so_a_second_look_at_the_mail_is_not_read() {
     let (aloud, voice, _) = desk();
     // Turn one read the mail.
     let mut one = aloud.begin_turn(Origin::Spoken);
-    one.chat_reads(&["email.search"]);
+    one.chat_reads(&["email.search"], 64);
     one.push("Your first mail is from Priya.");
     assert!(one.finish(), "the chat is told once that it is private");
     assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT]);
@@ -243,7 +243,7 @@ fn the_chat_counts_and_not_the_turn_so_a_second_look_at_the_mail_is_not_read() {
     // Turn two reads nothing new: the chat still holds the read from turn one.
     let mut two = aloud.begin_turn(Origin::Spoken);
     two.announce_private(false);
-    two.chat_reads(&["email.search"]);
+    two.chat_reads(&["email.search"], 64);
     two.push("The second mail says the lunch is at noon. It is from Dev.");
     assert!(!two.finish());
     std::thread::sleep(Duration::from_millis(60));
@@ -268,33 +268,16 @@ fn a_read_that_is_not_on_the_safe_list_keeps_the_answer_on_the_screen_even_when_
 #[test]
 fn the_safe_reads_do_not_silence_the_answer() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.chat_reads(&["calendar.today", "clock.now", "weather.forecast", "music.play", "notes.list", "shell.web_search", "memory_recall", "list_apps"]);
+    t.chat_reads(&["calendar.today", "clock.now", "weather.forecast", "music.play", "shell.open_app", "shell.set_volume", "web_search", "web_fetch", "get_weather", "os_apps", "memory_remember"], 64);
     t.push("You are free at noon.");
     assert!(!t.finish());
     assert_eq!(said_all(&voice, &aloud), ["You are free at noon."]);
 }
 
 #[test]
-fn the_built_in_companion_is_judged_by_the_steps_it_wrote() {
-    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.push("\u{2699}\u{fe0f} os_act calendar.list {\"args\":{}}\nYou are free at noon.\n");
-    t.finish();
-    assert_eq!(said_all(&voice, &aloud), ["You are free at noon."]);
-    voice.said.lock().unwrap().clear();
-
-    for step in ["\u{2699}\u{fe0f} os_act email.search {\"args\":{}}", "\u{2699} read_file", "\u{2699}\u{fe0f} os_describe"] {
-        let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-        t.push(&format!("{step}\nThe first mail is from Priya. It is about lunch.\n"));
-        t.finish();
-        assert!(aloud.wait_until_still(Duration::from_secs(3)));
-        assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("Priya") || s.contains("lunch")), "{step}");
-    }
-}
-
-#[test]
 fn a_sentence_that_hides_a_code_is_never_read_and_the_screen_is_named_instead() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.chat_reads(&["memory_recall"]);
+    t.chat_reads(&["memory_remember"], 64);
     t.push("I found it in my memory. The locker code is 4821. The card is 4111 1111 1111 1111. You were in 2026. The password is hunter2.");
     t.finish();
     let said = said_all(&voice, &aloud);
@@ -323,17 +306,62 @@ fn a_tool_call_is_never_made_into_sound() {
 }
 
 #[test]
-fn a_tool_call_in_the_text_of_the_built_in_companion_is_judged_like_a_step() {
+fn the_built_in_companions_answers_stay_on_the_screen_and_say_nothing_about_it() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.push("<tool_call>{\"name\":\"get_weather\",\"arguments\":{}}</tool_call>");
+    t.built_in();
+    t.push("You are free at noon. Nothing else today.");
+    assert!(!t.finish(), "no sentence about it");
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(voice.made.lock().unwrap().is_empty(), "{:?}", voice.made.lock().unwrap());
+    assert!(!aloud.speaking());
+    // Even when it is marked before the first word and the answer carries a tool call or a step.
+    let (_, voice, mut t) = desk_turn(Origin::Spoken);
+    t.built_in();
+    t.push("\u{2699}\u{fe0f} get_weather\nIt is sunny.\n");
     t.replace("It is sunny in Pune.");
     t.finish();
-    assert_eq!(said_all(&voice, &aloud), ["It is sunny in Pune."]);
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(voice.made.lock().unwrap().is_empty(), "{:?}", voice.made.lock().unwrap());
+}
 
+#[test]
+fn step_lines_of_an_attached_mind_are_never_spoken_and_never_judged_the_marks_are_the_only_judge() {
+    // Hermes writes a step line for every act; the marks say which acts were private. A step line about mail changes nothing.
+    for step in ["\u{2699}\u{fe0f} os_act email.search {\"args\":{}}", "\u{2699} read_file", "\u{2699}\u{fe0f} os_describe", "\u{2699}\u{fe0f} get_weather"] {
+        let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+        t.chat_reads(&["calendar.list"], 64);
+        t.push(&format!("{step}\nYou are free at noon.\n"));
+        t.finish();
+        assert_eq!(said_all(&voice, &aloud), ["You are free at noon."], "{step}");
+    }
+}
+
+#[test]
+fn a_tool_call_printed_over_several_lines_is_never_spoken_and_an_open_one_ends_the_answer() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.push("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"/x\"}}</tool_call>");
-    t.replace("The file says the code is open sesame.");
+    t.push("Checking.\n{\n  \"name\": \"os_act\",\n  \"arguments\": {\"text\": \"It is 4821. Hello there friend.\"}\n}\nDone and dusted.\n");
     t.finish();
-    assert!(aloud.wait_until_still(Duration::from_secs(3)));
-    assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("sesame")), "{:?}", voice.made.lock().unwrap());
+    assert_eq!(said_all(&voice, &aloud), ["Checking.", "Done and dusted."]);
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("Checking.\n{\n  \"name\": \"os_act\",\n");
+    t.push("It never closes. Not here either.\nOr here.\n");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["Checking."]);
+}
+
+#[test]
+fn the_marks_of_a_full_list_count_as_private() {
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    let reads: Vec<String> = (0..64).map(|i| format!("calendar.list{i}")).collect();
+    t.chat_reads(&reads, 64);
+    t.push("You are free at noon.");
+    t.finish();
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(voice.said.lock().unwrap().iter().all(|s| s == PRIVATE_CHAT), "{:?}", voice.said.lock().unwrap());
+    let _ = aloud;
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.chat_reads(&reads[..63], 64);
+    t.push("You are free at noon.");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["You are free at noon."], "not yet full");
 }

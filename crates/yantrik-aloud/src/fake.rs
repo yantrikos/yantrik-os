@@ -22,11 +22,20 @@ pub struct Fake {
     stopped: AtomicBool,
     pub playing_now: AtomicUsize,
     pub overlap: AtomicBool,
+    /// The program that makes a sentence ends when `live()` says so.
+    pub ends_with_live: AtomicBool,
 }
 
 impl Voice for Fake {
-    fn make(&self, sentence: &str) -> Result<Sound, String> {
-        std::thread::sleep(Duration::from_millis(self.make_ms.load(Ordering::SeqCst) as u64));
+    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        // Like a program that is killed when a stop comes: it ends as soon as `live()` turns false, never `stop()` alone.
+        let end = Instant::now() + Duration::from_millis(self.make_ms.load(Ordering::SeqCst) as u64);
+        while Instant::now() < end && (live() || !self.ends_with_live.load(Ordering::SeqCst)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if self.ends_with_live.load(Ordering::SeqCst) && !live() {
+            return Err("stopped".into());
+        }
         self.made.lock().unwrap().push(sentence.to_string());
         Ok(Sound { data: sentence.as_bytes().to_vec(), rate: 22_050 })
     }
@@ -62,16 +71,21 @@ impl Voice for Fake {
 
 pub struct Open {
     pub open: AtomicBool,
+    /// The microphone is open.
+    pub mic: AtomicBool,
 }
 impl Gate for Open {
     fn may_speak(&self) -> bool {
         self.open.load(Ordering::SeqCst)
     }
+    fn hold(&self) -> bool {
+        self.mic.load(Ordering::SeqCst)
+    }
 }
 
 pub fn desk() -> (Aloud, Arc<Fake>, Arc<Open>) {
     let voice = Arc::new(Fake::default());
-    let gate = Arc::new(Open { open: AtomicBool::new(true) });
+    let gate = Arc::new(Open { open: AtomicBool::new(true), mic: AtomicBool::new(false) });
     (Aloud::new(voice.clone(), gate.clone()), voice, gate)
 }
 

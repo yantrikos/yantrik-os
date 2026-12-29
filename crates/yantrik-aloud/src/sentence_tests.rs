@@ -113,10 +113,64 @@ fn forty_thousand_letters_in_pieces_of_one_do_not_freeze() {
 
     let start = std::time::Instant::now();
     let mut s = Sentencer::default();
+    let mut total = 0;
     for _ in 0..40_000 {
-        s.push("a");
+        total += s.push("a").iter().map(String::len).sum::<usize>();
     }
-    assert_eq!(s.flush().unwrap().len(), 40_000);
+    total += s.flush().unwrap().len();
+    assert_eq!(total, 40_000, "cut into pieces, nothing lost");
     let took = start.elapsed();
     assert!(took < std::time::Duration::from_millis(50), "one long word: {took:?}");
+}
+
+fn run_of(sign: &str, whole: bool) -> std::time::Duration {
+    let start = std::time::Instant::now();
+    let mut s = Sentencer::default();
+    if whole {
+        s.push(&sign.repeat(40_000));
+    } else {
+        for _ in 0..40_000 {
+            s.push(sign);
+        }
+    }
+    s.flush();
+    start.elapsed()
+}
+
+#[test]
+fn no_run_of_one_sign_is_searched_twice() {
+    for sign in [" ", "\t", ".", "\"", "]", "[", ",", "\u{3002}", "a", "!", ")", "\u{3011}"] {
+        for whole in [false, true] {
+            let took = run_of(sign, whole);
+            assert!(took < std::time::Duration::from_secs(1), "{sign:?} whole={whole}: {took:?}");
+        }
+    }
+}
+
+#[test]
+fn a_dot_and_then_spaces_without_end_do_not_freeze() {
+    let start = std::time::Instant::now();
+    let mut s = Sentencer::default();
+    s.push("Wait.");
+    for _ in 0..40_000 {
+        s.push(" ");
+    }
+    s.flush();
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_piece_is_cut_at_three_hundred_characters_at_a_space_if_there_is_one() {
+    let long: String = "a".repeat(1000);
+    let pieces = cut(&[&long]);
+    assert!(pieces.len() >= 4 && pieces.iter().all(|p| p.chars().count() <= 300), "{:?}", pieces.iter().map(|p| p.len()).collect::<Vec<_>>());
+    assert_eq!(pieces.concat(), long, "nothing is lost");
+    let spaced = "ab ".repeat(200);
+    let pieces = cut(&[&spaced]);
+    assert!(pieces.iter().all(|p| p.chars().count() <= 300 && p.ends_with("ab") && p.starts_with("ab")), "{pieces:?}");
+    // The same, letter by letter, and with characters of three bytes.
+    let letters: Vec<String> = long.chars().map(String::from).collect();
+    assert_eq!(cut(&letters.iter().map(String::as_str).collect::<Vec<_>>()), cut(&[&long]));
+    let wide = "\u{3042}".repeat(700);
+    assert!(cut(&[&wide]).iter().all(|p| p.chars().count() <= 300));
 }

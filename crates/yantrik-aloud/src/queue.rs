@@ -5,9 +5,13 @@
 //! another maker. The lock, Private mode and the setting are behind [`Gate`], asked before every sentence is made and
 //! before every sound is played.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+/// How often the gate is asked while a sentence is said.
+const GATE_EVERY: Duration = Duration::from_millis(50);
 
 /// A sentence as sound: raw samples and their rate, as the voice that made it knows how to play them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +22,8 @@ pub struct Sound {
 
 pub trait Voice: Send + Sync + 'static {
     /// The sentence as sound. May take a while; runs on a thread of its own.
-    fn make(&self, sentence: &str) -> Result<Sound, String>;
+    /// `live()` turns false when a stop came: a voice that runs a program ends it then (a stop that came before the program began too).
+    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String>;
     /// Play it, and return when it is over, or at once when `live()` turns false or `stop()` is called.
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool);
     /// Silence now: whatever plays ends.
@@ -28,6 +33,11 @@ pub trait Voice: Send + Sync + 'static {
 pub trait Gate: Send + Sync + 'static {
     /// False on a locked screen, in Private mode, with the setting off, or with no voice or sound output.
     fn may_speak(&self) -> bool;
+    /// True while the microphone is open: a sentence that is ready waits (it is not dropped) and begins when this turns false, unless
+    /// a new question came first.
+    fn hold(&self) -> bool {
+        false
+    }
 }
 
 /// Why it went quiet, for the record. All of them act the same way.
@@ -49,11 +59,12 @@ pub enum Quiet {
 #[derive(Default)]
 struct State {
     epoch: u64,
-    todo: VecDeque<String>,
-    ready: VecDeque<(String, Sound)>,
+    /// Sentences, each with whether it is a notice (about the answer, or a plain command's line) and not a part of the answer.
+    todo: VecDeque<(String, bool)>,
+    ready: VecDeque<(String, Sound, bool)>,
     making: Option<u64>,
-    /// The maker's result must go back to the front of `todo`: an instruction came first.
-    redo: bool,
+    making_notice: bool,
+    playing_notice: bool,
     playing: Option<u64>,
     closed: bool,
     last: Option<Quiet>,
@@ -82,7 +93,6 @@ impl Shared {
             st.epoch += 1;
             st.todo.clear();
             st.ready.clear();
-            st.redo = false;
             if why.is_some() {
                 st.last = why;
             }
@@ -103,8 +113,9 @@ impl Shared {
                 if st.closed {
                     return;
                 }
-                let text = st.todo.pop_front().unwrap_or_default();
+                let (text, notice) = st.todo.pop_front().unwrap_or_default();
                 st.making = Some(st.epoch);
+                st.making_notice = notice;
                 (text, st.epoch)
             };
             if !self.gate.may_speak() {
@@ -112,18 +123,14 @@ impl Shared {
                 self.silence(Some(Quiet::Gate));
                 continue;
             }
-            let made = self.voice.make(&text);
+            let made = self.voice.make(&text, &|| self.live(epoch));
             let mut st = self.lock();
             st.making = None;
             if st.epoch == epoch {
-                match made {
-                    Ok(sound) if std::mem::take(&mut st.redo) => {
-                        drop(sound);
-                        st.todo.push_front(text);
-                    }
-                    Ok(sound) => st.ready.push_back((text, sound)),
-                    // A sentence that could not be made is skipped; the next one may be.
-                    Err(_) => st.redo = false,
+                // A sentence that could not be made is skipped; the next one may be.
+                if let Ok(sound) = made {
+                    let notice = st.making_notice;
+                    st.ready.push_back((text, sound, notice));
                 }
             }
             drop(st);
@@ -141,13 +148,31 @@ impl Shared {
                 if st.closed {
                     return;
                 }
-                let (_, sound) = st.ready.pop_front().expect("ready is not empty");
+                let (_, sound, notice) = st.ready.pop_front().expect("ready is not empty");
                 st.playing = Some(st.epoch);
+                st.playing_notice = notice;
                 self.wake.notify_all(); // the maker may make the next one now
                 (sound, st.epoch)
             };
-            if self.gate.may_speak() {
-                self.voice.play(&sound, &|| self.live(epoch));
+            // While the microphone is open nothing begins; it begins when the microphone closes, unless a new question came.
+            while self.gate.hold() && self.live(epoch) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !self.live(epoch) {
+                // A new question came while it waited.
+            } else if self.gate.may_speak() {
+                // The gate is asked while it is said, at least every 50 ms: a lock asked for or up ends it at once.
+                let (next, open) = (Cell::new(Instant::now()), Cell::new(true));
+                self.voice.play(&sound, &|| {
+                    if Instant::now() >= next.get() {
+                        next.set(Instant::now() + GATE_EVERY);
+                        open.set(self.gate.may_speak());
+                    }
+                    open.get() && self.live(epoch)
+                });
+                if !open.get() {
+                    self.silence(Some(Quiet::Gate));
+                }
             } else {
                 self.silence(Some(Quiet::Gate));
             }
@@ -155,10 +180,6 @@ impl Shared {
             self.wake.notify_all();
         }
     }
-}
-
-fn says_allow(sentence: &str) -> bool {
-    sentence.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("allow"))
 }
 
 /// The desktop's one speaker. Clone it to hand it to another part of the shell.
@@ -212,7 +233,22 @@ impl Aloud {
     }
 
     /// Queue a sentence of the turn with this epoch. False when the turn is over, or the gate is shut.
+    ///
+    /// The one way in for everything that is said, so the one place that refuses what must never be spoken: a sentence that tells
+    /// the person to press or say "Allow", or that speaks as the desktop ("The desktop asks"), is left out ([`crate::allow`]).
     pub(crate) fn enqueue(&self, epoch: u64, sentence: String) -> bool {
+        self.enqueue_as(epoch, sentence, false)
+    }
+
+    /// The same for a notice about the answer ("There is something private in this chat"): it is said, and it is not the answer.
+    pub(crate) fn enqueue_notice(&self, epoch: u64, sentence: String) -> bool {
+        self.enqueue_as(epoch, sentence, true)
+    }
+
+    fn enqueue_as(&self, epoch: u64, sentence: String, notice: bool) -> bool {
+        if crate::allow::refuses(&sentence) {
+            return false;
+        }
         if !self.may_speak() {
             if self.live(epoch) {
                 self.quiet(Quiet::Gate);
@@ -223,51 +259,22 @@ impl Aloud {
         if st.closed || st.epoch != epoch {
             return false;
         }
-        st.todo.push_back(sentence);
-        drop(st);
-        self.shared.wake.notify_all();
-        true
-    }
-
-    /// A card's spoken instruction: before everything else queued, after the sentence being said. Never a
-    /// button's name: a sentence with the word "Allow" in it is not spoken here, and the shell never queues one.
-    pub fn instruction(&self, sentence: &str) -> bool {
-        let sentence = sentence.trim();
-        if sentence.is_empty() || says_allow(sentence) || !self.may_speak() {
-            return false;
-        }
-        let mut st = self.shared.lock();
-        if st.closed {
-            return false;
-        }
-        while let Some((text, _)) = st.ready.pop_back() {
-            st.todo.push_front(text);
-        }
-        if st.making.is_some() {
-            st.redo = true;
-        }
-        st.todo.push_front(sentence.to_string());
+        st.todo.push_back((sentence, notice));
         drop(st);
         self.shared.wake.notify_all();
         true
     }
 
     /// A short line of a plain command ("Volume is at 40 percent."), in the same queue as an answer: after what is queued, never
-    /// over it. It does not end what is said (it is not a new message), and it is refused where an instruction is: with
-    /// the word "Allow" in it, on a locked screen, in Private mode, with the setting off. True when it was queued.
+    /// over it. It does not end what is said (it is not a new message), and it is refused where an answer's sentence is: with
+    /// the word "Allow" in it, or as the desktop, on a locked screen, in Private mode, with the setting off. True when it was queued.
     pub fn line(&self, sentence: &str) -> bool {
         let sentence = sentence.trim();
-        if sentence.is_empty() || says_allow(sentence) || !self.may_speak() {
+        if sentence.is_empty() {
             return false;
         }
-        let mut st = self.shared.lock();
-        if st.closed {
-            return false;
-        }
-        st.todo.push_back(sentence.to_string());
-        drop(st);
-        self.shared.wake.notify_all();
-        true
+        let epoch = self.shared.lock().epoch;
+        self.enqueue_notice(epoch, sentence.to_string())
     }
 
     /// Something is being made, waits, or is said now (for the speaker sign, and for the microphone, which does
@@ -275,6 +282,16 @@ impl Aloud {
     pub fn speaking(&self) -> bool {
         let st = self.shared.lock();
         !st.todo.is_empty() || !st.ready.is_empty() || st.making == Some(st.epoch) || st.playing == Some(st.epoch)
+    }
+
+    /// A sentence of an answer is being made, waits, or is said now: the speaker sign stands beside the answer only while this is true.
+    /// A notice about the answer and a plain command's line are not the answer.
+    pub fn speaking_answer(&self) -> bool {
+        let st = self.shared.lock();
+        st.todo.iter().any(|(_, notice)| !notice)
+            || st.ready.iter().any(|(_, _, notice)| !notice)
+            || (st.making == Some(st.epoch) && !st.making_notice)
+            || (st.playing == Some(st.epoch) && !st.playing_notice)
     }
 
     /// Why it last went quiet.

@@ -2,25 +2,28 @@
 //!
 //! A chat's marks (`taint_scope`: `calendar.list`, `email.search`, `os_describe`, ...) are names of what it read, written by
 //! the bridge or the shell where the read happened. The list below is the safe reads, by name. Everything else keeps the
-//! chat's answers on the screen: mail, a vault, a card, a screen, another agent's session, a name nobody has met yet, and a
-//! name that cannot be read. The list names what is safe and never what is dangerous, so a read added tomorrow is private
-//! until someone puts it here. The answer is never judged by its words (that is `codes`, a second and separate line).
+//! chat's answers on the screen: mail, a vault, a card, a screen, notes, the mind's memory, another agent's session, a name
+//! nobody has met yet, and a name that cannot be read. The list names what is safe and never what is dangerous, so a read
+//! added tomorrow is private until someone puts it here. A list of marks that is full counts as private: what came after
+//! the last one kept is not known. The marks are the only judge of a mind that writes them; the answer is never judged by
+//! its words (that is `codes`, a second and separate line), and step lines are never judged at all.
 
 /// Apps whose acts (`<app>.<action>`) read only what the person may hear: the calendar, the clock, the weather, the music
-/// player, notes.
-pub const SAFE_APPS: &[&str] = &["calendar", "clock", "weather", "music", "notes"];
+/// player. Only when the app is one we ship ([`ours_only`]).
+pub const SAFE_APPS: &[&str] = &["calendar", "clock", "weather", "music"];
 
-/// The shell's own settings, which only answer with the value that was set, and web search and page (`shell.<action>`).
+/// The shell's own settings, which only answer with the value that was set, and opening an app (`shell.<action>`).
 pub const SAFE_SHELL: &[&str] = &[
     "set_volume", "set_mute", "set_brightness", "set_mic_mute", "mute_mic", "set_theme", "set_dark_style", "set_do_not_disturb",
-    "set_power_profile", "set_auto_lock", "web_search", "web_fetch",
+    "set_power_profile", "set_auto_lock", "open_app",
 ];
 
-/// Reads known by their own name: web search and page, the weather, the list of open apps, and the mind's own memory
-/// (`memory_` and the tool's name, as `mind_memory.py` writes it).
-pub const SAFE_NAMES: &[&str] = &[
-    "web_search", "web_fetch", "get_weather", "list_apps", "memory_remember", "memory_recall", "memory_beliefs", "memory_explain", "memory_forget",
-];
+/// Reads known by their own name: web search and page, the weather, the list of apps, and remembering something
+/// (`memory_remember`, as `mind_memory.py` writes it). Recalling it is not here: what a memory holds is private.
+pub const SAFE_NAMES: &[&str] = &["web_search", "web_fetch", "get_weather", "os_apps", "memory_remember"];
+
+/// What a read that is not on the list is turned into by [`ours_only`]: a name nobody has met.
+const NOT_OURS: &str = "not-ours";
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -40,23 +43,22 @@ pub fn keeps_on_screen(read: &str) -> bool {
     !is_safe(read)
 }
 
-/// Whether any read of the chat does.
-pub fn any_keeps_on_screen<S: AsRef<str>>(reads: &[S]) -> bool {
-    reads.iter().any(|r| keeps_on_screen(r.as_ref()))
+/// Whether any read of the chat does, or the list is full (`kept` is how many marks the shell keeps for a chat).
+pub fn any_keeps_on_screen<S: AsRef<str>>(reads: &[S], kept: usize) -> bool {
+    reads.len() >= kept || reads.iter().any(|r| keeps_on_screen(r.as_ref()))
 }
 
-/// The read a step line of a mind stands for (`⚙️ os_act calendar.list {...}` is `calendar.list`, `⚙ web_search...` is
-/// `web_search`), or `None` when the line is no step. A step that names nothing is the empty read, which is not safe.
-pub fn tool_read(line: &str) -> Option<String> {
-    let rest = line.trim_start();
-    let rest = rest.strip_prefix('\u{2699}')?;
-    let rest = rest.trim_start_matches('\u{fe0f}').trim_start();
-    let word = |s: &str| s.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).collect::<String>().trim_end_matches('.').to_string();
-    let name = word(rest);
-    let name = name.strip_prefix("mcp_yantrik_os_").unwrap_or(&name).to_string();
-    if name == "os_act" {
-        let after = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).trim_start();
-        return Some(word(after));
-    }
-    Some(name)
+/// An app entry of the safe list counts only for the app that we ship: `ours` says whether an app of this name is one. An entry of
+/// another app by the same name is turned into a read that is not safe.
+pub fn ours_only<S: AsRef<str>>(reads: &[S], ours: impl Fn(&str) -> bool) -> Vec<String> {
+    reads
+        .iter()
+        .map(|read| {
+            let read = read.as_ref();
+            match read.trim().to_ascii_lowercase().split_once('.') {
+                Some((app, _)) if SAFE_APPS.contains(&app) && !ours(app) => format!("{NOT_OURS}.{read}"),
+                _ => read.to_string(),
+            }
+        })
+        .collect()
 }

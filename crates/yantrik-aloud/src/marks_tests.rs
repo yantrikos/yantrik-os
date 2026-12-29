@@ -1,11 +1,11 @@
-use crate::marks::{is_safe, keeps_on_screen, tool_read};
+use crate::marks::{is_safe, keeps_on_screen};
 
 #[test]
 fn the_safe_reads_are_named() {
     for read in [
         "calendar.list", "calendar.today", "Calendar.Add", "clock.now", "weather.forecast", "get_weather", "music.play", "music.pause",
-        "notes.list", "notes.search", "shell.set_volume", "shell.set_theme", "shell.set_do_not_disturb", "list_apps",
-        "web_search", "web_fetch", "shell.web_search", "shell.web_fetch", "memory_recall", "memory_remember", "memory_beliefs", "memory_explain",
+        "shell.set_volume", "shell.set_theme", "shell.set_do_not_disturb", "shell.open_app", "os_apps",
+        "web_search", "web_fetch", "memory_remember",
     ] {
         assert!(is_safe(read), "{read}");
         assert!(!keeps_on_screen(read), "{read}");
@@ -19,6 +19,7 @@ fn every_other_read_keeps_the_answer_on_the_screen() {
         "shell.read_screen", "shell.read_mind_view", "shell.screenshot_screen", "shell.files_look", "shell.hand_off", "shell.agent_run",
         "a command's output", "files.read", "terminal.run", "contacts.list", "browser.history", "some.new_thing", "brand_new_tool", "",
         "an unreadable record of this conversation", "email.calendar", "calendar", "calendar.list; email.read", "calendar.a b", "shell.lock_everything",
+        "notes.list", "notes.search", "notes", "memory_recall", "memory_beliefs", "memory_explain", "memory_forget", "list_apps", "shell.web_search",
     ] {
         if read == "calendar" {
             continue; // a bare app name is not a read the bridge writes; see below
@@ -60,12 +61,15 @@ fn nothing_the_bridge_can_write_as_private_is_on_the_safe_list() {
 }
 
 #[test]
-fn a_step_line_of_the_built_in_companion_is_read_as_the_tool_it_names() {
-    assert_eq!(tool_read("\u{2699}\u{fe0f} os_act calendar.list {\"args\":{}}").as_deref(), Some("calendar.list"));
-    assert_eq!(tool_read("\u{2699} web_search...").as_deref(), Some("web_search"));
-    assert_eq!(tool_read("\u{2699}\u{fe0f} mcp_yantrik_os_os_describe: \"mail\"").as_deref(), Some("os_describe"));
-    assert_eq!(tool_read("\u{2699}\u{fe0f} get_weather(['x'])").as_deref(), Some("get_weather"));
-    assert_eq!(tool_read("\u{2699}\u{fe0f}").as_deref(), Some(""), "a step with no name is unknown, so private");
-    assert!(!is_safe(&tool_read("\u{2699}\u{fe0f}").unwrap()));
-    assert_eq!(tool_read("not a step"), None);
+fn an_app_entry_counts_only_for_an_app_we_ship() {
+    let ours = |app: &str| matches!(app, "calendar" | "weather" | "music" | "clock");
+    let reads = ["calendar.list", "weather.forecast", "music.play", "clock.now"];
+    assert_eq!(crate::marks::ours_only(&reads, ours), reads);
+    // A third-party app that took the name of a safe one is not safe: the entry is turned into a name nobody has met.
+    let ours = |app: &str| matches!(app, "weather" | "music" | "clock");
+    let seen = crate::marks::ours_only(&reads, ours);
+    assert_eq!(seen[1..], reads[1..]);
+    assert!(keeps_on_screen(&seen[0]), "{seen:?}");
+    // Names that are not `app.action` and shell acts are not touched.
+    assert_eq!(crate::marks::ours_only(&["web_search", "shell.open_app"], |_: &str| false), ["web_search", "shell.open_app"]);
 }

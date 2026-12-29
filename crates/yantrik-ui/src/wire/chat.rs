@@ -246,8 +246,8 @@ fn dispatch(
     // once an act has started it never does.
     let origin = if shown { yantrik_say::lane::Origin::Queued } else { crate::turn_source::lane_origin() };
     let handing = {
-        let (ui_weak, bridge, text, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
-        move |_row: Option<usize>| hand_over(&ui_weak, &bridge, &text, &streams, true, typed)
+        let (ui_weak, bridge, text, streams, how) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone(), crate::turn_source::carried());
+        move |_row: Option<usize>| how.run(|| hand_over(&ui_weak, &bridge, &text, &streams, true, typed))
     };
     if crate::say_lane::take(ui_weak, streams, text, origin, question_open, handing) {
         return;
@@ -264,10 +264,13 @@ fn hand_over(
     shown: bool,
     typed: bool,
 ) {
-    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too.
+    // The turn that is sent here is the answer to these words, for the speaker (`aloud_shell::begin`).
+    let _asking = crate::aloud_shell::asking(text);
+    // Words that were on their way when the change of a model began (the direct lane's, a card's yes) wait for its end too. A spoken one is
+    // still a spoken one when it is sent.
     if crate::picker::choose::changing() && !text.trim_start().starts_with('/') {
-        let (weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
-        crate::picker::choose::wait_out(ui_weak, text, shown, typed, move || hand_over(&weak, &bridge, &words, &streams, shown, typed));
+        let (weak, bridge, words, streams, how) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone(), crate::turn_source::carried());
+        crate::picker::choose::wait_out(ui_weak, text, shown, typed, move || how.run(|| hand_over(&weak, &bridge, &words, &streams, shown, typed)));
         return;
     }
     let words = (!shown).then_some(text);
@@ -311,16 +314,16 @@ fn hand_over(
             if let Some(ui) = ui_weak.upgrade() {
                 super::vault::ask_the_person(&ui);
             }
-            let (ui_weak, bridge, words, streams) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone());
+            let (ui_weak, bridge, words, streams, how) = (ui_weak.clone(), bridge.clone(), text.to_string(), streams.clone(), crate::turn_source::carried());
             crate::held_question::hold(text, &super::settings::chosen_mind(), move |instead| match instead {
-                None => hand_over(&ui_weak, &bridge, &words, &streams, true, typed),
+                None => how.run(|| hand_over(&ui_weak, &bridge, &words, &streams, true, typed)),
                 Some(line) => streaming::say(&ui_weak, None, "desktop", line),
             });
             return;
         }
         if crate::forward_question::before_send(&active, ui_weak, bridge, text, shown, typed, {
-            let (weak, bridge, streams, text) = (ui_weak.clone(), bridge.clone(), streams.clone(), text.to_string());
-            move || hand_over(&weak, &bridge, &text, &streams, true, typed)
+            let (weak, bridge, streams, text, how) = (ui_weak.clone(), bridge.clone(), streams.clone(), text.to_string(), crate::turn_source::carried());
+            move || how.run(|| hand_over(&weak, &bridge, &text, &streams, true, typed))
         }) { return; }
     }
     let Some(host) = host else {

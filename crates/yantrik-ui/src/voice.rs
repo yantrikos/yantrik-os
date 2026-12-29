@@ -4,7 +4,7 @@
 mod input;
 pub mod shortcut;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,13 @@ pub fn mic_used_since(start: u64) -> bool {
     at != 0 && at >= start
 }
 
+/// The microphone is open (Listening, or Transcribing): no answer begins to speak while it is, and it begins when the microphone closes.
+static MIC_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn mic_open() -> bool {
+    MIC_OPEN.load(Ordering::SeqCst)
+}
+
 const PREPARING: i32 = 2;
 const LISTENING: i32 = 0;
 const TRANSCRIBING: i32 = 1;
@@ -66,6 +73,7 @@ fn mind() -> Option<String> {
 }
 
 fn hide(ui: &App) {
+    MIC_OPEN.store(false, Ordering::SeqCst);
     ui.set_voice_active(false);
     ui.set_voice_transcribed("".into());
 }
@@ -129,6 +137,7 @@ impl Voice {
         let chosen = mind();
         ui.set_voice_state(PREPARING);
         ui.set_voice_transcribed("".into());
+        MIC_OPEN.store(true, Ordering::SeqCst);
         ui.set_voice_active(true);
         let config = config.clone();
         let model = self.model.clone();
