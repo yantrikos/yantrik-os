@@ -6,7 +6,6 @@ Rules over words, no model in them. `plain_loop.PlainLoop` asks them for a mind 
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any, Dict, List, Sequence
 
@@ -78,7 +77,7 @@ def is_a_program(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> bool:
 
 def works_with_files(calls: Sequence[str]) -> bool:
     """Whether this turn is work with commands or files, and not an everyday request: by the names of the tools it called."""
-    return any(name.startswith("run_") or name == "change_file" for name in calls)
+    return any(name.startswith("run_") for name in calls)
 
 
 def makes(arguments: str, names: Sequence[str]) -> bool:
@@ -102,9 +101,9 @@ def there_before(names: Sequence[str], arguments: str, result: str) -> List[str]
 
 def changes_files(name: str, arguments: str) -> bool:
     """Whether this call makes or changes a file of any name."""
-    return name == "change_file" or (name.startswith("run_") and bool(re.search(
+    return name.startswith("run_") and bool(re.search(
         r"(?<![0-9&])>{1,2}\s*(?!/dev/|&|/tmp/)[\w~/.$\"']|\btee\s+(?!/dev|/tmp)|\bsed -i|\bpatch\b|\bgit (?:commit|merge|rebase|cherry-pick|am)\b|"
-        r"\bmake\b|\s-o\s+(?!/tmp|/dev)|\b(?:cp|mv|install)\s", arguments)))
+        r"\bmake\b|\s-o\s+(?!/tmp|/dev)|\b(?:cp|mv|install)\s", arguments))
 
 
 def says_untried(words: str) -> bool:
@@ -155,14 +154,6 @@ def finding(words: str) -> str:
     return words[at:].strip(" *\n")[:1500]
 
 
-def touched(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> List[str]:
-    """The files to look at: those asked for, and the paths of the file tool, as data: a name can hold anything."""
-    found = list(names)
-    for call in calls:
-        try:
-            path = json.loads(call["function"]["arguments"]).get("path")
-        except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
-            continue
-        if isinstance(path, str) and call["function"].get("name") == "change_file" and path not in found:
-            found.append(path)
-    return [f for f in found if len(f) <= 200 and f.isprintable()][:8]
+def touched(names: Sequence[str]) -> List[str]:
+    """Requested files to show as tool data in a second look."""
+    return [f for f in names if len(f) <= 200 and f.isprintable()][:8]

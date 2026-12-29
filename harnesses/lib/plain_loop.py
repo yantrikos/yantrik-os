@@ -789,7 +789,7 @@ class PlainLoop(Handler):
         answered_by = self._answered_by
         own: List[Dict[str, Any]] = [{"role": "user", "content": chat[self._request_at(chat)]["content"]},
                                      {"role": "user", "content": diligence.LOOK}]
-        files = diligence.touched(self._changed, self._made)
+        files = diligence.touched(self._made)
         if files:
             own += [{"role": "assistant", "content": "", "tool_calls": [{"id": "files_touched", "type": "function",
                                                                           "function": {"name": "files_touched", "arguments": "{}"}}]},
