@@ -601,30 +601,3 @@ fn losing_to_a_concurrent_claim_never_fails_the_winner() {
     assert_eq!(h.run_store().unwrap().run(1).unwrap().unwrap().owner, "other");
     assert_eq!(h.live_turn(&a), None);
 }
-
-#[test]
-fn a_turn_from_a_phone_ends_with_the_desktop_that_limited_it() {
-    // (the labels of the saved turn, whether the desktop started again, whether the turn is taken back)
-    let cases = [
-        (r#"["untrusted:mail"]"#, true, true),
-        (r#"["remote","untrusted:mail"]"#, true, false),
-        ("not readable", true, false),
-        (r#"["remote","untrusted:mail"]"#, false, true),
-    ];
-    for (labels, again, taken) in cases {
-        let disk = Disk::new();
-        let owner = Arc::new(Owner::default());
-        let h = disk.open(&owner);
-        let session = attach(&h);
-        let main = h.ensure_main("pi").unwrap();
-        let _rx = h.send_to(&main, Turn::new("a long task")).unwrap();
-        let job = poll(&h, &session).unwrap();
-        disk.sql(&format!("UPDATE turns SET labels = '{labels}' WHERE run_id = 1"));
-        let h = if again { drop(h); disk.open(&owner) } else { h };
-        let back = json!({"id":"pi", "name":"Pi", "conversations":true, "resume":[
-            {"conversation":"main", "agent_token":job["agent_token"], "turn_id":1, "prompt":"a long task"}]});
-        let reply = h.handle(protocol::ATTACH, &back).unwrap();
-        assert_eq!(reply["resumed"].as_array().unwrap().len(), usize::from(taken), "{labels}, started again: {again}: {reply}");
-        assert_eq!(reply["refused"].as_array().unwrap().len(), usize::from(!taken), "{reply}");
-    }
-}

@@ -325,15 +325,6 @@ impl Host {
             && matches!(store.lease(id), Ok(None))
     }
 
-    /// Whether turn `id` came from a phone, as it was saved. One that cannot be read counts as one.
-    pub(super) fn from_a_phone(&self, id: u64) -> bool {
-        if self.inputs.is_none() {
-            return false;
-        }
-        let Some(store) = self.runs.current.get() else { return true };
-        !matches!(store.turn(id), Ok(Some(turn)) if !turn.labels.iter().any(|label| label == "remote"))
-    }
-
     // Snapshot candidates only after peer validation. Resolution may call into the
     // shell, so recheck the session, token, queue and busy state on return.
     pub(super) fn prepare_delivery(&self, params: &serde_json::Value, peer: Peer) -> Result<Option<Prepared>, String> {
