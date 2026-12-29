@@ -43,7 +43,6 @@ from plain_loop import GATEWAY_HOSTS, HiddenTool, PlainLoop, ProviderError, reda
 import closing  # noqa: E402
 import lean  # noqa: E402
 import mind_memory  # noqa: E402
-import own_word  # noqa: E402
 
 VERSION = "1.0"
 MIND_ACCOUNT = "yantrik-mind"
@@ -132,9 +131,10 @@ def theirs_alone(turn: Turn) -> bool:
 
     A message another mind handed over, or a schedule's, has no such line and is not the person's word;
     a finished command's output is a note of its own, and a hand-over holds what another mind said. A
-    long message or one of several lines may be something they pasted. The desktop's agenda note may
-    stand beside it: then what is kept is held against what they typed (`own_word`)."""
-    notes = [n for n in turn.notes if not own_word.is_agenda(n)]
+    long message or one of several lines may be something they pasted. The desktop's agenda note is not
+    the person's word either: an entry can hold the words of whoever sent an invitation. No rule over
+    words can tell which of the two a kept text came from (#2134), so the label only says what is known."""
+    notes = turn.notes
     return (turn.conversation == mind_memory.MAIN_CHAT and len(notes) == 1 and notes[0].startswith(NOW_LINE)
             and not handed_over(turn) and len(turn.text) <= TYPED_CHARS and "\n" not in turn.text.strip())
 
@@ -360,9 +360,6 @@ class MindFront(PlainLoop):
         begin = getattr(self.tools, "begin_turn", None)
         if begin is not None:
             begin(turn.memory_credential, turn.agent_token, turn.conversation, read=not theirs_alone(turn))
-        beside = getattr(self.tools, "beside", None)
-        if beside is not None:
-            beside(any(map(own_word.is_agenda, turn.notes)), turn.text)
         heard = getattr(self.tools, "heard", None)
         if heard is not None:
             heard(turn.text)

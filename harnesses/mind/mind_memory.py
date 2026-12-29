@@ -29,7 +29,6 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import lean
-import own_word
 
 HOST = "127.0.0.1"
 PORT = 7440
@@ -231,18 +230,15 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, when, stamp, "- %s [%s %%s%s; %s]" % (_percent(_shown(words)), _noted(row), unsure, _percent(key))))
+        found.append((order, when, stamp, "- %s [%s " % (_shown(words), _noted(row)), "%s; %s]" % (unsure, key)))
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
     # Two of one minute: the seconds too, or nothing says which of them is the newer.
-    minutes = [when for _, when, _, _ in found]
-    return "\n".join(line % (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when)
-                     for order, when, stamp, line in found) or NOTHING
-
-
-def _percent(words: str) -> str:
-    return words.replace("%", "%%")
+    minutes = [when for _, when, _, _, _ in found]
+    return "
+".join(head + (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when) + tail
+                     for order, when, stamp, head, tail in found) or NOTHING
 
 
 def only_plain_notes(shown: str) -> bool:
@@ -267,8 +263,6 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
         self.reads = reads
         self.read = read
-        # Whether the desktop's agenda note stands in this chat, and the words the person typed in it (`own_word`).
-        self.agenda, self.typed = False, frozenset()
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -337,8 +331,7 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            read = self.read or self.agenda and not own_word.is_theirs(str(arguments.get("text") or ""), self.typed)
-            arguments["source"] = AFTER_READING if read else NOTED
+            arguments["source"] = AFTER_READING if self.read else NOTED
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -502,7 +495,6 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
-        self._agenda, self._typed = False, frozenset()
         self._lean = lean.Lean()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
@@ -524,12 +516,8 @@ class MindTools:
 
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
-        self._read, self._agenda, self._typed = False, False, frozenset()
+        self._read = False
         self._lean.new_chat()
-
-    def beside(self, agenda: bool, typed: str) -> None:
-        """Whether the agenda note came with this turn, and what the person typed in it: both hold for the chat (`own_word`)."""
-        self._agenda, self._typed = self._agenda or agenda, self._typed | own_word.said(typed)
 
     def heard(self, words: str) -> None:
         """What the person just wrote, for which descriptions this chat needs (`lean`)."""
@@ -563,7 +551,6 @@ class MindTools:
         self._door = self._make_door(self._credential, self._token)
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
-        self._door.agenda, self._door.typed = self._agenda, self._typed
         return out + self._door.start()
 
     def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
