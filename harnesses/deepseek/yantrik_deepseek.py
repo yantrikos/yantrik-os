@@ -240,6 +240,15 @@ class Config:
     __str__ = __repr__
 
 
+def bridge_env(token: str) -> Dict[str, str]:
+    """What DeepSeek starts the desktop's bridge with: the agent's token, and how much of a result it keeps (`TOOL_RESULT_CAP`), so that
+    the bridge gives a part of a page that fits (`web_fetch`, #2049)."""
+    env = {"YOS_MCP_CARRY_BYTES": str(TOOL_RESULT_CAP)}
+    if token:
+        env[AGENT_TOKEN_ENV] = token
+    return env
+
+
 def load_config(path: Optional[str] = None) -> Config:
     """Read `~/.config/yantrik/deepseek.json` (or $YANTRIK_DEEPSEEK_CONFIG)."""
     raw_path = path or os.environ.get(CONFIG_ENV) or CONFIG_PATH
@@ -1316,7 +1325,7 @@ def handler(config: Config, make_tools: Optional[Any] = None, log: Optional[Any]
     def tools_for(token: str) -> Any:
         if make_tools is not None:
             return make_tools(token)
-        desktop = McpTools("DeepSeek", VERSION, env={AGENT_TOKEN_ENV: token} if token else None)
+        desktop = McpTools("DeepSeek", VERSION, env=bridge_env(token))
         return WithMemory(desktop, memory, "deepseek") if memory is not None else desktop
 
     return PerConversation(

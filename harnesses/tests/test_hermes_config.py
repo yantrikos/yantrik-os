@@ -235,6 +235,36 @@ class HermesConfigTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(own, err)
 
+    GOOD = ("platform_toolsets:\n  yantrik: [skills, yantrik_os]\n"
+            "mcp_servers:\n  yantrik_os: {command: /opt/yantrik/bin/yos-mcp, timeout: 300}\n")
+
+    def test_hermess_own_web_and_browser_stay_off_so_the_desktops_web_search_is_the_only_one(self):
+        # Hermes's `web` toolset has a `web_search` of its own. Where two tools of one name are on offer, the one called is the one the model
+        # picked from the list it was given, so the list holds one: the desktop's. Hermes's is never on the platform's list, and a check
+        # that finds it there fails the install, so the desktop's `web_search` (a card, a receipt, the person's rules) is never walked around.
+        self.assertFalse({"web", "browser"} & set(hermes_config.ALLOWED))
+        for own in ("web", "browser"):
+            with self.subTest(own=own):
+                code, _, err = self.check(self.GOOD.replace("[skills, yantrik_os]", "[skills, %s, yantrik_os]" % own))
+                self.assertEqual(code, 1)
+                self.assertIn(own, err)
+        # And the same when it is not on the list but Hermes's own resolver adds it.
+        code, _, err = self.check(self.GOOD, resolve=lambda config, platform: {"skills", "web", "yantrik_os"})
+        self.assertEqual(code, 1)
+        self.assertIn("web", err)
+
+    def test_a_delegated_child_may_not_have_hermess_web_or_browser_either(self):
+        for own in ("web", "browser"):
+            with self.subTest(own=own):
+                code, _, err = self.check(self.GOOD + "delegation:\n  toolsets: [terminal, %s]\n" % own)
+                self.assertEqual(code, 1, err)
+                self.assertIn("delegation", err)
+                self.assertIn(own, err)
+        code, _, err = self.check(self.GOOD + "delegation:\n  toolsets: [skills, yantrik_os]\n", plugins=())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check(self.GOOD + "delegation:\n  max_iterations: 25\n", plugins=())
+        self.assertEqual(code, 0, err)
+
     def test_anything_outside_the_allowlist_fails_not_only_the_five_known_ones(self):
         # A deny-list let through whatever Hermes adds next: `hermes-cli`, a composite, is all of
         # them at once under another name.

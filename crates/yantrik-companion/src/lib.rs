@@ -73,6 +73,7 @@ pub mod judge_route;
 pub mod decisions;
 pub mod recipe;
 pub mod recipe_executor;
+pub mod recipe_marks;
 pub mod recipe_templates;
 /// Recipes as the desk shows them: the read side the Recipes screen, `describe shell` and the
 /// mind panel draw from, and the one door for a person's answer, pause, resume and cancel.

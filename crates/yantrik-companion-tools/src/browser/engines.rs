@@ -100,8 +100,10 @@ pub(super) enum Verdict {
     Hits(Vec<Hit>),
     /// A bot check, a consent wall or a "sorry" page: the search did not run.
     Challenge,
-    /// A results page with no results on it.
+    /// A results page that says, in the engine's own words, that it has no results.
     Nothing,
+    /// A page with no results that does not say so (blank, half loaded, a layout not known): the search did not run.
+    Unread,
 }
 
 pub(super) fn parse(json: &str) -> Result<Page, String> {
@@ -109,7 +111,7 @@ pub(super) fn parse(json: &str) -> Result<Page, String> {
 }
 
 /// What `page` is, for `engine`. A page with results is results whatever else it says; a page
-/// without them is a bot check when it says so, and "no results" otherwise.
+/// without them is a bot check when it says so, "no results" when it says so in the engine's words, and unread otherwise.
 pub(super) fn judge(engine: Engine, page: &Page) -> Verdict {
     let hits: Vec<Hit> = page
         .hits
@@ -134,9 +136,20 @@ pub(super) fn judge(engine: Engine, page: &Page) -> Verdict {
             Engine::Google => false,
         };
     if challenged {
-        Verdict::Challenge
-    } else {
+        return Verdict::Challenge;
+    }
+    // The page's own words, the spacing of its lines not counting.
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says_none = match engine {
+        Engine::DuckDuckGo => ["no results."].as_slice(),
+        Engine::Google => ["did not match any documents", "no results found for"].as_slice(),
+    }
+    .iter()
+    .any(|words| said.contains(words));
+    if says_none {
         Verdict::Nothing
+    } else {
+        Verdict::Unread
     }
 }
 
@@ -180,6 +193,25 @@ mod tests {
         let none = page("zzzz at DuckDuckGo", "https://html.duckduckgo.com/html/?q=zzzz", "No results.", "[]");
         assert_eq!(judge(Engine::DuckDuckGo, &none), Verdict::Nothing);
         assert!(parse("not json").is_err());
+    }
+
+    /// A page that is neither results nor a bot check nor "no results" in its own words was not read: it is never "nothing found".
+    #[test]
+    fn a_page_without_results_is_nothing_only_when_it_says_so() {
+        let unread_google = page("Google", "https://www.google.com/search?q=debian", "", "[]");
+        assert_ne!(judge(Engine::Google, &unread_google), Verdict::Nothing, "a Google page with no results and no words is unread");
+        let blank_ddg = page("", "about:blank", "", "[]");
+        assert_ne!(judge(Engine::DuckDuckGo, &blank_ddg), Verdict::Nothing);
+        let says = page("zzzz - Google Search", "https://www.google.com/search?q=zzzz", "Your search - zzzz - did not match any documents.", "[]");
+        assert_eq!(judge(Engine::Google, &says), Verdict::Nothing);
+        let says = page("zzzz - Google Search", "https://www.google.com/search?q=zzzz", "No results found for zzzz.", "[]");
+        assert_eq!(judge(Engine::Google, &says), Verdict::Nothing);
+        let in_title = page("No results found for zzzz", "https://www.google.com/search?q=zzzz", "", "[]");
+        assert_eq!(judge(Engine::Google, &in_title), Verdict::Nothing, "the title counts");
+        let ddg = page("zzzz at DuckDuckGo", "https://html.duckduckgo.com/html/", "No  results.", "[]");
+        assert_eq!(judge(Engine::DuckDuckGo, &ddg), Verdict::Nothing, "spacing in the page's words does not matter");
+        let other = page("x", "https://html.duckduckgo.com/html/", "did not match any documents", "[]");
+        assert_ne!(judge(Engine::DuckDuckGo, &other), Verdict::Nothing, "each engine in its own words");
     }
 
     /// The scripts read and never act.

@@ -422,6 +422,24 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_on_a_web_search_or_a_page_says_what_is_asked_not_the_desktop() {
+        for (what, said) in [("shell.web_search_question", "a web search"), ("shell.web_fetch_question", "reading a page")] {
+            let mut a = agent();
+            a.turns[0].items.push(Item::Approval(Approval {
+                request: "appr-8".into(),
+                what: what.into(),
+                outcome: ApprovalOutcome::Pending,
+                record: String::new(),
+                asked: 101,
+                settled: None,
+            }));
+            a.pending_approvals.push("appr-8".into());
+            let live = Live::of(&a, &a.turns[0], 130, false);
+            assert_eq!(live.waiting.as_deref(), Some(format!("Waiting for you to allow: {said}").as_str()));
+        }
+    }
+
+    #[test]
     fn a_quiet_turn_says_it_looks_stuck_in_the_shells_words() {
         let mut a = agent();
         a.touched = 100;

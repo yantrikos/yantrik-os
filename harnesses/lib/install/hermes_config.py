@@ -346,6 +346,15 @@ def problems(path, resolve):
             "mcp_servers.%s is not the desktop's own (command %s, timeout %d), so the desktop platform "
             "has no desktop tools or tools from somewhere else" % (YANTRIK_OS, YANTRIK_OS_SERVER["command"], YANTRIK_OS_SERVER["timeout"])
         )
+    # A delegated child has toolsets of its own (Hermes's `delegation.toolsets`): never its own `web` or `browser` either, or it has a
+    # web search and a browser the desktop does not grade (#2049). Hermes's scheduled jobs run on a platform's toolsets: the one this
+    # checks. Anything the config does not say, Hermes decides (docs/app-control.md says so).
+    delegation = data.get("delegation")
+    child = delegation.get("toolsets") if isinstance(delegation, dict) else None
+    if isinstance(child, list):
+        loose = [str(t) for t in child if str(t) not in ALLOWED]
+        if loose:
+            wrong.append("delegation.toolsets lists %s, which a delegated child of the desktop platform may not have" % ", ".join(loose))
     skills = data.get("skills")
     if isinstance(skills, dict) and skills.get("inline_shell"):
         wrong.append("skills.inline_shell is on, so a skill can run shell commands as it loads")

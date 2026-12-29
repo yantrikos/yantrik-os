@@ -111,6 +111,7 @@ def outer():
         files = {"self.py": os.path.abspath(__file__), "yos-mcp": os.path.join(HERE, "yos-mcp"),
                  "bridge_token.py": os.path.join(REPO, "harnesses", "hermes", "bridge_token.py"),
                  "yos_mcp_web.py": os.path.join(HERE, "yos_mcp_web.py"),   # yos-mcp imports these from beside itself
+                 "yos_web.py": os.path.join(HERE, "yos_web.py"),   # the one fence of a page's text (`_fenced_text`)
                  "yos_always_asked.py": os.path.join(HERE, "yos_always_asked.py"),
                  "yos_mcp_cap.py": os.path.join(HERE, "yos_mcp_cap.py"),
                  "yos_mcp_brief.py": os.path.join(HERE, "yos_mcp_brief.py"),

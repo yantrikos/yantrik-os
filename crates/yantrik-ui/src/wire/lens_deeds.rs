@@ -34,6 +34,10 @@ fn standing(s: State) -> Option<Standing> {
 /// (empty when it established none). `companion` is the typed fact the OS wrote when it sorted the caller as
 /// the built-in companion (`Receipt::companion`); the words of `verified` are never read for it.
 pub(crate) fn record(r: &Receipt) -> Option<Record> {
+    // Every deed row, in the conversation and in the dock, is made here: a card for a search or a page read made nothing.
+    if receipts::makes_nothing(&r.app, &r.action) {
+        return None;
+    }
     Some(Record { id: r.id.clone(), unix: r.unix, agent: r.agent.clone(), companion: r.companion, standing: standing(r.state)?, can_take_back: r.state == State::Done && r.take_back.is_some() })
 }
 
@@ -311,6 +315,22 @@ fn refresh_rows(ui: &App, all: &[Receipt]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A search or a page read makes nothing: no "Made something \u{b7} Shell" row under the answer, whoever reads the record.
+    #[test]
+    fn a_web_search_or_a_page_read_is_no_row_in_the_conversation_or_the_dock() {
+        let all = [("s", "web_search_question", "shell"), ("p", "web_fetch_question", "shell"), ("n", "new_note", "notes")].map(|(id, action, app)| {
+            let mut r = Receipt::for_test(id, app, action, State::Done);
+            r.agent = "pi:c-1".into();
+            r
+        });
+        assert!(record(&all[0]).is_none() && record(&all[1]).is_none() && record(&all[2]).is_some());
+        let turn = Window { agent: "pi:c-1".into(), companion: false, started: 0, ended: None, next_started: None };
+        let got: Vec<String> = rows(&all, &turn).into_iter().map(|r| r.id).collect();
+        assert_eq!(got, ["n"], "the turn's own rows: the note, and no card of a search or a page");
+        // A row read again by its id says it is gone rather than made.
+        assert_eq!(refreshed(&[row("s", "done")], &all)[0].state, "gone");
+    }
 
     #[test]
     fn only_a_current_object_supplies_a_preview_and_open_action() {

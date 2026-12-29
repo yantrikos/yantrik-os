@@ -21,6 +21,8 @@ import yantrik_mind  # noqa: E402
 BRIDGE = Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp"
 # The rules and the everyday tools, as they go out before a word is said. At some four characters a token this is 3,400 tokens: two
 # steps of an everyday request fit an account of 8,000 a minute. Over it: shorten words or move a tool to a group, not this number.
+# `web_search` and `web_fetch` (#2049, web 3b) are always shown and cost some 700 of these; `command_input` and `command_kill` (600) moved
+# to a group of their own (`running`) to make the room, as the sentence above says. The number is the same.
 BUDGET = 13_600
 # The memory server's tools: what each needs and takes (yantrik-mind, crates/mind-memory-mcp/src/server.rs).
 MEMORY = {"recall": (["query"], ["query", "top_k", "namespace", "include"]),
@@ -80,6 +82,26 @@ class LeanTests(unittest.TestCase):
             self.assertFalse(wrong, text)
         self.assertEqual(sorted(names(chat.shown(self.all))), sorted(names(self.all) + [lean.MORE]))
 
+    def test_the_two_web_tools_are_in_no_group_so_every_chat_has_them_from_its_first_request(self):
+        """#2049, web 3b: `web_search` and `web_fetch` are always shown, never behind `more_tools`, and the bridge's list has them."""
+        for tool in ("web_search", "web_fetch"):
+            self.assertIn(tool, names(self.all))
+            self.assertNotIn(tool, lean._GROUP_OF)
+            self.assertIn(tool, names(lean.Lean().shown(self.all)))
+
+    def test_typing_into_and_stopping_a_running_command_stand_in_a_group_the_words_bring(self):
+        """The room `web_search` and `web_fetch` need (#2049): two tools that are asked for seldom stand behind `more_tools`."""
+        for tool in ("command_input", "command_kill"):
+            self.assertEqual(lean._GROUP_OF[tool], "running")
+            self.assertNotIn(tool, names(lean.Lean().shown(self.all)))
+        for words in ("it is still running, press ctrl-c", "kill it please", "cancel the command"):
+            chat = lean.Lean()
+            chat.heard(words)
+            self.assertIn("command_kill", names(chat.shown(self.all)), words)
+        chat = lean.Lean()
+        chat.heard("what is the weather?")
+        self.assertNotIn("command_kill", names(chat.shown(self.all)))
+
     def test_a_group_names_only_tools_there_are(self):
         self.assertEqual(set(lean._GROUP_OF) - set(names(self.all)), set())
         self.assertIn("web_go", names(self.all))
@@ -87,7 +109,7 @@ class LeanTests(unittest.TestCase):
     def test_the_everyday_tools_are_always_there_and_never_move(self):
         chat = lean.Lean()
         first = names(chat.shown(self.all))
-        for tool in ("os_describe", "os_act", "os_apps", "os_screen", "run_command", "command_status", "web_go", "memory_recall",
+        for tool in ("os_describe", "os_act", "os_apps", "os_screen", "run_command", "command_status", "web_go", "web_search", "web_fetch", "memory_recall",
                      "memory_remember", "memory_forget"):
             self.assertIn(tool, first)
         for tool in ("web_go", "new_agent", "run_sealed_command"):

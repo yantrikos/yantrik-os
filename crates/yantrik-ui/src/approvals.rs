@@ -279,6 +279,20 @@ pub struct Verified {
     /// desktop is asking. Set only where the shell builds the card (`control_agents`), never from
     /// a request. Display only (fourth review of #639).
     pub raised_by_desktop: bool,
+    /// The number of the person's turn this agent was answering when the request arrived (`turn_now::persons_turn_number_for`), or
+    /// `None` when no turn of the person's was open for it. The shell's own record, never anything the request says: a no is kept
+    /// for the turn it was said in ([`same_turn`]).
+    pub turn: Option<u64>,
+    /// The agent that made the call, when the card is another's: a card raised for the chat's agent (`hermes:main`) was asked by Hermes's
+    /// bridge (`hermes:gateway`), and a grant is spent by the one that called, never by the chat's agent ([`agent_of`]). Empty: the
+    /// caller is `agent`. Taken from the verified token beside `agent` (`asked_as::spender`), never from anything the request says.
+    pub caller: String,
+}
+
+/// Whether two requests are of one turn of the person, for the quiet after a no: the same turn, or no turn of the person's on
+/// either side, is the same (the quiet holds); two different turns are not, and a later turn asks afresh.
+pub fn same_turn(then: Option<u64>, now: Option<u64>) -> bool {
+    !matches!((then, now), (Some(a), Some(b)) if a != b)
 }
 
 impl Verified {
@@ -1036,6 +1050,7 @@ impl Store {
                 && r.action == action
                 && r.canonical == canonical
                 && denied_recently(r, now)
+                && same_turn(r.verified.turn, verified.turn)
         }) {
             let ago = denied.decided.map(|d| now.duration_since(d).as_secs()).unwrap_or(0);
             return Err(format!(
@@ -1456,9 +1471,10 @@ pub fn card(id: &str) -> Option<Card> {
     cards().into_iter().find(|c| c.id == id)
 }
 
-/// Which agent a request was asked for — empty for none — while the store still holds it.
+/// Which agent may spend a request's grant — empty for none — while the store still holds it: the agent that called, which is the
+/// card's own agent unless the card is the chat's (`Verified::caller`). The rule that compares it is `gate::grant_belongs`, unchanged.
 pub fn agent_of(id: &str) -> Option<String> {
-    locked().records.iter().find(|r| r.id == id).map(|r| r.verified.agent.clone())
+    locked().records.iter().find(|r| r.id == id).map(|r| if r.verified.caller.is_empty() { r.verified.agent.clone() } else { r.verified.caller.clone() })
 }
 
 /// [`Record::answered`] of one request.
@@ -1554,6 +1570,8 @@ mod approvals_tests {
             from_terminal: false,
             catalogue_identity: None,
             raised_by_desktop: false,
+            turn: None,
+            caller: String::new(),
         }
     }
 
@@ -1945,6 +1963,95 @@ mod approvals_tests {
                 "12:03",
             )
             .expect("a denial is not permanent");
+    }
+
+    /// A no is kept for its turn (#2049, round 6): the same words in a later turn of the person are a card, through the real store.
+    #[test]
+    fn approvals_a_no_is_of_its_turn_and_a_later_turn_of_the_person_gets_a_card() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let ask_in = |store: &mut Store, turn: Option<u64>, at: Instant| {
+            store.request(
+                "hermes",
+                Verified { agent: "hermes:main".into(), caller: "hermes:gateway".into(), turn, ..verified() },
+                "shell",
+                "web_search_question",
+                serde_json::json!({"words": "rust news"}),
+                "sensitive",
+                "Search the web.",
+                "",
+                "",
+                at,
+                "12:03",
+            )
+        };
+        let first = ask_in(&mut store, Some(4), now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        let soon = now + Duration::from_secs(10);
+        assert!(ask_in(&mut store, Some(4), soon).unwrap_err().contains("denied"), "the same turn: as before");
+        let later = ask_in(&mut store, Some(5), soon).expect("a later turn of the person is a card");
+        assert!(later.fresh && later.status == Status::Pending);
+        // No turn of the person's on either side: as before.
+        let mut store = Store::new();
+        let first = ask_in(&mut store, None, now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        assert!(ask_in(&mut store, None, soon).is_err(), "no turn at all: the quiet holds");
+        assert!(ask_in(&mut store, Some(2), soon).is_err(), "a no said outside any turn holds for the turn that now asks");
+        assert!(same_turn(Some(1), Some(1)) && same_turn(None, Some(1)) && same_turn(Some(1), None) && !same_turn(Some(1), Some(2)));
+    }
+
+    /// Round 7: the mail an agent asks for (`send_mail_asked`, raised for the chat's agent) keeps a no into its turn and no further, through
+    /// the real store; a turn the person did not type (no number) frees nothing.
+    #[test]
+    fn approvals_mail_asked_in_the_chat_keeps_a_no_for_its_turn_and_a_later_typed_turn_gets_a_card() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let ask_in = |store: &mut Store, turn: Option<u64>, at: Instant| {
+            store.request(
+                "hermes",
+                Verified { agent: "hermes:main".into(), caller: "hermes:gateway".into(), turn, ..verified() },
+                "shell",
+                "send_mail_asked",
+                serde_json::json!({"to": "a@example.org", "subject": "hi", "body": "same words"}),
+                "safe",
+                "Send mail.",
+                "",
+                "",
+                at,
+                "12:03",
+            )
+        };
+        let first = ask_in(&mut store, Some(4), now).unwrap();
+        store.deny(&first.id, now, "12:03").unwrap();
+        let soon = now + Duration::from_secs(10);
+        assert!(ask_in(&mut store, Some(4), soon).is_err(), "the same turn: refused");
+        assert!(ask_in(&mut store, None, soon).is_err(), "a message of another program has no typed turn and frees nothing");
+        assert!(ask_in(&mut store, Some(5), soon).expect("a new turn typed by the person").fresh);
+    }
+
+    /// Round 8: mail asked by Hermes in the person's turn is the chat's card (`hermes:main`: its turn, its pane, its Stop) and is spent
+    /// by the one that called (`hermes:gateway`), through the real store and the rule the email service is held to (`gate::grant_belongs`):
+    /// once; another agent's token, and the chat's own agent, are refused. A card with no other caller is spent by its own agent, as before.
+    #[test]
+    fn approvals_mail_asked_in_the_chat_is_spent_once_by_the_caller_and_by_no_other_agent() {
+        use yantrik_ipc_transport::gate::grant_belongs;
+        let mail = serde_json::json!({"to": "a@example.org", "subject": "round 8", "body": "spent by the gateway"});
+        let asked = super::Asked { app: "shell", action: "send_mail_asked", grade: "sensitive", purpose: "Send mail.", published: "", target: "", explained: "" };
+        let chat = Verified { agent: "hermes:main".into(), caller: "hermes:gateway".into(), turn: Some(4), ..verified() };
+        let card = super::request("hermes", chat, asked, mail.clone()).unwrap();
+        let id = card.id.as_str();
+        assert_eq!(super::card(id).expect("raised").verified.agent, "hermes:main", "the card is the chat's");
+        super::grant(id).unwrap();
+        let asked_for = super::agent_of(id).unwrap();
+        let spend = |who: &str| grant_belongs(id, &asked_for, Some(Ok(who)), "shell", "send_mail_asked");
+        assert!(spend("hermes:main").is_err(), "the chat's agent did not call, so it spends nothing");
+        assert!(spend("pi:main").is_err(), "another agent's token is refused");
+        assert!(spend("hermes:gateway").is_ok(), "the gateway, which called, spends it");
+        super::consume(id, "shell", "send_mail_asked", &mail).expect("the real spend goes through");
+        assert!(super::consume(id, "shell", "send_mail_asked", &mail).unwrap_err().contains("already used"), "once");
+        // A card whose caller is its own agent has nothing beside it.
+        let own = super::request("pi", Verified { agent: "pi:main".into(), ..verified() }, asked, serde_json::json!({"to": "b@example.org"})).unwrap();
+        assert_eq!(super::agent_of(&own.id).as_deref(), Some("pi:main"));
     }
 
     #[test]

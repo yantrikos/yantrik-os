@@ -24,6 +24,18 @@ def how_to_ask_for_the_rest(tool, args):
     return "call %s again asking for less: a narrower app, key, range or count" % (tool or "the tool")
 
 
+def page_is_open(text):
+    """Whether `text` stops inside a page. By whole lines, as the fence is read: the words of a fence line inside a sentence of the page
+    neither open nor close it (a line of the page that looks like one has `| ` in front)."""
+    is_open = False
+    for line in text.split("\n"):
+        if line.startswith(PAGE_BEGINS_PREFIX):
+            is_open = True
+        elif line == PAGE_ENDS:
+            is_open = False
+    return is_open
+
+
 def cap_result(text, tool, args, limit=RESULT_CAP_BYTES):
     """`text` itself when it fits `limit` bytes; else its head cut on a line boundary, then one last
     line saying it was cut, by how much, and how to ask for the rest. The whole is within `limit`."""
@@ -39,7 +51,7 @@ def cap_result(text, tool, args, limit=RESULT_CAP_BYTES):
     raw = text.encode("utf-8")
     probe = raw[:max(room, 0)].decode("utf-8", "ignore")
     closing = ""
-    if PAGE_BEGINS_PREFIX in probe and probe.rfind(PAGE_BEGINS_PREFIX) > probe.rfind(PAGE_ENDS):
+    if page_is_open(probe):
         closing = "\n" + PAGE_ENDS
         room -= len(closing.encode("utf-8"))
     head = raw[:max(room, 0)].decode("utf-8", "ignore")

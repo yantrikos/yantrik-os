@@ -30,6 +30,8 @@ pub const STALE_SECS: u64 = 6 * 3600;
 pub struct Handover {
     /// The mind the conversation comes from, as a person reads its name.
     pub from: String,
+    /// The harness it comes from (`hermes`, `pi`): where the shell keeps what that conversation has read (#2049).
+    pub from_harness: String,
     /// The bracketed paragraph put in front of the person's words for the new mind.
     pub told: String,
 }
@@ -51,7 +53,7 @@ pub fn for_turn(store: &Store, active: &str, now: u64) -> Option<Handover> {
     if when <= my_last || now.saturating_sub(when) > STALE_SECS {
         return None;
     }
-    Some(Handover { from: previous.meta.mind.clone(), told: told(previous, since, now) })
+    Some(Handover { from: previous.meta.mind.clone(), from_harness: previous.meta.id.harness().to_string(), told: told(previous, since, now) })
 }
 
 /// The turns of `agent` since the person last started a new conversation.
@@ -69,8 +71,9 @@ fn last_spoke(agent: &Agent) -> u64 {
 fn told(previous: &Agent, turns: &[Turn], now: u64) -> String {
     let mind = &previous.meta.mind;
     let mut out = format!(
-        "[From the desktop: you are taking this conversation over from {mind}. The person expects \
-         you to know what was said; it was:"
+        "{}{mind}. The person expects \
+         you to know what was said; it was:",
+        super::handover_words::OPENS
     );
     let skip = turns.len().saturating_sub(TURNS_HANDED);
     for turn in &turns[skip..] {
@@ -86,7 +89,7 @@ fn told(previous: &Agent, turns: &[Turn], now: u64) -> String {
             working.told(mind).replace('\n', " ")
         ));
     }
-    out.push_str("\nCarry on from here.]");
+    out.push_str(super::handover_words::CLOSES);
     out
 }
 
@@ -161,11 +164,13 @@ mod tests {
 
         let handed = for_turn(&store, "mind", 2_100).expect("Hermes spoke after Mind did");
         assert_eq!(handed.from, "hermes");
+        assert_eq!(handed.from_harness, "hermes", "the harness, for the marks that travel with the conversation");
         assert!(handed.told.starts_with("[From the desktop: you are taking this conversation over from hermes."), "{}", handed.told);
         assert!(handed.told.contains("- The person: build a small town model: homes, roads, cars"), "{}", handed.told);
         assert!(handed.told.contains("  hermes: Starting with the roads."), "{}", handed.told);
         assert!(handed.told.contains("hermes is still at work on the last of these."), "{}", handed.told);
         assert!(handed.told.ends_with("Carry on from here.]"), "{}", handed.told);
+        assert_eq!(crate::agents::handover_words::persons_words(&with_handover(&handed, "can you continue?")), "can you continue?", "the paragraph is not the person's words");
         assert_eq!(
             with_handover(&handed, "can you continue the town model?"),
             format!("{}\n\ncan you continue the town model?", handed.told)

@@ -5,14 +5,10 @@
 
 use yantrik_invisible::shown_text;
 use yantrik_public_fetch::Options;
-use yantrik_web_search::render::FROM_THE_WEB;
 
+use super::page_part::{self, Page};
 use crate::network::{read_page, PAGE_CUT};
 
-/// The most characters of a page one part holds.
-const PART_CHARS: usize = 20_000;
-/// The most characters of the page's address the first line says.
-const ADDRESS_CHARS: usize = 300;
 /// Fewer visible characters than this on a page that holds scripts: its text is made by them.
 const NEARLY_NOTHING: usize = 40;
 const NEEDS_A_BROWSER: &str = "This page needs a browser to show its text: use web_go.";
@@ -60,35 +56,16 @@ impl PageText {
         Ok(PageText { address: page.address, text, cut })
     }
 
-    /// At most 20,000 characters of the text from character `from`. Whatever is said of the part (where
-    /// it goes on, that the page ends or is cut) is in the first line, with the line every text from the
-    /// web starts with; everything below that line is the page, and only the page.
+    /// At most 20,000 characters of the text from character `from` (`page_part`).
     pub fn part(&self, from: usize) -> String {
-        let total = self.text.chars().count();
-        let mut address: String = self.address.chars().take(ADDRESS_CHARS).collect();
-        if self.address.chars().count() > ADDRESS_CHARS {
-            address.pop();
-            address.push('…');
-        }
-        let first = |note: &str| {
-            let note = if note.is_empty() { String::new() } else { format!("; {note}") };
-            format!("Text of {address} ({FROM_THE_WEB}){note}")
-        };
-        if from > 0 && from >= total {
-            return format!("{}.", first(&format!("no text from {from}: the page ends at {total}")));
-        }
-        let end = from.saturating_add(PART_CHARS);
-        let note = if end < total {
-            format!("characters {from} to {end} of {total}; the page goes on: continue with from={end}")
-        } else if self.cut {
-            PAGE_CUT.to_string()
-        } else if from > 0 {
-            "the page ends here".to_string()
-        } else {
-            String::new()
-        };
-        let body: String = self.text.chars().skip(from).take(PART_CHARS).collect();
-        format!("{}:\n\n{body}", first(&note))
+        self.part_within(from, usize::MAX)
+    }
+
+    /// [`PageText::part`], in at most `most_bytes` bytes in all: what the way to the mind can carry. The `from` it names to go on is where
+    /// the text it gives ended.
+    pub fn part_within(&self, from: usize, most_bytes: usize) -> String {
+        let page = Page { address: &self.address, text: &self.text, cut_note: self.cut.then_some(PAGE_CUT) };
+        page_part::part(&page, from, most_bytes)
     }
 }
 

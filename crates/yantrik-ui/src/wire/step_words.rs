@@ -263,6 +263,9 @@ fn of_action(target: &str, args: &Value, preview: &str) -> Phrase {
         ("household" | "browser" | "web", a) if a.contains("search") => searching(args, preview),
         ("browser" | "web", "open" | "navigate" | "visit" | "fetch") => verb("open", " the web page"),
         ("terminal", _) | ("shell", "agent_run") => verb("run", " a command"),
+        // The cards for a web search and a page read: what the person is asked to allow, in their words.
+        ("shell", "web_search_question") => Phrase::Said("a web search".to_string()),
+        ("shell", "web_fetch_question") => Phrase::Said("reading a page".to_string()),
         ("memory", a) if is_memory_recall(a) => verb("check", " what I remember"),
         ("memory", a) if is_memory_save(a) => verb("save", " that to memory"),
         ("", _) => verb("use", " an app"),
@@ -367,6 +370,14 @@ mod tests {
 
     fn call(name: &str, target: &str, args: Value) -> String {
         of_call(name, target, &args, "").running()
+    }
+
+    #[test]
+    fn the_cards_for_a_web_search_and_a_page_are_asked_in_the_persons_words() {
+        let asked = |target: &str| of_call("os_act", target, &Value::Null, "").asked();
+        assert_eq!(asked("shell.web_search_question"), "a web search");
+        assert_eq!(asked("shell.web_fetch_question"), "reading a page");
+        assert_eq!(asked("shell.something_else"), "Use the desktop", "any other shell action is as before");
     }
 
     #[test]

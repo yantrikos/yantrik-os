@@ -67,10 +67,13 @@ use yantrik_harness::Host;
 use yantrik_ipc_transport::gate;
 
 use yantrik_companion::recipe_executor::{AgentCall, AgentHook, AgentPoll, AgentRefusal, AgentStarted};
+use yantrik_companion::recipe_marks::RunMarks;
 
 use crate::agents::catalog::{self, Catalog};
 use crate::agents::model::{Agent, Item, Turn};
 use crate::agents::{self, launch, reaches, AgentId, RecipeOrigin, Store};
+use crate::marks_held::Marks;
+use crate::seat::{self, Seat};
 use crate::App;
 
 /// How many live agents one agent may have started (design decision 1).
@@ -131,6 +134,14 @@ pub(crate) fn refuse_from_phone(caller: &Caller) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the caller's conversation keeps its marks, found on the dispatch's thread (#2049).
+fn seat_of(caller: &Caller) -> Seat {
+    match caller {
+        Caller::NoAgent => Seat::Nowhere,
+        Caller::Agent(me) => Seat::of_agent(me),
+    }
+}
+
 fn host() -> Result<&'static Host, String> {
     crate::wire::harness::host().ok_or_else(|| "the harness host is not running yet".to_string())
 }
@@ -179,7 +190,10 @@ fn specs() -> [Action; 6] {
         .arg(Param::text("mind").describe(
             "Which mind: an attached one's id as `describe shell` lists under `minds` (pi, deepseek)",
         ))
-        .arg(Param::text("task").describe("What it is to do: its first prompt, in full")),
+        .arg(Param::text("task").describe("What it is to do: its first prompt, in full"))
+        .arg(Param::text("marks_lost").optional().describe(
+            "Set by the bridge you call through, never by you: the marks it could not tell the desktop, so the one this hands to has them before its first word",
+        )),
         Action::new(
             "send_to_agent",
             &format!(
@@ -190,7 +204,10 @@ fn specs() -> [Action; 6] {
         )
         .risk("sensitive")
         .arg(Param::text("agent").describe("The agent, as new_agent answered: `<mind>:<conversation>`"))
-        .arg(Param::text("text").describe("What to say to it")),
+        .arg(Param::text("text").describe("What to say to it"))
+        .arg(Param::text("marks_lost").optional().describe(
+            "Set by the bridge you call through, never by you: the marks it could not tell the desktop, so the one this hands to has them before its first word",
+        )),
         Action::new(
             "stop_agent",
             &format!(
@@ -250,6 +267,9 @@ fn specs() -> [Action; 6] {
         ))
         .arg(Param::number("wait_seconds").optional().describe(
             "Seconds to wait for its answer. Left out, the answer is its id at once. At most 600",
+        ))
+        .arg(Param::text("marks_lost").optional().describe(
+            "Set by the bridge you call through, never by you: the marks it could not tell the desktop, so the one this hands to has them before its first word",
         )),
     ]
 }
@@ -275,8 +295,16 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     reaches::reset();
     surface
         .action(retry::spec(), retry::ask)
-        .action(new, |args| new_agent(host()?, &delegating_caller()?, &text(args, "mind"), &text(args, "task")))
-        .action(send, |args| send_to_agent(host()?, &delegating_caller()?, &agent_arg(args)?, &text(args, "text")))
+        .action(new, |args| {
+            let caller = delegating_caller()?;
+            seat::tell_lost(&seat_of(&caller), args);
+            new_agent(host()?, &caller, &text(args, "mind"), &text(args, "task"))
+        })
+        .action(send, |args| {
+            let caller = delegating_caller()?;
+            seat::tell_lost(&seat_of(&caller), args);
+            send_to_agent(host()?, &caller, &agent_arg(args)?, &text(args, "text"))
+        })
         .action(stop, |args| stop_agent(host()?, &caller()?, &agent_arg(args)?))
         .action(read, |args| read_agent(&caller()?, &agent_arg(args)?, args.get("last")))
         .action(show, move |args| {
@@ -294,9 +322,12 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
         })
         .action(hand, |args| {
             let wait = wait_arg(args)?;
+            let caller = delegating_caller()?;
+            let back_to = seat_of(&caller);
+            seat::tell_lost(&back_to, args);
             let handed = hand_off(
                 host()?,
-                &delegating_caller()?,
+                &caller,
                 &Catalog::load(),
                 &text(args, "role"),
                 &text(args, "task"),
@@ -304,7 +335,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             )?;
             let Some(wait) = wait else { return Ok(handed.answer(None)) };
             // The wait is for the role's answer, which may be minutes away: off the UI thread.
-            let work = move || Ok(handed.answer(Some((wait, wait_for_answer(&handed.agent, wait)))));
+            let work = move || {
+                let answered = wait_for_answer(&handed.agent, wait);
+                seat::carry(&Seat::receiver(&handed.agent), &back_to);
+                Ok(handed.answer(Some((wait, answered))))
+            };
             control::answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         })
 }
@@ -425,7 +460,14 @@ pub fn new_agent(host: &Host, caller: &Caller, mind: &str, task: &str) -> Result
         agents::store().read(|s| may_start_child(parent, s, &live))?;
     }
     let mind = mind_id(host, mind.trim())?;
-    let agent = launch::start_on(host, &mind, task, parent)?;
+    // The sender's marks, `read` and `outside`, are the receiver's before its first word (#2049).
+    let from = seat_of(caller);
+    let carry = |agent: &AgentId| {
+        seat::carry(&from, &Seat::receiver(agent));
+        Ok::<(), String>(())
+    };
+    let how = launch::Start { before_first_turn: Some(&carry), ..Default::default() };
+    let agent = launch::start_with(host, &mind, task, parent, how)?;
     tracing::info!(agent = %agent, parent = ?parent.map(|p| p.to_string()), "an agent was started from the socket");
     let said = format!(
         "Started `{agent}` on {mind}{}. It is working on it now, in its own pane. `read_agent` with \
@@ -441,6 +483,7 @@ pub fn send_to_agent(host: &Host, caller: &Caller, target: &AgentId, text: &str)
         return Err("`text` is empty: what to say to it.".into());
     }
     agents::store().read(|s| may_direct(caller, target, s, "send to"))?;
+    seat::carry(&seat_of(caller), &Seat::receiver(target));
     launch::send_on(host, target, text)?;
     Ok(json!({
         "agent": target,
@@ -491,8 +534,11 @@ pub fn read_agent(caller: &Caller, target: &AgentId, last: Option<&Value>) -> Re
             n as usize
         }
     };
+    let back_to = seat_of(caller);
     agents::store().read(|s| {
         may_read(caller, target, s)?;
+        // What it read and took in comes back with what it said (#2049).
+        seat::carry(&Seat::receiver(target), &back_to);
         let agent = s
             .agent(target)
             .ok_or_else(|| format!("there is no agent `{target}` on this desktop; `describe shell` lists them under `agents`."))?;
@@ -612,7 +658,16 @@ pub fn hand_off_as(
         }
     }
     let mind = role.pick_mind(&catalog::minds_now(host))?;
-    let hold = |agent: &AgentId| reaches::hold(host, agent, role);
+    // A recipe's agent takes the marks of the run (what the agents before it gave back, and what the one that asked for the run had);
+    // an agent handed work by another takes that one's. A run nobody asked for, and no agent before it, holds nothing: nothing is lost.
+    let from = match recipe {
+        Some(run) => seat::into_run(&run.id, parent),
+        None => parent.map(Seat::of_agent).unwrap_or(Seat::Nowhere),
+    };
+    let hold = |agent: &AgentId| {
+        seat::carry(&from, &Seat::receiver(agent));
+        reaches::hold(host, agent, role)
+    };
     let how = launch::Start {
         title: Some(task.trim()),
         role: Some(role.meta()),
@@ -652,6 +707,17 @@ impl AgentHook for RecipeHands {
 
     fn poll(&mut self, recipe_id: &str, agent: &str) -> AgentPoll {
         poll_for_recipe(crate::wire::harness::host(), recipe_id, &AgentId(agent.to_string()))
+    }
+
+    /// What the run saved (names only) is the shell's again: it kept its record in memory, and a run goes on after a restart.
+    fn restore_marks(&mut self, run: &str, saved: &RunMarks) {
+        Seat::Run(run.to_string()).add(&Marks { read: saved.read.clone(), outside: saved.outside.clone() });
+    }
+
+    /// What the run holds now, to be saved with it.
+    fn run_marks(&mut self, run: &str) -> RunMarks {
+        let held = Seat::Run(run.to_string()).marks();
+        RunMarks { read: held.read, outside: held.outside }
     }
 
     fn release(&mut self, recipe_id: &str, agent: &str, why: &str) {
@@ -881,6 +947,11 @@ pub fn poll_for_recipe(host: Option<&Host>, recipe_id: &str, agent: &AgentId) ->
     let seen = agents::store().read(|s| {
         s.agent(agent).map(|a| (a.meta.recipe.as_ref().is_some_and(|r| r.id == recipe_id), first_answer(a)))
     });
+    // What the agent read and took in is the run's, whatever its poll says: an answer, a failure, its conversation gone, or work still
+    // going on. A failed agent's reason goes back with its marks; only an agent this recipe started gives any (#2049).
+    if matches!(seen, Some((true, _))) {
+        seat::carry(&Seat::receiver(agent), &Seat::Run(recipe_id.to_string()));
+    }
     match seen {
         None => AgentPoll::Failed(format!("the desktop no longer knows `{agent}`")),
         Some((false, _)) => AgentPoll::Failed(format!("`{agent}` was not started by this recipe")),
@@ -2031,6 +2102,32 @@ mod tests {
         agents::store().open_turn(&quiet, "plan it");
         agents::store().close_turn(&quiet, true);
         assert_eq!(poll_for_recipe(None, "rcp_card", &quiet), AgentPoll::Failed("it ended its turn without an answer".into()));
+    }
+
+    /// An agent of a recipe that fails brings its marks back to the run with its reason, as one that answers does; an agent this
+    /// recipe did not start gives the run nothing. A restart empties the shell's record, and what the run saved is put back.
+    #[test]
+    fn a_failed_agents_marks_go_back_to_the_run_and_a_saved_run_is_restored() {
+        let held = Marks { read: vec!["notes.read_notes".into()], outside: vec!["notes.read_notes".into()] };
+        let failed = AgentId::new("pi", "c-recipe-failed-marks");
+        let mut meta = AgentMeta::new(failed.clone(), "pi");
+        meta.recipe = Some(RecipeOrigin { id: "rcp_failed_marks".into(), name: "Build".into() });
+        agents::store().upsert_agent(meta);
+        Seat::receiver(&failed).add(&held);
+        agents::store().open_turn(&failed, "read the notes");
+        agents::store().note(&failed, "The turn was stopped.");
+        agents::store().close_turn(&failed, false);
+        assert!(Seat::Run("rcp_failed_marks".into()).marks().is_empty(), "nothing yet");
+        assert!(matches!(poll_for_recipe(None, "rcp_failed_marks", &failed), AgentPoll::Failed(_)));
+        assert_eq!(Seat::Run("rcp_failed_marks".into()).marks(), held, "its reason went back with its marks");
+        assert!(matches!(poll_for_recipe(None, "rcp_another_run", &failed), AgentPoll::Failed(_)));
+        assert!(Seat::Run("rcp_another_run".into()).marks().is_empty(), "a run that did not start it hears none of its marks");
+
+        let mut hands = RecipeHands::default();
+        assert!(hands.run_marks("rcp_after_restart").is_empty(), "the shell came back with nothing of the run");
+        hands.restore_marks("rcp_after_restart", &RunMarks { read: held.read.clone(), outside: held.outside.clone() });
+        assert_eq!(hands.run_marks("rcp_after_restart"), RunMarks { read: held.read, outside: held.outside }, "what the run saved is the shell's again");
+        assert!(hands.run_marks("rcp_after_restart_2").is_empty(), "and only that run's");
     }
 
     /// After a restart the store is what is left: a turn cut off by the shell's stop is an answer
