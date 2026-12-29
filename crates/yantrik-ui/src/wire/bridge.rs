@@ -205,7 +205,7 @@ pub(crate) fn app_word(app: &str) -> String {
 /// The lines for what Y made today, newest first: `(when, text, undo)`, `undo` the receipt's id
 /// when it can be taken back and empty when it cannot.
 pub(crate) fn made_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<Line> {
-    let made = all.iter().filter(|f| f.state == State::Done).cloned().collect();
+    let made = all.iter().filter(|f| f.state == State::Done && !receipts::makes_nothing(&f.app, &f.action)).cloned().collect();
     newest_first(made)
         .iter()
         .map(|f| {
@@ -634,6 +634,19 @@ mod tests {
         nameless.label = None;
         let got = made_lines(&[nameless], &clock);
         assert_eq!((got[0].1.as_str(), got[0].3.as_str()), ("Wrote a note", "Notes"));
+    }
+
+    /// A search or a page read makes nothing: no "Made something" line for its card.
+    #[test]
+    fn a_web_search_or_a_page_read_is_not_something_made() {
+        let all = [
+            fact("s", 9 * 3600, "shell", "web_search_question", State::Done, false),
+            fact("p", 10 * 3600, "shell", "web_fetch_question", State::Done, false),
+            fact("n", 11 * 3600, "notes", "new_note", State::Done, true),
+            fact("x", 12 * 3600, "shell", "something_else", State::Done, false),
+        ];
+        let got = made_lines(&all, &clock);
+        assert_eq!(got.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["", "n"], "only what was made, and the other shell action as before");
     }
 
     #[test]

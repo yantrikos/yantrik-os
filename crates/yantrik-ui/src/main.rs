@@ -218,6 +218,8 @@ mod markdown;
 mod markdown_blocks;
 mod markdown_links;
 /// What the mind may do without being asked: plan / ask / auto / bypass / bypass_all. See its module doc.
+mod marks_held;
+mod gateway_turn;
 mod mind_mode;
 mod mind_mode_words;
 #[cfg(test)]
@@ -229,6 +231,7 @@ mod taint_ask;
 mod mind_panel;
 mod mind_panel_room;
 mod assistant_words;
+mod assistant_words_web;
 mod mind_panel_words;
 /// A desktop of the mind's own, inside one window: where the apps a mind opens are drawn (#239).
 mod mind_desk;
@@ -253,6 +256,8 @@ mod app_glance;
 /// The agent terminal's visible half: a terminal in Mind View showing a mind's commands.
 mod mind_agent_terminal;
 mod open_url;
+mod search_pages;
+mod seat;
 mod session_lock;
 mod session_notice;
 mod update_restart;

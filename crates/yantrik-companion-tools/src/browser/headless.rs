@@ -286,7 +286,7 @@ fn start() -> Result<Running, String> {
     }
     // From here the browser is in a `Running`, so any error below ends it and its group before the profile goes.
     let mut running = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now(), keep: Vec::new(), _profile: profile };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + START_STEP;
     let mut pending = Vec::new();
     // A search never downloads a file. A browser that will not say so does not search.
     running
@@ -384,11 +384,40 @@ fn wait_readable(fd: RawFd, within: Duration) -> bool {
     n > 0
 }
 
+/// How long each of the two steps inside [`start`] may take (refusing downloads, listing the tabs).
+pub(super) const START_STEP: Duration = Duration::from_secs(30);
+/// How long the browser's own start may take, apart from [`BUDGET`] for a page: its two steps and the spawn.
+pub(super) const START_BUDGET: Duration = Duration::from_secs(START_STEP.as_secs() * 2 + 15);
+
+/// Have the browser running (starting it if need be) within [`START_BUDGET`], before any page is asked of it, so a slow start
+/// is not taken out of an engine's time. A start that is not done in time is let go and ended with its profile.
+pub(super) fn warm() -> Result<(), String> {
+    let mut guard = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_mut().is_some_and(|r| r.child.try_wait().ok().flatten().is_some()) {
+        *guard = None;
+    }
+    if guard.is_some() {
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(start());
+    });
+    match rx.recv_timeout(START_BUDGET) {
+        Ok(started) => {
+            *guard = Some(started?);
+            reap_when_quiet();
+            Ok(())
+        }
+        // The thread's answer, when it comes, has no one to take it: the browser in it is dropped, which ends it.
+        Err(_) => Err(format!("Error: the search browser did not start within {} seconds", START_BUDGET.as_secs())),
+    }
+}
+
 /// Load `url` in a fresh tab, run `script` (a read-only expression that evaluates to a string),
 /// close the tab and hand back the string. One at a time; killed and an error past [`BUDGET`].
 pub(super) fn read_page(url: &str, script: &str) -> Result<String, String> {
     let mut guard = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
-    let deadline = Instant::now() + BUDGET;
     if guard.as_mut().is_some_and(|r| r.child.try_wait().ok().flatten().is_some()) {
         *guard = None;
     }
@@ -396,6 +425,8 @@ pub(super) fn read_page(url: &str, script: &str) -> Result<String, String> {
         *guard = Some(start()?);
         reap_when_quiet();
     }
+    // The page's time starts here, after the browser is there: its start is never part of it.
+    let deadline = Instant::now() + BUDGET;
     let running = guard.as_mut().expect("just started");
     let outcome = read_in_tab(running, url, script, deadline);
     match &outcome {

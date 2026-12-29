@@ -38,6 +38,11 @@ impl Stand {
             // `stop_after`: the n-th look finds the turn stopped.
             (*self.stop_after.borrow() == Some(*looked.borrow())).then(|| "the turn was stopped.".to_string())
         };
+        let may_show = || {
+            note(&log, "may_show");
+            *looked.borrow_mut() += 1;
+            (*self.stop_after.borrow() == Some(*looked.borrow())).then(|| "the turn was stopped. It may have been sent. Nothing is shown.".to_string())
+        };
         let (l2, l3, l4) = (self.log.clone(), self.log.clone(), self.log.clone());
         let changed = || {
             note(&l2, "setting");
@@ -48,7 +53,7 @@ impl Stand {
             if self.receipt_fails { Err("the receipt could not be written.".to_string()) } else { Ok(()) }
         };
         let mark = || note(&l4, "outside");
-        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
+        let gates = Gates { may_go: &may_go, may_show: &may_show, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", failed: "The search could not run", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
         let log = self.log.clone();
         send(&gates, limit, move |wanted| {
             note(&log, "request");
@@ -65,7 +70,7 @@ impl Stand {
 fn the_steps_go_in_their_order_and_the_outside_text_is_marked_before_the_request_leaves() {
     let stand = Stand::new();
     assert_eq!(stand.run(Duration::from_secs(5), || Ok("answer")), Ok("answer"));
-    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_go"]);
+    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_show"]);
 }
 
 #[test]
@@ -101,6 +106,21 @@ fn a_stop_after_the_request_shows_nothing_of_it() {
     assert!(said.contains("stopped") && said.contains("Nothing is shown") && !said.contains("secret"), "{said}");
 }
 
+/// A Stop, a lock or Private mode ends the request with an error of its own: the person's own act is said, not that the web failed.
+#[test]
+fn a_stop_while_the_request_runs_is_said_however_it_ended() {
+    let ends: [fn() -> Result<&'static str, String>; 3] = [
+        || Err("the request is no longer wanted".to_string()),
+        || panic!("as a test"),
+        || { std::thread::sleep(Duration::from_millis(400)); Ok("late") },
+    ];
+    for end in ends {
+        let stand = Stand::new();
+        *stand.stop_after.borrow_mut() = Some(2);
+        assert_eq!(stand.run(Duration::from_millis(100), end).unwrap_err(), "the turn was stopped. It may have been sent. Nothing is shown.");
+    }
+}
+
 #[test]
 fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
     let stand = Stand::new();
@@ -113,12 +133,30 @@ fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
         .unwrap_err();
     assert!(began.elapsed() < Duration::from_millis(400), "not waited for: {:?}", began.elapsed());
     assert!(said.contains("took longer than") && said.contains("Nothing is shown"), "{said}");
-    assert_eq!(stand.seen().last(), Some(&"request"), "the answer is not looked at again and nothing is remembered");
+    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_show"]);
+}
+
+/// Whatever ended a request that was sent, its answer begins with the one fixed sentence, said once; what stopped it before does not.
+#[test]
+fn every_request_that_was_sent_and_brought_nothing_begins_the_same() {
+    for (why, whole) in [
+        ("server said HTTP 404", "The search could not run: server said HTTP 404. Nothing more was sent."),
+        ("Error: your SearXNG did not answer (x). It was not sent on.", "The search could not run: your SearXNG did not answer (x). It was not sent on. Nothing more was sent."),
+        ("The search could not run: a bot check. Nothing was found out.", "The search could not run: a bot check. Nothing was found out. Nothing more was sent."),
+    ] {
+        assert_eq!(Stand::new().run(Duration::from_secs(5), move || Err::<&str, _>(why.to_string())).unwrap_err(), whole);
+    }
+    let slow = Stand::new().run(Duration::from_millis(20), || { std::thread::sleep(Duration::from_millis(300)); Ok("late") }).unwrap_err();
+    let crashed = Stand::new().run(Duration::from_secs(5), || -> Result<&str, String> { panic!("as a test") }).unwrap_err();
+    for said in [slow, crashed] {
+        assert!(said.starts_with("The search could not run: the request "), "{said}");
+    }
 }
 
 #[test]
-fn the_request_has_at_most_forty_five_seconds_and_a_card_and_that_fit_in_what_yos_waits() {
-    assert!(REQUEST_MOST <= Duration::from_secs(45));
+fn the_request_has_time_for_both_engines_and_the_plain_page_and_the_start_is_no_part_of_it() {
+    assert!(REQUEST_MOST >= Duration::from_secs(80), "the engines' sixty seconds and the plain page's fifteen fit in the request's time");
+    assert!(START_MOST >= Duration::from_secs(75), "the start's two steps of thirty seconds and the spawn");
 }
 
 #[test]
@@ -144,6 +182,34 @@ fn the_wait_ends_when_the_card_is_answered_when_it_is_used_up_and_when_the_agent
         looks.get() < 5
     };
     assert_eq!(wait_for(&yes, &goes, Duration::from_secs(5), step), Waited::Gone);
+}
+
+/// A Stop during the browser's start lets the search's place go at once, and a failed start is passed on (round 7).
+#[test]
+fn the_browsers_start_ends_with_the_turn_and_a_failed_start_is_passed_on() {
+    let step = Duration::from_millis(2);
+    let open = || true;
+    assert_eq!(warmed(Duration::from_secs(5), &open, step, || Ok(())), Warm::Up);
+    match warmed(Duration::from_secs(5), &open, step, || Err("Error: no chrome.".to_string())) {
+        Warm::Failed(said) => assert!(said.starts_with("the search browser could not be started (") && said.contains("no chrome") && !said.contains("Error:"), "{said}"),
+        other => panic!("{other:?}"),
+    }
+    match warmed(Duration::from_millis(30), &open, step, || Ok(std::thread::sleep(Duration::from_millis(400)))) {
+        Warm::Failed(said) => assert!(said.contains("could not be started") && said.contains("did not start within"), "{said}"),
+        other => panic!("{other:?}"),
+    }
+    // The turn ends during a start that would take minutes: the place is let go at once, not after the start's time.
+    let looks = std::cell::Cell::new(0);
+    let ends = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 4
+    };
+    let began = Instant::now();
+    assert_eq!(warmed(Duration::from_secs(75), &ends, step, || {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    }), Warm::Gone);
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
 }
 
 /// Hermes' bridge calls as `hermes:gateway` while the person's turn is open for `hermes:main`: its calls were refused every time.
@@ -208,5 +274,5 @@ fn a_request_that_crashes_is_a_failure_not_a_slow_one() {
     let began = Instant::now();
     let said = stand.run(Duration::from_secs(5), || panic!("the page reader crashed")).unwrap_err();
     assert!(began.elapsed() < Duration::from_secs(2), "the end is heard at once, not after the limit: {:?}", began.elapsed());
-    assert!(said.contains("failed") && !said.contains("took longer") && said.contains("Nothing is shown"), "{said}");
+    assert!(said.contains("stopped without an answer") && !said.contains("took longer") && said.contains("Nothing is shown"), "{said}");
 }

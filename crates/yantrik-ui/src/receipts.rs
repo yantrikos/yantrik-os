@@ -228,6 +228,12 @@ pub fn is_send(app: &str, action: &str) -> bool {
     (app == "shell" && matches!(action, "send_mail" | "send_chat_message")) || (app == "calendar" && action == "push_to_google")
 }
 
+/// Whether the action makes nothing: a web search or a page read asks, and what left the machine is in the web receipt. The
+/// receipt of its card is not a thing Y made.
+pub fn makes_nothing(app: &str, action: &str) -> bool {
+    app == "shell" && matches!(action, "web_search_question" | "web_fetch_question")
+}
+
 /// An object id or label as kept: bounded, one line, no control characters; `None` when empty.
 pub fn clean(text: &str) -> Option<String> {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');

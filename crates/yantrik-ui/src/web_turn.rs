@@ -258,7 +258,7 @@ impl Desk {
             return Err("the person is searching the web themselves right now, and theirs goes first. Try again in a minute. Nothing was sent.");
         }
         if self.mind.swap(true, Ordering::SeqCst) {
-            return Err("another web search is waiting for the person's answer, and the desktop does one at a time. Try again in a minute. Nothing was sent.");
+            return Err("Another search is running; try again in a minute. Nothing was sent.");
         }
         Ok(Search(self, true))
     }

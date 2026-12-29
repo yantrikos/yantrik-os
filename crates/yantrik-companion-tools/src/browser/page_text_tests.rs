@@ -198,3 +198,120 @@ fn a_page_is_not_followed_to_its_redirect_once_it_is_not_wanted() {
     assert_eq!(server.requests().len(), 1, "the redirect was not followed after the Stop");
     assert!(PageText::fetch_with_while(&server.url("/a"), &local(5), &|| true).unwrap().text.contains("The end of the redirects"));
 }
+
+// ── What fits on the way (web 3b): the part is cut to what the bridge says it can carry ────────
+
+fn page_of(text: String) -> PageText {
+    PageText { address: "https://example.com/a".to_string(), text, cut: false }
+}
+
+/// The `from` a part names to go on, if it names one.
+fn goes_on_from(part: &str) -> Option<usize> {
+    part.lines().next()?.split("continue with from=").nth(1)?.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+}
+
+#[test]
+fn a_part_fits_the_bytes_the_bridge_can_carry_for_ascii() {
+    let page = page_of("word ".repeat(10_000));
+    let part = page.part_within(0, 6_000);
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    assert!(goes_on_from(&part).is_some_and(|from| from > 4_000 && from < 6_000), "{}", part.lines().next().unwrap());
+}
+
+#[test]
+fn a_part_fits_in_bytes_for_text_outside_ascii_too() {
+    // Three bytes a character: 6,000 bytes are about 1,900 characters, not 6,000.
+    let page = page_of("नमस्ते दुनिया ".repeat(3_000));
+    let part = page.part_within(0, 6_000);
+    assert!(part.len() <= 6_000, "{} bytes", part.len());
+    let from = goes_on_from(&part).expect("it goes on");
+    assert!(from > 1_500 && from < 2_300, "{from}");
+}
+
+#[test]
+fn the_from_it_names_is_where_the_text_the_mind_got_ended_and_nothing_is_lost_or_read_twice() {
+    let page = page_of((0..4_000).map(|i| char::from_u32(0x0905 + (i % 40) as u32).unwrap()).collect());
+    let mut got = String::new();
+    let mut from = 0;
+    for _ in 0..200 {
+        let part = page.part_within(from, 6_000);
+        assert!(part.len() <= 6_000, "{} bytes", part.len());
+        got.push_str(part.split_once("\n\n").map(|(_, body)| body).unwrap_or_default());
+        match goes_on_from(&part) {
+            Some(next) => {
+                assert!(next > from, "every part moves on");
+                from = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(got, page.text, "the parts together are the page, with nothing missing and nothing twice");
+}
+
+#[test]
+fn without_a_limit_a_part_is_what_it_always_was() {
+    let page = page_of("word ".repeat(10_000));
+    assert_eq!(page.part(0), page.part_within(0, usize::MAX));
+    assert!(page.part(0).contains("from=20000"));
+}
+
+#[test]
+fn a_limit_too_small_to_carry_anything_still_moves_on() {
+    let page = page_of("word ".repeat(10_000));
+    let part = page.part_within(0, 10);
+    assert!(goes_on_from(&part).is_some_and(|from| from > 0), "{}", part.lines().next().unwrap());
+}
+
+// ── The marks count (round 4): the bridge turns a line that looks like a fence line by putting `| ` in front of it ────────────
+
+/// The part as the bridge shows it: its first line, then the page's lines, each one that a reader could take for a fence line
+/// (`yos_web._fenced_text`: after any line break, leading whitespace skipped, it starts with `---`) with `| ` in front.
+fn as_the_bridge_shows_it(part: &str) -> (String, String) {
+    let (head, body) = part.split_once("\n\n").unwrap_or((part, ""));
+    let is_break = |c: char| matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    let (mut shown, mut at_start) = (String::new(), true);
+    let chars: Vec<char> = body.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if at_start {
+            let rest = chars[i..].iter().take_while(|c| !is_break(**c)).collect::<String>();
+            if rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\x1f').starts_with("---") {
+                shown.push_str("| ");
+            }
+        }
+        shown.push(*c);
+        at_start = is_break(*c);
+    }
+    (head.to_string(), shown)
+}
+
+#[test]
+fn a_page_of_nothing_but_lines_that_look_like_a_fence_fits_the_bytes_once_they_are_marked() {
+    let page = page_of("--- page ends ---\n".repeat(2_000) + &" ---\u{2028}--- x\n".repeat(500));
+    for limit in [2_000, 6_000, 24_000] {
+        let (mut got, mut from) = (String::new(), 0);
+        for _ in 0..2_000 {
+            let part = page.part_within(from, limit);
+            let (head, shown) = as_the_bridge_shows_it(&part);
+            // The bridge adds the fence's two lines (`FENCE_ROOM` of the limit is kept for them).
+            let shown_bytes = head.len() + 2 + shown.len();
+            assert!(shown_bytes <= limit.max(600), "limit {limit}: {shown_bytes} bytes shown from {from}");
+            got.push_str(part.split_once("\n\n").map(|(_, body)| body).unwrap_or_default());
+            match goes_on_from(&part) {
+                Some(next) => {
+                    assert!(next > from, "every part moves on");
+                    from = next;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(got, page.text, "limit {limit}: the parts together are the whole page");
+    }
+}
+
+#[test]
+fn a_part_of_marked_lines_stays_under_six_thousand_characters_for_the_mind() {
+    let page = page_of("--- x\n".repeat(5_000));
+    let part = page.part_within(0, 6_000 - 400);
+    let (head, shown) = as_the_bridge_shows_it(&part);
+    assert!(head.chars().count() + 2 + shown.chars().count() <= 6_000, "{} characters", shown.chars().count());
+}

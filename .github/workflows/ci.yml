@@ -418,6 +418,8 @@ jobs:
           python3 deploy/yantrik-os/yos-mcp-selftest-makes.py
           python3 deploy/yantrik-os/yos-mcp-selftest-own.py
           python3 deploy/yantrik-os/yos-mcp-selftest-marks.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-outside.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-websearch.py
           python3 deploy/yantrik-os/yos-mcp-selftest-conversation.py
           python3 deploy/yantrik-os/yos-mcp-selftest-describe-budget.py
           python3 deploy/yantrik-os/yos-mcp-selftest-names.py

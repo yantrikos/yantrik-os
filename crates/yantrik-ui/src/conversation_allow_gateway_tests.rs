@@ -141,3 +141,23 @@ fn a_phone_turns_reads_join_the_lens_scope_in_the_next_lens_turn() {
     assert_eq!(followed(h, &key, None, false)["read"], serde_json::json!(["os_describe"]));
     assert!(!key_has_read(&phone_key), "the turn's reads moved to the Lens scope");
 }
+
+/// Round 4 (#2049): two helpers in plain Bypass. The Allow pressed for a card of one is not remembered, so the other's commands
+/// still ask; the key the bridge's call would be answered under for an Allow does not exist, though the marks have theirs.
+#[test]
+fn one_allow_does_not_cover_two_helpers_and_a_lone_helper_is_not_remembered_either() {
+    let _g = serial();
+    let h = "gwr4";
+    let (a, b) = (format!("{h}:c-a"), format!("{h}:c-b"));
+    let at = |id: &str, began: u64| crate::gateway_turn::tests::working(id, began);
+    let two = [crate::gateway_turn::tests::idle(&format!("{h}:main")), at(&a, 500), at(&b, 600)];
+    let lens = || "scope-r4".to_string();
+    assert!(active_turn_in(h, &two, lens).is_some(), "the marks go both ways, under the helpers' shared key");
+    let allow_key = key_for(h, "gateway", lens, || allow_turn_in(h, &two, lens));
+    assert_eq!(allow_key, None, "no Allow can be bound to the helpers' shared key");
+    let one = [crate::gateway_turn::tests::idle(&format!("{h}:main")), at(&a, 500)];
+    assert_eq!(key_for(h, "gateway", lens, || allow_turn_in(h, &one, lens)), None, "a lone helper: not remembered");
+    // The shared key itself never holds an answer: nothing was noted for it.
+    let shared = active_turn_in(h, &two, lens).unwrap();
+    assert!(!allowed_in(Mode::Bypass, &shared), "an Allow was never taken for it");
+}

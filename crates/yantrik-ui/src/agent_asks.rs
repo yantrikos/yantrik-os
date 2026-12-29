@@ -43,7 +43,7 @@ pub trait Kind {
 
 /// A kind's records: who is being left alone, and who has a card waiting.
 pub struct State {
-    left_alone: Mutex<Option<HashMap<String, (Instant, Quiet)>>>,
+    left_alone: Mutex<Option<HashMap<String, (Instant, Quiet, Option<u64>)>>>,
     waiting: Mutex<Option<HashSet<String>>>,
 }
 
@@ -53,17 +53,24 @@ impl State {
     }
 }
 
-/// `agent` was told no, or got no answer, at `at`. After either, nothing of that kind from that agent is put up
+/// `agent` was told no, or got no answer, at `at`, in the person's turn number `turn` (`None` for a call that had no turn of the
+/// person). After either, nothing of that kind from that agent is put up
 /// for the time that kind lasts, whatever it says: the store's own quiet is for the identical request, and one
-/// changed character would otherwise be a new card, a new screen grab and a new critical notification (#1672 review).
-pub fn left_alone<K: Kind>(agent: &str, at: Instant, why: Quiet) {
-    K::state().left_alone.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), (at, why));
+/// changed character would otherwise be a new card, a new screen grab and a new critical notification (#1672 review). The quiet
+/// is of that turn: a later turn of the person starts afresh (see [`quiet_left`]).
+pub fn left_alone<K: Kind>(agent: &str, at: Instant, why: Quiet, turn: Option<u64>) {
+    K::state().left_alone.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), (at, why, turn));
 }
 
-/// How long `agent` is still left alone at `now`, and why.
-pub fn quiet_left<K: Kind>(agent: &str, now: Instant) -> Option<(u64, Quiet)> {
+/// How long `agent` is still left alone at `now`, and why, for a call in the person's turn number `turn` (`None`: a call that has
+/// no turn of the person). Within the turn the no was given in, and for a call with no turn, it holds, so an agent does not nag; a
+/// later turn of the person is a new asking and is not held by it.
+pub fn quiet_left<K: Kind>(agent: &str, now: Instant, turn: Option<u64>) -> Option<(u64, Quiet)> {
     let held = K::state().left_alone.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, why) = *held.as_ref()?.get(agent)?;
+    let (at, why, of) = *held.as_ref()?.get(agent)?;
+    if turn.is_some() && turn != of {
+        return None;
+    }
     let over = now.checked_duration_since(at)?;
     why.lasts().checked_sub(over).map(|left| (left.as_secs() + 1, why))
 }
@@ -123,3 +130,7 @@ pub fn answer_of(id: &str, wait: Duration) -> Option<approvals::Status> {
 pub fn off_the_ui_thread(work: impl FnOnce() -> Result<serde_json::Value, String> + Send + 'static) -> Result<serde_json::Value, String> {
     yantrik_app_runtime::control::answer_later(work).map(|()| serde_json::json!({ "answering": "off the UI thread" })).or_else(|work| work())
 }
+
+#[cfg(test)]
+#[path = "agent_asks_tests.rs"]
+mod tests;

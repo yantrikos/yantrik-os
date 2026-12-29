@@ -47,6 +47,33 @@ pub fn card_agent(calling: Option<Result<String, String>>, answering: Option<&st
     }
 }
 
+/// Who spends the grant of a card for `card` (see [`card_agent`]): the verified caller, kept beside the card's agent when the two differ
+/// (Hermes's bridge `hermes:gateway` beside the chat's `hermes:main`); empty when the caller is the card's agent or is no agent.
+pub fn spender(caller: Option<String>, card: &str) -> String {
+    caller.filter(|caller| caller != card).unwrap_or_default()
+}
+
+/// The agent a call is for, when it may be answering a turn of the person (mail asked by an agent): the chat's agent where `attached`
+/// says the call answers the chat's open turn (Hermes calls as `hermes:gateway`, which has no turn number of its own), else the caller
+/// itself, which may have no turn. The one way, as the web finds its agent (`web_send::who_answers`). `None`: not an agent; `Err`: its
+/// token was not believed.
+pub fn who_asks(calling: Option<Result<String, String>>, attached: impl FnOnce() -> Option<String>) -> Option<Result<String, String>> {
+    use crate::web_send::{who_answers, NotAsked};
+    let caller = calling.clone().and_then(Result::ok);
+    match who_answers(calling, attached) {
+        Ok(chat) => Some(Ok(chat)),
+        Err(NotAsked::NoTurn) => caller.map(Ok),
+        Err(NotAsked::Why(why)) => Some(Err(why)),
+        Err(NotAsked::NotAnAgent) => None,
+    }
+}
+
+/// [`who_asks`] for the call being served now.
+pub fn who_is_asking() -> Option<Result<String, String>> {
+    let calling = crate::control_agent_terminal::calling_agent().map(|who| who.map(|agent| agent.to_string()));
+    who_asks(calling, || crate::turn_source::calling_attached_mind_in_persons_turn().map(|agent| agent.to_string()))
+}
+
 fn harness(agent: &str) -> &str {
     agent.split(':').next().unwrap_or_default()
 }
@@ -57,6 +84,22 @@ mod tests {
 
     fn ok(agent: &str) -> Option<Result<String, String>> {
         Some(Ok(agent.to_string()))
+    }
+
+    #[test]
+    fn the_spender_is_kept_beside_the_chats_agent_only_when_it_is_another() {
+        assert_eq!(spender(Some("hermes:gateway".into()), "hermes:main"), "hermes:gateway");
+        assert_eq!(spender(Some("pi:main".into()), "pi:main"), "", "the caller is the card's agent: nothing beside it");
+        assert_eq!(spender(None, "hermes:main"), "");
+    }
+
+    #[test]
+    fn mail_asked_by_hermes_is_the_chats_agent_in_its_turn_and_the_caller_without_one() {
+        assert_eq!(who_asks(ok("hermes:gateway"), || Some("hermes:main".into())), ok("hermes:main"));
+        assert_eq!(who_asks(ok("hermes:gateway"), || None), ok("hermes:gateway"), "no open turn: the caller, as before");
+        assert_eq!(who_asks(ok("pi:main"), || None), ok("pi:main"));
+        assert_eq!(who_asks(None, || Some("hermes:main".into())), None, "not an agent");
+        assert_eq!(who_asks(Some(Err("forged".into())), || Some("hermes:main".into())), Some(Err("forged".into())));
     }
 
     #[test]
