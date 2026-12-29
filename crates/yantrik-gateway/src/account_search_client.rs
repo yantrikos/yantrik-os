@@ -43,11 +43,17 @@ pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration) -> Result<
     response.into_body().into_reader().take(MOST_BYTES + 1).read_to_end(&mut body).map_err(|_| "the desktop's own gateway did not answer".to_string())?;
     let said: Value = serde_json::from_slice(&body[..body.len().min(MOST_BYTES as usize)]).unwrap_or(Value::Null);
     if status != 200 {
-        return Err(said["error"]["message"].as_str().filter(|_| body.len() as u64 <= MOST_BYTES).map(str::to_string).unwrap_or_else(|| "the desktop's own gateway could not run the search".to_string()));
+        let message = said["error"]["message"].as_str().filter(|_| body.len() as u64 <= MOST_BYTES).map(one_line).filter(|m| !m.is_empty());
+        return Err(message.unwrap_or_else(|| "the desktop's own gateway could not run the search".to_string()));
     }
     let results = said["results"].as_array().ok_or("the desktop's own gateway gave no search results")?;
     Ok(results
         .iter()
         .filter_map(|r| Some(Hit { title: r["title"].as_str()?.to_string(), address: r["address"].as_str()?.to_string(), extract: r["extract"].as_str().unwrap_or_default().to_string() }))
         .collect())
+}
+
+/// The gateway's sentence as one clean line of at most 300 characters (it names the person's own account, which they typed).
+fn one_line(text: &str) -> String {
+    yantrik_invisible::shown_text(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
 }

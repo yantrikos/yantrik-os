@@ -484,3 +484,15 @@ fn the_shells_client_gets_results_through_the_real_listener_and_a_mind_gets_the_
     assert!(nobody.contains("token"), "{nobody}");
     assert_eq!(groq.seen().len(), 1, "the mind's ask reached nobody");
 }
+
+#[test]
+fn a_sentence_with_a_name_the_person_typed_reaches_the_shell_as_one_clean_line() {
+    let groq = Groq::with_results(json!([]));
+    let mut shop = Shop::at(&groq);
+    shop.has_account = false;
+    let d = desk(shop);
+    let addr = served(&d);
+    // The refusal names no account here; what matters is that whatever the gateway says is one visible line.
+    let said = crate::account_search_client::ask_at(&addr, &d.shell, "hello", Duration::from_secs(10)).unwrap_err();
+    assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}') && said.chars().count() <= 300, "{said}");
+}
