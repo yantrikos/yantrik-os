@@ -41,3 +41,63 @@ fn html_tags_are_removed_whole_and_a_bare_address_is_a_link() {
         assert_eq!(speakable(input).as_deref(), *want, "{input}");
     }
 }
+
+#[test]
+fn times_are_said_as_a_person_says_them() {
+    let cases: &[(&str, &str)] = &[
+        ("Meet at 09:00.", "Meet at nine o'clock."),
+        ("Meet at 9:30 sharp.", "Meet at nine thirty sharp."),
+        ("It ends at 21:15 today.", "It ends at nine fifteen in the evening today."),
+        ("It ends at 14:45 today.", "It ends at two forty-five in the afternoon today."),
+        ("Lunch at 12:00 today.", "Lunch at noon today."),
+        ("Closed at 00:00 today.", "Closed at midnight today."),
+        ("Wake at 07:05 now.", "Wake at seven oh five now."),
+        ("Wake at 9:15 PM now.", "Wake at nine fifteen in the evening now."),
+        ("Wake at 9:15 am now.", "Wake at nine fifteen now."),
+        ("A screen of 16:9 shape.", "A screen of 16:9 shape."),
+    ];
+    for (input, want) in cases {
+        assert_eq!(speakable(input).as_deref(), Some(*want), "{input}");
+    }
+}
+
+#[test]
+fn weekdays_and_months_are_said_whole() {
+    let cases: &[(&str, &str)] = &[
+        ("See you Wed 30 Dec at noon.", "See you Wednesday, the 30th of December at noon."),
+        ("See you Mon, 1 Jan here.", "See you Monday, the 1st of January here."),
+        ("It is due Dec 22 then.", "It is due December the 22nd then."),
+        ("On 3 Mar we meet.", "On the 3rd of March we meet."),
+        ("The sun sat low.", "The sun sat low."),
+        ("Mon amis are here.", "Mon amis are here."),
+    ];
+    for (input, want) in cases {
+        assert_eq!(speakable(input).as_deref(), Some(*want), "{input}");
+    }
+}
+
+#[test]
+fn units_signs_and_formulas_are_said_or_left_out() {
+    let cases: &[(&str, &str)] = &[
+        ("It is 21\u{b0}C outside.", "It is 21 degrees Celsius outside."),
+        ("It is 70 \u{b0}F outside.", "It is 70 degrees Fahrenheit outside."),
+        ("Wind at 50 km/h today.", "Wind at 50 kilometres per hour today."),
+        ("You have 16GB of memory.", "You have 16 gigabytes of memory."),
+        ("You have 512 MB left.", "You have 512 megabytes left."),
+        ("It weighs 23 kg in all.", "It weighs 23 kilograms in all."),
+        ("It is 50 % full.", "It is 50 percent full."),
+        ("It takes ~5 minutes.", "It takes about 5 minutes."),
+        ("It takes ~ 5 minutes.", "It takes about 5 minutes."),
+        ("Use tea, e.g. green tea.", "Use tea, for example green tea."),
+        ("Tea vs. coffee is old.", "Tea versus coffee is old."),
+        ("That is, i.e. the end.", "That is, that is the end."),
+        ("Open Settings -> Voice now.", "Open Settings, Voice now."),
+        ("Open Settings => Voice now.", "Open Settings, Voice now."),
+        ("Open Settings \u{2192} Voice now.", "Open Settings, Voice now."),
+        ("Blue scatters more (1/\u{3bb}\u{2074}) than red.", "Blue scatters more than red."),
+        ("Blue scatters as 1/\u{3bb}\u{2074} here.", "Blue scatters as here."),
+    ];
+    for (input, want) in cases {
+        assert_eq!(speakable(input).as_deref(), Some(*want), "{input}");
+    }
+}

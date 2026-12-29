@@ -61,15 +61,22 @@ fn nothing_the_bridge_can_write_as_private_is_on_the_safe_list() {
 }
 
 #[test]
-fn an_app_entry_counts_only_for_an_app_we_ship() {
-    let ours = |app: &str| matches!(app, "calendar" | "weather" | "music" | "clock");
-    let reads = ["calendar.list", "weather.forecast", "music.play", "clock.now"];
-    assert_eq!(crate::marks::ours_only(&reads, ours), reads);
-    // A third-party app that took the name of a safe one is not safe: the entry is turned into a name nobody has met.
-    let ours = |app: &str| matches!(app, "weather" | "music" | "clock");
-    let seen = crate::marks::ours_only(&reads, ours);
-    assert_eq!(seen[1..], reads[1..]);
-    assert!(keeps_on_screen(&seen[0]), "{seen:?}");
-    // Names that are not `app.action` and shell acts are not touched.
-    assert_eq!(crate::marks::ours_only(&["web_search", "shell.open_app"], |_: &str| false), ["web_search", "shell.open_app"]);
+fn only_the_mind_that_marks_what_it_recalls_is_read_aloud_and_every_mind_we_ship_is_named_here() {
+    use crate::marks::reads_aloud_for;
+    assert!(reads_aloud_for("mind"));
+    // Every mind that ships (`harnesses/*/harness.yaml`), by its id: only `mind` is on the list in 1a. The built-in companion too is not.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+    let mut seen = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let Ok(yaml) = std::fs::read_to_string(entry.path().join("harness.yaml")) else { continue };
+        let id = yaml.lines().find_map(|l| l.strip_prefix("id:")).expect("an id").trim().to_string();
+        assert_eq!(reads_aloud_for(&id), id == "mind", "{id}");
+        seen.push(id);
+    }
+    for named in ["mind", "hermes", "pi", "openclaw", "deepseek"] {
+        assert!(seen.iter().any(|s| s == named), "{named} is not found among {seen:?}");
+    }
+    for other in ["companion", "", "Mind", "mind ", "hermes", "pi", "openclaw", "deepseek", "unknown"] {
+        assert!(!reads_aloud_for(other), "{other:?}");
+    }
 }

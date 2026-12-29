@@ -29,11 +29,13 @@ pub struct Prose {
     cut: Sentencer,
     /// A call printed over several lines (`{ ... }`, `[ ... ]`) that has not closed yet: every character it holds is skipped.
     block: Option<Block>,
+    /// The line that was just decided to be skipped is a call that may go on over the next lines.
+    opens_block: bool,
 }
 
 impl Default for Prose {
     fn default() -> Self {
-        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None }
+        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false }
     }
 }
 
@@ -113,10 +115,12 @@ impl Prose {
                         if kind == Kind::Say {
                             let body = strip_marker(&self.line).to_string();
                             out.extend(self.cut.push(&body));
-                        } else if matches!(self.line.chars().next(), Some('{' | '[')) && !self.fence {
-                            // A call or a list of values: skipped to the end of it, wherever that is.
+                        } else if std::mem::take(&mut self.opens_block) {
+                            // A call or a list of values (`{ ... }`, `web_search({ ... })`, `Action Input: { ... }`): skipped to the end of
+                            // it, wherever that is. It begins at the first brace or bracket of the line.
                             let mut block = Block::default();
-                            if !self.line.chars().any(|c| block.feed(c)) {
+                            let from = self.line.find(['{', '[']).unwrap_or(0);
+                            if !self.line[from..].chars().any(|c| block.feed(c)) {
                                 self.block = Some(block);
                             }
                         }
@@ -158,7 +162,16 @@ impl Prose {
         let first = t.chars().next()?;
         // A table, a step, a call or a list of values (`{`, `[`), a tag (`<`), a status line (`⏳`, `⚠️`): not for a person.
         if matches!(first, '|' | '{' | '[' | '<') || first == STEP_MARK || is_emoji(first) {
+            self.opens_block = matches!(first, '{' | '[');
             return Some(Kind::Skip);
+        }
+        match call_line(t, ended) {
+            CallLine::Maybe => return None,
+            CallLine::Yes => {
+                self.opens_block = true;
+                return Some(Kind::Skip);
+            }
+            CallLine::No => {}
         }
         let count = t.chars().take(7).count();
         if count < 4 && !ended {
@@ -181,6 +194,37 @@ impl Prose {
             return Some(Kind::Skip);
         }
         Some(Kind::Say)
+    }
+}
+
+/// Whether a line begins a call that a mind printed in its text.
+enum CallLine {
+    /// Not enough of the line is here to tell.
+    Maybe,
+    Yes,
+    No,
+}
+
+/// `web_search({`, `shell.run([`, `Action Input: {`: the arguments may follow on the next lines. An ordinary word, or `f(x)`, is not a call.
+fn call_line(t: &str, ended: bool) -> CallLine {
+    const LABEL: &str = "action input";
+    let lower = t.to_lowercase();
+    if lower.starts_with(LABEL) {
+        return CallLine::Yes;
+    }
+    if !ended && LABEL.starts_with(lower.as_str()) {
+        return CallLine::Maybe;
+    }
+    let name = t.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))).unwrap_or(t.len());
+    // A name that is all there is so far could still become a call; a long one is a word.
+    if name == t.len() {
+        return if ended || name > 40 { CallLine::No } else { CallLine::Maybe };
+    }
+    let Some(args) = t[name..].strip_prefix('(').filter(|_| name > 0) else { return CallLine::No };
+    match args.trim_start().chars().next() {
+        None if !ended => CallLine::Maybe,
+        Some('{' | '[') => CallLine::Yes,
+        _ => CallLine::No,
     }
 }
 
@@ -222,8 +266,14 @@ struct Think {
     held: String,
 }
 
-const PAIRS: &[(&str, &str)] =
-    &[("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<tool_call>", "</tool_call>"), ("<function=", "</function>")];
+const PAIRS: &[(&str, &str)] = &[
+    ("<think>", "</think>"),
+    ("<thinking>", "</thinking>"),
+    ("<tool_call>", "</tool_call>"),
+    ("<function=", "</function>"),
+    ("<function_calls>", "</function_calls>"),
+    ("<invoke", "</invoke>"),
+];
 
 impl Think {
     fn feed(&mut self, chunk: &str) -> String {

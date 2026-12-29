@@ -46,7 +46,6 @@ fn what_a_person_says_in_ordinary_talk_is_spoken() {
         "Call +91 98765 43210 after lunch.",
         "The source code is clean.",
         "The key is to rest well.",
-        "The meeting is at 10:30 on Tuesday.",
         "You walked 12000 steps today.",
     ] {
         assert_eq!(always("what is up", s), [s], "{s}");
@@ -55,7 +54,7 @@ fn what_a_person_says_in_ordinary_talk_is_spoken() {
 
 #[test]
 fn a_date_written_in_digits_is_spoken_as_a_date() {
-    assert_eq!(always("when", "It is on 2026-12-29 at 14:45."), ["It is on 29 December 2026 at 14:45."]);
+    assert_eq!(always("when", "It is on 2026-12-29 at 14:45."), ["It is on 29 December 2026 at two forty-five in the afternoon."]);
 }
 
 #[test]
@@ -65,7 +64,7 @@ fn a_secret_word_in_a_sentence_leaves_out_that_sentence_and_the_next_and_the_scr
         "security code", "combination", "recovery phrase", "Kennwort", "contraseña", "mot de passe", "पासवर्ड", "密码", "パスワード",
     ] {
         let said = always("tell me", &format!("The {word} is zebra. It is a long one. This is fine."));
-        assert_eq!(said, [CODE_ON_SCREEN, "This is fine."], "{word}");
+        assert_eq!(said, [CODE_ON_SCREEN], "{word}: from the first secret word on, the rest of the answer stays on the screen");
     }
 }
 
@@ -104,13 +103,68 @@ fn a_secret_word_in_the_question_keeps_the_whole_answer_on_the_screen() {
 }
 
 #[test]
-fn a_sentence_after_the_two_left_out_is_spoken_again() {
-    let said = always("hi", "The password is zebra. Do not tell. Then lunch is at noon. And tea at four.");
-    assert_eq!(said, [CODE_ON_SCREEN, "Then lunch is at noon.", "And tea at four."]);
-}
-
-#[test]
 fn a_value_in_the_sentence_after_code_is_left_out_though_the_first_was_spoken() {
     let said = always("hi", "The locker code is:\n4821.");
     assert_eq!(said, ["The locker code is:", CODE_ON_SCREEN]);
+}
+
+#[test]
+fn what_the_voice_will_say_is_judged_too_not_only_the_raw_text() {
+    assert_eq!(always("what is it", "The card is **4111** 1111 1111 1111"), [CODE_ON_SCREEN]);
+    assert_eq!(always("what is it", "The pass**word** is bluehorse"), [CODE_ON_SCREEN]);
+    assert_eq!(always("what is it", "The _PIN_ is 1984 for the locker."), [CODE_ON_SCREEN]);
+}
+
+#[test]
+fn after_a_secret_word_the_rest_of_the_answer_stays_on_the_screen() {
+    let list = "Password one is alpha. Password two is beta. Password three is gamma. Have a nice day.";
+    assert_eq!(always("hi", list), [CODE_ON_SCREEN], "named once");
+    assert_eq!(always("hi", "The password is easy. Write it down. It is bluehorse."), [CODE_ON_SCREEN]);
+    assert_eq!(always("hi", "Lunch is at noon. The password is easy. Tea is at four."), ["Lunch is at noon.", CODE_ON_SCREEN]);
+}
+
+#[test]
+fn key_and_code_in_the_question_silence_only_the_sentences_that_hold_a_value() {
+    for (question, answer) in [
+        ("Which key opens the launcher", "The Super key opens it. It sits beside the space bar."),
+        ("what is the dress code", "It is smart casual. Ties are optional."),
+        ("explain this source code", "It reads a file. Then it prints the lines. The code is clean."),
+    ] {
+        let said = always(question, answer);
+        assert!(!said.contains(&CODE_ON_SCREEN.to_string()) && said.len() >= 2, "{question}: {said:?}");
+    }
+    assert_eq!(always("what is my locker code", "It's 4821."), [CODE_ON_SCREEN]);
+    assert_eq!(always("what is my locker code", "Let me look. It's 4821. Have a nice day."), ["Let me look.", CODE_ON_SCREEN]);
+}
+
+#[test]
+fn compounds_accents_and_more_words_are_secrets() {
+    for secret in [
+        "Das Routerpasswort ist blau7.", "Der T\u{fc}rcode ist 4821.", "Der Zugangscode ist 4821.", "Die Zahlenkombination ist 042.",
+        "Die Kombination ist 042.", "La combinaci\u{f3}n es 042.", "La clave es 4821.", "Tu contrase\u{f1}a es azul.", "Tu contrasen\u{303}a es azul.",
+        "Tu contrasena es azul.", "Cuatro ocho dos uno.", "Vier acht zwei eins.", "The API key is sk-live.", "The wifi key is bluehorse.",
+        "Your passkey is saved as bluehorse.", "The access token is abc.", "Your pass phrase is blue horse.", "The seed phrase is on a card.",
+        "The secret word is bluehorse.", "Your account number is 12345678.", "Your social security number is 078-05-1120.",
+        "Das Passwort ist blau7.", "Die Geheimzahl ist 4821.",
+    ] {
+        assert_eq!(always("what is it", secret), [CODE_ON_SCREEN], "{secret}");
+    }
+    // Words that only look alike are spoken.
+    for fine in ["Der Code ist sauber.", "The pass is open in June.", "Der Schl\u{fc}ssel liegt auf dem Tisch."] {
+        assert_eq!(always("what is it", fine), [fine], "{fine}");
+    }
+}
+
+#[test]
+fn a_card_with_dots_dashes_and_long_dashes_is_never_read_nor_in_halves() {
+    for card in [
+        "The card is 4111.1111.1111.1111 today.", "The card is 4111\u{2013}1111\u{2013}1111\u{2013}1111 today.", "The card is 4111\u{2014}1111\u{2014}1111\u{2014}1111 today.",
+        "The card is 4111 - 1111 - 1111 - 1111 today.", "The card is 4111 1111 1111 1111 today.",
+    ] {
+        assert_eq!(always("what is it", card), [CODE_ON_SCREEN], "{card}");
+    }
+    // A long piece is cut where the card is cut in two: neither half is read.
+    let padded = format!("{}4111 1111 1111 1111 {}", "word ".repeat(59), "and then it ends.");
+    let whole = always("what is it", &padded);
+    assert!(whole.iter().all(|s| !s.contains("4111") && !s.contains("1111")), "{whole:?}");
 }

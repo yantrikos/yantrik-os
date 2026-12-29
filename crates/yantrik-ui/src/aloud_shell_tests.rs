@@ -79,29 +79,70 @@ fn the_chat_counts_not_the_turn_and_it_is_the_chat_of_the_mind_that_answers_kept
     let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
     assert_eq!(begin.matches("active_id()").count(), 1, "{begin}");
     let marks = between(shell, "fn marks(&mut self)", "\n    }\n");
-    assert!(marks.contains("chat(self.mind.as_deref())") && !marks.contains("active_id()"), "{marks}");
+    assert!(marks.contains("self.mind.as_deref()") && marks.contains("chat(mind)") && !marks.contains("active_id()"), "{marks}");
     assert!(!shell.contains("seen"), "no memory of what was there when the turn began");
     // Told once per chat, by the chat's own id; a new chat is a new id.
     assert!(shell.contains("announce_private(") && shell.contains("TOLD"));
-    // Where no mind can be told, every scope counts.
-    assert!(chat.contains("all_reads()"));
     // A list of marks that is full counts as private: the limit is the one the scopes keep.
     assert!(shell.contains("chat_reads(&reads, crate::taint_scope::READS_KEPT)"));
     assert!(include_str!("taint_scope.rs").contains("pub(crate) const READS_KEPT: usize = 64;"));
 }
 
 #[test]
-fn the_built_in_companions_answers_stay_on_the_screen_and_an_app_counts_only_when_it_is_ours() {
+fn only_yantrik_mind_is_read_aloud_all_other_minds_are_treated_as_the_built_in_companion() {
     let shell = include_str!("aloud_shell.rs");
     let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
-    assert!(begin.contains("is_none_or(|m| m == crate::wire::harness::BUILTIN_ID)") && begin.contains("turn.built_in()"), "{begin}");
-    // The shell knows which apps it ships (`APP_NAMES`); the clock is its own surface and no window. Where it did not know, nothing would be built.
-    let chat = between(shell, "fn chat(", "\n}\n");
-    assert!(chat.contains("marks::ours_only(&reads, ships)"), "{chat}");
-    let ships = between(shell, "fn ships(", "\n}\n");
-    assert!(ships.contains("APP_NAMES") && ships.contains("\"clock\""), "{ships}");
-    // No judging of step lines or calls anywhere in the shell's part.
-    assert!(!shell.contains("tool_read") && !shell.contains("take_tools"));
+    assert!(begin.contains("marks::reads_aloud_for") && begin.contains("turn.unmarked()"), "{begin}");
+    assert!(!begin.contains("BUILTIN_ID"), "one list, one place: `marks::MARKED_MINDS`");
+    // The row says it.
+    let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
+    assert!(settings.contains("Yantrik Mind's answers. Other minds answer on the screen for now."));
+    // No judging of step lines or calls anywhere in the shell's part, and no check of which apps are ours: an app that calls itself
+    // "calendar" counts as one.
+    for gone in ["tool_read", "take_tools", "ours_only", "fn ships(", "all_reads"] {
+        assert!(!shell.contains(gone), "{gone}");
+    }
+    assert!(!include_str!("taint_scope.rs").contains("fn all_reads("));
+    assert!(!include_str!("../../yantrik-aloud/src/marks.rs").contains("fn ours_only"));
+}
+
+#[test]
+fn the_first_question_to_a_mind_that_owes_a_new_chat_does_not_meet_the_old_marks() {
+    let shell = include_str!("aloud_shell.rs");
+    // The marks are read when the answer begins (its first piece, or its end), never when the word is sent.
+    let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
+    assert!(!begin.contains("listening.marks()"), "{begin}");
+    let push = between(shell, "pub fn push(", "/// A mind took back");
+    assert!(push.contains("self.marks()"), "{push}");
+}
+
+#[test]
+fn a_spoken_word_to_a_recipe_is_answered_by_the_companion_and_so_stays_on_the_screen() {
+    let chat = include_str!("wire/chat.rs");
+    let recipe = between(chat, "if let Some(word) = crate::recipes::said_in_chat(text)", "return;");
+    assert!(recipe.contains("crate::aloud_shell::by_companion()"), "{recipe}");
+    let shell = include_str!("aloud_shell.rs");
+    let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
+    assert!(begin.contains("COMPANION"), "{begin}");
+}
+
+#[test]
+fn the_private_sentence_is_once_per_chat_and_not_once_per_change_of_chat() {
+    let shell = include_str!("aloud_shell.rs");
+    assert!(shell.contains("static TOLD: Mutex<Told>") && shell.contains(".has(&id)") && shell.contains(".add(&self.chat)"), "a set of chats, not one");
+}
+
+#[test]
+fn the_end_of_the_shell_saves_first_then_ends_the_voice_and_waits_for_its_programs_at_a_clean_end_and_on_term_alike() {
+    let main = include_str!("main.rs");
+    let term = between(main, "last_words::on_term(", "
+    yantrik_app_runtime");
+    assert!(term.contains("save_last(") && term.contains("aloud_shell::shutdown()"), "{term}");
+    assert!(term.find("save_last(").unwrap() < term.find("aloud_shell::shutdown()").unwrap(), "{term}");
+    let end = between(main, "// Clean shutdown", "\n}\n");
+    assert!(end.find("save_last(").unwrap() < end.find("aloud_shell::shutdown()").unwrap(), "{end}");
+    let voice = include_str!("aloud_voice.rs");
+    assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("wait_for_endings(limit)"), "waits for the endings under way, not for what `take` found");
 }
 
 #[test]
@@ -264,9 +305,8 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     assert!(voice.contains("fn make(&self, sentence: &str, live: &dyn Fn() -> bool)") && voice.contains("raw_command()"));
     // The ending (`kill` and `wait`) is in `end`, which runs a thread of its own, and in `play`, which runs on the player's thread.
     let stop = between(voice, "fn stop(&self)", "\n    }\n");
-    assert!(stop.contains("end(self.take())") && !stop.contains(".kill()") && !stop.contains(".wait()"), "{stop}");
-    let end = between(voice, "fn end(children", "\n}\n");
-    assert!(end.contains("thread::Builder") && end.contains(".kill()") && end.contains(".wait()"), "{end}");
+    assert!(stop.contains("end_in_background(self.take())") && !stop.contains(".kill()") && !stop.contains(".wait()"), "{stop}");
+    assert!(stop.contains("end_in_background(") || voice.contains("yantrik_aloud::ending"), "the ending is the crate's, on a thread of its own");
     let make = between(voice, "fn make(&self", "fn play(&self");
     assert!(!make.contains(".kill()"), "{make}");
     // A stop before the program was kept is heard right after it is.
@@ -274,7 +314,7 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     // The end of the shell ends both and waits, off the drawing thread.
     let shell = include_str!("aloud_shell.rs");
     assert!(between(shell, "pub fn shutdown()", "\n}\n").contains("end_all("));
-    assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("end(self.take())"));
+    assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("end_in_background(self.take())"));
 }
 
 #[test]
@@ -290,4 +330,12 @@ fn it_is_asked_whether_there_is_a_sound_output_and_not_whether_a_program_exists(
     assert!(include_str!("../../yantrik-ui-slint/ui/app.slint").contains("aloud-shown => { root.aloud-shown(); }"));
     assert!(include_str!("wire/settings.rs").contains("ui.on_aloud_shown(move || crate::aloud_shell::say_why_in_settings("));
     assert!(include_str!("app_context.rs").contains("say_why_in_settings("));
+}
+
+#[test]
+fn a_sink_that_our_own_image_makes_is_no_sound_output_and_one_that_appears_later_is_found_before_the_first_words_are_dropped() {
+    let voice = include_str!("aloud_voice.rs");
+    assert!(voice.contains("yantrik_aloud::output::has_a_real_sink("), "the sinks are judged in the crate, where a test holds it");
+    let has_output = between(voice, "pub fn has_output()", "\n}\n");
+    assert!(has_output.contains("LOOKING"), "a look that is out is waited for: {has_output}");
 }

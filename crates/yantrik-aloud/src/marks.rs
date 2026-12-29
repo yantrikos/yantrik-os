@@ -9,7 +9,7 @@
 //! its words (that is `codes`, a second and separate line), and step lines are never judged at all.
 
 /// Apps whose acts (`<app>.<action>`) read only what the person may hear: the calendar, the clock, the weather, the music
-/// player. Only when the app is one we ship ([`ours_only`]).
+/// player. An app that calls itself "calendar" counts as one: the shell does not check whether it is ours, and nothing here pretends to.
 pub const SAFE_APPS: &[&str] = &["calendar", "clock", "weather", "music"];
 
 /// The shell's own settings, which only answer with the value that was set, and opening an app (`shell.<action>`).
@@ -21,9 +21,6 @@ pub const SAFE_SHELL: &[&str] = &[
 /// Reads known by their own name: web search and page, the weather, the list of apps, and remembering something
 /// (`memory_remember`, as `mind_memory.py` writes it). Recalling it is not here: what a memory holds is private.
 pub const SAFE_NAMES: &[&str] = &["web_search", "web_fetch", "get_weather", "os_apps", "memory_remember"];
-
-/// What a read that is not on the list is turned into by [`ours_only`]: a name nobody has met.
-const NOT_OURS: &str = "not-ours";
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -48,17 +45,12 @@ pub fn any_keeps_on_screen<S: AsRef<str>>(reads: &[S], kept: usize) -> bool {
     reads.len() >= kept || reads.iter().any(|r| keeps_on_screen(r.as_ref()))
 }
 
-/// An app entry of the safe list counts only for the app that we ship: `ours` says whether an app of this name is one. An entry of
-/// another app by the same name is turned into a read that is not safe.
-pub fn ours_only<S: AsRef<str>>(reads: &[S], ours: impl Fn(&str) -> bool) -> Vec<String> {
-    reads
-        .iter()
-        .map(|read| {
-            let read = read.as_ref();
-            match read.trim().to_ascii_lowercase().split_once('.') {
-                Some((app, _)) if SAFE_APPS.contains(&app) && !ours(app) => format!("{NOT_OURS}.{read}"),
-                _ => read.to_string(),
-            }
-        })
-        .collect()
+/// The minds that write marks for what they recall, so that the marks can be judged: in 1a only Yantrik Mind (`mind`). Hermes, Pi,
+/// OpenClaw and DeepSeek look into their own memory without a mark, and the built-in companion writes none: all of those answer
+/// on the screen, with no sentence about it. (Marks for the others are a job of their own.)
+pub const MARKED_MINDS: &[&str] = &["mind"];
+
+/// Whether the answers of this mind (by its id) may be read aloud.
+pub fn reads_aloud_for(mind: &str) -> bool {
+    MARKED_MINDS.contains(&mind)
 }

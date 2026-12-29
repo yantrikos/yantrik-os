@@ -245,12 +245,6 @@ fn scopes() -> MutexGuard<'static, Scopes> {
     SCOPES.get_or_init(|| Mutex::new(Scopes::load(path()))).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Every read, by name, of every conversation the shell keeps a scope for: for the speaker, which compares it with what
-/// there was when a spoken turn began (`aloud_shell`). Reads only, and only names.
-pub fn all_reads() -> Vec<String> {
-    scopes().scopes.values().flat_map(|s| s.read.iter().cloned()).collect()
-}
-
 /// See [`Scopes::current`].
 pub fn current(harness: &str) -> Scope {
     scopes().current(harness)

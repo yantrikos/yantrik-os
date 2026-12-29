@@ -4,6 +4,7 @@
 //! shell's `turn_source`, never guessed). A typed turn, and a turn a mind, a schedule or a program began, is silent
 //! (but a new message is still a way to be quiet: [`Aloud::begin`] ends what was said).
 
+use crate::allow;
 use crate::budget::{Admit, Budget};
 use crate::codes::{self, Watch};
 use crate::marks;
@@ -35,8 +36,9 @@ pub struct Turn {
     watch: Watch,
     /// The question named a secret: the whole answer stays on the screen.
     secret_question: bool,
-    /// The built-in companion answers: its answers stay on the screen, with no word about it (it writes no marks, so nothing can judge it).
-    built_in: bool,
+    /// A mind that writes no marks answers (the built-in companion, and every mind but Yantrik Mind in 1a): its answers stay on the
+    /// screen, with no word about it, since nothing can judge them.
+    unmarked: bool,
 }
 
 impl Aloud {
@@ -44,7 +46,7 @@ impl Aloud {
     pub fn begin_turn(&self, origin: Origin) -> Turn {
         let epoch = self.begin();
         let aloud = (origin == Origin::Spoken).then(|| self.clone());
-        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, watch: Watch::default(), secret_question: false, built_in: false }
+        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, watch: Watch::default(), secret_question: false, unmarked: false }
     }
 }
 
@@ -69,12 +71,14 @@ impl Turn {
 
     /// The person's question: a secret word in it keeps the whole answer on the screen.
     pub fn question(&mut self, question: &str) {
-        self.secret_question |= codes::question_asks_for_a_secret(question);
+        let asked = codes::question_asks_for(question);
+        self.secret_question |= asked == codes::Asked::Secret;
+        self.watch.question(asked);
     }
 
-    /// The built-in companion answers this turn: in 1a its answers stay on the screen, always, and nothing is said about it.
-    pub fn built_in(&mut self) {
-        self.built_in = true;
+    /// A mind that writes no marks answers this turn (`marks::reads_aloud_for` says which): its answers stay on the screen, always, and nothing is said about it.
+    pub fn unmarked(&mut self) {
+        self.unmarked = true;
         self.keep_on_screen();
     }
 
@@ -116,7 +120,7 @@ impl Turn {
         self.prose = Prose::default();
         self.budget = Budget::default();
         self.code_named = false;
-        self.watch = Watch::default();
+        self.watch.restart();
         self.push(whole);
     }
 
@@ -127,7 +131,7 @@ impl Turn {
         }
         let sentences = self.prose.finish();
         self.say(sentences);
-        if self.screen_only && !self.built_in && std::mem::take(&mut self.announce) {
+        if self.screen_only && !self.unmarked && std::mem::take(&mut self.announce) {
             self.notice(PRIVATE_CHAT.to_string());
             return true;
         }
@@ -152,7 +156,10 @@ impl Turn {
             return;
         }
         for raw in sentences {
-            let hidden = self.watch.leaves_out(&raw) || self.secret_question;
+            let spoken = speakable(&raw);
+            // Both are judged: the sentence as written and as the voice would say it; and the desktop's own voice and "Allow" never.
+            let secret = self.watch.leaves_out(&raw, spoken.as_deref());
+            let hidden = secret | self.secret_question | spoken.as_deref().is_some_and(allow::refuses);
             let text = if hidden {
                 // However the answer came to be, a secret is not said: the screen is named once, in its place.
                 if std::mem::replace(&mut self.code_named, true) {
@@ -160,7 +167,7 @@ impl Turn {
                 }
                 CODE_ON_SCREEN.to_string()
             } else {
-                match speakable(&raw) {
+                match spoken {
                     Some(text) => text,
                     None => continue,
                 }

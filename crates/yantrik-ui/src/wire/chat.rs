@@ -228,6 +228,8 @@ fn dispatch(
     // interjection classifier was never wired to the chat, so only the screen could answer,
     // pause or cancel a recipe (#176).
     if let Some(word) = crate::recipes::said_in_chat(text) {
+        // The companion answers it, whichever mind is chosen: for the speaker it is the built-in companion's turn, on the screen.
+        let _by_companion = crate::aloud_shell::by_companion();
         let reply = crate::recipes::act_from_chat(bridge.handle(), word);
         stream_reply(ui_weak, reply, words, streams);
         return;

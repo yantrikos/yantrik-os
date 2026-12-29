@@ -6,12 +6,16 @@
 //! around the send (`voice.rs`, `send_spoken`), never from the words. What the chat has read comes from `taint_scope`, the
 //! marks the shell wrote where the read happened: the chat counts, not the turn, so every answer of a chat that holds a
 //! read that is not on the safe list (`yantrik_aloud::marks`) stays on the screen until New chat.
+//!
+//! The desktop's own note in front of a spoken turn (it names promises and notes) is no part of this: if an answer uses it, it may be
+//! spoken, as the person asked for it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use yantrik_aloud::queue::Quiet;
+use yantrik_aloud::told::Told;
 use yantrik_aloud::{marks, Aloud, Gate, Origin, Turn};
 
 use crate::turn_source::Source;
@@ -107,32 +111,39 @@ impl Drop for Asking {
     }
 }
 
+thread_local! {
+    /// The turn begun on this thread is answered by the built-in companion, whichever mind is chosen (a word to a recipe).
+    static COMPANION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The turn that begins before this ends is answered by the built-in companion: it stays on the screen, as the companion does in 1a.
+pub struct ByCompanion;
+
+impl Drop for ByCompanion {
+    fn drop(&mut self) {
+        COMPANION.with(|c| c.set(false));
+    }
+}
+
+pub fn by_companion() -> ByCompanion {
+    COMPANION.with(|c| c.set(true));
+    ByCompanion
+}
+
 pub fn asking(words: &str) -> Asking {
     QUESTION.with(|q| *q.borrow_mut() = Some(words.to_string()));
     Asking
 }
 
-/// The id of the chat of the mind that answers and everything that chat has read, by name. Where no mind can be told, every chat's
-/// reads count. An app entry of the safe list counts only for an app that this desktop ships.
-fn chat(mind: Option<&str>) -> (String, Vec<String>) {
-    let (id, reads) = match mind {
-        Some(mind) => {
-            let scope = crate::taint_scope::current(mind);
-            (scope.id, scope.read)
-        }
-        None => (String::new(), crate::taint_scope::all_reads()),
-    };
-    (id, marks::ours_only(&reads, ships))
+/// The id of the chat of the mind that answers and everything that chat has read, by name. An app entry of the safe list counts for any
+/// app that calls itself so: the shell does not check whether an app is ours, and a "calendar" that is not ours counts as one.
+fn chat(mind: &str) -> (String, Vec<String>) {
+    let scope = crate::taint_scope::current(mind);
+    (scope.id, scope.read)
 }
 
-/// Whether an app of this name is one that this desktop ships. The shell knows its apps by `APP_NAMES`; the clock is no window but a
-/// surface of the shell's own (`control.rs`, the `clock` of describe).
-fn ships(app: &str) -> bool {
-    app == "clock" || yantrik_ui_kit::app_names::APP_NAMES.iter().any(|(id, _)| *id == app)
-}
-
-/// The chat that was told, once, that it is private (`yantrik_aloud::PRIVATE_CHAT`).
-static TOLD: Mutex<Option<String>> = Mutex::new(None);
+/// The chats that were told, once each, that they are private (`yantrik_aloud::PRIVATE_CHAT`), however the person goes back and forth.
+static TOLD: Mutex<Told> = Mutex::new(Told::new());
 
 /// How many spoken turns are being answered now: the speaker sign is watched while there is one, or while it speaks.
 static LISTENING: AtomicUsize = AtomicUsize::new(0);
@@ -152,14 +163,15 @@ pub fn begin(source: Source) -> Option<Listening> {
         // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn).
         let mind = crate::wire::harness::host().map(|host| host.active_id());
         let mut listening = Listening { turn, mind, chat: String::new() };
-        if listening.mind.as_deref().is_none_or(|m| m == crate::wire::harness::BUILTIN_ID) {
-            // The built-in companion writes no marks, so nothing can judge what it did: its answers stay on the screen in 1a.
-            listening.turn.built_in();
+        // Only a mind that marks what it recalls can be judged (`marks::MARKED_MINDS`: Yantrik Mind). All others are treated as the
+        // built-in companion is: on the screen, with no sentence about it. So is the companion's own word to a recipe (`by_companion`).
+        if COMPANION.with(Cell::get) || !listening.mind.as_deref().is_some_and(marks::reads_aloud_for) {
+            listening.turn.unmarked();
         }
         if let Some(question) = QUESTION.with(|q| q.borrow().clone()) {
             listening.turn.question(&question);
         }
-        listening.marks();
+        // The marks are read when the answer begins (its first piece), not now: a mind that still owes a new chat has not yet cleared them.
         listening
     })
 }
@@ -182,8 +194,9 @@ impl Drop for Listening {
 impl Listening {
     /// What the chat of that mind has read, all of it: asked again with every piece, so that a read made while the answer is coming counts.
     fn marks(&mut self) {
-        let (id, reads) = chat(self.mind.as_deref());
-        let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(id.as_str());
+        let Some(mind) = self.mind.as_deref().filter(|m| marks::reads_aloud_for(m)) else { return };
+        let (id, reads) = chat(mind);
+        let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&id);
         self.turn.announce_private(!told);
         self.turn.chat_reads(&reads, crate::taint_scope::READS_KEPT);
         self.chat = id;
@@ -203,7 +216,7 @@ impl Listening {
     pub fn finish(&mut self) {
         self.marks();
         if self.turn.finish() {
-            *TOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.chat.clone());
+            TOLD.lock().unwrap_or_else(|e| e.into_inner()).add(&self.chat);
         }
     }
 }

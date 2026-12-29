@@ -4,7 +4,7 @@
 /// The sentence as it is to be said, or `None` when nothing of it is for a person (a bare link, a hash, a mark).
 pub fn speakable(sentence: &str) -> Option<String> {
     let without_code = drop_code_spans(&strip_tags(sentence));
-    let without_links = markdown_links(&without_code);
+    let without_links = crate::speech::say(&markdown_links(&without_code));
     let words: Vec<String> = without_links.split_whitespace().filter_map(word).collect();
     let text = words.join(" ");
     let text: String = text.chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect();

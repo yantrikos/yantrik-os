@@ -1,7 +1,8 @@
-//! How much of an answer is read: at most three sentences or 40 words, whichever is later at a sentence's end.
+//! How much of an answer is read: six sentences, or about 45 seconds of sound, whichever comes first; it ends with a whole sentence.
 
-pub const SENTENCES: usize = 3;
-pub const WORDS: usize = 40;
+pub const SENTENCES: usize = 6;
+/// About 45 seconds of speech at a person's pace (two and a half words a second).
+pub const WORDS: usize = 113;
 
 #[derive(Debug, Default)]
 pub struct Budget {
@@ -23,7 +24,7 @@ pub enum Admit {
 impl Budget {
     /// A sentence arrived.
     pub fn admit(&mut self, sentence: &str) -> Admit {
-        if self.said >= SENTENCES && self.words >= WORDS {
+        if self.said >= SENTENCES || self.words >= WORDS {
             return if std::mem::replace(&mut self.rest_told, true) { Admit::Nothing } else { Admit::TellRest };
         }
         self.said += 1;

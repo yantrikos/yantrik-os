@@ -20,9 +20,13 @@ pub fn ascii_digits(s: &str) -> String {
     s.chars().map(|c| digit_value(c).and_then(|d| char::from_digit(d, 10)).unwrap_or(c)).collect()
 }
 
-const WORDS: &[&str] = &["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+/// Digit words in English, German and Spanish, accents folded (`fünf` is `funf`). Other languages are not listed: they are not checked.
+const WORDS: &[&str] = &[
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "null", "eins", "zwei", "drei", "vier", "funf", "sechs", "sieben",
+    "acht", "neun", "cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
+];
 
-/// The most digit words that stand one after the other (separated by anything that is not a letter or digit) in a lower-case text.
+/// The most digit words that stand one after the other (separated by anything that is not a letter or digit) in a folded lower-case text.
 pub fn digit_words_in_a_row(text: &str) -> usize {
     let (mut run, mut best) = (0, 0);
     for word in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {

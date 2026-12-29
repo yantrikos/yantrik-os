@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use yantrik_aloud::ending::{end_in_background, wait_for_endings};
 use yantrik_aloud::{Sound, Voice};
 
 const MODELS: &str = "/opt/yantrik/models/tts";
@@ -31,7 +32,7 @@ fn has_a_card() -> bool {
     std::fs::read_to_string("/proc/asound/cards").is_ok_and(|text| text.lines().any(|l| l.trim_start().split_whitespace().next().is_some_and(|n| n.parse::<u32>().is_ok())))
 }
 
-/// Whether the sound server lists a sink (a Bluetooth speaker, an HDMI screen, a card). `pactl` is given a second to answer.
+/// Whether the sound server lists a sink that is heard (a Bluetooth speaker, an HDMI screen, a card; not the capture sink of our own image). `pactl` is given a second to answer.
 fn has_a_sink() -> bool {
     let Ok(mut child) = Command::new("pactl") // fixed-program: pactl
         .args(["list", "short", "sinks"])
@@ -56,7 +57,7 @@ fn has_a_sink() -> bool {
     }
     let _ = child.kill();
     let _ = child.wait();
-    reader.join().is_ok_and(|text| !text.trim().is_empty())
+    reader.join().is_ok_and(|text| yantrik_aloud::output::has_a_real_sink(&text))
 }
 
 /// Ask again whether there is a sound output (not whether the program that plays it exists). Called when Settings opens and at the start
@@ -80,8 +81,14 @@ pub fn look_now() {
     OUTPUT.store(has_a_card() || has_a_sink(), Ordering::SeqCst);
 }
 
-/// Whether a sound output was found by the last look.
+/// Whether a sound output was found by the last look. Where none was and a look is out (the start of an answer asked for it), that look
+/// is waited for, a second at most: a sink that appeared since the last one (a speaker that was just connected) is found before the
+/// first words of an answer are dropped for want of one.
 pub fn has_output() -> bool {
+    let until = Instant::now() + Duration::from_millis(1200);
+    while !OUTPUT.load(Ordering::SeqCst) && LOOKING.load(Ordering::SeqCst) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     OUTPUT.load(Ordering::SeqCst)
 }
 
@@ -115,39 +122,22 @@ pub struct PiperVoice {
     programs: Mutex<Programs>,
 }
 
-/// Ends the programs and waits for them, on a thread of its own. Returns the thread, for the one caller that waits for it.
-fn end(children: [Option<Child>; 2]) -> Option<std::thread::JoinHandle<()>> {
-    if children.iter().all(Option::is_none) {
-        return None;
-    }
-    std::thread::Builder::new()
-        .name("yos-aloud-end".into())
-        .spawn(move || {
-            for mut child in children.into_iter().flatten() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        })
-        .ok()
-}
-
 impl PiperVoice {
     fn programs(&self) -> MutexGuard<'_, Programs> {
         self.programs.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn take(&self) -> [Option<Child>; 2] {
+    fn take(&self) -> Vec<Child> {
         let mut kept = self.programs();
-        [kept.piper.take(), kept.aplay.take()]
+        [kept.piper.take(), kept.aplay.take()].into_iter().flatten().collect()
     }
 
-    /// The shell ends: both programs are ended and waited for, for at most `limit` (never on the thread that draws).
+    /// The shell ends: both programs are ended and waited for, for at most `limit` (never on the thread that draws). A stop that was
+    /// asked a moment ago handed its programs to a thread already, so there may be none left to take: the endings that are under way
+    /// are counted by the crate, and waited for.
     pub fn end_all(&self, limit: Duration) {
-        let Some(ending) = end(self.take()) else { return };
-        let until = Instant::now() + limit;
-        while !ending.is_finished() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        end_in_background(self.take());
+        wait_for_endings(limit);
     }
 }
 
@@ -162,7 +152,7 @@ impl Voice for PiperVoice {
         self.programs().piper = Some(child);
         // A stop that came before the program was kept here is heard now: it is ended at once, not when the sentence is made.
         if !live() {
-            end(self.take());
+            end_in_background(self.take());
             return Err("stopped".into());
         }
         if let Some(mut stdin) = stdin {
@@ -223,6 +213,6 @@ impl Voice for PiperVoice {
 
     /// Both programs are ended, on a thread of their own: this is asked from the thread that draws.
     fn stop(&self) {
-        end(self.take());
+        end_in_background(self.take());
     }
 }

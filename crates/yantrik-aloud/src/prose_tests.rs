@@ -134,3 +134,38 @@ fn a_piece_is_never_longer_than_three_hundred_characters() {
     all.extend(p.finish());
     assert!(all.iter().all(|s| s.chars().count() <= 300 && !s.starts_with(' ') && s.ends_with("word")), "cut at a space: {all:?}");
 }
+
+fn prose_of(text: &str, piece: usize) -> Vec<String> {
+    let mut p = crate::prose::Prose::default();
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<String> = chars.chunks(piece).flat_map(|c| p.push(&c.iter().collect::<String>())).collect();
+    out.extend(p.finish());
+    out
+}
+
+#[test]
+fn a_call_with_its_arguments_on_the_next_lines_is_skipped_until_it_closes() {
+    for piece in [1, 3, 1000] {
+        assert_eq!(
+            prose_of("Let me look.\nweb_search({\n  \"query\": \"rain in Pune. Really.\"\n})\nIt will rain.", piece),
+            ["Let me look.", "It will rain."],
+            "{piece}"
+        );
+        assert_eq!(
+            prose_of("Thinking about it.\nAction Input: {\n\"q\": \"rain in Pune\"\n}\nIt will rain.", piece),
+            ["Thinking about it.", "It will rain."],
+            "{piece}"
+        );
+        assert_eq!(prose_of("web_search({\"q\": \"rain\"})\nIt will rain.", piece), ["It will rain."], "{piece}");
+        assert_eq!(
+            prose_of("Checking.\n<invoke name=\"web_search\">\n<parameter name=\"query\">\nrain in Pune today\nand tomorrow\n</parameter>\n</invoke>\nIt will rain.", piece),
+            ["Checking.", "It will rain."],
+            "{piece}"
+        );
+    }
+}
+
+#[test]
+fn a_word_that_only_looks_like_a_call_is_spoken() {
+    assert_eq!(prose_of("web_search is a tool.\nf(x) is a function.\nSure (really).", 1000), ["web_search is a tool.", "f(x) is a function.", "Sure (really)."]);
+}

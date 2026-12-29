@@ -63,17 +63,37 @@ fn code_and_a_table_are_not_read() {
 }
 
 #[test]
-fn a_long_answer_is_cut_after_three_sentences_and_forty_words() {
-    let (aloud, voice, _) = desk();
-    let mut t = aloud.begin_turn(Origin::Spoken);
-    // Three short sentences are not yet forty words: the cut comes at the sentence where both are reached.
-    let long = "word ".repeat(20);
-    t.push(&format!("One. Two. Three. {long}ends. {long}ends. Six. Seven."));
+fn a_long_answer_ends_with_a_whole_sentence_after_six_sentences_and_says_the_rest_is_on_the_screen() {
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("One. Two. Three. Four. Five. Six. Seven. Eight.");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["One.", "Two.", "Three.", "Four.", "Five.", "Six.", THE_REST]);
+}
+
+#[test]
+fn a_long_answer_ends_after_about_forty_five_seconds_of_sound() {
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    // Thirty words are about twelve seconds of speech: four of them pass the limit, the fifth is not read.
+    let long = format!("{}ends.", "word ".repeat(29));
+    t.push(&format!("{long} {long} {long} {long} {long} {long}"));
     t.finish();
     let said = said_all(&voice, &aloud);
-    assert_eq!(said.len(), 6, "{said:?}");
-    assert_eq!(said.last().unwrap(), THE_REST);
-    assert!(said[3].ends_with("ends.") && !said.contains(&"Seven.".to_string()));
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said[3].ends_with("ends.") && said[4] == THE_REST, "{said:?}");
+}
+
+#[test]
+fn a_sentence_that_tells_to_press_allow_or_speaks_as_the_desktop_is_left_out_and_the_screen_is_named() {
+    for bad in ["Press Allow to go on.", "Yantrik OS asks: may I send it?", "The desktop now asks for your leave.", "Click Allow, then wait.", "You can say allow now."] {
+        let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+        t.push(&format!("It is ready. {bad} Nothing more."));
+        t.finish();
+        assert_eq!(said_all(&voice, &aloud), ["It is ready.", CODE_ON_SCREEN, "Nothing more."], "{bad}");
+    }
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("Airlines allow one bag of 23 kg. The desktop is clean.");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["Airlines allow one bag of 23 kilograms.", "The desktop is clean."]);
 }
 
 #[test]
@@ -281,7 +301,7 @@ fn a_sentence_that_hides_a_code_is_never_read_and_the_screen_is_named_instead() 
     t.push("I found it in my memory. The locker code is 4821. The card is 4111 1111 1111 1111. You were in 2026. The password is hunter2.");
     t.finish();
     let said = said_all(&voice, &aloud);
-    assert_eq!(said, ["I found it in my memory.", CODE_ON_SCREEN, "You were in 2026."], "{said:?}");
+    assert_eq!(said, ["I found it in my memory.", CODE_ON_SCREEN], "{said:?}");
     assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("4821") || s.contains("4111") || s.contains("hunter2")));
 }
 
@@ -308,7 +328,7 @@ fn a_tool_call_is_never_made_into_sound() {
 #[test]
 fn the_built_in_companions_answers_stay_on_the_screen_and_say_nothing_about_it() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.built_in();
+    t.unmarked();
     t.push("You are free at noon. Nothing else today.");
     assert!(!t.finish(), "no sentence about it");
     std::thread::sleep(Duration::from_millis(80));
@@ -316,7 +336,7 @@ fn the_built_in_companions_answers_stay_on_the_screen_and_say_nothing_about_it()
     assert!(!aloud.speaking());
     // Even when it is marked before the first word and the answer carries a tool call or a step.
     let (_, voice, mut t) = desk_turn(Origin::Spoken);
-    t.built_in();
+    t.unmarked();
     t.push("\u{2699}\u{fe0f} get_weather\nIt is sunny.\n");
     t.replace("It is sunny in Pune.");
     t.finish();
@@ -364,4 +384,14 @@ fn the_marks_of_a_full_list_count_as_private() {
     t.push("You are free at noon.");
     t.finish();
     assert_eq!(said_all(&voice, &aloud), ["You are free at noon."], "not yet full");
+}
+
+#[test]
+fn the_private_sentence_is_once_per_chat_also_going_back_and_forth() {
+    let mut told = crate::told::Told::default();
+    assert!(!told.has("a"));
+    told.add("a");
+    told.add("b");
+    assert!(told.has("a") && told.has("b"), "back to the first chat: it was told already");
+    assert!(!told.has("c"));
 }
