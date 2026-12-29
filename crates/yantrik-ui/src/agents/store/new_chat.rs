@@ -16,6 +16,7 @@ impl Store {
         for id in with_a_chat.chain(active.cloned()).collect::<Vec<_>>() {
             *self.owed.entry(id).or_insert(false) |= by_press;
         }
+        self.chat += 1;
         self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
         self.unfenced.clear();
         // The fence is kept with the turns, so that a start of the shell reads it back: every file is written again.
@@ -28,9 +29,18 @@ impl Store {
         self.owed.get(id).copied()
     }
 
-    /// The mind of `id` answered `/new`. Says what was owed: `Some(true)` is the signal that the old chat's private reads go now, and
-    /// not before.
-    pub fn new_confirmed(&mut self, id: &AgentId) -> Option<bool> {
+    /// Which chat stands on the screen, counted in this run of the shell: a `/new` is sent for one (`new_confirmed`).
+    pub fn this_chat(&self) -> u64 {
+        self.chat
+    }
+
+    /// The mind of `id` answered the `/new` that was sent for `chat`. Says what was owed: `Some(true)` is the signal that the old chat's
+    /// private reads go now, and not before. Nothing when the person has started another chat since: what waited behind that `/new` in the
+    /// mind's queue belongs to the chat they left, and the mind takes it up next, so it still owes the newest one.
+    pub fn new_confirmed(&mut self, id: &AgentId, chat: u64) -> Option<bool> {
+        if chat != self.chat {
+            return None;
+        }
         let by_press = self.owed.remove(id)?;
         self.dirty.insert(id.clone());
         self.revision += 1;

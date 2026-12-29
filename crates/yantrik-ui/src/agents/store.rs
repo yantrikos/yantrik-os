@@ -88,6 +88,8 @@ pub struct Store {
     /// had put behind them, but the Lens still opens on it (`stands_in_the_lens`), as it did before. In this run of the shell only: the
     /// next save writes a fence, and from then on the Lens and the mind have the same chat.
     unfenced: BTreeSet<AgentId>,
+    /// How many times New chat was pressed in this run of the shell (`this_chat`).
+    chat: u64,
 }
 
 impl Default for Store {
@@ -117,6 +119,7 @@ impl Store {
             outside: Default::default(),
             owed: BTreeMap::new(),
             unfenced: BTreeSet::new(),
+            chat: 0,
         }
     }
 
@@ -590,15 +593,17 @@ impl Store {
         self.index(id).expect("just made known")
     }
 
-    /// A line from the shell into the session: "Stop asked", "the turn failed: …".
     /// `id` was stopped: a turn that the end of the desktop had cut off is not gone on with when its mind comes back (`Agent::may_carry_on`).
+    /// Only a side chat: the person's own chat is handed over with its own time, and says that it was cut short.
     pub fn not_carried_on(&mut self, id: &AgentId) {
-        let Some(turn) = self.agents.iter_mut().find(|a| &a.meta.id == id).and_then(|a| a.turns.last_mut()).filter(|t| t.lost) else { return };
+        let side_chat = |a: &&mut Agent| &a.meta.id == id && id.conversation() != AgentId::MAIN;
+        let Some(turn) = self.agents.iter_mut().find(side_chat).and_then(|a| a.turns.last_mut()).filter(|t| t.lost) else { return };
         turn.lost = false;
         self.dirty.insert(id.clone());
         self.revision += 1;
     }
 
+    /// A line from the shell into the session: "Stop asked", "the turn failed: …".
     pub fn note(&mut self, id: &AgentId, text: &str) {
         let Some(i) = self.index(id) else { return };
         let now = self.now();

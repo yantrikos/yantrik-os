@@ -172,10 +172,10 @@ impl Agents {
         self.save_now(true);
     }
 
-    /// The mind of `id` has answered `/new` (`Store::new_confirmed`). When the person pressed for it, `forget_reads` takes the old chat's
+    /// The mind of `id` has answered the `/new` sent for `chat` (`Store::new_confirmed`). When the person pressed for it, `forget_reads` takes the old chat's
     /// private reads away: now that the mind has forgotten the chat, and not before.
-    pub fn new_confirmed(&self, id: &AgentId, forget_reads: impl FnOnce()) {
-        let by_press = self.lock().new_confirmed(id);
+    pub fn new_confirmed(&self, id: &AgentId, chat: u64, forget_reads: impl FnOnce()) {
+        let by_press = self.lock().new_confirmed(id, chat);
         if by_press == Some(true) {
             forget_reads();
         }

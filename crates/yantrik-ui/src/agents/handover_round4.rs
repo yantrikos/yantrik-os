@@ -113,9 +113,9 @@ fn a_new_chat_the_mind_has_not_confirmed_is_owed_again_after_a_start_until_it_is
     let mut store = restart(store, &dir, clock.clone());
     assert_eq!(store.fence(&mind()), 3);
     assert_eq!(store.new_owed(&mind()), Some(true), "still owed after the start: the person's press is not lost");
-    assert_eq!(store.new_confirmed(&mind()), Some(true), "the mind answered: the old chat's private reads may go");
+    assert_eq!(confirm(&mut store, &mind()), Some(true), "the mind answered: the old chat's private reads may go");
     assert_eq!(store.new_owed(&mind()), None);
-    assert_eq!(store.new_confirmed(&mind()), None, "said once");
+    assert_eq!(confirm(&mut store, &mind()), None, "said once");
     let store = restart(store, &dir, clock.clone());
     assert_eq!(store.new_owed(&mind()), None, "and it stays confirmed");
     assert_eq!(store.fence(&mind()), 3);
@@ -132,7 +132,7 @@ fn a_new_chat_that_was_no_press_owes_the_mind_but_never_takes_the_reads_away() {
     store.new_conversation(Some(&mind()), false);
     let mut store = restart(store, &dir, clock.clone());
     assert_eq!(store.new_owed(&mind()), Some(false));
-    assert_eq!(store.new_confirmed(&mind()), Some(false), "the mind is told; nobody pressed, so no read goes");
+    assert_eq!(confirm(&mut store, &mind()), Some(false), "the mind is told; nobody pressed, so no read goes");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -143,7 +143,7 @@ fn a_second_new_chat_does_not_lose_the_press_of_the_first() {
     three_turns(&clock, &mut store);
     store.new_conversation(Some(&mind()), true);
     store.new_conversation(Some(&mind()), false); // a program's, before the mind answered the first
-    assert_eq!(store.new_confirmed(&mind()), Some(true));
+    assert_eq!(confirm(&mut store, &mind()), Some(true));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn what_is_owed_that_cannot_be_read_is_owed_and_takes_no_read_away() {
     let mut store = Store::load(&dir, Box::new(move || clock.load(Ordering::SeqCst)));
     assert!(store.agent(&mind()).is_some(), "the agent still loads");
     assert_eq!(store.new_owed(&mind()), Some(false));
-    assert_eq!(store.new_confirmed(&mind()), Some(false));
+    assert_eq!(confirm(&mut store, &mind()), Some(false));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -250,7 +250,7 @@ fn every_mind_that_has_a_chat_is_owed_the_new_one() {
     // After a restart the built-in companion answers until the chosen mind is back: nobody is named.
     store.new_conversation(None, true);
     assert_eq!((store.new_owed(&hermes), store.new_owed(&mind())), (Some(true), None), "it would come back with the old chat");
-    assert_eq!(store.new_confirmed(&hermes), Some(true));
+    assert_eq!(confirm(&mut store, &hermes), Some(true));
     clock.store(1_010, Ordering::SeqCst);
     speak(&mut store, "mind", "hello", "hi", false);
     store.new_conversation(Some(&mind()), false);
@@ -262,4 +262,28 @@ fn every_mind_that_has_a_chat_is_owed_the_new_one() {
     assert!(store.others_in_this_chat(&mind()).is_empty());
     store.new_conversation(None, true);
     assert_eq!(store.new_owed(&mind()), Some(true), "one that has not confirmed the last one is still owed, and the person pressed now");
+}
+
+/// The mind of `id` answers a `/new` that was sent for the chat that stands on the screen.
+fn confirm(store: &mut Store, id: &AgentId) -> Option<bool> {
+    let chat = store.this_chat();
+    store.new_confirmed(id, chat)
+}
+
+/// A mind that hung through a whole chat does the `/new` of that chat when it wakes up, and takes up the word that waited behind it. The
+/// person has started another chat meanwhile: that `/new` does not settle this one, and takes no read away.
+#[test]
+fn an_older_new_does_not_settle_a_newer_new_chat() {
+    let clock = clock_at(1_000);
+    let mut store = store_at(clock.clone());
+    let hermes = AgentId::new("hermes", AgentId::MAIN);
+    speak(&mut store, "hermes", "hello", "hi", false);
+    store.new_conversation(None, true);
+    let sent_for = store.this_chat();
+    clock.store(1_010, Ordering::SeqCst);
+    speak(&mut store, "mind", "what does the mail say", "It is from Ravi", false);
+    store.new_conversation(Some(&mind()), true);
+    assert_eq!(store.new_confirmed(&hermes, sent_for), None, "nothing goes");
+    assert_eq!(store.new_owed(&hermes), Some(true), "and it is told again before its next word");
+    assert_eq!(confirm(&mut store, &hermes), Some(true), "the newest one settles it");
 }

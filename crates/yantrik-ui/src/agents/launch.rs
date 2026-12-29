@@ -192,15 +192,13 @@ pub fn tell(agent: &AgentId, text: &str) -> Result<(), String> {
 /// person pressed for the New chat (`Agents::new_confirmed`). A `/new` that did not get there, or that the mind could not do, leaves both as
 /// they are, and is sent again before the next word.
 pub fn tell_owed_new(host: &Host, agent: &AgentId) {
-    if super::store().read(|s| s.new_owed(agent)).is_none() {
-        return;
-    }
+    let Some(chat) = super::store().read(|s| s.new_owed(agent).map(|_| s.this_chat())) else { return };
     let Ok(answer) = host.send_to(agent, Turn::new("/new".to_string())) else { return };
     let agent = agent.clone();
     std::thread::spawn(move || {
         if forgot(answer) {
             // Past the person's press, kept with the fence: only then does a scope that has read nothing begin.
-            super::store().new_confirmed(&agent, || {
+            super::store().new_confirmed(&agent, chat, || {
                 crate::taint_scope::begin_by_person(agent.harness());
                 // What the others read in the new chat goes with it when the chat is handed over, and that may have been done a moment ago,
                 // for the word this `/new` stands before: it is copied again, onto the clean list.

@@ -503,6 +503,14 @@ fn hand_over(
 /// A command is always sent at once; one that ends the run closes its waiting question with the
 /// person's reason, before the run's end would close it as merely "stopped asking".
 fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str, streams: &streaming::Streams) {
+    match super::lens_queue::new_chat(text) {
+        Some(true) => {
+            if let Some(ui) = ui_weak.upgrade() { crate::control_chat::start_new_chat(&ui, crate::turn_source::lane_origin() == yantrik_say::lane::Origin::Typed); }
+            return;
+        }
+        Some(false) => return streaming::say(ui_weak, Some(text), "desktop", "Nothing was sent. Type /new on its own for a new chat, then write the rest."),
+        None => {}
+    }
     // A queued turn and a reply to an agent question also supersede a held message.
     if crate::turn_source::typed() { supersede(ui_weak); }
     let composer = super::lens_queue::Composer::active();
@@ -545,9 +553,6 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
         }
         super::lens_queue::Enter::Answer(asking) => {
             super::agents::answer_typed(&asking.agent, &asking.request, text);
-        }
-        super::lens_queue::Enter::NewChat => {
-            if let Some(ui) = ui_weak.upgrade() { crate::control_chat::start_new_chat(&ui, crate::turn_source::typed()); }
         }
         // The Stop control, typed: consumed, never delivered as a turn (#1058).
         super::lens_queue::Enter::Stop => super::lens_stop::press(ui_weak, composer.turn_id, Some(text)),
