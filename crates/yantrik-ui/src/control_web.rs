@@ -122,6 +122,13 @@ fn outcome(status: Option<Status>, what: &str) -> Option<String> {
     }
 }
 
+/// Only these shell-authored reasons can appear as prose on a page question.
+pub(super) fn known_reason(text: &str) -> bool {
+    [Why::NoTurn, Why::NoSearch, Why::NotShown, Why::FourthPage, Why::OnlyApproved, Why::AskedBefore]
+        .into_iter()
+        .any(|why| why_it_asks(why) == text)
+}
+
 /// Why a page asks, said to the person on its card and to the mind when the answer is no.
 fn why_it_asks(why: Why) -> &'static str {
     match why {

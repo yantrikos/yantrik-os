@@ -1466,6 +1466,11 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
         // What the card names: by pid, or by a word of the program's name that is the mind's own.
         attached_mind: identity.shown_mind.clone().unwrap_or_default(),
         mind_by_pid: identity.attached_by_pid,
+        catalogue_identity: identity.pid_mind.as_ref().and_then(|mind| {
+            let catalogue = crate::harness_catalogue::manifests();
+            let entry = catalogue.get(&mind.id)?;
+            Some((mind.id.clone(), entry.name.clone()))
+        }),
         discrepancies: {
             let said = crate::caller_identity::mismatch(claimed, &identity, &minds);
             if said.is_empty() { Vec::new() } else { vec![said] }
@@ -1896,13 +1901,18 @@ fn cards_for_lens<'a>(on_screen: &[&'a Card], lens: &str) -> Vec<&'a Card> {
     on_screen.iter().copied().filter(|c| in_the_lens(c, lens)).collect()
 }
 
+fn lens_fingerprint(cards: &[Card], pane: &str, lens: &str) -> String {
+    let turn = crate::turn_now::turn_snapshot(lens).map(|t| t.0);
+    format!("{}|lens:{lens}|turn:{turn:?}", fingerprint(cards, pane))
+}
+
 fn sync_if_changed(ui: &App) {
     let cards = approvals::cards();
     let pane = pane_now(ui, &cards);
     let lens = lens_agent();
     // The Lens's mind is part of what is shown: switching minds moves a card between the Lens
     // and the top-right corner.
-    let now = format!("{}|lens:{lens}", fingerprint(&cards, &pane));
+    let now = lens_fingerprint(&cards, &pane, &lens);
     let changed = SHOWN.with(|shown| {
         if *shown.borrow() == now {
             false
@@ -1916,11 +1926,21 @@ fn sync_if_changed(ui: &App) {
     }
 }
 
+thread_local! {
+    static CHAT_START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Called only once the Lens has accepted the new chat, after its busy check.
+pub(crate) fn new_chat(ui: &App) {
+    CHAT_START.set(Some(std::time::Instant::now()));
+    sync(ui);
+}
+
 fn sync(ui: &App) {
     let cards = approvals::cards();
     let pane = pane_now(ui, &cards);
     let lens = lens_agent();
-    SHOWN.with(|shown| *shown.borrow_mut() = format!("{}|lens:{lens}", fingerprint(&cards, &pane)));
+    SHOWN.with(|shown| *shown.borrow_mut() = lens_fingerprint(&cards, &pane, &lens));
     publish(ui, cards, &pane, &lens);
 }
 
@@ -1954,7 +1974,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
     let explained = approval_wording::visible_sentence(&card.explained);
-    let summary = approval_wording::visible(&card.summary);
+    let display = crate::approval_display::for_card(&card, caller_confirmed, destructive, &changes.exactly);
     // Worked out before `card`'s fields are moved into the row.
     let age_text = age_shown(&card);
     crate::ApprovalRequest {
@@ -1964,12 +1984,12 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         identity_tag: who.tag.into(),
         caller_confirmed,
         claim: if retry { Default::default() } else { approval_wording::claim(&card.requester).into() },
-        confirm_label: confirm.into(),
+        confirm_label: if display.web { approval_wording::ALLOW_ONCE.into() } else { confirm.into() },
         decline_label: approval_wording::visible(&card.wording.decline).into(),
-        destructive,
-        what: changes.what.into(),
+        destructive: destructive && !display.web,
+        what: if display.compact || display.web { Default::default() } else { changes.what.into() },
         exactly: changes.exactly.into(),
-        undo: changes.undo.into(),
+        undo: if display.web { Default::default() } else { changes.undo.into() },
         id: card.id.clone().into(),
         // Which of the person's agents asked — from its token, never its words — so the card
         // names it wherever it is drawn (design decision 4). Empty for a caller that is no agent.
@@ -2014,7 +2034,13 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // The caller's words, apart from the app's and labelled as the caller's (#504).
         caller_says: card.caller_says.into(),
         // The published first sentence leads. Details holds the full description.
-        summary: summary.into(),
+        summary: approval_wording::visible(&card.summary).into(),
+        question: display.title.into(),
+        question_context: display.context.into(),
+        compact_source: display.compact,
+        show_source: !display.compact,
+        action_label: display.action.into(),
+        earlier_count: 0,
         args: ModelRc::new(VecModel::from(args)),
         target: target.into(),
         // The app's optional description of this call, bounded by the store.
@@ -2125,6 +2151,8 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
     if let Some(model) = crate::models::update(ui.get_pending_approvals(), in_front, |r| r.id.clone()) {
         ui.set_pending_approvals(model);
     }
+    let start = crate::turn_now::turn_snapshot(lens).map(|t| t.1);
+    crate::approval_display::group_earlier(&mut shown, start, CHAT_START.get(), approvals::decided_at);
     if let Some(model) = crate::models::update(ui.get_approvals(), shown, |r| r.id.clone()) {
         ui.set_approvals(model);
     }
@@ -3098,6 +3126,7 @@ mod control_approvals_tests {
             ],
             agent: String::new(),
             from_terminal: false,
+            catalogue_identity: None,
             raised_by_desktop: false,
             turn: None,
             caller: String::new(),

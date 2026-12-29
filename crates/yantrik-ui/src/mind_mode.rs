@@ -2860,6 +2860,7 @@ mod mind_mode_tests {
                 discrepancies: Vec::new(),
                 agent: String::new(),
                 from_terminal: false,
+                catalogue_identity: None,
                 raised_by_desktop: false,
                 turn: None,
                 caller: String::new(),
