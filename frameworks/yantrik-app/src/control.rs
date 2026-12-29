@@ -170,7 +170,7 @@ use yantrik_ipc_transport::privacy;
 use yantrik_ipc_transport::server::{PeerCred, RpcServer, ServiceHandler};
 use yantrik_surface::{
     finish_later_published, next_action_id, recheck_private, recheck_refusal, refusal, ActCall, Hold, Later,
-    LaterScope, LocalRegistry, ReplyTo,
+    LaterScope, LocalRegistry, ReplyTo, SharedRegistry,
     NO_SUCH_METHOD, UNANSWERED,
 };
 
@@ -178,6 +178,7 @@ pub mod private_mode;
 pub mod reveal;
 mod made;
 mod explain;
+mod no_window;
 
 /// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
 pub(crate) const PRESS_METHOD: &str = "app.press";
@@ -512,6 +513,45 @@ mod test_ui_thread {
 
     static STANDIN: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
 
+    thread_local! {
+        /// The drawing thread the calling thread was given by [`private`], if any.
+        static PRIVATE: std::cell::RefCell<Option<Sender<Job>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// A drawing thread for one test alone, so the test may block it without holding up any other
+    /// (the shared stand-in is one per binary). `build` makes the app on that thread; its
+    /// registry is kept there and the off-window actions come back. Calls made on a thread that
+    /// has called [`Private::use_on_this_thread`] hop to it.
+    pub(super) fn private(build: Box<dyn FnOnce() -> super::App + Send>) -> (Private, std::sync::Arc<super::SharedRegistry>) {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let (ready, is_ready) = mpsc::channel::<std::sync::Arc<super::SharedRegistry>>();
+        std::thread::Builder::new()
+            .name("control-private-ui".into())
+            .spawn(move || {
+                let (registry, off_window) = build().into_parts();
+                super::REGISTRY.with(|cell| *cell.borrow_mut() = Some(std::rc::Rc::new(registry)));
+                let _ = ready.send(off_window);
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("a private drawing thread");
+        (Private(tx), is_ready.recv().expect("the private thread built its app"))
+    }
+
+    #[derive(Clone)]
+    pub(super) struct Private(Sender<Job>);
+
+    impl Private {
+        pub(super) fn use_on_this_thread(&self) {
+            PRIVATE.with(|own| *own.borrow_mut() = Some(self.0.clone()));
+        }
+        /// Keep the drawing thread busy for `how_long`, as a long paint would.
+        pub(super) fn busy_for(&self, how_long: std::time::Duration) {
+            let _ = self.0.send(Box::new(move || std::thread::sleep(how_long)));
+        }
+    }
+
     /// Start the stand-in and build the registry ON it.
     ///
     /// `build` rather than a `Registry`: a registry holds the app's own closures, which are not
@@ -544,6 +584,10 @@ mod test_ui_thread {
     /// test but the socket ones, so nothing else in this module changes behaviour under
     /// `cfg(test)`.
     pub(super) fn post(job: Job) -> Result<(), Job> {
+        // A drawing thread of this test's own, if it made one: see `private`.
+        if let Some(tx) = PRIVATE.with(|own| own.borrow().clone()) {
+            return tx.send(job).map_err(|e| e.0);
+        }
         let Some(tx) = STANDIN.get() else {
             return Err(job);
         };
@@ -610,6 +654,8 @@ struct ControlRpc {
     /// 2 and one raised for `terminal#2` is refused by the person's Terminal and by window 3,
     /// because the shell compares this name byte for byte.
     grant_app: String,
+    /// The actions answered on the connection's own thread (#2128): see [`no_window`].
+    off_window: Arc<SharedRegistry>,
 }
 
 /// The name a grant is bound to for the surface served as `instance`: `terminal#2` for
@@ -712,6 +758,8 @@ impl ControlRpc {
                 // before the handler runs. No token, or a token with no reach, is not held.
                 let held = call.held()?;
                 let reach = held.reach.clone();
+                // Whether the registry that answers it is the one that needs no window (#2128).
+                let off_window = self.off_window.has_action(&call.action);
                 let action_id = next_action_id(&self.service_id);
 
                 // Read on this thread, enforced on the UI one: the settings and mode files are
@@ -732,6 +780,13 @@ impl ControlRpc {
                 call.spend_grant(&mut authority, &self.grant_app, who, || {
                     let (name, args, reach) =
                         (call.action.clone(), call.args.clone(), reach.clone());
+                    if off_window {
+                        let reg = &self.off_window;
+                        return reg
+                            .within_reach(reach.as_ref(), &name, &args)
+                            .and_then(|()| reg.check_call(&name, &args))
+                            .map_err(refusal);
+                    }
                     on_ui_thread(who, move |reg| {
                         reg.within_reach(reach.as_ref(), &name, &args)
                             .and_then(|()| reg.check_call(&name, &args))
@@ -750,30 +805,24 @@ impl ControlRpc {
                 let hold = Hold::for_caller(private, to);
                 let says_where = crate::where_shown::stamps_for(&self.app_id, &action);
                 let app_id_for_stamp = self.app_id.clone();
-                on_ui_thread(who, move |reg| {
-                    let _agent = AgentTokenScope::enter(agent_token);
-                    // So a handler can tell the act a person just allowed from any other: see
-                    // `call_was_granted`.
-                    let (_granted, _card) = (GrantedScope::enter(authority.granted), crate::grant_id::Scope::enter(grant.filter(|_| authority.granted)));
-                    // The reach, on the grade this surface publishes now — the one `act` decides on.
-                    reg.within_reach(reach.as_ref(), &action, &args)
-                        .and_then(|()| {
-                            reg.act_in(
-                                &action,
-                                &args,
-                                expect_revision.as_deref(),
-                                &action_id,
-                                &authority,
-                                hold,
-                            )
-                        })
-                })
-                .map_err(unanswered)?
+                let call = no_window::Call { who, reach, action, args, agent_token, grant, expect_revision, action_id, authority, hold };
+                // The reach is held to on the grade the answering surface publishes now — the one
+                // `act` decides on.
+                let answered = if off_window {
+                    // On this thread, for this connection: the drawing thread may be busy.
+                    no_window::act_here(&self.off_window, call)
+                } else {
+                    on_ui_thread(who, move |reg| no_window::act_in(reg, call)).map_err(unanswered)?
+                };
+                answered
                 // An action that legitimately refuses is an application error, not a transport
                 // failure: -32602 keeps it out of the client's circuit breaker.
                 .map_err(|why| refusal(recheck_refusal(private, to, why)))
                 .map(|mut reply| {
-                    recheck_private(private, to, &mut reply, || on_ui_thread(who, |reg| reg.published(true)).ok());
+                    recheck_private(private, to, &mut reply, || {
+                        // An answer given without a window carries no view of one to replace.
+                        (!off_window).then(|| on_ui_thread(who, |reg| reg.published(true)).ok()).flatten()
+                    });
                     // Where the window is, said by the framework after the handler has run, so a
                     // Mind is not left to read "Done" as "visible" (#1129).
                     if says_where {
@@ -832,18 +881,29 @@ impl ControlRpc {
 /// Build it on the UI thread and finish with [`App::serve`].
 pub struct App {
     registry: Registry,
+    /// The actions that asked for no window and are let (`App::action_no_window`), with the
+    /// handlers that can be run off the drawing thread. Their twins are in `registry` too.
+    off_window: SharedRegistry,
 }
 
 impl App {
     pub fn new(app_id: &str) -> Self {
         Self {
             registry: Registry::new(app_id),
+            off_window: SharedRegistry::new(app_id),
         }
+    }
+
+    /// The two registries, for `serve_as` and the tests: the drawing thread's and the one answered
+    /// off it.
+    fn into_parts(self) -> (Registry, Arc<SharedRegistry>) {
+        (self.registry, Arc::new(self.off_window))
     }
 
     /// A surface built elsewhere (`intents::registry`), to serve.
     pub fn from_registry(registry: Registry) -> Self {
-        Self { registry }
+        let off_window = SharedRegistry::new(registry.app_id());
+        Self { registry, off_window }
     }
 
     /// What this app reports when asked. Runs on the UI thread; keep it cheap.
@@ -886,6 +946,34 @@ impl App {
         self
     }
 
+    /// [`App::action`] for one that needs no window (#2128): its handler is `Send + Sync` and
+    /// touches nothing a window owns, so a call to it may be answered on the thread that serves the
+    /// connection, without waiting for the drawing thread. The spec must say [`Action::no_window`]
+    /// and be one `yantrik_surface::NO_WINDOW_ACTIONS` names; any other is kept as a plain action.
+    pub fn action_no_window(
+        mut self,
+        spec: Action,
+        f: impl Fn(&serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        let f = Arc::new(f);
+        if yantrik_surface::runs_without_window(self.registry.app_id(), &spec) {
+            let off = f.clone();
+            self.off_window.add(spec.clone(), Box::new(move |args| off(args)));
+        }
+        self.registry.add(spec, Box::new(move |args| f(args)));
+        self
+    }
+
+    /// The rule the actions answered off the drawing thread are held to, in place of
+    /// [`App::state_rule`]'s, which may read the window. See [`no_window`].
+    pub fn no_window_state_rule(
+        mut self,
+        f: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Self {
+        self.off_window.set_state_rule(Box::new(f));
+        self
+    }
+
     /// Publish this surface on the socket bus.
     ///
     /// Must be called from the thread that owns the window, before `run()`. Failing to serve is
@@ -918,12 +1006,14 @@ impl App {
         }
         let app_id = self.registry.app_id().to_string();
         self.registry.set_rule_app(&grant_app_for(&app_id, instance));
+        self.off_window.set_rule_app(&grant_app_for(&app_id, instance));
         let action_count = self.registry.action_count();
         // Shared with the core, which raises the rail's proposals through it; the RPC thread's
         // hops reach it through this thread-local, as before.
-        let registry = Rc::new(self.registry);
+        let (registry, off_window) = self.into_parts();
+        let registry = Rc::new(registry);
         REGISTRY.with(|cell| *cell.borrow_mut() = Some(registry.clone()));
-        serve_rpc(&app_id, instance, action_count);
+        serve_rpc(&app_id, instance, action_count, off_window);
         registry
     }
 }
@@ -940,7 +1030,7 @@ static SHELL_HANDLER: std::sync::Mutex<Option<Arc<ControlRpc>>> = std::sync::Mut
 pub fn serve_channel(stream: std::os::unix::net::UnixStream, pid: u32) -> Result<(), String> {
     let shell = SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the shell's surface is not served yet")?;
     // The same surface, marked as the shell's own line to that app: what separates it from a dial.
-    let handler = Arc::new(ControlRpc { channel: true, service_id: shell.service_id.clone(), app_id: shell.app_id.clone(), grant_app: shell.grant_app.clone() });
+    let handler = Arc::new(ControlRpc { channel: true, service_id: shell.service_id.clone(), app_id: shell.app_id.clone(), grant_app: shell.grant_app.clone(), off_window: shell.off_window.clone() });
     // SAFETY: getuid/getgid read this process's own ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let peer = PeerCred { pid: pid as i32, uid, gid, the_mind: false };
@@ -951,7 +1041,7 @@ pub fn serve_channel(stream: std::os::unix::net::UnixStream, pid: u32) -> Result
 ///
 /// Split out of [`App::serve`] so the test below can put the registry on a stand-in UI thread
 /// and still bind exactly the same server. `serve` itself is byte-for-byte what it always did.
-fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
+fn serve_rpc(app_id: &str, instance: &str, action_count: usize, off_window: Arc<SharedRegistry>) {
     {
         let service_id = service_id_for(instance);
         let grant_app = grant_app_for(app_id, instance);
@@ -964,7 +1054,7 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
         if instance == app_id {
             link_other_names(&app_id);
         }
-        let handler = Arc::new(ControlRpc { channel: false, service_id: service_id.clone(), app_id: app_id.clone(), grant_app });
+        let handler = Arc::new(ControlRpc { channel: false, service_id: service_id.clone(), app_id: app_id.clone(), grant_app, off_window });
         if app_id == "shell" {
             *SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler.clone());
         }
@@ -2207,7 +2297,7 @@ mod tests {
                     ],
                 )
             }));
-            serve_rpc(APP, APP, 4);
+            serve_rpc(APP, APP, 4, Arc::new(SharedRegistry::new(APP)));
 
             // Thirty seconds is a bound on a hung server, not a budget for a slow one: the server
             // binds on its own thread after building a tokio runtime, and the failure this loop
@@ -2450,5 +2540,6 @@ mod tests {
         assert!(spent("window-slow-text"));
     }
 
+    mod no_window_tests;
     mod socket_tests;
 }
