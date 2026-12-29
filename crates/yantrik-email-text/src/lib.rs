@@ -81,7 +81,7 @@ pub fn readable_text_checked(html: &str) -> Read {
         .allow_width_overflow();
     let (html, left_out) = limited(html);
     let (text, plain) = rendered(how, html, NO_WRAP_WIDTH);
-    Read { text: tidy(&text), cut: left_out || plain }
+    Read { text: harmless(&tidy(&text)), cut: left_out || plain }
 }
 
 /// A web page as plain text, wrapped at `width`, with links as footnotes. Only the first [`MAX_HTML`] bytes
@@ -95,7 +95,7 @@ pub fn page_text(html: &str, width: usize) -> String {
 pub fn page_text_checked(html: &str, width: usize) -> Read {
     let (html, left_out) = limited(html);
     let (text, plain) = rendered(html2text::config::plain(), html, width);
-    Read { text, cut: left_out || plain }
+    Read { text: harmless(&text), cut: left_out || plain }
 }
 
 /// The text, and whether it is only the page's words without their layout.
@@ -116,6 +116,14 @@ fn rendered<D: TextDecorator>(how: html2text::config::Config<D>, html: &str, wid
         Ok(text) => (text, false),
         Err(_) => words(),
     }
+}
+
+/// The text without control characters, line ends and tabs aside. A link's address reaches the list under a
+/// page as it stands (RUSTSEC-2026-0736), and words can carry them too: an escape sequence could drive a
+/// terminal that shows the text. This is why that advisory is on the list in `deny.toml`: the renderer that
+/// mends it fails on ordinary tables with spans and grows with the square of `rowspan`.
+fn harmless(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
 }
 
 /// The source without its tags, for a page that cannot be rendered.
@@ -258,7 +266,7 @@ pub fn too_many_parts(raw: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_text, page_text_checked, readable_text, readable_text_checked, too_many_parts, MAX_HTML};
+    use super::{page_text, page_text_checked, readable_text, readable_text_checked, too_many_parts, MAX_DEPTH, MAX_HTML};
 
     /// A notification mail laid out the way marketing mail is actually laid out: nested tables
     /// for the frame, a logo with an alt, a linked title, a paragraph, and a footer row of
@@ -412,6 +420,37 @@ mod tests {
     fn a_web_page_reads_as_it_did() {
         let page = "<h1>Title</h1><p>Some words with a <a href='https://x.example/a'>link</a>.</p><ul><li>one</li></ul>";
         assert_eq!(page_text(page, 100), html2text::from_read(page.as_bytes(), 100));
+    }
+
+    /// RUSTSEC-2026-0736, in a link's address, in words, as an entity, and in a page too deep to be laid out.
+    #[test]
+    fn no_escape_sequence_leaves_a_page_or_a_mail() {
+        let link = "<p>See <a href=\"https://x.example/item?id=1&amp;b=2%203\u{1b}]0;x\u{7}#c\">this</a> \u{9b}31m &#27;[2J</p>";
+        let deep = format!("{}{link}{}", "<div>".repeat(MAX_DEPTH + 5), "</div>".repeat(MAX_DEPTH + 5));
+        for page in [link, &deep] {
+            for out in [page_text(page, 100), readable_text(page)] {
+                assert!(!out.chars().any(|c| c.is_control() && c != '\n'), "{out:?}");
+                assert!(out.contains("See") && out.contains("this"), "{out:?}");
+            }
+        }
+        let out = page_text(link, 200);
+        assert!(out.contains("https://x.example/item?id=1&b=2%203]0;x#c"), "the rest of the address stands: {out:?}");
+    }
+
+    /// What a renderer must do before it takes this one's place: html2text 0.17.5 panicked on the first and
+    /// took 1.8 GB for the second.
+    #[test]
+    fn tables_with_spans_are_read_and_stay_small() {
+        let spans = "<table><tr><td>One</td><td colspan=3 rowspan=2>Two</td></tr></table>";
+        let flood = format!("<table>{}</table>", "<tr><td rowspan=9999>a</td></tr>".repeat(3_000));
+        for page in [spans, "<table><tr><td colspan=\"4294967295\">One</td><td rowspan=\"4294967295\">Two</td></tr></table>"] {
+            for out in [page_text(page, 100), readable_text(page)] {
+                assert!(out.contains("One") && out.contains("Two"), "{out:?}");
+            }
+        }
+        let began = std::time::Instant::now();
+        assert!(readable_text(&flood).contains('a') && page_text(&flood, 100).contains('a'));
+        assert!(began.elapsed() < std::time::Duration::from_secs(3), "{:?}", began.elapsed());
     }
 
     #[test]
