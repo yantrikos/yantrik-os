@@ -7,8 +7,8 @@
 # who may use its control socket beside root. Enabled by the same updater.
 [Unit]
 Description=Yantrik egress: where a mind may connect
-After=network-online.target
-Wants=network-online.target
+# Not ordered after network-online.target: it listens on loopback and looks names up for each
+# connection, and a laptop with no network would hold every mind back until the wait gave up (#2152).
 Before=yantrik-mind.service
 
 [Service]
