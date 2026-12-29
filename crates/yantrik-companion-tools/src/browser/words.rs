@@ -110,6 +110,9 @@ pub enum Place {
     Browser,
     /// SearXNG is on but its saved address (or the file) cannot be used: an error, not a detour.
     Unusable(String),
+    /// The search of an account the person shares with ("Groq"), asked by the shell through the gateway (#2121); the browser's engines
+    /// when that fails, and the card says so. The shell makes it (`Place::now` never does: it knows no accounts).
+    Account(String),
 }
 
 impl Place {
@@ -131,6 +134,7 @@ impl Place {
         match self {
             Place::Searxng(_) => "your SearXNG".to_string(),
             Place::Browser => "DuckDuckGo, and Google if that fails".to_string(),
+            Place::Account(name) => format!("{name}, or DuckDuckGo and Google if that fails"),
             Place::Unusable(_) => "cannot be used, because the saved web search setting is not usable; Settings says why".to_string(),
         }
     }

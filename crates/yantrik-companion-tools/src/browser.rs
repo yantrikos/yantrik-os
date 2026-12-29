@@ -16,6 +16,7 @@ use yantrik_ipc_contracts::mind_view::FOR_MIND_VAR;
 
 use super::browser_side::{self, CDP_HOST};
 
+mod account_route;
 mod duckduckgo;
 mod engines;
 mod headless;
@@ -26,6 +27,7 @@ mod page_part;
 mod page_text;
 mod search;
 mod words;
+pub use account_route::{search_account_first, Offer};
 pub use hits::{Found, Hit};
 pub use page_text::PageText;
 pub use search::{not_started, search, search_unstarted, warm_browser, REQUEST_MOST, START_MOST};

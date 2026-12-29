@@ -125,6 +125,8 @@ fn run(
         Place::Searxng(url) => searxng(url, query)
             .map(|hits| Found::new("SearXNG", hits, Some(&url.host)))
             .map_err(|why| format!("your SearXNG did not answer ({why}). The search was not sent anywhere else.")),
+        // The account's own search is asked by the shell (`search_account_first`); it never comes here.
+        Place::Account(_) => Err("this is the account's own search, which only the shell asks. Nothing was sent.".to_string()),
         Place::Unusable(why) => Err(format!(
             "the saved SearXNG address cannot be used ({why}). The search was not sent anywhere else; the person can fix it in Settings."
         )),
