@@ -621,9 +621,6 @@ class MindTools:
         self._door.read = self._read
         return out + self._door.start()
 
-    def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
-        return self.desktop.list(refresh)
-
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
         if name == lean.MORE:
