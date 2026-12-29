@@ -536,23 +536,9 @@ class MindTools:
         self._lean = lean.Lean()
         self._groups_before: Any = frozenset()
 
-    def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
-        probe = getattr(self.desktop, "would_run", None)
-        return probe is not None and probe(name, arguments) is True
-
     def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
         probe = getattr(self.desktop, "asks_first", None)
         return probe is not None and probe(name, arguments) is True
-
-    def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
-        dispatch = getattr(self.desktop, "call_unasked", None)
-        if dispatch is None:
-            return "NOT RUN: command review unavailable.", True
-        self._read = True
-        self._noted_read(name)
-        if self._door is not None:
-            self._door.read = True
-        return dispatch(name, arguments)
 
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
@@ -634,9 +620,6 @@ class MindTools:
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
         return out + self._door.start()
-
-    def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
-        return self.desktop.list(refresh)
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:

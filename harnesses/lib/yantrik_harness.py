@@ -80,9 +80,7 @@ EVENT = "harness.event"
 # The conversation every turn is in when a harness holds only one, or the desktop is older than
 # conversations.
 MAIN = "main"
-# The desktop refuses an event heavier than this, as JSON (crates/yantrik-harness protocol.rs).
-# A long output is sent as several `tool_output` events, each well under it.
-MAX_EVENT_BYTES = 64 * 1024
+# A long output is sent as several `tool_output` events, each below the desktop's 64 KiB JSON limit.
 EVENT_PIECE_BYTES = 48 * 1024
 # What one `redact` may carry (crates/yantrik-harness/src/redact.rs): at most this many needles,
 # each from 1 to this many characters in canonical form (NFC, then lowercased).
@@ -1804,30 +1802,6 @@ class McpTools:
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
-        return self._tool_call("tools/call", name, arguments, timeout)
-
-    def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
-        """Read-only command preflight. A missing extension means no."""
-        return self._preflight(name, arguments).get("would_run") is True
-
-    def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
-        """Would the person see a card for it? Neither a refusal nor silence says so."""
-        return self._preflight(name, arguments).get("asks") is True
-
-    def _preflight(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        try:
-            self._ensure()
-            result = self._rpc("yantrik/wouldRun", {"name": name, "arguments": arguments}, timeout=10.0)
-            return result if isinstance(result, dict) else {}
-        except McpError:
-            return {}
-
-    def call_unasked(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
-        """Recheck and refuse if a card would be needed. Never retry as tools/call."""
-        return self._tool_call("yantrik/callUnasked", name, arguments, None)
-
-    def _tool_call(self, method: str, name: str, arguments: Optional[Dict[str, Any]],
-                   timeout: Optional[float]) -> Tuple[str, bool]:
         """Run one tool. Returns (text, is_error) — never raises.
 
         `is_error` is the bridge's own flag and means "this did not run". A policy answer — the
@@ -1837,17 +1811,24 @@ class McpTools:
         """
         try:
             self._ensure()
-            result = self._rpc(method, {"name": name, "arguments": arguments or {}},
+            result = self._rpc("tools/call", {"name": name, "arguments": arguments or {}},
                                timeout=(mcp_timeout(name, arguments, self.timeout)
                                         if timeout is None else timeout))
         except McpError as exc:
-            if method == "yantrik/callUnasked":
-                return "The bridge did not confirm the result. The command may have run. Do not retry.", True
             return (str(exc), True)
         parts = result.get("content") or []
         text = "".join(str(p.get("text") or "") for p in parts
                        if isinstance(p, dict) and p.get("type") == "text")
         return (text or "(the tool returned nothing)", bool(result.get("isError")))
+
+    def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
+        """Would the person see a card for it? Neither a refusal nor silence says so."""
+        try:
+            self._ensure()
+            result = self._rpc("yantrik/wouldRun", {"name": name, "arguments": arguments}, timeout=10.0)
+            return isinstance(result, dict) and result.get("asks") is True
+        except McpError:
+            return False
 
     def as_openai_tools(self) -> List[Dict[str, Any]]:
         """The same tools in the shape an OpenAI-compatible chat API wants."""
