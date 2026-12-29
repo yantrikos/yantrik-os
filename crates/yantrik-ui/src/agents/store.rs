@@ -85,7 +85,8 @@ pub struct Store {
     /// also takes the old chat's private reads away once the mind has forgotten it. Kept with the fence.
     owed: BTreeMap<AgentId, bool>,
     /// The agents whose file held no fence at all: written before it was kept. None of it is handed over, since nobody knows what the person
-    /// had put behind them, but the Lens still opens on it (`stands_in_the_lens`), as it did before. Until the next New chat.
+    /// had put behind them, but the Lens still opens on it (`stands_in_the_lens`), as it did before. In this run of the shell only: the
+    /// next save writes a fence, and from then on the Lens and the mind have the same chat.
     unfenced: BTreeSet<AgentId>,
 }
 
