@@ -71,10 +71,9 @@ pub fn added_clock(time: Option<&str>, all_day: bool) -> Result<String, String> 
 /// and an update that quietly reset it to the default hour would be changing something nobody
 /// asked about, which is the same mistake as dropping an argument, one size smaller.
 ///
-/// An all-day event has no time to move and no length to change, so a `time` or a `duration_min`
-/// given for one is refused rather than applied to a clock it does not have. Applying it would
-/// silently turn a day-long event into a timed one, and the caller would be told it had moved
-/// something.
+/// An all-day event has no time to move and no length to change. A `time` given for one turns it
+/// into a timed event, which the caller asked for and `update_through` says; a `duration_min`
+/// alone is refused, because there is no clock to hang it on.
 pub fn rescheduled(
     current_start: &str,
     current_end: &str,
@@ -84,12 +83,17 @@ pub fn rescheduled(
     duration_min: Option<i32>,
 ) -> Result<Option<(String, String)>, String> {
     if is_all_day {
-        if time.is_some() || duration_min.is_some() {
-            return Err(
-                "that event is all day: it has no time to move and no length to change, so only \
-                 its `date` can be given"
-                    .into(),
-            );
+        // A `time` makes it a timed event, of the usual length unless one is given: what the answer to `add_event` without
+        // a time advises ("change it with `time`") has to be possible to follow (#2153).
+        if let Some(clock) = time {
+            let day = date.map(|d| d.trim().to_string()).unwrap_or_else(|| current_start.get(..10).unwrap_or_default().to_string());
+            let clock = clock.trim();
+            return start_and_end(&day, clock, duration_min.unwrap_or(crate::model::DEFAULT_EVENT_MINUTES))
+                .map(Some)
+                .ok_or_else(|| format!("`{day} {clock}` is not a date and a time"));
+        }
+        if duration_min.is_some() {
+            return Err("that event is all day, so it has no length to change; give a `time` (HH:MM) to make it a timed one".into());
         }
         let Some(date) = date else { return Ok(None) };
         return all_day_bounds(date)

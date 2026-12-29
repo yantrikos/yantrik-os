@@ -109,7 +109,7 @@ pub fn gate(s: &Situation) -> Result<(), String> {
     }
     if s.shown_this_turn >= MAX_PER_TURN {
         return Err(format!(
-            "{MAX_PER_TURN} apps have already been opened in this turn, which is the most; nothing more was opened."
+            "{MAX_PER_TURN} things have already been shown in this turn, which is the most; nothing more was opened."
         ));
     }
     Ok(())
@@ -236,6 +236,14 @@ mod tests {
         let apps = [entry("yantrik-notes", "Notes")];
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN - 1, ..base(&apps) }).is_ok());
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..base(&apps) }).is_err());
+    }
+
+    #[test]
+    fn the_limit_of_a_turn_counts_things_not_apps() {
+        let apps = [entry("yantrik-notes", "Notes")];
+        let full = Situation { shown_this_turn: MAX_PER_TURN, ..base(&apps) };
+        let said = gate(&full).unwrap_err();
+        assert!(said.contains("things") && !said.contains("apps"), "{said}");
     }
 
     #[test]

@@ -10,6 +10,8 @@ use crate::show_app::{gate, Situation};
 pub struct FileFacts {
     pub regular: bool,
     pub executable: bool,
+    /// Another name leads to the same file (`st_nlink` above 1): as the mind's own browser, we do not follow it.
+    pub linked: bool,
 }
 
 /// What to show, and what to tell the person about it.
@@ -68,6 +70,9 @@ pub fn decide(file: &str, facts: FileFacts, handler: Handler, s: &Situation) -> 
     }
     if !facts.regular {
         return Err(refused(file, "This is not a regular file,"));
+    }
+    if facts.linked {
+        return Err(refused(file, "This file has another name leading to it, which is not followed,"));
     }
     let entry = |id: &str| {
         let stem = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());

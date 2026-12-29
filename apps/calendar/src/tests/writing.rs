@@ -80,6 +80,25 @@ fn add_event_without_a_time_is_an_all_day_event_and_says_so() {
     assert!(timed.get("note").is_none() && timed["all_day"] == json!(false), "{timed}");
 }
 
+/// The advice the answer gives, "change it with `time`", can be followed: the event becomes a timed one, an hour long (#2153).
+#[test]
+fn an_all_day_event_given_a_time_becomes_a_timed_one() {
+    let f = open(a_week());
+    let made = f.act("add_event", json!({ "title": "Party errands", "date": "2026-09-28" })).unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    let changed = f.act("update_event", json!({ "id": id, "time": "16:30" })).unwrap();
+    assert!(changed.get("error").is_none(), "{changed}");
+    let stored = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    assert!(!stored.is_all_day, "{stored:?}");
+    assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-28T16:30:00", "2026-09-28T17:30:00"));
+    // Only a date still leaves an all-day event all day; a length with no time is refused.
+    let day = f.act("add_event", json!({ "title": "Holiday", "date": "2026-09-30", "all_day": true })).unwrap();
+    let day_id = day["id"].as_str().unwrap().to_string();
+    f.act("update_event", json!({ "id": day_id, "date": "2026-10-01" })).unwrap();
+    assert!(f.store.stored().into_iter().find(|e| e.id == day_id).unwrap().is_all_day);
+    assert!(f.act("update_event", json!({ "id": day_id, "duration_min": 30 })).is_err());
+}
+
 #[test]
 fn add_event_refuses_what_it_always_refused() {
     let f = open(a_week());

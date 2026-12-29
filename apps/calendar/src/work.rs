@@ -227,6 +227,8 @@ pub fn update_from(api: &dyn CalendarApi, ask: &UpdateAsk, known: Option<Calenda
         end: times.as_ref().map(|(_, end)| end.clone()),
         description: ask.notes.clone(),
         reminder_minutes: ask.reminder_minutes,
+        // A time given to an all-day event makes it a timed one (`views::rescheduled`).
+        is_all_day: (current.is_all_day && ask.time.is_some() && times.is_some()).then_some(false),
         ..Default::default()
     };
     calls::update(api, &request)?;
@@ -240,6 +242,9 @@ pub fn update_from(api: &dyn CalendarApi, ask: &UpdateAsk, known: Option<Calenda
                 stored.start, stored.end
             ));
         }
+    }
+    if request.is_all_day == Some(false) && stored.is_all_day {
+        return Err("asked the calendar to make it a timed event and it kept it all day".into());
     }
     if let Some(t) = title {
         if stored.title != t.trim() {

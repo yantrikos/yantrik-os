@@ -942,7 +942,9 @@ fn published_detail_full_in(
         if yantrik_app_runtime::control::published_grade(action).is_some() {
             yantrik_app_runtime::control::check_call(action, args).map_err(not_asked)?;
         }
-        return yantrik_app_runtime::control::published_grade(action)
+        // The grade of this call: a page for the browser is graded above a picture (#2153).
+        return yantrik_app_runtime::control::published_grade_for_call(action, args)
+            .or_else(|| yantrik_app_runtime::control::published_grade(action))
             .map(|grade| {
                 let purpose =
                     yantrik_app_runtime::control::published_description(action).unwrap_or_default();

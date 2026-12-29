@@ -403,6 +403,13 @@ pub fn published_grade(action: &str) -> Option<&'static str> {
     })
 }
 
+/// The grade of ONE call of one of THIS app's own actions: the published grade, or the higher one
+/// the call's arguments bring (`Action::raised_for_types`, #2153). `None` where the call would not
+/// pass [`check_call`] or there is no such action; never a lower grade than [`published_grade`].
+pub fn published_grade_for_call(action: &str, args: &serde_json::Value) -> Option<&'static str> {
+    REGISTRY.with(|cell| cell.borrow().as_ref().and_then(|reg| reg.check_call(action, args).ok()))
+}
+
 /// Whether a call to one of THIS app's own actions would pass the checks a grant is spent
 /// behind: the action exists, the surface's state allows it, and the arguments are present, known
 /// and of the declared types (`Registry::check_call`, the function `app.act` runs before it

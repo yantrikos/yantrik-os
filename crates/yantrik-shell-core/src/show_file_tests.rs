@@ -13,7 +13,7 @@ fn apps() -> Vec<DesktopEntry> {
     ]
 }
 
-const PLAIN: FileFacts = FileFacts { regular: true, executable: false };
+const PLAIN: FileFacts = FileFacts { regular: true, executable: false, linked: false };
 
 fn turn(installed: &[DesktopEntry]) -> Situation<'_> {
     Situation { caller: Caller::AttachedMind, persons_turn: true, shown_this_turn: 0, locked: false, private: false, installed }
@@ -65,7 +65,7 @@ fn nothing_that_runs_is_ever_opened() {
     // The last extension is the file's type, whatever came before it.
     assert!(open("page.html.sh", PLAIN, Handler::Browser, &a).is_err());
     // A file the person's own account would run, whatever its name.
-    let exec = FileFacts { regular: true, executable: true };
+    let exec = FileFacts { regular: true, executable: true, linked: false };
     for file in ["page.html", "notes.txt", "a.png", "bill.pdf"] {
         let err = open(file, exec, Handler::Browser, &a).unwrap_err();
         assert!(err.contains("runs") || err.contains("run"), "{file}: {err}");
@@ -85,7 +85,7 @@ fn a_type_we_do_not_know_is_refused_in_one_sentence() {
 #[test]
 fn only_a_regular_file_is_shown() {
     let a = apps();
-    let dir = FileFacts { regular: false, executable: false };
+    let dir = FileFacts { regular: false, executable: false, linked: false };
     assert!(open("site.html", dir, Handler::Browser, &a).is_err());
 }
 
@@ -111,4 +111,13 @@ fn the_same_gate_as_showing_an_app() {
     assert!(s(&|s| Situation { shown_this_turn: MAX_PER_TURN, ..s }).is_err());
     assert!(s(&|s| Situation { shown_this_turn: MAX_PER_TURN - 1, ..s }).is_ok());
     assert!(s(&|s| Situation { caller: Caller::Companion, ..s }).is_ok());
+}
+
+#[test]
+fn a_file_with_a_second_name_is_not_shown() {
+    let a = apps();
+    let linked = FileFacts { linked: true, ..PLAIN };
+    let err = open("site.html", linked, Handler::Browser, &a).unwrap_err();
+    assert!(err.contains("another name") && err.contains("nothing was opened"), "{err}");
+    assert!(open("site.html", PLAIN, Handler::Browser, &a).is_ok());
 }

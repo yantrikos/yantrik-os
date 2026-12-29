@@ -193,6 +193,9 @@ impl FakeCalendar {
                 if let Some(end) = p.end {
                     event.end = end;
                 }
+                if let Some(all_day) = p.is_all_day {
+                    event.is_all_day = all_day;
+                }
                 if let Some(description) = p.description {
                     event.description = description;
                 }

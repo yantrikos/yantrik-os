@@ -196,11 +196,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser); in any other turn it is refused, with the act of its own that opens that one")
+            files_show::declare(Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser); in any other turn it is refused, with the act of its own that opens that one")
                 .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
                 .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
                 .arg(Param::text("parent").describe("The folder `name` is in").optional())
-                .defers(),
+                .defers()),
             move |args| {
                 let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
                 // A whole path is judged by `control_files_open`; anything else goes to the

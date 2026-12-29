@@ -1331,11 +1331,13 @@ pub fn publish(
                 let catalogue = installed.get();
                 // "Open it in the browser", said in the person's turn, is for the person's own browser,
                 // the one the person has; not the mind's, which `web_*` drives (#2153).
-                if yantrik_shell_core::show_browser::names_the_browser(&name)
-                    && crate::control_files_mind::a_mind_is_calling()
-                    && crate::turn_source::a_persons_turn_is_running_for_caller()
-                {
-                    return show_to_person(&ui, &name, &catalogue);
+                // Only for a caller in a turn the person started with it (`show_turn::in_persons_turn`, as `files_open`
+                // asks): an agent while the person talks to another mind keeps the browser it always had.
+                if yantrik_shell_core::show_browser::names_the_browser(&name) && crate::control_files_mind::a_mind_is_calling() {
+                    let (_, situation) = crate::show_turn::place(&ui, &catalogue);
+                    if crate::show_turn::in_persons_turn(&situation) {
+                        return show_to_person(&ui, &name, &catalogue);
+                    }
                 }
                 check_launchable(&name, &catalogue)?;
                 // A screen of the shell is the person's view, and a Mind is never sent there: it
@@ -3537,6 +3539,18 @@ mod open_is_one_step_tests {
         assert!(helper.contains("show_to_person(ui, name, catalogue)"), "{helper}");
         assert!(helper.contains("Err(why)"), "outside the person's turn the refusal stands: {helper}");
         assert!(!helper.contains("invoke_launch_app"), "the helper moves no window itself");
+    }
+
+    /// `open_app browser` is the person's browser only for the caller whose own turn the person started: it asks the shell's
+    /// record of that caller (`place`, `in_persons_turn`), not whether some turn runs (#2153, round 2).
+    #[test]
+    fn the_browser_by_name_is_shown_only_in_the_callers_own_persons_turn() {
+        let h = handler("open_app");
+        let from = h.find("names_the_browser(").expect("the browser by its names");
+        let branch = &h[from..h.find("check_launchable(&name").unwrap()];
+        assert!(branch.contains("show_turn::place(") && branch.contains("show_turn::in_persons_turn("), "{branch}");
+        assert!(!branch.contains("a_persons_turn_is_running_for_caller"), "{branch}");
+        assert!(branch.find("in_persons_turn(").unwrap() < branch.find("show_to_person(").unwrap());
     }
 
     #[test]

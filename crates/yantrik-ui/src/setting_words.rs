@@ -109,6 +109,14 @@ pub(crate) fn subject(text: &str) -> Option<String> {
             .find_map(|prefix| rest.strip_prefix(prefix))
             .unwrap_or(rest);
     }
+    // "...where the dark mode is", "...turn the dark mode off": the last word of the sentence is not the place's.
+    if matches!(lookup(rest), Found::None) {
+        if let Some((head, last)) = rest.rsplit_once(' ') {
+            if matches!(last, "is" | "are" | "on" | "off") {
+                rest = head;
+            }
+        }
+    }
     if matches!(lookup(rest), Found::None) {
         rest = rest.strip_prefix("my ").unwrap_or(rest);
     }
@@ -148,8 +156,8 @@ fn mentions_settings(words: &str) -> bool {
 }
 
 /// A note from the desktop for this turn alone, never part of the person's words.
-pub fn directory(text: &str) -> Option<String> {
-    if question(text).is_some() || !mentions_settings(&subject(text)?) {
+pub fn directory(text: &str, typed: bool) -> Option<String> {
+    if !typed || question(text).is_some() || !mentions_settings(&subject(text)?) {
         return None;
     }
     let mut note = String::from("From the Yantrik desktop for this turn only. Settings by page (availability varies by device). To find one control, call `shell.show_where` with words, e.g. {\"words\": \"dark mode\"}; it changes no setting.");
@@ -160,8 +168,8 @@ pub fn directory(text: &str) -> Option<String> {
     Some(note)
 }
 
-pub fn with_directory(context: String, text: &str) -> String {
-    match directory(text) {
+pub fn with_directory(context: String, text: &str, typed: bool) -> String {
+    match directory(text, typed) {
         Some(note) => crate::briefing::with_note(&context, &note),
         None => context,
     }

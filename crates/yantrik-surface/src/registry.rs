@@ -278,6 +278,8 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
         self.state_allows(name)?;
         if let Some((spec, _)) = self.actions.iter().find(|(a, _)| a.name == name) {
             check_arguments(spec, args)?;
+            // What this call names may raise it above the grade the act is published at (#2153).
+            return Ok(spec.raised_for.as_ref().map_or(grade, |r| r.grade_for(args, grade)));
         }
         Ok(grade)
     }
@@ -436,6 +438,7 @@ where
         // this app says cannot be undone is asked about in every mode but full bypass, as the
         // shell and the bridge ask.
         let published = self.effective_grade(name, spec.permission);
+        let published = spec.raised_for.as_ref().map_or(published, |r| r.grade_for(args, published));
         decide_recorded_as(authority, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description, args)?;
 
         // The guard. A caller that read state, decided, and asked for this action gets to say what

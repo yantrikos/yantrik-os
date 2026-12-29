@@ -129,17 +129,22 @@ fn an_all_day_event_moved_to_another_day_is_still_all_day() {
 }
 
 #[test]
-fn a_time_on_an_all_day_event_is_refused_rather_than_quietly_making_it_a_timed_one() {
-    // Applying it would turn a day-long event into a one-hour appointment at a time nobody
-    // chose, and the caller would be told it had been moved.
-    let refused =
-        rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, Some("09:00"), None)
-            .unwrap_err();
-    assert!(refused.contains("all day"), "{refused}");
-    let refused =
-        rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, None, Some(30))
-            .unwrap_err();
-    assert!(refused.contains("all day"), "{refused}");
+fn a_time_on_an_all_day_event_makes_it_a_timed_one_of_the_usual_length() {
+    // The advice the calendar gives ("change it with `time`") has to be possible to follow.
+    let moved = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, Some("09:00"), None).unwrap().unwrap();
+    assert_eq!(moved, ("2026-09-22T09:00:00".into(), "2026-09-22T10:00:00".into()));
+    let moved = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, Some("2026-09-25"), Some("14:30"), None).unwrap().unwrap();
+    assert_eq!(moved, ("2026-09-25T14:30:00".into(), "2026-09-25T15:30:00".into()));
+    let moved = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, Some("09:00"), Some(30)).unwrap().unwrap();
+    assert_eq!(moved.1, "2026-09-22T09:30:00");
+}
+
+#[test]
+fn a_length_alone_on_an_all_day_event_is_still_refused() {
+    let refused = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, None, Some(30)).unwrap_err();
+    assert!(refused.contains("all day") && refused.contains("`time`"), "{refused}");
+    let refused = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, Some("later"), None).unwrap_err();
+    assert!(refused.contains("not a date and a time"), "{refused}");
 }
 
 #[test]

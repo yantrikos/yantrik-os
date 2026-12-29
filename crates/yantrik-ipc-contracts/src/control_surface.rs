@@ -291,6 +291,8 @@ pub struct Action {
     pub shell_only: bool,
     /// What the action does to the person's things (#1576): `None` publishes nothing and counts as `change`.
     pub kind: Option<crate::action_kind::ActionKind>,
+    /// Calls that name a file of some types are graded higher (#2153): see [`crate::raised_for`].
+    pub raised_for: Option<crate::raised_for::RaisedFor>,
 }
 
 impl Action {
@@ -310,7 +312,19 @@ impl Action {
             explainer: None,
             shell_only: false,
             kind: None,
+            raised_for: None,
         }
+    }
+
+    /// Declare that a call naming a file of one of `types` in one of `params` is graded `to`, and the rest as declared.
+    pub fn raised_for_types(mut self, params: &'static [&'static str], types: &'static [&'static str], to: &'static str) -> Self {
+        self.raised_for = Some(crate::raised_for::RaisedFor { params, types, to });
+        self
+    }
+
+    /// The grade of one call of this action: the declared one, or the raised one for what it names.
+    pub fn grade_for_call(&self, args: &serde_json::Value) -> &'static str {
+        self.raised_for.as_ref().map_or(self.permission, |r| r.grade_for(args, self.permission))
     }
 
     /// Declare what this action does: read, make, change, send or delete (`action_kind`). Every published action
@@ -504,6 +518,9 @@ impl Action {
         }
         if let Some(kind) = self.kind {
             schema["kind"] = kind.as_str().into();
+        }
+        if let Some(raised) = &self.raised_for {
+            schema["raised_for"] = raised.schema();
         }
         schema
     }

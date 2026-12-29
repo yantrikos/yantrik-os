@@ -45,7 +45,7 @@ sys.dont_write_bytecode = True
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_BYTES  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
-from yos_mcp_kind import facts, by_kind  # noqa: E402
+from yos_mcp_kind import facts, by_kind, raised, raised_level  # noqa: E402
 from yos_web import _fenced_text  # noqa: E402
 from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, show_hint, web_ref  # noqa: E402
 
@@ -2974,7 +2974,7 @@ def action_detail(app, action):
     the most actions.
     """
     _LOCAL.start_deadline = time.time() + START_BOUND
-    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = set(), None, ""
+    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface, _LOCAL.raised = set(), None, "", {}
     p = yos(["describe", app, "--for-act"], FOR_ACT_TIMEOUT)
     if p is not None and p.returncode in (EX_STARTING, EX_NOT_STARTED):
         # The app is a Yantrik app the desktop is starting, or could not start: the act is dropped
@@ -2998,6 +2998,7 @@ def action_detail(app, action):
     lines = (p.stdout or "").split("\n")
     # The take-backs the app publishes (#1554) and the kind each action declares (#1576): the lines `yos` printed last.
     _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = facts(p.stdout)
+    _LOCAL.raised = raised(p.stdout)  # calls that name a page for the browser are graded higher (#2153)
     offered = re.findall(r"^  act: ([A-Za-z0-9_]+)\(", p.stdout or "", re.M)
     if offered:
         ungraded_because(app, action,
@@ -3732,6 +3733,8 @@ def _guard_act(args, wire=None):
 
     _LOCAL.started = None
     level, purpose = action_detail(wire, action)
+    if level is not None:
+        level = raised_level(getattr(_LOCAL, "raised", None), action, args.get("args"), level)
     if level is None:
         if getattr(_LOCAL, "started", None) is not None:
             return _LOCAL.started, None, None, None
@@ -4665,7 +4668,19 @@ _UNASKED_LOCK = threading.Lock()
 def unasked_note(mode, covered, by_standing, app, action, now=None, scope=None):
     """What an act that ran without a card tells the mind: in full the first time in a turn, one line after."""
     now = time.monotonic() if now is None else now
-    scope = _SCOPE["id"] if scope is None else scope
+    if scope is None:
+        # The scope this bridge holds is as old as its last taint read; where it is about to say "short", the desktop is
+        # asked once more which conversation and turn this is, so a new one within the gap is whole again. What that read
+        # leaves in the call's own state is put back: it decides nothing else.
+        with _UNASKED_LOCK:
+            soon = _UNASKED_TURN["at"] is not None and 0 <= now - _UNASKED_TURN["at"] <= UNASKED_TURN_GAP
+        if soon:
+            kept = (getattr(_CALL, "unread", False), getattr(_CALL, "allowed", False))
+            try:
+                sync_scope()
+            finally:
+                _CALL.unread, _CALL.allowed = kept
+        scope = _SCOPE["id"]
     with _UNASKED_LOCK:
         again = (_UNASKED_TURN["at"] is not None and _UNASKED_TURN["scope"] == scope
                  and 0 <= now - _UNASKED_TURN["at"] <= UNASKED_TURN_GAP)

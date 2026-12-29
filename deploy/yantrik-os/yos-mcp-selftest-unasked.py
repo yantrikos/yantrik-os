@@ -65,6 +65,21 @@ check("another scope is another turn, in full", say(106.0 + 12 + gap + 6, scope=
 check("and the short one is for that scope now", say(106.0 + 12 + gap + 8, scope="turn:9") == second)
 check("the first is never missing: the whole notice is never replaced by the short one for a new scope", say(1000.0, scope="lens:2") == first)
 
+# Where the bridge can see the person's turn it is a scope of its own: the desktop moves `_SCOPE` with the conversation, and the
+# bridge reads it again before it decides the notice is the short one, so a new turn within the gap is whole again.
+moved = {"to": "turn:21"}
+def read_scope():
+    module._SCOPE["id"], module._SCOPE["kind"] = moved["to"], "turn"
+module.sync_scope = read_scope
+module._SCOPE["id"] = "turn:20"
+whole = module.unasked_note("bypass_all", False, False, "shell", "open_app", now=5000.0)
+short_again = module.unasked_note("bypass_all", False, False, "shell", "open_app", now=5001.0)
+check("the same turn, read again, stays short", "\n" not in short_again, short_again)
+moved["to"] = "turn:22"
+new_turn = module.unasked_note("bypass_all", False, False, "shell", "open_app", now=5002.0)
+check("a new turn seen by the bridge, a second later, is whole again", new_turn == whole and new_turn.endswith(FULL_END), new_turn)
+check("and that read left the call's own state as it was", getattr(module._CALL, "unread", False) is False)
+
 # What the grant says is kept in both.
 granted_first = say(2000.0, scope="s3", covered=True)
 check("a session rule is named in the whole notice", "they have allowed shell.open_app for this session" in granted_first, granted_first)

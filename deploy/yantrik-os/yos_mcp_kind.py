@@ -42,3 +42,29 @@ def by_kind(kinds, app, action, makes, unbacked, state):
     if kind == "make":
         return not (any((a, x) == (app, action) for a, x, _ in makes) and not unbacked)
     return True
+
+
+def raised(stdout):
+    """`{action: (params, types, grade)}` from the `raised:` lines of `yos describe --for-act`: calls of the action that name a
+    file of one of `types` in one of `params` are graded `grade` (`Action::raised_for_types`, #2153). The line is
+    `raised: <action>=<param,param>;<type,type>;<grade>`, one per action."""
+    table = {}
+    for line in re.findall(r"^raised: (.*)$", stdout or "", re.M):
+        action, _, rest = line.partition("=")
+        parts = rest.split(";")
+        if action.strip() and len(parts) == 3:
+            table[action.strip()] = (tuple(p for p in parts[0].split(",") if p), tuple(t for t in parts[1].split(",") if t), parts[2].strip())
+    return table
+
+
+def raised_level(table, action, args, level, ladder=("safe", "standard", "sensitive", "dangerous")):
+    """The grade of this call: `level`, or the raised grade where the call names a file of a raising type, in the first of the
+    parameters that is given. Only ever higher; a grade this OS does not define raises nothing."""
+    declared = (table or {}).get(action)
+    if not declared or not isinstance(args, dict):
+        return level
+    params, types, to = declared
+    named = next((str(args[p]).strip() for p in params if isinstance(args.get(p), str) and args[p].strip()), "")
+    if to in ladder and level in ladder and ladder.index(to) > ladder.index(level) and any(named.lower().endswith(t) for t in types):
+        return to
+    return level

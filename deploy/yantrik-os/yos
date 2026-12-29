@@ -1537,7 +1537,7 @@ def cmd_describe(argv):
         print(render_action(action, brief))
     if for_act:
         # Take-backs the app has (#1554), each action's kind when its table declares any, then the id it publishes (#1576): last.
-        print("take_backs: " + ", ".join(str(n) for n in view.get("take_backs") or []) + ("\nkinds: " + ", ".join("%s=%s" % (a["name"], a.get("kind", "change")) for a in view["actions"]) if any("kind" in a for a in view.get("actions", [])) else "") + "\nsurface: " + str(view.get("app", "")))
+        print("take_backs: " + ", ".join(str(n) for n in view.get("take_backs") or []) + ("\nkinds: " + ", ".join("%s=%s" % (a["name"], a.get("kind", "change")) for a in view["actions"]) if any("kind" in a for a in view.get("actions", [])) else "") + "".join("\nraised: %s=%s;%s;%s" % (a["name"], ",".join(a["raised_for"]["params"]), ",".join(a["raised_for"]["types"]), a["raised_for"]["to"]) for a in view["actions"] if isinstance(a.get("raised_for"), dict)) + "\nsurface: " + str(view.get("app", "")))
 
 
 def print_shown(reply):
