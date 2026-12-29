@@ -252,6 +252,8 @@ pub fn start(bridge: Arc<CompanionBridge>) {
     std::thread::spawn(crate::wire::harness_provider::pick_changed);
     crate::ai_accounts::on_change(|| {
         std::thread::spawn(crate::wire::harness_provider::pick_changed);
+        // The account whose search is used may be another now: the next card is made from what is found again.
+        search::look_up();
     });
     let listener = match yantrik_gateway::server::bind(yantrik_gateway::ADDR) {
         Ok(l) => l,
@@ -273,6 +275,8 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         ahead: Default::default(),
     });
     if GATEWAY.set(gateway.clone()).is_ok() {
+        // The account for the search is looked for once now, so that the first card after the start can say it.
+        search::look_up();
         let _ = std::thread::Builder::new().name("model-gateway".into()).spawn(move || gateway.serve(listener));
         tracing::info!(addr = yantrik_gateway::ADDR, "the model gateway is listening");
     }

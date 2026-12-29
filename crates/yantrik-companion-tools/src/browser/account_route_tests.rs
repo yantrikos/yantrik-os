@@ -128,10 +128,23 @@ fn an_account_that_has_no_room_when_the_card_is_answered_goes_straight_to_the_en
 fn the_card_names_the_account_and_the_engines_and_nothing_else() {
     assert!(groq().card_names(&Place::Browser) && groq().card_names(&groq()));
     assert!(!groq().card_names(&Place::Account("Other".into())) && !groq().card_names(&Place::Unusable("x".into())));
-    // The engines' own card did not name an account: an account that appeared since is a change.
     assert!(Place::Browser.card_names(&Place::Browser));
-    assert!(!Place::Browser.card_names(&groq()));
     assert!(!Place::Unusable("x".into()).card_names(&Place::Browser));
+}
+
+/// The first search after each start: the cache is empty, the card names the engines, and by the time the person has pressed Allow the account has
+/// been found. A card that named the engines goes to the engines, whatever is there now: it is what the card said.
+#[test]
+fn a_card_that_named_the_engines_goes_to_the_engines_whatever_is_there_now() {
+    for now in [Place::Browser, groq(), Place::Account("Other".into()), Place::Unusable("x".into())] {
+        assert!(Place::Browser.card_names(&now), "{now:?}");
+    }
+    // The pair as the shell makes it: the card from the cache that was empty (`choose` with no account), the setting asked again after the Allow.
+    let (card, after_the_allow) = (Place::Browser, groq());
+    assert!(card.card_names(&after_the_allow), "the setting did not change for the person: nothing was named that was not sent");
+    // And the place the request goes to is the card's, not what was found since: the account is not asked.
+    let r = run(card, Place::Browser, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert!(r.asked.borrow().is_empty());
 }
 
 #[test]

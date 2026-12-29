@@ -129,10 +129,14 @@ impl Place {
         }
     }
 
-    /// Whether a search asked on a card that named `self` may go where the setting is `now`: only to a place the card named. An account's
-    /// card names the engines too, so an account that cannot be asked any more is not a change.
+    /// Whether a search asked on a card that named `self` may go where the setting is `now`: only to a place the card named. The card of an
+    /// account names the engines too. The card of the engines names the engines and nothing else, so it goes to them whatever is there
+    /// now: an account found since (the first card after a start is made before the account is known) is no change of what the card said.
     pub fn card_names(&self, now: &Place) -> bool {
-        self == now || matches!((self, now), (Place::Account(_), Place::Browser))
+        match self {
+            Place::Browser => true,
+            _ => self == now || matches!((self, now), (Place::Account(_), Place::Browser)),
+        }
     }
 
     /// What the card says. Never the address of the person's SearXNG.

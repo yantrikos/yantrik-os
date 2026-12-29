@@ -91,6 +91,12 @@ mod account_search_rest_tests;
 #[cfg(test)]
 mod own_search_tests;
 #[cfg(test)]
+mod searching_alone_tests;
+#[cfg(test)]
+mod account_search_vault_tests;
+#[cfg(test)]
+mod own_search_fields_tests;
+#[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
 mod home_only_tests;

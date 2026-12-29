@@ -13,6 +13,17 @@ struct Found {
     at: Option<Instant>,
     name: Option<String>,
     reading: bool,
+    /// Counted up by every [`Known::forget`]: a read that began before one does not keep what it found.
+    forgotten: u64,
+}
+
+/// Ends a read, also when the read panics: nobody is then left reading for good.
+struct Reading<'a>(&'a Known);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.found().reading = false;
+    }
 }
 
 /// The name of the account that would be searched, as last found.
@@ -31,19 +42,25 @@ impl Known {
         (f.name.clone(), stale && !f.reading)
     }
 
-    /// Find it again with `read` (which may wait on the vault) and keep it. `None` when another is reading already: nothing is read twice at once.
+    /// Find it again with `read` (which may wait on the vault) and keep it, unless [`Known::forget`] came while it read: what stands is
+    /// returned. `None` when another is reading already: nothing is read twice at once. A read that panics ends the reading too.
     pub fn refresh(&self, read: impl FnOnce() -> Option<String>) -> Option<Option<String>> {
-        {
+        let began = {
             let mut f = self.found();
             if f.reading {
                 return None;
             }
             f.reading = true;
-        }
+            f.forgotten
+        };
+        let _reading = Reading(self);
         let name = read();
         let mut f = self.found();
-        *f = Found { at: Some(Instant::now()), name: name.clone(), reading: false };
-        Some(name)
+        if f.forgotten == began {
+            f.at = Some(Instant::now());
+            f.name = name;
+        }
+        Some(f.name.clone())
     }
 
     /// Forget what was found: a rest, a Private mode or a changed account makes it wrong at once.
@@ -51,5 +68,6 @@ impl Known {
         let mut f = self.found();
         f.at = None;
         f.name = None;
+        f.forgotten += 1;
     }
 }

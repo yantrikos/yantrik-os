@@ -798,15 +798,16 @@ fn with_upstream(upstream: Arc<dyn Upstream>) -> (Gateway, String) {
 }
 
 #[test]
-fn a_caller_cannot_make_the_gateway_drop_temperature_for_everyone_with_a_key_the_upstream_echoes() {
+fn a_key_a_caller_makes_up_is_left_out_so_the_upstream_cannot_echo_it_to_make_the_gateway_drop_temperature() {
     for key in ["x temperature", "x. temperature is not supported"] {
         let calls = Arc::new(EchoesUnknownKeys(Mutex::new(0)));
         let (g, pi) = with_upstream(calls.clone());
         let ask = json!({"model": "elsewhere/claude-sonnet-5-5", "messages": [], "temperature": 0.7, key: 1});
         let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask));
-        assert_eq!(status, 400, "{key}");
-        assert_eq!(*calls.0.lock().unwrap(), 1, "the echo is not taken as the model's refusal: {key}");
-        assert!(g.params_refused.lock().unwrap().is_empty(), "{key}");
+        // The made-up key is not on the safe list: it never reaches the upstream, which then has only the model's own refusal of temperature to give.
+        assert_eq!(status, 200, "{key}");
+        assert_eq!(*calls.0.lock().unwrap(), 2, "one refusal of temperature, one send without it: {key}");
+        assert_eq!(g.log.last_for("pi").unwrap().dropped, vec![key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect::<String>(), "temperature".to_string()], "{key}");
     }
 }
 

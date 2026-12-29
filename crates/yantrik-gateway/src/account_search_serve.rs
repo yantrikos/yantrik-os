@@ -19,9 +19,9 @@ use crate::tokens::Grant;
 
 /// The harness the desktop's shell holds a gateway token as. No mind is wired under this name: a mind's token names its own harness.
 pub const SHELL: &str = "yantrik-shell";
-/// What one search weighs in the day, until its real count replaces it (4,400 to 4,700 tokens on the small model, measured).
-/// One search at a time takes its room.
+/// One search at a time takes its room: the room is looked at and set aside under it, and nothing slow (the vault) is read under it.
 static ROOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// What one search weighs in the day, until its real count replaces it (4,400 to 4,700 tokens on the small model, measured).
 const NEED_TOKENS: u64 = 5_000;
 
 impl Gateway {
@@ -55,7 +55,9 @@ impl Gateway {
     /// The account a search would go to now and its name ("Groq"): one that is shared, whose key is within reach, with room left today.
     /// Nothing is sent. The shell reads it to know which place a search has, and to say it on the card.
     pub fn search_source(&self) -> Option<String> {
-        self.search_room(&Grant { harness: SHELL.into(), private_context: true }).ok().map(|(target, ..)| target.provider)
+        let grant = Grant { harness: SHELL.into(), private_context: true };
+        let target = self.search_target(&grant).ok()?;
+        self.search_room(&target).ok().map(|_| target.provider)
     }
 
     fn search_call(&self, grant: &Grant) -> Call {
@@ -67,8 +69,8 @@ impl Gateway {
         }
     }
 
-    /// The account, its day's room, or why not.
-    fn search_room(&self, grant: &Grant) -> Result<(Target, crate::budget::Daily, crate::budget::Today), Refusal> {
+    /// The account whose search would be used, or why not. Finding it reads the key from the vault, which can wait: never under [`ROOM`].
+    fn search_target(&self, grant: &Grant) -> Result<Target, Refusal> {
         if self.accounts.private_mode() {
             return Err(policy::paused());
         }
@@ -80,15 +82,20 @@ impl Gateway {
         if target.key.as_deref().is_none_or(str::is_empty) {
             return Err(Refusal::new(503, "key_missing", format!("{} cannot search now: its key is not within reach.", target.provider)));
         }
+        Ok(target)
+    }
+
+    /// The day's room of `target`, or why not.
+    fn search_room(&self, target: &Target) -> Result<crate::budget::Daily, Refusal> {
         if self.holds.refusing(&target.account).is_some() || self.minute_spent(&target.account, &target.model) {
             return Err(Refusal::new(429, "search_busy", format!("{} is out of room for a moment.", target.provider)));
         }
         let daily = self.accounts.daily(&target.account, &target.model);
-        let today = self.today_of(&target, &daily);
+        let today = self.today_of(target, &daily);
         if !daily.is_none() && !daily.takes(&today, NEED_TOKENS) {
             return Err(Refusal::new(429, "search_day_spent", format!("{}'s day is spent for search; it frees up in about {}.", target.provider, crate::budget::wait_words(today.resets_in))));
         }
-        Ok((target, daily, today))
+        Ok(daily)
     }
 
     fn ask_account(&self, grant: &Grant, req: &Request, within: Duration, call: &mut Call) -> Result<Vec<search::Hit>, Refusal> {
@@ -100,17 +107,17 @@ impl Gateway {
             return Err(Refusal::new(400, "bad_words", "The words to search for must be one line of 1 to 300 characters."));
         };
         // Room and setting it aside are one step: two searches at once cannot both be given the last of the day.
-        let (target, daily) = {
+        let target = self.search_target(grant)?;
+        let target = {
             let _one_at_a_time = ROOM.lock().unwrap_or_else(|e| e.into_inner());
-            let (target, daily, _) = self.search_room(grant)?;
+            let daily = self.search_room(&target)?;
             call.account = target.account.clone();
             if !daily.is_none() {
                 self.holds.day.reserve(call.rid, &daily.key(&target.account, &target.model), daily.end, NEED_TOKENS, false);
             }
             self.holds.sent(&format!("{}/{}", target.account, target.model), call.rid);
-            (target, daily)
+            target
         };
-        let _ = daily;
         let body = search::request_body(&words).to_string();
         // Private mode, or a shell that has stopped waiting, ends the request at the account (as a chat's is ended).
         let answered = watched(&|| self.accounts.private_mode(), || self.upstream.search(&target.base_url, target.key.as_deref(), body.as_bytes(), within, search::MOST_BYTES));

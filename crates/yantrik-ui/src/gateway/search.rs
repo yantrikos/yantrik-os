@@ -38,6 +38,15 @@ pub(crate) fn source_fresh() -> Option<String> {
     }
 }
 
+/// Find the account again, on a worker: when the desktop starts and when the accounts change, so that the first card says where the words go.
+/// What was found before is forgotten at once: a changed account makes it wrong.
+pub(crate) fn look_up() {
+    known().forget();
+    std::thread::spawn(|| {
+        source_fresh();
+    });
+}
+
 /// The shell's token, minted on first use and again when the gateway no longer knows it.
 fn token() -> Result<String, String> {
     static TOKEN: Mutex<Option<String>> = Mutex::new(None);

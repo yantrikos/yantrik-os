@@ -47,3 +47,23 @@ fn forgetting_makes_it_unknown_at_once() {
     known.forget();
     assert_eq!(known.peek(Instant::now()), (None, true));
 }
+
+#[test]
+fn a_read_that_panics_does_not_block_the_next_one_for_good() {
+    let known = Known::default();
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| known.refresh(|| panic!("the vault read failed"))));
+    assert!(gone.is_err());
+    assert_eq!(known.peek(Instant::now()), (None, true), "nobody is reading any more: a worker is asked to look again");
+    assert_eq!(known.refresh(|| Some("Groq".to_string())), Some(Some("Groq".to_string())), "the next read runs");
+}
+
+#[test]
+fn a_forget_during_a_read_wins_over_what_the_read_found() {
+    let known = Known::default();
+    let found = known.refresh(|| {
+        known.forget();
+        Some("Groq".to_string())
+    });
+    assert_eq!(found, Some(None), "what is returned is what stands");
+    assert_eq!(known.peek(Instant::now()), (None, true), "a rest or a changed account made what the read found wrong");
+}

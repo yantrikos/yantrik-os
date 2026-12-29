@@ -70,3 +70,17 @@ fn the_account_is_taken_only_at_groqs_own_address() {
 fn the_setting_is_compared_by_what_the_card_named() {
     assert!(include_str!("control_web.rs").contains("!place.card_names(&crate::web_place::now_fresh())"));
 }
+
+/// The place is looked up once when the desktop starts and again when the accounts change, so the first card can say Groq: not left to the first
+/// search, whose card would name the engines and whose Allow would then meet the account.
+#[test]
+fn the_account_is_looked_up_at_the_start_of_the_desktop_and_when_the_accounts_change() {
+    let start = include_str!("gateway/mod.rs").split("#[cfg(test)]\nmod tests").next().unwrap();
+    let on_change = start.split("crate::ai_accounts::on_change(").nth(1).unwrap().split("});").next().unwrap();
+    assert!(on_change.contains("search::look_up()"), "{on_change}");
+    let after_set = start.split("if GATEWAY.set(gateway.clone()).is_ok() {").nth(1).unwrap();
+    assert!(after_set.contains("search::look_up()"), "the gateway is up, and the account is looked for");
+    let code = include_str!("gateway/search.rs").split("#[cfg(test)]").next().unwrap();
+    let look_up = code.split("pub(crate) fn look_up() ").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(look_up.contains("known().forget()") && look_up.contains("std::thread::spawn") && look_up.contains("source_fresh()"), "a worker, never the drawing thread: {look_up}");
+}

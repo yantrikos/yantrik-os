@@ -448,7 +448,11 @@ impl Gateway {
         let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
         // A mind never searches through an account: before any turn is asked, any account is routed, anything is sent.
-        crate::own_search::check(&body)?;
+        let left_out = crate::own_search::admit(&mut body)?;
+        if !left_out.is_empty() {
+            tracing::info!(fields = ?left_out, "fields that are not on the safe list were left out of the request");
+            crate::server::note_left_out(call, left_out);
+        }
         // Tool names every provider takes on the way out, the mind's own on the way back.
         let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)
@@ -565,6 +569,8 @@ impl Gateway {
                 (call.account, call.model) = (target.account.clone(), target.model.clone());
             }
         }
+        // Decided on what the call is going to now, after any move: the resolved account and model.
+        self.may_be_sent_to(grant, &target)?;
         if let Some(map) = body.as_object_mut() {
             if !map.contains_key("effort") && !map.contains_key("reasoning_effort") {
                 if let Some(e) = self.accounts.effort_for(&grant.harness, &asked) {
@@ -788,6 +794,15 @@ fn lane(accounts: &dyn Accounts, meant: &Target) -> Result<Target, Refusal> {
         return Err(refused_lane(meant));
     }
     Ok(target)
+}
+
+/// Add the names of the fields left out of a call's body to its log line, once each.
+pub(crate) fn note_left_out(call: &mut Call, names: Vec<String>) {
+    for n in names {
+        if !call.dropped.contains(&n) {
+            call.dropped.push(n);
+        }
+    }
 }
 
 /// Add what was taken out of a call's body to its log line: the parameter's name, never its value.
