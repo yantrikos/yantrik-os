@@ -1151,9 +1151,17 @@ def offered():
     itself, each time; with none the desktop refuses. The rest of an agent's tools wait for #2137: the shell does not yet hold a
     gateway's commands and helpers to the turn, the role and the phone rules of the conversation they answer."""
     refresh_agent_token()
+    tools = [t for t in TOOLS if t["name"] != "os_perception" or perception_on_door()]
     if AGENT_TOKEN:
-        return TOOLS + AGENT_TOOLS
-    return TOOLS + ([t for t in AGENT_TOOLS if t.get("web")] if _TOKEN_SOCK else [])
+        return tools + AGENT_TOOLS
+    return tools + ([t for t in AGENT_TOOLS if t.get("web")] if _TOKEN_SOCK else [])
+
+
+def perception_on_door():
+    """Whether `os_perception` can work for this bridge. A mind at the mind door (`YANTRIK_MIND_RUN`) reaches
+    only what the door holds, and perception is left off it on purpose, so the tool is not offered there (#2153)."""
+    door = os.environ.get("YANTRIK_MIND_RUN", "").strip()
+    return not door or os.path.exists(os.path.join(door, "perception.sock"))
 
 
 def listing(tool):

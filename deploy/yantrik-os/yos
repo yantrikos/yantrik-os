@@ -2171,6 +2171,14 @@ def cmd_perception(argv):
     # is the first thing printed below, at salience 1.0. Half-blind and saying which half is a
     # report; a socket that was never opened is not. A privileged one already running is found
     # first and left alone, because `started_on_demand` only asks when nothing answers.
+    # A mind at the door is not given the record of what the person does: the door leaves perception
+    # off on purpose (`mind_door::DOORS`), so no socket will come of asking, and starting the service
+    # for it and then saying "could not start it" is not true (#2153).
+    if os.environ.get("YANTRIK_MIND_RUN", "").strip() and not is_up("perception"):
+        print("This mind may not read the desktop's record of recent activity: it is not on the door a mind "
+              "is given, so nothing was started. Nothing is wrong with the request. To see what an app is "
+              "showing right now, describe it instead.")
+        return
     if not started_on_demand("perception"):
         print("The perception service is not running on this machine and the desktop could not "
               "start it, so there is no record of recent activity to read. Nothing is wrong with "
