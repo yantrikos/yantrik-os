@@ -6183,7 +6183,8 @@ mind_attached() { # <epoch> <first|again>
       && mind_memory_answers; then
       start="$(mind_start_id)"
       sleep "$MIND_STAYS_S"
-      [ -n "$start" ] && [ "$(mind_start_id)" = "$start" ] && mind_memory_answers
+      # Three tries: an engine that is busy at that moment is no reason to take it back.
+      [ -n "$start" ] && { mind_memory_answers || mind_memory_answers || mind_memory_answers; } && [ "$(mind_start_id)" = "$start" ]
       return
     fi
     sleep 1
@@ -8042,6 +8043,7 @@ with tarfile.open(sys.argv[1], "w") as t:
     is "install-mind: the front attached and the engine's memory never answers: not taken" no "$(ma_run 000 7)"
     is "install-mind: it answered and was started again within ten seconds: not taken" no "$(ma_run 401 7,8)"
     is "install-mind: it answered once and then no more: not taken" no "$(ma_run 401,000 7)"
+    is "install-mind: it answered, was busy for one look, and answers again: taken" attached "$(ma_run 401,000,401 7)"
     is "install-mind: its memory answers and nothing attached: not taken" no "$(ma_run 401 7 '[mind] could not attach')"
 
     local c csha
