@@ -472,6 +472,10 @@ mod tests {
                 if code.contains("begin_by_person(") {
                     begins.push(name.clone());
                 }
+                if name != "src/control_chat.rs" && code.contains("start_new_chat(") {
+                    let bare: String = code.split("start_new_chat(").nth(1).unwrap().chars().take(60).collect();
+                    assert!(bare.contains("turn_source::typed()") || bare.contains("false"), "{name}: only words the person typed are a press: {bare}");
+                }
                 if code.contains("invoke_lens_new_chat(") {
                     invokes.push((name, code.to_string()));
                 }

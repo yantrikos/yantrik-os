@@ -546,6 +546,9 @@ fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str,
         super::lens_queue::Enter::Answer(asking) => {
             super::agents::answer_typed(&asking.agent, &asking.request, text);
         }
+        super::lens_queue::Enter::NewChat => {
+            if let Some(ui) = ui_weak.upgrade() { crate::control_chat::start_new_chat(&ui, crate::turn_source::typed()); }
+        }
         // The Stop control, typed: consumed, never delivered as a turn (#1058).
         super::lens_queue::Enter::Stop => super::lens_stop::press(ui_weak, composer.turn_id, Some(text)),
     }

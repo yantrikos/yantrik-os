@@ -171,6 +171,9 @@ impl Composer {
 
     /// What Enter does with `text`.
     pub fn enter(&self, text: &str) -> Enter {
+        if is_new_chat(text) {
+            return Enter::NewChat;
+        }
         if text.trim_start().starts_with('/') {
             return Enter::Send;
         }
@@ -195,6 +198,9 @@ pub enum Enter {
     Answer(Asking),
     /// The person's Stop, typed: consumed here, never sent or queued as a turn.
     Stop,
+    /// New chat, typed: the same as the + of the Lens. Sent as a turn it reached only the mind that is answering, and the desktop kept the
+    /// old chat and handed it over.
+    NewChat,
 }
 
 /// While the answering mind's model changes: whether this waits for the end of it. What would be sent or queued does; a typed stop, an
@@ -208,6 +214,11 @@ pub fn waits_for_the_change(entered: &Enter, to_a_mind: bool, text: &str) -> boo
 pub fn is_bare_stop(text: &str) -> bool {
     let word = text.trim().trim_end_matches(['.', '!']).trim_end().to_lowercase();
     matches!(word.as_str(), "stop" | "cancel")
+}
+
+/// Whether `text` is nothing but New chat, as a word.
+pub fn is_new_chat(text: &str) -> bool {
+    matches!(text.trim().to_lowercase().as_str(), "/new" | "/reset")
 }
 
 /// Why a command closes the questions the run waits on, when it ends the run: `/stop`, or a new
@@ -527,6 +538,7 @@ mod tests {
         use crate::agents::model::Question;
         assert_eq!(closes_questions("/stop"), Some(Question::STOPPED_BY_YOU));
         assert_eq!(closes_questions("/new"), Some(Question::NEW_CONVERSATION));
+        assert!(is_new_chat(" /New ") && is_new_chat("/reset") && !is_new_chat("/new idea: a red door") && !is_new_chat("new"));
         assert_eq!(closes_questions("/approve"), None);
         assert_eq!(closes_questions("stop it"), None, "words are not a command");
     }
