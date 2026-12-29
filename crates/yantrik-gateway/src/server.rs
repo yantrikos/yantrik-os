@@ -134,6 +134,11 @@ pub trait Accounts: Send + Sync {
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;
     fn private_mode(&self) -> bool;
+    /// The account whose own search the shell may use, and its key (#2121): one the person shares with, that has a search we use
+    /// (Groq's), and whose key is within reach. The gateway adds the day's room. A refusal says why not.
+    fn search_account(&self) -> Result<Target, Refusal> {
+        Err(Refusal::new(404, "no_search_account", "No account of yours does a search for this desktop."))
+    }
     /// What this account's model takes in one request ([`crate::fit`]). Unknown unless an
     /// implementation says: a request is then sent as it is.
     fn room(&self, _account: &str, _model: &str) -> crate::fit::Room {
@@ -322,6 +327,8 @@ impl Gateway {
                 let _ = write_json(out, 200, &self.models_for(&grant));
             }
             ("POST", "/v1/chat/completions") => self.chat(&grant, req, out),
+            // The shell's own search through the account (#2121): a mind's token is refused inside.
+            ("POST", "/v1/search") => self.search(&grant, req, out),
             // Which harness this token is (E.SOCK2). The Mind asks it of a token it is offered
             // before it saves it, and takes only its own: a process running as the person could
             // otherwise hand the Mind that process's token, and the Mind's calls would then run
@@ -330,7 +337,7 @@ impl Gateway {
             ("GET", "/v1/whoami") => {
                 let _ = write_json(out, 200, &serde_json::json!({ "harness": grant.harness }));
             }
-            (_, "/v1/models") | (_, "/v1/chat/completions") | (_, "/v1/whoami") => {
+            (_, "/v1/models") | (_, "/v1/chat/completions") | (_, "/v1/whoami") | (_, "/v1/search") => {
                 let _ = write_json(out, 405, &error_body("method_not_allowed", "Not with that method."));
             }
             _ => {
@@ -822,7 +829,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 

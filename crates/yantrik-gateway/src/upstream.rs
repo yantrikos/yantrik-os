@@ -29,6 +29,14 @@ pub trait Upstream: Send + Sync {
     /// POST `body` to `<base_url>/chat/completions` with `key` as a bearer token.
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable>;
 
+    /// The account's search (#2121): the same POST, for at most `within`, reading at most `most` bytes of the answer. A fake answers
+    /// as it does for a chat.
+    fn search(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
+        let _ = within;
+        let reply = self.chat(base_url, key, body)?;
+        Ok(crate::account_search_http::Answered { status: reply.status, body: crate::account_search_http::read_capped(reply.body, most)? })
+    }
+
     /// Sit out a wait the provider named. A fake overrides it to record the wait instead.
     fn wait(&self, d: Duration) {
         crate::interrupt::wait(d)
@@ -52,6 +60,10 @@ fn host(url: &str) -> String {
 }
 
 impl Upstream for Http {
+    fn search(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
+        crate::account_search_http::post(base_url, key, body, within, most)
+    }
+
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let cut = crate::interrupt::sockets();
