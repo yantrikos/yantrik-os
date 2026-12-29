@@ -1143,10 +1143,17 @@ OS_ACT_WITH_AGENT = (" As one of the person's agents, `terminal`'s `run` runs yo
 AGENT_WAITING = {"agent_run", "agent_run_reach", "agent_run_sealed", "agent_job"}
 
 
+def an_agents():
+    """Whether this bridge is an agent's: it holds a token, or it was told where to ask for one. Hermes starts its bridge and lists the
+    tools once, before it has attached and so before there is a token: judged by the token alone it never had `web_search`, a command
+    or a hand-off for as long as it ran. A call is judged by the token itself, each time; with none the desktop refuses."""
+    return bool(AGENT_TOKEN or _TOKEN_SOCK)
+
+
 def offered():
     """The tools this bridge offers: the desktop's, and an agent's own when it runs as one."""
     refresh_agent_token()
-    return TOOLS + (AGENT_TOOLS if AGENT_TOKEN else [])
+    return TOOLS + (AGENT_TOOLS if an_agents() else [])
 
 
 def listing(tool):
@@ -1154,9 +1161,9 @@ def listing(tool):
     entry = {k: tool[k] for k in ("name", "description", "inputSchema", "annotations") if k in tool}
     if tool["name"] == "os_describe":
         entry["description"] = os_describe_text()
-    if AGENT_TOKEN and tool["name"] == "os_act":
+    if an_agents() and tool["name"] == "os_act":
         entry["description"] = entry["description"] + OS_ACT_WITH_AGENT
-    return brief(entry, bool(AGENT_TOKEN)) if os.environ.get("YOS_MCP_BRIEF") == "1" else entry
+    return brief(entry, an_agents()) if os.environ.get("YOS_MCP_BRIEF") == "1" else entry
 
 
 def agent_timeout(wait):

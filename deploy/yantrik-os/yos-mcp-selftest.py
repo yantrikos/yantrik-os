@@ -4788,6 +4788,20 @@ with tempfile.TemporaryDirectory() as sd:
     check("a socket that has no token at start is asked again: none, then the live one, then none again",
           done.stdout.strip() == '["", "T", "", ""] 1',
           (done.stdout, done.stderr[-300:]))
+# Hermes lists the tools once, when its bridge starts, and has not attached then: an agent's tools are offered all the same.
+PROBE_OFFERED = PROBE.split("print(")[0] + """
+import json
+print(json.dumps([t["name"] in {o["name"] for o in module.offered()} for t in module.AGENT_TOOLS]), module.AGENT_TOKEN == "")
+"""
+def offered_with(extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("YANTRIK_AGENT_TOKEN")}
+    env.update(extra)
+    done = subprocess.run([sys.executable, "-c", PROBE_OFFERED, str(SOURCE), TOKEN_IN], capture_output=True, text=True, env=env, timeout=30)
+    return done.stdout.strip(), done.stderr[-300:]
+out, err = offered_with({"YANTRIK_AGENT_TOKEN_SOCK": "/nobody/home.sock"})
+check("a bridge that was told where its token is offers an agent's tools before there is one", out.startswith("[true") and "false" not in out and out.endswith("True"), (out, err))
+out, err = offered_with({})
+check("and one that was told nothing does not", out.startswith("[false") and "true" not in out and out.endswith("True"), (out, err))
 out, err = probe({"YANTRIK_AGENT_TOKEN": TOKEN_IN})
 check("the plain variable still works, and is dropped and the process made non-dumpable",
       out.startswith("32 True 0 []"), (out, err))
