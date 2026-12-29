@@ -166,20 +166,20 @@ fn history_keeps_current_decisions_and_pending_cards_in_reach() {
     }).to_vec();
     group_earlier(&mut rows, Some(now), None, |id| {
         Some(if id == "c" { now } else { now - Duration::from_secs(1) })
-    }, |_| None);
+    });
     assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
     rows[2].session = true;
-    group_earlier(&mut rows, None, None, |_| None, |_| None);
+    group_earlier(&mut rows, None, None, |_| None);
     assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
     // Raised before the new chat, all of them; "c" was answered in it.
-    group_earlier(&mut rows, None, Some(now), |_| Some(now - Duration::from_secs(1)), |id| {
+    group_earlier(&mut rows, None, Some(now), |id| {
         Some(if id == "c" { now } else { now - Duration::from_secs(1) })
     });
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "c");
     assert_eq!(rows[0].earlier_count, 0);
     assert_eq!(rows[1].id, "live");
-    group_earlier(&mut rows, None, Some(now), |_| Some(now), |_| None);
+    group_earlier(&mut rows, None, Some(now), |_| None);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "live");
 }

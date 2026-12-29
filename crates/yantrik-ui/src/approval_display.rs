@@ -216,7 +216,6 @@ pub(super) fn group_earlier(
     rows: &mut Vec<crate::ApprovalRequest>,
     start: Option<std::time::Instant>,
     chat: Option<std::time::Instant>,
-    raised: impl Fn(&str) -> Option<std::time::Instant>,
     decided: impl Fn(&str) -> Option<std::time::Instant>,
 ) {
     if let Some(boundary) = chat {
@@ -225,7 +224,7 @@ pub(super) fn group_earlier(
     }
     let decisions = rows.iter().take_while(|r| !r.decision.is_empty()).count();
     let n = match start {
-        Some(turn) => rows[..decisions].iter().take_while(|r| raised(&r.id).is_some_and(|at| at < turn)).count(),
+        Some(turn) => rows[..decisions].iter().take_while(|r| decided(&r.id).is_some_and(|at| at < turn)).count(),
         // A finished turn keeps its last decision in view until the next one starts.
         None => decisions.saturating_sub(1),
     };

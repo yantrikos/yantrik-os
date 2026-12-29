@@ -437,6 +437,11 @@ impl Record {
         clip_at_word(&neutralized(caller), CALLER_CHARS)
     }
 
+    /// When the person answered it. One that ran out or was withdrawn was answered by nobody: when it was raised, then.
+    fn answered(&self) -> Instant {
+        self.decided.filter(|_| !self.withdrawn).unwrap_or(self.created)
+    }
+
     fn status(&self, now: Instant) -> Status {
         match self.state {
             Status::Pending if now.duration_since(self.created) >= REQUEST_TTL => Status::Expired,
@@ -1456,13 +1461,9 @@ pub fn agent_of(id: &str) -> Option<String> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.verified.agent.clone())
 }
 
-/// When a request was answered; for one that ran out or was withdrawn, when it was raised.
+/// [`Record::answered`] of one request.
 pub(crate) fn decided_at(id: &str) -> Option<Instant> {
-    locked().records.iter().find(|r| r.id == id).map(|r| r.decided.unwrap_or(r.created))
-}
-
-pub(crate) fn raised_at(id: &str) -> Option<Instant> {
-    locked().records.iter().find(|r| r.id == id).map(|r| r.created)
+    locked().records.iter().find(|r| r.id == id).map(|r| r.answered())
 }
 
 /// How a request came out, as the pane of the agent that asked says it.
@@ -2624,7 +2625,9 @@ mod approvals_tests {
         let pi = ask_as(&mut store, "pi:c-7f3a91", now).id;
         let ds = ask_as(&mut store, "deepseek:c-02be44", now).id;
         assert_eq!(store.withdraw_for_agent("", now, "12:04"), Vec::<String>::new(), "no agent, nothing taken back");
-        assert_eq!(store.withdraw_for_agent("pi:c-7f3a91", now, "12:04"), vec![pi.clone()]);
+        let later = now + Duration::from_secs(5);
+        assert_eq!(store.withdraw_for_agent("pi:c-7f3a91", later, "12:04"), vec![pi.clone()]);
+        assert_eq!(store.records.iter().map(|r| r.answered()).collect::<Vec<_>>(), [now, now], "no answer of the person's");
         assert_eq!(store.status(&pi, now), Some(Status::Expired), "a poller hears that nobody answered");
         assert!(store.grant(&pi, now, "12:05").is_err(), "and a late click grants nothing");
         let err = store
