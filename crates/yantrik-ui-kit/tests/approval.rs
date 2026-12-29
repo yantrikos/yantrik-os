@@ -40,6 +40,7 @@ fn session_consent_and_scroll_gates_follow_the_request() {
             in property <bool> is-command: true;
             in property <string> command: "git status";
             in property <string> warning;
+            in property <string> question;
             in property <length> limit: 484px;
             out property <length> bottom: card.height;
             out property <int> grants;
@@ -50,7 +51,9 @@ fn session_consent_and_scroll_gates_follow_the_request() {
                 data: {id:root.request, app:"terminal#2", action:"run", window-label:"Mind Terminal window #2",
                     agent:"test:c-1", grade:"sensitive", identity:"Caller process confirmed by PID",
                     claim:"Claimed name: example", summary:"Run a command", open-ended:root.is-command,
-                    can-session:true, conversation:root.conversation, command:root.command,
+                    question:root.question, compact-source:root.question != "",
+                    question-context:root.question == "" ? "" : "Yantrik Mind asks. The words go to your SearXNG.",
+                    can-session:root.question == "", conversation:root.conversation, command:root.command,
                     session-covers:"Only this agent until restart", warning:root.warning};
                 allow-session => { root.grants += 1; }
                 allow => { root.once += 1; }
@@ -73,6 +76,7 @@ fn session_consent_and_scroll_gates_follow_the_request() {
     let probe = result.component("Probe").unwrap().create().unwrap();
     probe.show().unwrap();
     window.set_size(slint::PhysicalSize::new(404, 600));
+    let edges = Cell::new([0u32; 2]);
     let draw = |ms| {
         time.set(time.get() + ms);
         let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(404, 600);
@@ -83,6 +87,12 @@ fn session_consent_and_scroll_gates_follow_the_request() {
                 r.render(pixels.make_mut_slice(), 404);
             });
         }
+        // A focus ring surrounds each pointer-only button without pressing it.
+        // Compare its top edge at the centre of each button on the 240px card.
+        edges.set([100, 300].map(|x| {
+            let p = pixels.as_slice()[194 * 404 + x];
+            u32::from(p.r) + u32::from(p.g) + u32::from(p.b)
+        }));
     };
     let number = |key| match probe.get_property(key).unwrap() {
         Value::Number(n) => n as f32,
@@ -208,4 +218,49 @@ fn session_consent_and_scroll_gates_follow_the_request() {
     change("request", Value::String("replacement".into()));
     click(once);
     assert_eq!(number("once"), 2., "the replacement starts unread");
+
+    // Tab visits the command and both decision stops. Navigation must be
+    // possible with no pointer scrolling, but neither key can give consent.
+    let key = |k: slint::platform::Key| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        draw(20);
+    };
+    use slint::platform::Key;
+    let mut focused = vec![];
+    for _ in 0..3 {
+        key(Key::Tab);
+        focused.push(edges.get());
+        key(Key::DownArrow);
+        key(Key::UpArrow);
+        for _ in 0..80 {
+            key(Key::PageDown);
+        }
+        key(Key::Return);
+        window.dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: " ".into() });
+        draw(20);
+    }
+    assert_ne!(focused[0][0], focused[1][0], "Tab reached Decline: {focused:?}");
+    assert_ne!(focused[1][1], focused[2][1], "Tab reached Allow: {focused:?}");
+    assert_eq!(number("once"), 2., "focus is not consent");
+    assert_eq!(number("declines"), 1., "a key must not decline either");
+    assert_eq!(number("grants"), 4.);
+    click(once);
+    assert_eq!(number("once"), 3., "keys scroll both boxes to the end");
+
+    change("is-command", Value::Bool(false));
+    change("warning", Value::String("".into()));
+    change("question", Value::String("Search the web for “Debian”?".into()));
+    change("request", Value::String("short".into()));
+    assert!(number("bottom") < 240., "a simple search fits with no scroll");
+    click(pos(300., number("bottom") - 26.));
+    assert_eq!(number("once"), 4., "the full question is already visible");
+    change("question", Value::String(format!("Search the web for “{}”?", "example ".repeat(27)).into()));
+    change("request", Value::String("long-search".into()));
+    click(once);
+    assert_eq!(number("once"), 4., "the last words are below the fold");
+    scroll(90.);
+    click(once);
+    assert_eq!(number("once"), 5., "the long question has now been shown");
 }

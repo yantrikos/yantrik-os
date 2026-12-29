@@ -51,6 +51,7 @@ mod approvals;
 // The one list of invisible characters lives in its own crate; the shell reads it as `crate::invisible`.
 use yantrik_invisible as invisible;
 mod approval_wording;
+mod approval_display;
 mod approval_answer;
 mod audit_store;
 mod control_gate_audit;

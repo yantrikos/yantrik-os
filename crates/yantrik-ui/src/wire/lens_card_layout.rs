@@ -85,5 +85,7 @@ fn the_card_still_takes_no_key_and_no_focus() {
 #[test]
 fn the_resolved_line_names_the_action_and_how_long_the_grant_lasts() {
     assert!(LENS.contains("root.data.app + \".\" + root.data.action"));
-    assert!(LENS.contains("(this session)") && LENS.contains("(once)"));
+    // The duration now leads a session record, outside the elided action label.
+    assert!(LENS.contains(r#"root.data.session ? "Allowed this session""#));
+    assert!(LENS.contains(r#"!root.data.session ? " (once)""#));
 }

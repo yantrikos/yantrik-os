@@ -408,7 +408,7 @@ pub fn identity(verified: &Verified) -> Identity {
 const CONFIRMED: &str = "Caller process confirmed: ";
 
 /// Every character drawn as a quote mark, which a claim must not use to close the card's own.
-fn is_quote(c: char) -> bool {
+pub(super) fn is_quote(c: char) -> bool {
     matches!(
         c,
         '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' | '\u{2033}' | '\u{2036}' | '\u{00ab}'

@@ -706,6 +706,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         // From here the conversation is new: the next word to any mind goes without a handover
         // of what was said before (agents/handover.rs). Set only now, past the refusal above.
         crate::agents::store().new_conversation();
+        crate::control_approvals::new_chat(&ui);
         let active = super::harness::host().map(|h| h.active_id());
         // And, when this is the person's own press of +, a taint scope that has read nothing for
         // the mind that is sent /new (`taint_scope`). Not for `new_chat` on the control surface,

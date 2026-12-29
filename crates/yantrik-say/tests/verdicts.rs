@@ -131,6 +131,7 @@ const ACTS: &[(&str, &str, &str)] = &[
     ("Shopping list…5", "open the trip note", r#"notes.open_note {"title":"Trip"}; shell.open_app {"name":"notes"} | says “Trip” is open."#),
     ("Shopping list…5", "open files.", r#"shell.open_app {"name":"files"} | says Files is open."#),
     ("Shopping list…5", "what's on my calendar friday", r#"Day 2026-12-25 | says Tomorrow: nothing in your calendar."#),
+    ("Shopping list…5", "what's on my calendar today?", r#"Day 2026-12-24 | says Today: nothing in your calendar."#),
     ("Shopping list…5", "what is on my calendar tomorrow", r#"Day 2026-12-25 | says Tomorrow: nothing in your calendar."#),
     ("Shopping list…5", "volume twenty five", r#"shell.set_volume {"level":25} | says Volume 25. | undo shell.set_volume {"level":55}"#),
     ("Shopping list…5", "set the brightness to 40%", r#"shell.set_brightness {"level":40} | says Brightness 40. | undo shell.set_brightness {"level":50}"#),

@@ -250,6 +250,9 @@ pub struct Verified {
     /// the program's own name is only a name that matches: the card says "name matches X · not
     /// verified" and nothing calls the caller the mind (security review of #648, M2).
     pub mind_by_pid: bool,
+    /// PID-matched harness id and the desktop catalogue's own name at request time.
+    /// Used only to decide whether a short display can name this caller.
+    pub catalogue_identity: Option<(String, String)>,
     /// What does not add up about this request, one bounded sentence each.
     ///
     /// Two can arrive today: the claimed name names an attached mind that the ancestry
@@ -432,6 +435,11 @@ impl Record {
             return String::new();
         }
         clip_at_word(&neutralized(caller), CALLER_CHARS)
+    }
+
+    /// When the person answered it. One that ran out or was withdrawn was answered by nobody: when it was raised, then.
+    fn answered(&self) -> Instant {
+        self.decided.filter(|_| !self.withdrawn).unwrap_or(self.created)
     }
 
     fn status(&self, now: Instant) -> Status {
@@ -1453,6 +1461,11 @@ pub fn agent_of(id: &str) -> Option<String> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.verified.agent.clone())
 }
 
+/// [`Record::answered`] of one request.
+pub(crate) fn decided_at(id: &str) -> Option<Instant> {
+    locked().records.iter().find(|r| r.id == id).map(|r| r.answered())
+}
+
 /// How a request came out, as the pane of the agent that asked says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -1539,6 +1552,7 @@ mod approvals_tests {
             discrepancies: Vec::new(),
             agent: String::new(),
             from_terminal: false,
+            catalogue_identity: None,
             raised_by_desktop: false,
         }
     }
@@ -2611,7 +2625,9 @@ mod approvals_tests {
         let pi = ask_as(&mut store, "pi:c-7f3a91", now).id;
         let ds = ask_as(&mut store, "deepseek:c-02be44", now).id;
         assert_eq!(store.withdraw_for_agent("", now, "12:04"), Vec::<String>::new(), "no agent, nothing taken back");
-        assert_eq!(store.withdraw_for_agent("pi:c-7f3a91", now, "12:04"), vec![pi.clone()]);
+        let later = now + Duration::from_secs(5);
+        assert_eq!(store.withdraw_for_agent("pi:c-7f3a91", later, "12:04"), vec![pi.clone()]);
+        assert_eq!(store.records.iter().map(|r| r.answered()).collect::<Vec<_>>(), [now, now], "no answer of the person's");
         assert_eq!(store.status(&pi, now), Some(Status::Expired), "a poller hears that nobody answered");
         assert!(store.grant(&pi, now, "12:05").is_err(), "and a late click grants nothing");
         let err = store
