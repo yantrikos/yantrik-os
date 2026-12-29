@@ -203,6 +203,11 @@ pub struct Attach {
     /// to its own question and filed it in their profile (yantrik-mind F28, 2026-09-27).
     #[serde(default)]
     pub handover_context: bool,
+    /// Keeps the person's chat itself across its own re-attach (Hermes: its session store is on disk), so the desktop does not tell it
+    /// again what was said (`Host::chat_standing`, #2128). A harness that does not say so, or whose loop was not taken back through
+    /// `resume`, is told after a new attach. Saying it wrongly costs the harness its own hand-over and nothing else.
+    #[serde(default)]
+    pub keeps_chat: bool,
     /// Booted with no model to think with (yantrik-mind E.SOCK2b: the placeholder that says "not
     /// set up yet — say hello"). The first run may then give it the person's pick through the
     /// gateway with no question. False, the default, is what an older mind reads as: it has a
@@ -451,6 +456,7 @@ mod tests {
             memory: true,
             conversations: true,
             handover_context: true,
+            keeps_chat: false,
             needs_model: false,
             resume: Vec::new(),
             shared: false,
@@ -530,6 +536,7 @@ mod tests {
             memory: false,
             conversations: true,
             handover_context: false,
+            keeps_chat: false,
             needs_model: false,
             resume: vec![resume.clone()],
             shared: false,

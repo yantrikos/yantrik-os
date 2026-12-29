@@ -210,14 +210,20 @@ pub fn is_bare_stop(text: &str) -> bool {
     matches!(word.as_str(), "stop" | "cancel")
 }
 
-/// Why a command closes the questions the run waits on, when it ends the run: `/stop`, or a new
-/// conversation (`/new`, `/reset`, which every harness takes as one).
+/// New chat, as a word: the same as the + of the Lens. Sent as a turn it reached only the mind that is answering, and the desktop kept the
+/// old chat and handed it to the next one (#2128). `Some(true)` when it stands alone. With words after it (`Some(false)`) every harness
+/// would start again and lose them.
+pub fn new_chat(text: &str) -> Option<bool> {
+    let mut words = text.split_whitespace();
+    matches!(words.next()?.to_lowercase().as_str(), "/new" | "/reset").then(|| words.next().is_none())
+}
+
+/// Why a command closes the questions the run waits on, when it ends the run.
 pub fn closes_questions(text: &str) -> Option<&'static str> {
     use crate::agents::model::Question;
     let word = text.split_whitespace().next()?.to_lowercase();
     match word.as_str() {
         "/stop" => Some(Question::STOPPED_BY_YOU),
-        "/new" | "/reset" => Some(Question::NEW_CONVERSATION),
         _ => None,
     }
 }
@@ -526,7 +532,8 @@ mod tests {
     fn stop_and_a_new_conversation_close_a_waiting_question_with_the_persons_reason() {
         use crate::agents::model::Question;
         assert_eq!(closes_questions("/stop"), Some(Question::STOPPED_BY_YOU));
-        assert_eq!(closes_questions("/new"), Some(Question::NEW_CONVERSATION));
+        assert_eq!((new_chat(" /New "), new_chat("/reset")), (Some(true), Some(true)));
+        assert_eq!((new_chat("/new idea: a red door"), new_chat("new"), new_chat("/newer"), new_chat(" ")), (Some(false), None, None, None));
         assert_eq!(closes_questions("/approve"), None);
         assert_eq!(closes_questions("stop it"), None, "words are not a command");
     }

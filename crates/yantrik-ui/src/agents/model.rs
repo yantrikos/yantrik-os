@@ -1151,6 +1151,13 @@ impl Agent {
         self.refusals_shown.as_deref().unwrap_or(&self.refusals)
     }
 
+    /// Whether a mind that comes back after the desktop started again may go on with this side chat (#246): it was cut off in an answer
+    /// (`Turn::lost`), so it had not ended, failed or been stopped. Never one held to a role: `reaches` keeps what a role may reach in memory
+    /// only, and nothing there means an agent without limits.
+    pub fn may_carry_on(&self) -> bool {
+        self.meta.role.is_none() && self.turns.last().is_some_and(|t| t.lost)
+    }
+
     pub fn open_turn(&self) -> Option<&Turn> {
         self.turns.last().filter(|t| t.open())
     }

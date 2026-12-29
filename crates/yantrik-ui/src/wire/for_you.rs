@@ -450,7 +450,7 @@ pub(crate) fn ask_action(ui: &App, id: &str) {
     // A fresh conversation, as the Lens's "+" starts one, and the words in its composer; the
     // composer follows `lens-input-text` (intent_lens.slint). A mind at work keeps its
     // conversation (the "+" says so), and the words go in that one.
-    crate::control_chat::start_new_chat(ui);
+    crate::control_chat::start_new_chat(ui, false);
     ui.set_lens_input_text(ask.reference.into());
     ui.set_lens_open(true);
     ui.invoke_open_lens();
@@ -671,7 +671,7 @@ mod ask_tests {
         let source = include_str!("for_you.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
         let body = code.split("pub(crate) fn ask_action(").nth(1).expect("ask_action").split("\n}\n").next().unwrap();
-        let fresh = body.find("start_new_chat(ui)").expect("a new conversation");
+        let fresh = body.find("start_new_chat(ui, false)").expect("a new conversation");
         let fill = body.find("set_lens_input_text(").expect("the words");
         assert!(fresh < fill, "the new chat would wipe the words if it came after");
         let lens = include_str!("../../../yantrik-ui-slint/ui/components/intent_lens.slint");

@@ -216,6 +216,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             yantrik_app_runtime::notify::send(notice);
         }
     });
+    let host = host.with_carry_on(|agent| crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.may_carry_on())));
     let _ = HOST.set(host.clone());
 
     // The agent terminal's side of agents (design/agents-workspace-2026-09-23.md, decision 3):
