@@ -147,8 +147,15 @@ impl Agents {
         }
     }
 
+    /// A word of `id`'s chat is on its way to attach number `attach` of its harness (`Store::note_attach`).
+    pub fn note_attach(&self, id: &AgentId, attach: u64) {
+        self.lock().note_attach(id, attach);
+    }
+
     pub fn new_conversation(&self) {
-        self.lock().new_conversation()
+        self.lock().new_conversation();
+        // The fence is read back by the next start of the shell: it is not left for the timer, which a crash could beat (#2128).
+        self.save_now();
     }
 
     /// A turn of the person's chat with a mind (the Lens): listed in Agents only if it does work.

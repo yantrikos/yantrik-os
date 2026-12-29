@@ -277,8 +277,11 @@ fn hand_over(
     // The conversation, handed over when the answering mind has changed since the last word
     // (#245): the new mind is told what was said and what the last one is still doing, in front
     // of the person's words, so the switch is seamless. The person's bubble shows what they typed.
+    // And the same for the mind that spoke last itself, when it or the desktop was started again since and its harness did not keep the chat
+    // (#2128): once for each attach, known by the number the host gives it.
+    let standing = host.and_then(|h| h.chat_standing(&active));
     let handover = (!text.trim_start().starts_with('/'))
-        .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn(s, &active, crate::agents::model::now())))
+        .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn_at(s, &active, crate::agents::model::now(), standing)))
         .flatten();
     // The hand-over's text is built now, from what the one before it said and still does: its marks are copied now too, so a mind
     // that was still at work and read on in between is in them (#2049). Nothing is copied when the person chose the mind.
@@ -381,6 +384,10 @@ fn hand_over(
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
     let run_of = crate::agents::feed::main_agent(&active);
+    // This attach has now been spoken to: the next word to it is not handed the chat again.
+    if let Some(standing) = standing.filter(|_| !text.trim_start().starts_with('/')) {
+        crate::agents::store().note_attach(&run_of, standing.attach);
+    }
     let (answer, key) = if host.input_owner().is_some() {
         let meta = crate::agents::feed::meta_for(&run_of);
         crate::agents::durable::send_visible(host, &meta, turn, None, None, text, true)

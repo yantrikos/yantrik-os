@@ -75,6 +75,9 @@ pub struct Store {
     /// conversation carries nothing from before. Kept by turn number, not by time, because the
     /// clock counts seconds and a turn can end in the same second the person presses the button.
     fence: BTreeMap<AgentId, u64>,
+    /// Which attach of its harness (`yantrik_harness::ChatStanding::attach`) an agent's chat last sent a word to, in this run of the shell.
+    /// In memory only, so that a start of the shell is an attach nobody has spoken to (#2128).
+    attach_seen: BTreeMap<AgentId, u64>,
 }
 
 impl Default for Store {
@@ -100,6 +103,7 @@ impl Store {
             clock,
             keep: KEEP_AGENTS,
             fence: BTreeMap::new(),
+            attach_seen: BTreeMap::new(),
         }
     }
 
@@ -134,6 +138,19 @@ impl Store {
     /// history, and none of it is handed over to the next mind spoken to.
     pub fn new_conversation(&mut self) {
         self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
+        // The fence is kept with the turns, so that a start of the shell reads it back (#2128): every file is written again.
+        self.dirty.extend(self.agents.iter().map(|a| a.meta.id.clone()));
+        self.revision += 1;
+    }
+
+    /// A word of `id`'s chat went to attach number `attach` of its harness.
+    pub fn note_attach(&mut self, id: &AgentId, attach: u64) {
+        self.attach_seen.insert(id.clone(), attach);
+    }
+
+    /// The attach `id`'s chat last sent a word to in this run of the shell; `None` if it has sent none.
+    pub fn attach_seen(&self, id: &AgentId) -> Option<u64> {
+        self.attach_seen.get(id).copied()
     }
 
     /// The number of `id`'s last turn before the last new conversation; 0 if there was none.
@@ -1013,7 +1030,7 @@ impl Store {
         let writes = dirty
             .iter()
             .filter_map(|id| self.agent(id))
-            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent)))
+            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent, self.fence(&agent.meta.id))))
             .collect();
         let mut deletes: Vec<PathBuf> = std::mem::take(&mut self.pending_deletes);
         deletes.extend(removed.iter().map(|id| file_for(dir, id)));
@@ -1024,7 +1041,7 @@ impl Store {
 
     /// One agent's file and what it should hold now, for a write that cannot wait for the timer.
     pub fn file_of(&self, dir: &Path, id: &AgentId) -> Option<(PathBuf, String)> {
-        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent)))
+        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent, self.fence(id))))
     }
 
     /// Every agent is written again on the next save: what an older save had taken is stale.
@@ -1046,38 +1063,43 @@ impl Store {
     /// file that cannot be read is left alone and logged. A turn that was open when the shell
     /// stopped is closed, and its open calls interrupted: nothing is still running them.
     ///
-    /// A start of the shell is a new conversation ([`Store::new_conversation`]): the fence is kept
-    /// in memory only, so without this a restart would read it as 0 and hand the next mind turns
-    /// from before the person's last "+ new conversation" (#802). The fence is set after the open
-    /// turns are closed, so a turn cut off mid-stream is behind it like every other.
+    /// The fence of each agent is read back from its file ([`Store::new_conversation`] writes it with the turns): a start of the shell
+    /// is not a new conversation, the chat stands on the screen again, and what was said after the person's last "+ new conversation"
+    /// is handed to a mind that did not hear it (#2128). A file with no fence that reads (one from before it was kept) has all its
+    /// turns behind it, as when a start of the shell was a new conversation (#802): nothing from it is handed over. The turn cut off
+    /// mid-stream is closed here, after the fence, so it is part of the chat that stands on the screen.
     pub fn load(dir: &Path, clock: Box<dyn Fn() -> u64 + Send>) -> Store {
         let mut store = Store::with_clock(clock);
         let now = store.now();
         let Ok(entries) = std::fs::read_dir(dir) else { return store };
-        let mut found: Vec<(PathBuf, Agent)> = Vec::new();
+        let mut found: Vec<(PathBuf, Agent, Option<u64>)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
             match std::fs::read_to_string(&path).ok().and_then(|text| parse(&text, now)) {
-                Some(agent) => found.push((path, agent)),
+                Some((agent, fence)) => found.push((path, agent, fence)),
                 None => tracing::warn!(path = %path.display(), "An agent's saved session could not be read; left as it is"),
             }
         }
-        found.sort_by(|(_, a), (_, b)| b.touched.cmp(&a.touched));
-        for (path, _) in found.iter().skip(KEEP_AGENTS) {
+        found.sort_by(|(_, a, _), (_, b, _)| b.touched.cmp(&a.touched));
+        for (path, _, _) in found.iter().skip(KEEP_AGENTS) {
             let _ = std::fs::remove_file(path);
         }
         found.truncate(KEEP_AGENTS);
         // Oldest first, so creation order survives the round trip.
         found.reverse();
-        for (_, mut agent) in found {
+        for (_, mut agent, fence) in found {
             agent.seq = store.next_seq;
             store.next_seq += 1;
+            // The fence is read back from the file: a start of the shell is not a new conversation, the chat is on the screen again
+            // (#2128). With none that reads, every turn is before it, as when a start was one.
+            if let Some(last) = agent.turns.last().map(|t| t.n) {
+                store.fence.insert(agent.meta.id.clone(), fence.map_or(last, |f| f.min(last)));
+            }
             store.agents.push(agent);
         }
-        store.new_conversation();
         store.revision = 1;
         store
     }
@@ -1552,6 +1574,11 @@ struct AgentRecord {
     approvals_answered: u32,
     touched: u64,
     next_turn: u64,
+    /// The number of the agent's last turn when the person last started a new conversation (`Store::fence`): nothing up to it is handed
+    /// to a mind, in this run of the shell or in the next (#2128). Read as a bare value so that one that does not read costs only
+    /// the fence, never the agent: a file without a fence that can be read counts all its turns as before the last new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fence: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1668,7 +1695,7 @@ struct CardRecord {
     mask: Option<CardMaskRecord>,
 }
 
-fn serialize(agent: &Agent) -> String {
+fn serialize(agent: &Agent, fence: u64) -> String {
     let meta = &agent.meta;
     let head = Line::Agent(AgentRecord {
         id: meta.id.clone(),
@@ -1699,6 +1726,7 @@ fn serialize(agent: &Agent) -> String {
         approvals_answered: agent.approvals_answered,
         touched: agent.touched,
         next_turn: agent.next_turn,
+        fence: Some(fence.into()),
     });
     let mut lines = vec![serde_json::to_string(&head).unwrap_or_default()];
     let from = agent.turns.len().saturating_sub(PERSIST_TURNS);
@@ -1778,9 +1806,10 @@ const HARNESS_GONE: &str = "Its harness stopped answering.";
 const INTERRUPTED: &str = "The shell stopped while this turn was running.";
 
 /// Read one agent back. `None` when the first line is not an agent: the file is not ours.
-fn parse(text: &str, now: u64) -> Option<Agent> {
+fn parse(text: &str, now: u64) -> Option<(Agent, Option<u64>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let Line::Agent(record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
+    let fence = record.fence.as_ref().and_then(serde_json::Value::as_u64);
     let mut agent = Agent {
         meta: AgentMeta {
             id: record.id,
@@ -1924,7 +1953,7 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
         agent.since = now;
         agent.status = "interrupted when the shell stopped".into();
     }
-    Some(agent)
+    Some((agent, fence))
 }
 
 #[cfg(test)]

@@ -11,9 +11,12 @@ from __future__ import annotations
 from typing import Any, List
 
 
-def usable(turn: Any, tools: Any, history: List[Any]) -> bool:
-    """Whether the first request of this loop is given the record of the chat before the person's words."""
-    if history or not turn.chat[0]:
+def usable(turn: Any, tools: Any, history: List[Any], handed: str = "") -> bool:
+    """Whether the first request of this loop is given the record of the chat before the person's words.
+
+    Never when the desktop has handed the chat over beside this message (`handed`, #2128 part 5): what stands in the chat on the screen
+    is what the desktop says, and the record is not given as well."""
+    if handed or history or not turn.chat[0]:
         return False                    # the loop has the chat itself, or there was none (a new chat is empty)
     names = tuple(getattr(turn, "chat_read", ()))
     if not names:
@@ -32,9 +35,10 @@ NOT_IN_FRONT = ("[from the desktop, not the person] An earlier part of this chat
                 "carried into this conversation. If they speak of it, say you no longer have it here; never say it did not happen.")
 
 
-def held_back(turn: Any, history: List[Any]) -> bool:
-    """Whether a record with private reads was left out of this chat's first request (`usable` said no), and the model is to be told."""
-    return bool(not history and turn.chat[0] and tuple(getattr(turn, "chat_read", ())))
+def held_back(turn: Any, history: List[Any], handed: str = "") -> bool:
+    """Whether a record with private reads was left out of this chat's first request (`usable` said no), and the model is to be told.
+    Not when the desktop's own text of the chat is in front of it."""
+    return bool(not handed and not history and turn.chat[0] and tuple(getattr(turn, "chat_read", ())))
 
 
 def told(text: str) -> str:

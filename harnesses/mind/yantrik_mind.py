@@ -380,8 +380,9 @@ class MindFront(PlainLoop):
         heard = getattr(self.tools, "heard", None)
         if heard is not None:
             heard(turn.text)
-        self._with_record = chat_again.usable(turn, self.tools, self.messages)
-        self._left_out = not self._with_record and chat_again.held_back(turn, self.messages)
+        handed = handed_over(turn)
+        self._with_record = chat_again.usable(turn, self.tools, self.messages, handed)
+        self._left_out = not self._with_record and chat_again.held_back(turn, self.messages, handed)
         if self._with_record:
             given = getattr(self.tools, "record_given", None)
             if given is not None:
