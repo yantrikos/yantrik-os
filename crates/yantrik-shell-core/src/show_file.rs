@@ -1,8 +1,9 @@
 //! A made or named file, shown on the person's own screen (#2153, part of #2150).
 
-use crate::agent_open::Handler;
+use crate::agent_open::{is_yantrik_app, Handler, BROWSER_GO_TYPES};
 use crate::apps::DesktopEntry;
-use crate::show_app::Situation;
+use crate::office::is_libreoffice;
+use crate::show_app::{gate, Situation};
 
 /// What the file system says of the file, read by the caller.
 #[derive(Debug, Clone, Copy)]
@@ -18,16 +19,89 @@ pub struct Opened {
     pub answer: String,
 }
 
-/// Whether a file may be shown now, by the app the person's own rule picked.
+/// What runs, or unpacks into what runs: never opened, whatever app the person has for it.
+const RUNS: &[&str] = &[
+    "desktop", "sh", "bash", "zsh", "fish", "command", "run", "bin", "appimage", "exe", "msi", "bat", "cmd", "com", "scr", "jar",
+    "py", "pl", "rb", "php", "lua", "ps1", "vbs", "deb", "rpm", "snap", "flatpakref", "apk", "so", "service", "timer", "socket",
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "iso", "dmg",
+];
+
+/// Local types that open in the editor, the viewers or the office apps, beside the browser's own.
+const OTHER_TYPES: &[&str] = &[
+    "pdf", "log", "tsv", "yaml", "yml", "toml", "ini", "rtf", "docx", "doc", "odt", "xlsx", "xls", "ods", "pptx", "ppt", "odp",
+    "tif", "tiff",
+];
+
+fn extension(file: &str) -> Option<String> {
+    let (stem, ext) = file.trim().rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_lowercase())
+}
+
+fn known(ext: &str) -> bool {
+    OTHER_TYPES.contains(&ext) || BROWSER_GO_TYPES.iter().any(|t| t.trim_start_matches('.') == ext)
+}
+
+fn refused(file: &str, why: &str) -> String {
+    format!("{why} so nothing was opened; the person can open {file} from Files.")
+}
+
+/// An installed app that is neither LibreOffice nor a shell or a terminal, which may open a PDF.
+fn plain_viewer(entry: &DesktopEntry) -> bool {
+    let program = entry.exec.split_whitespace().next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+    !is_libreoffice(entry)
+        && !entry.categories.to_lowercase().contains("terminalemulator")
+        && !matches!(program, "sh" | "bash" | "zsh" | "env" | "xterm" | "foot" | "x-terminal-emulator" | "python" | "python3")
+}
+
+/// Whether a file may be shown now, by the app the person's own rule picked. `file` is its name,
+/// `handler` that app, `s` the shell's own record of the turn.
 pub fn decide(file: &str, facts: FileFacts, handler: Handler, s: &Situation) -> Result<Opened, String> {
-    let _ = (file, facts, handler, s);
-    Err("not yet".into())
+    gate(s)?;
+    let Some(ext) = extension(file) else {
+        return Err(refused(file, "This file has no type a mind may open for the person,"));
+    };
+    if RUNS.contains(&ext.as_str()) || facts.executable {
+        return Err(refused(file, "This file would run, and nothing that runs is opened for the person,"));
+    }
+    if !known(&ext) {
+        return Err(refused(file, &format!("`.{ext}` is a type that is not known to be safe to open,")));
+    }
+    if !facts.regular {
+        return Err(refused(file, "This is not a regular file,"));
+    }
+    let entry = |id: &str| {
+        let stem = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());
+        s.installed.iter().find(|e| e.app_id.eq_ignore_ascii_case(stem))
+    };
+    let allowed = match handler {
+        Handler::ImageViewer | Handler::TextEditor | Handler::Browser => true,
+        Handler::MediaPlayer => false,
+        Handler::Desktop(id) => entry(id).is_some_and(|e| is_yantrik_app(e) || (ext == "pdf" && plain_viewer(e))),
+    };
+    if !allowed {
+        return Err(refused(file, "No app of the person's that is safe for a mind to start opens this,"));
+    }
+    Ok(Opened {
+        receipt: format!("Opened {file} for you"),
+        answer: format!("{file} is coming up in {} now; nothing more to do for that.", app_words(handler, s.installed)),
+    })
 }
 
 /// The name of an app as the answer says it.
 pub fn app_words(handler: Handler, installed: &[DesktopEntry]) -> String {
-    let _ = (handler, installed);
-    String::new()
+    match handler {
+        Handler::Browser => "the browser".into(),
+        Handler::ImageViewer => "Images".into(),
+        Handler::TextEditor => "the editor".into(),
+        Handler::MediaPlayer => "the media player".into(),
+        Handler::Desktop(id) => {
+            let stem = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());
+            installed
+                .iter()
+                .find(|e| e.app_id.eq_ignore_ascii_case(stem) && !e.name.is_empty())
+                .map_or_else(|| stem.to_string(), |e| e.name.clone())
+        }
+    }
 }
 
 #[cfg(test)]

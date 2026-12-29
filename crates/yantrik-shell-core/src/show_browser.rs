@@ -5,10 +5,22 @@
 
 use crate::apps::DesktopEntry;
 
-/// `installed` with the browser route added as an entry, when this machine has a browser.
+/// The names a person says for the browser they have.
+const NAMES: &[&str] = &["browser", "web-browser", "the-browser", "my-browser", "chromium", "chrome", "google-chrome", "firefox"];
+
+/// `installed` with the browser route added as an entry, when this machine has a browser. It goes
+/// last, so an entry the catalogue has under a name is found first and launched as it always was.
 pub fn with_browser(installed: &[DesktopEntry], has_browser: bool) -> Vec<DesktopEntry> {
-    let _ = has_browser;
-    installed.to_vec()
+    let mut all = installed.to_vec();
+    if has_browser && !all.iter().any(|e| e.app_id == "browser") {
+        all.push(DesktopEntry {
+            app_id: "browser".into(),
+            name: "Browser".into(),
+            aliases: NAMES.iter().map(|n| (*n).to_string()).collect(),
+            ..Default::default()
+        });
+    }
+    all
 }
 
 #[cfg(test)]
