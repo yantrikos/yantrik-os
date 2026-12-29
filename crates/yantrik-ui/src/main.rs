@@ -302,6 +302,7 @@ mod say_folders;
 mod say_lane;
 mod setting_places;
 mod setting_words;
+mod theme_style;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
 mod notification_sender;

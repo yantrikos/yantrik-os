@@ -21,16 +21,46 @@ pub(crate) fn lookup(words: &str) -> Found {
         .map_or(Found::None, Found::One)
 }
 
+/// What speech puts in front of a question and nothing else: fillers and politeness. A word
+/// that is not one of these (a name, "tell", "write", "ask") is the person speaking to somebody
+/// else, and the sentence stays with the mind.
+const STRAY: &[&str] = &[
+    "in", "the", "please", "um", "uh", "hmm", "okay", "ok", "so", "hey", "hi", "now", "and", "well", "just", "can", "you", "could",
+    "would", "i", "want", "like", "to", "then", "actually", "oh", "right", "yantrik", "computer",
+];
+
+/// The most stray words taken off the front.
+const MOST_STRAY: usize = 4;
+
+/// `text` without the stray words in front of the question, if the question is behind them.
+/// Without a question after them the words are given back, and nothing changes for what was typed.
+fn without_stray_words(text: &str) -> &str {
+    const ASKS: &[&str] = &["where do i ", "where can i ", "show me where ", "how do i "];
+    let mut rest = text;
+    for _ in 0..=MOST_STRAY {
+        if ASKS.iter().any(|a| rest.starts_with(a)) {
+            return rest;
+        }
+        match rest.split_once(' ') {
+            Some((word, after)) if STRAY.contains(&word.trim_matches(|c: char| !c.is_alphanumeric())) => rest = after.trim_start(),
+            _ => break,
+        }
+    }
+    text
+}
+
 pub(crate) fn subject(text: &str) -> Option<String> {
     if text.len() > 200 || text.chars().any(char::is_control) {
         return None;
     }
     let lower = text.trim().trim_end_matches(['?', '.', '!']).to_lowercase();
+    let lower = without_stray_words(&lower);
     let mut rest = [
         "where do i ",
         "where can i ",
         "show me where to ",
         "show me where i can ",
+        "show me where i ",
         "show me where ",
         "how do i ",
     ]
@@ -55,6 +85,9 @@ pub(crate) fn subject(text: &str) -> Option<String> {
             "choose ",
             "turn on ",
             "turn off ",
+            "turn the ",
+            "switch the ",
+            "put the ",
             "disable ",
             "review ",
             "enable ",
@@ -119,7 +152,7 @@ pub fn directory(text: &str) -> Option<String> {
     if question(text).is_some() || !mentions_settings(&subject(text)?) {
         return None;
     }
-    let mut note = String::from("From the Yantrik desktop for this turn only. Settings by page (availability varies by device).");
+    let mut note = String::from("From the Yantrik desktop for this turn only. Settings by page (availability varies by device). To find one control, call `shell.show_where` with words, e.g. {\"words\": \"dark mode\"}; it changes no setting.");
     for (i, page) in PAGES.iter().enumerate() {
         let names: Vec<_> = PLACES.iter().filter(|p| p.page == i as i32).map(|p| p.name).collect();
         note.push_str(&format!("\n{page} - {}", names.join(", ")));

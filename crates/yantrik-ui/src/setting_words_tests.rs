@@ -59,8 +59,8 @@ fn a_sentence_about_something_else_stays_with_the_mind() {
 
 #[test]
 fn at_most_four_stray_words() {
-    assert!(question("well um so hey where do I turn the dark mode").is_none(), "five before it");
-    assert_eq!(question("um so hey where do I turn the dark mode"), dark(), "four");
+    assert!(question("well um so hey now where do I turn the dark mode").is_none(), "five before it");
+    assert_eq!(question("well um so hey where do I turn the dark mode"), dark(), "four");
 }
 
 #[test]

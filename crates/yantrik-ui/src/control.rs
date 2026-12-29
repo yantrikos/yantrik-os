@@ -1149,7 +1149,7 @@ pub fn publish(
                 // is refused before describe runs (`yantrik_ipc_transport::privacy`).
                 .with("private", crate::private_mode::is_on())
                 // The theme in use and the ones to choose from (`set_theme`).
-                .with("theme", crate::wire::theme::for_describe(ui.get_settings_theme().as_str()))
+                .with("theme", crate::wire::theme::for_describe(ui.get_settings_theme().as_str(), ui.get_settings_dark_mode()))
                 // The desktop's icons: names, kinds and places, never what is in a file (`desktop_place`,
                 // `desktop_archive`). See `bench::describe`.
                 .with("desktop", crate::bench::describe::for_describe())

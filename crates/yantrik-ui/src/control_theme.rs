@@ -127,7 +127,9 @@ mod tests {
     /// Describe lists exactly the themes the action accepts.
     #[test]
     fn describe_lists_the_themes_the_action_accepts() {
-        let say = crate::wire::theme::for_describe("lake");
+        let say = crate::wire::theme::for_describe("lake", false);
+        assert_eq!(say["style"]["on"], "light");
+        assert_eq!(say["style"]["for_every_theme"], true);
         for t in say["themes"].as_array().unwrap() {
             assert!(crate::wire::theme::find(t["id"].as_str().unwrap()).is_some());
         }
