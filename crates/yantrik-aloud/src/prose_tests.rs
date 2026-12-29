@@ -177,3 +177,16 @@ fn a_call_with_its_arguments_in_a_bracket_on_one_line_is_not_read() {
     said.extend(p.finish());
     assert_eq!(said, ["It is sunny.", "And warm.", "f(x) is a function."]);
 }
+
+#[test]
+fn a_point_that_begins_in_bold_is_read_and_a_rule_is_not() {
+    for (answer, said) in [
+        ("- **Milk** is low.", vec!["Milk is low."]),
+        ("* **Milk** is low.\n- __Bread__ is there.", vec!["Milk is low.", "Bread is there."]),
+        ("***Milk*** is low.", vec!["Milk is low."]),
+        ("1. **Milk** is low.", vec!["Milk is low."]),
+        ("One.\n---\nTwo.\n* * *\nThree.\n=====\n", vec!["One.", "Two.", "Three."]),
+    ] {
+        assert_eq!(crate::table_tests::always("hi", answer), said, "{answer}");
+    }
+}

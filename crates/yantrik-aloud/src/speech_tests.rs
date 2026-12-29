@@ -45,6 +45,37 @@ fn a_time_gets_its_part_of_the_day_only_with_a_sign_of_it() {
     }
 }
 
+/// Minds write times, dates and numbers in bold, in brackets and in quotes: they are read as if nothing stood around them.
+#[test]
+fn a_mark_or_a_bracket_around_it_changes_nothing() {
+    for (written, said) in [
+        ("09:00", "nine o'clock"),
+        ("21:15", "nine fifteen in the evening"),
+        ("10:00-11:30", "ten to eleven thirty"),
+        ("9:15 PM", "nine fifteen in the evening"),
+        ("Wed 30 Dec", "Wednesday, the 30th of December"),
+        ("3 March", "3 March"),
+        ("2026-12-29", "29 December 2026"),
+        ("5 \u{b0}C", "5 degrees Celsius"),
+        ("16GB", "16 gigabytes"),
+        ("~5 minutes", "about 5 minutes"),
+    ] {
+        for (open, close) in [("", ""), ("**", "**"), ("*", "*"), ("_", "_"), ("__", "__"), ("~~", "~~"), ("(", ")"), ("[", "]"), ("\"", "\""), ("\u{201c}", "\u{201d}"), ("**(", ")**")] {
+            assert_eq!(heard(&format!("Meet the others at {open}{written}{close} there.")), [format!("Meet the others at {said} there.")]);
+            // The full stop outside the marks, and inside them.
+            assert_eq!(heard(&format!("Meet the others at {open}{written}{close}.")), [format!("Meet the others at {said}.")]);
+            assert_eq!(heard(&format!("Meet the others at {open}{written}.{close}")), [format!("Meet the others at {said}.")]);
+        }
+    }
+    // The whole sentence in bold, and one as it was heard on a machine.
+    assert_eq!(heard("**Call the dentist at 09:00**."), ["Call the dentist at nine o'clock."]);
+    assert_eq!(heard("- **09:00** Call the dentist at the corner"), ["nine o'clock Call the dentist at the corner"]);
+    assert_eq!(
+        heard("Tomorrow (Wed 30 Dec) you have one thing: **Call the dentist at 09:00**."),
+        ["Tomorrow Wednesday, the 30th of December you have one thing: Call the dentist at nine o'clock."]
+    );
+}
+
 #[test]
 fn only_an_answer_in_english_is_rewritten() {
     for s in [

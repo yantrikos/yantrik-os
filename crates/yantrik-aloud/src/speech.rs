@@ -81,9 +81,20 @@ fn without_formula_brackets(s: &str) -> (String, bool) {
     (out, left)
 }
 
+/// A token without the marks, brackets and quotes around it, which keeps the stops that end it: `**09:00**.` and `(09:00.)` are `09:00.`.
+/// Minds write times and dates that way, and every rule below looks at the token alone.
+fn bare(t: &str) -> String {
+    let mark = |c: char| matches!(c, '*' | '_' | '(' | ')' | '[' | ']' | '"' | '\'' | '\u{2018}'..='\u{201f}');
+    let t = t.replace("~~", "");
+    let t = t.trim_start_matches(mark);
+    let body = t.trim_end_matches(|c: char| mark(c) || matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+    let stops: String = t[body.len()..].chars().filter(|c| !mark(*c)).collect();
+    format!("{body}{stops}")
+}
+
 /// A token without the signs that end it, and those signs.
 fn split_tail(t: &str) -> (&str, &str) {
-    let core = t.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
+    let core = t.trim_end_matches(['.', ',', ';', ':', '!', '?']);
     (core, &t[core.len()..])
 }
 
@@ -231,7 +242,8 @@ pub fn say(sentence: &str) -> (String, bool) {
     for arrow in ["->", "=>", "\u{2192}", "\u{21d2}", "\u{27f6}", "\u{27f9}", "\u{2190}", "\u{21d0}"] {
         text = text.replace(&format!(" {arrow} "), ", ").replace(arrow, ", ");
     }
-    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let bared: Vec<String> = text.split_whitespace().map(bare).collect();
+    let tokens: Vec<&str> = bared.iter().map(String::as_str).filter(|t| !t.is_empty()).collect();
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {

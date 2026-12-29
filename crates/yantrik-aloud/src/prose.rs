@@ -268,7 +268,8 @@ impl Prose {
             return Some(Kind::Skip);
         }
         if t.len() >= 3 && t.chars().all(|c| matches!(c, '-' | '*' | '_' | '=' | ' ')) {
-            return Some(Kind::Skip);
+            // A rule (`---`), once the line ends so or is long: `- **` is how a list's point with a bold head begins.
+            return (ended || t.len() > 8).then_some(Kind::Skip);
         }
         if is_receipt(t) {
             return Some(Kind::Skip);
