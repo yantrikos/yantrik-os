@@ -21,7 +21,7 @@ pub(crate) struct Call {
     /// The account's entry says the old way (`chat/completions`), for the account this call is sent to.
     old_way: std::sync::atomic::AtomicBool,
     /// How many kept thinking blocks the provider left out of this call's request.
-    thinking_dropped: OnceLock<Arc<std::sync::atomic::AtomicU32>>,
+    thinking_dropped: Arc<std::sync::atomic::AtomicU32>,
     /// What the one send after a personal press must go to, and nothing else.
     pinned: OnceLock<Pin>,
     /// What this call named before any move (`<account>/<model>`).
@@ -95,7 +95,7 @@ impl Gateway {
             agent: OnceLock::new(),
             harness: OnceLock::new(),
             old_way: Default::default(),
-            thinking_dropped: OnceLock::new(),
+            thinking_dropped: Default::default(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
             run: OnceLock::new(),
@@ -206,15 +206,14 @@ pub(crate) fn note_harness(harness: &str) {
     }
 }
 
-/// The counter a native send adds the provider's dropped thinking blocks to; the call's log line reads it.
-pub(crate) fn track_thinking_dropped(counter: Arc<std::sync::atomic::AtomicU32>) {
-    if let Some(call) = current() {
-        let _ = call.thinking_dropped.set(counter);
-    }
+/// The one counter of this call: every send of it (a resend, a move) adds the provider's dropped thinking blocks to it, and the call's log
+/// line reads it once at the end. Outside a call, a counter of its own.
+pub(crate) fn thinking_counter() -> Arc<std::sync::atomic::AtomicU32> {
+    current().map(|c| c.thinking_dropped.clone()).unwrap_or_default()
 }
 
 pub(crate) fn thinking_dropped() -> u32 {
-    current().and_then(|c| c.thinking_dropped.get().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))).unwrap_or(0)
+    current().map_or(0, |c| c.thinking_dropped.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 pub(crate) fn note_requested(id: String) {

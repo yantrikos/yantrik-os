@@ -27,12 +27,13 @@ struct Claudes {
     second: bool,
     /// The way of each account (`claude`, `claude2`), as it is asked for: the nth answer of `target` for the first.
     ways: Vec<(Way, Way)>,
-    asks: AtomicUsize,
+    /// The person changed the entry: from now on the second of `ways` stands.
+    changed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Claudes {
     fn new(second: bool, ways: Vec<(Way, Way)>) -> Claudes {
-        Claudes { second, ways, asks: AtomicUsize::new(0) }
+        Claudes { second, ways, changed: Default::default() }
     }
 }
 
@@ -46,8 +47,7 @@ impl Accounts for Claudes {
         all
     }
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal> {
-        let n = self.asks.fetch_add(1, Ordering::SeqCst);
-        let pick = self.ways[n.min(self.ways.len() - 1)];
+        let pick = if self.changed.load(Ordering::SeqCst) { self.ways[self.ways.len() - 1] } else { self.ways[0] };
         let (base, way) = match account {
             "claude" => ("https://api.anthropic.com/v1", pick.0),
             "claude2" => ("https://api.anthropic.com:443/v1", pick.1),
@@ -240,20 +240,22 @@ fn a_call_that_moves_to_another_account_goes_the_second_ones_way() {
 #[test]
 fn a_resend_goes_the_way_the_account_has_now() {
     // The person changed the account's entry while the first send waited: the resend is routed again and goes the new way.
-    struct Limit(Spy);
+    struct Limit(Spy, Arc<std::sync::atomic::AtomicBool>);
     impl Upstream for Limit {
         fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
             let n = self.0.sends.lock().unwrap().len();
             let reply = self.0.chat(base_url, key, body)?;
             if n == 0 {
+                self.1.store(true, Ordering::SeqCst);
                 return Ok(Reply { status: 429, retry_after: Some(Duration::from_secs(1)), content_type: "application/json".into(), body: Box::new(Cursor::new(b"{\"error\":{\"message\":\"slow\"}}".to_vec())), ..reply });
             }
             Ok(reply)
         }
         fn wait(&self, _d: Duration) {}
     }
-    let spy = Arc::new(Limit(Spy { sends: Mutex::new(Vec::new()), first: Mutex::new(None) }));
-    let r = rig(Claudes::new(false, vec![(Way::Messages, Way::Messages), (Way::Messages, Way::Messages), (Way::ChatCompletions, Way::Messages)]), spy.clone());
+    let accounts = Claudes::new(false, vec![(Way::Messages, Way::Messages), (Way::ChatCompletions, Way::Messages)]);
+    let spy = Arc::new(Limit(Spy { sends: Mutex::new(Vec::new()), first: Mutex::new(None) }, accounts.changed.clone()));
+    let r = rig(accounts, spy.clone());
     let (status, text) = chat(&r, &r.pi, json!({"messages": [{"role": "user", "content": "q"}]}));
     assert_eq!(status, 200, "{text}");
     let sends = spy.0.sends.lock().unwrap().clone();

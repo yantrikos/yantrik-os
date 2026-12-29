@@ -28,6 +28,9 @@ pub(crate) struct Chunks {
     counted: bool,
     /// The chunks of tool calls, held until the stop reason is known: a refusal after a whole call does not run it.
     held: Vec<Value>,
+    /// The least time between two signs of life, and when the last one was written.
+    beat: std::time::Duration,
+    last_beat: Option<std::time::Instant>,
     said_text: bool,
     grant: String,
     pending: Vec<u8>,
@@ -48,7 +51,7 @@ pub(crate) struct Chunks {
 impl Chunks {
     pub(crate) fn new(inner: Box<dyn Read + Send>, ctx: &Ctx, model: &str) -> Chunks {
         Chunks {
-            inner, kept: ctx.kept.clone(), drops: ctx.drops.clone(), counted: false, held: Vec::new(), said_text: false, grant: ctx.grant.to_string(), pending: Vec::new(), out: VecDeque::new(), id: "chatcmpl-native".into(), model: model.into(), usage: json!({}),
+            inner, kept: ctx.kept.clone(), drops: ctx.drops.clone(), counted: false, held: Vec::new(), beat: ctx.beat, last_beat: None, said_text: false, grant: ctx.grant.to_string(), pending: Vec::new(), out: VecDeque::new(), id: "chatcmpl-native".into(), model: model.into(), usage: json!({}),
             blocks: HashMap::new(), tools: 0, tool_ids: Vec::new(), thinking: Vec::new(), said_something: false, stop: None, end: None, finished: false,
         }
     }
@@ -66,6 +69,19 @@ impl Chunks {
     fn hold(&mut self, delta: Value) {
         let c = self.made(delta, None);
         self.held.push(c);
+        self.sign_of_life();
+    }
+
+    /// A comment line that says the answer is under way, though nothing the mind can use came: a ping, an empty piece, a piece held back
+    /// until the stop reason is known. At most one in `beat`; no word of the content is in it. The mind's own reading limit and the
+    /// desktop's quiet watch count it.
+    fn sign_of_life(&mut self) {
+        let now = std::time::Instant::now();
+        if self.last_beat.is_some_and(|at| now.duration_since(at) < self.beat) {
+            return;
+        }
+        self.last_beat = Some(now);
+        self.out.extend(format!("{}\n\n", crate::quiet::WORKING).into_bytes());
     }
 
     /// What the API says it left out of the request (`input_transformations`), once per message.
@@ -116,10 +132,13 @@ impl Chunks {
                 let (index, d) = (v["index"].as_u64().unwrap_or(0), &v["delta"]);
                 match d["type"].as_str() {
                     Some("text_delta") => {
-                        if let Some(t) = d["text"].as_str().filter(|t| !t.is_empty()) {
-                            self.said_something = true;
-                            self.said_text = true;
-                            self.chunk(json!({ "content": t }), None);
+                        match d["text"].as_str().filter(|t| !t.is_empty()) {
+                            Some(t) => {
+                                self.said_something = true;
+                                self.said_text = true;
+                                self.chunk(json!({ "content": t }), None);
+                            }
+                            None => self.sign_of_life(),
                         }
                     }
                     Some("thinking_delta") => {
@@ -127,7 +146,9 @@ impl Chunks {
                         if let Some(Open::Thinking { thought, .. }) = self.blocks.get_mut(&index) {
                             thought.push_str(&t);
                         }
-                        if !t.is_empty() {
+                        if t.is_empty() {
+                            self.sign_of_life();
+                        } else {
                             self.chunk(json!({ "reasoning_content": t }), None);
                         }
                     }
@@ -135,17 +156,21 @@ impl Chunks {
                         if let Some(Open::Thinking { signature, .. }) = self.blocks.get_mut(&index) {
                             signature.push_str(d["signature"].as_str().unwrap_or_default());
                         }
+                        self.sign_of_life();
                     }
                     Some("input_json_delta") => {
                         let piece = d["partial_json"].as_str().unwrap_or_default();
                         let i = self.tools.saturating_sub(1);
-                        if !piece.is_empty() {
+                        if piece.is_empty() {
+                            self.sign_of_life();
+                        } else {
                             self.hold(json!({ "tool_calls": [{ "index": i, "function": { "arguments": piece } }] }));
                         }
                     }
                     _ => {}
                 }
             }
+            Some("ping") => self.sign_of_life(),
             Some("content_block_stop") => {
                 if let Some(Open::Thinking { thought, signature }) = v["index"].as_u64().and_then(|i| self.blocks.remove(&i)) {
                     self.thinking.push(json!({ "type": "thinking", "thinking": thought, "signature": signature }));

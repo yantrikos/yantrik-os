@@ -83,7 +83,10 @@ impl StandIn {
     }
     /// The status the stand-in gives a body sent to it as it is (the translation is not run).
     pub(crate) fn post_for_tests(&self, body: &Value) -> u16 {
-        let headers = [("anthropic-version", "2023-06-01".to_string())];
+        let mut headers = vec![("anthropic-version", "2023-06-01".to_string())];
+        if body["thinking"].get("block_binding").is_some() {
+            headers.push(("anthropic-beta", super::binding::BETA.to_string()));
+        }
         self.post(BASE, &headers, body.to_string().as_bytes()).map(|r| r.status).unwrap_or(0)
     }
     pub(crate) fn sent(&self) -> std::sync::MutexGuard<'_, Vec<Sent>> {

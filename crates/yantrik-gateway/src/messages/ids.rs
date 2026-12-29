@@ -1,5 +1,6 @@
 //! Tool ids the API takes (`^[a-zA-Z0-9_-]+$`, at most 64): an id from another provider, kept in a chat that moved here, is renamed
-//! in the call and in its result alike, and two different ids never become one.
+//! in the call and in its result alike, and two different ids never become one. An id the chat used for two calls (a harness that counts
+//! from zero in each turn) is made two: the later call and its result take a new one, alike.
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,4 +58,48 @@ pub(crate) fn fit(out: &mut Turns) {
             *v = Value::String(new.clone());
         }
     });
+}
+
+/// An id one call already used is never used by a later call: the later call, and the result right after it, get a new id, alike. Two
+/// calls with one id in one message take their results in order.
+pub(crate) fn unique(out: &mut Turns) {
+    let mut taken: HashSet<String> = HashSet::new();
+    each(out, &mut |v| {
+        if let Some(id) = v.as_str() {
+            taken.insert(id.to_string());
+        }
+    });
+    let mut used: HashSet<String> = HashSet::new();
+    for i in 0..out.len() {
+        if out[i].0 != "assistant" {
+            continue;
+        }
+        // Results wait in the next message, in order; the nth result of an id goes with the nth call of it in this message.
+        let mut renamed: Vec<(String, String)> = Vec::new();
+        for b in out[i].1.iter_mut().filter(|b| b["type"] == "tool_use") {
+            let Some(id) = b["id"].as_str().map(str::to_string) else { continue };
+            if used.insert(id.clone()) {
+                continue;
+            }
+            let mut n = 1;
+            let new = loop {
+                n += 1;
+                let tail = format!("_{n}");
+                let candidate = id.chars().take(LONGEST - tail.len()).collect::<String>() + &tail;
+                if taken.insert(candidate.clone()) {
+                    break candidate;
+                }
+            };
+            used.insert(new.clone());
+            b["id"] = Value::String(new.clone());
+            renamed.push((id, new));
+        }
+        if let Some(next) = out.get_mut(i + 1).filter(|n| n.0 == "user") {
+            for (old, new) in renamed {
+                if let Some(r) = next.1.iter_mut().find(|b| b["type"] == "tool_result" && b["tool_use_id"].as_str() == Some(old.as_str())) {
+                    r["tool_use_id"] = Value::String(new);
+                }
+            }
+        }
+    }
 }

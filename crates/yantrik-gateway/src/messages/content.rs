@@ -102,8 +102,10 @@ fn from_the_desktop(text: &str) -> Value {
 
 /// `(system blocks, messages)`. `keep`: the thinking kept for a tool turn goes back with it.
 ///
-/// What is told in the front is the front for good: a system text that comes later in the chat stays where it came, as text of the next
-/// message of the person, marked as the desktop's. A changed front would make every kept thinking block after it invalid.
+/// What is told in the front is the front for good: a system text that comes later in the chat stays where it came, marked as the
+/// desktop's: on the message of the person before it, or, while a call of the model is open, on the message that holds that call's
+/// results. It never moves to a later message, so no message before the newest is rewritten as the chat grows (a changed message
+/// would make every kept thinking block after it invalid).
 pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>, Vec<Value>) {
     let mut system = Vec::new();
     let mut later: Vec<Value> = Vec::new();
@@ -112,10 +114,10 @@ pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>,
         let (role, blocks) = match m["role"].as_str() {
             Some("system" | "developer") => {
                 let said = texts(&m["content"]);
-                if out.is_empty() {
-                    system.extend(said.into_iter().map(text_block));
-                } else {
-                    later.extend(said.iter().map(|t| from_the_desktop(t)));
+                match out.last_mut() {
+                    None => system.extend(said.into_iter().map(text_block)),
+                    Some(("user", b)) => b.extend(said.iter().map(|t| from_the_desktop(t))),
+                    _ => later.extend(said.iter().map(|t| from_the_desktop(t))),
                 }
                 continue;
             }
@@ -125,7 +127,13 @@ pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>,
                 ("user", blocks)
             }
             Some("assistant") => ("assistant", assistant_blocks(m, ctx, keep)),
-            Some("tool") => ("user", tool_result(m).into_iter().collect()),
+            Some("tool") => {
+                let mut blocks: Vec<Value> = tool_result(m).into_iter().collect();
+                if !blocks.is_empty() {
+                    blocks.append(&mut later);
+                }
+                ("user", blocks)
+            }
             _ => continue,
         };
         if blocks.is_empty() {
@@ -148,5 +156,6 @@ pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>,
         blocks.sort_by_key(|b| b["type"] != "tool_result");
     }
     super::ids::fit(&mut out);
+    super::ids::unique(&mut out);
     (system, out.into_iter().map(|(role, content)| json!({ "role": role, "content": content })).collect())
 }

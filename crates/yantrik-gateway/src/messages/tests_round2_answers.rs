@@ -96,12 +96,12 @@ fn an_account_that_refuses_the_binding_controls_gets_the_call_once_more_without_
 }
 
 #[test]
-fn the_memory_of_a_refusal_is_for_that_account_alone() {
+fn the_memory_of_a_refusal_is_for_that_account_and_model_alone() {
     let stand = StandIn::strict_without_binding(vec![tool_step()]);
     let (kept, refused) = (Kept::default(), Refused::default());
     let _ = steps_first(&stand, &kept, &refused);
-    assert!(refused.has(super::binding::account(BASE, Some(KEY))));
-    assert!(!refused.has(super::binding::account(BASE, Some("another-key"))));
+    assert!(refused.has(super::binding::account(BASE, Some(KEY), "claude-sonnet-5-6")));
+    assert!(!refused.has(super::binding::account(BASE, Some("another-key"), "claude-sonnet-5-6")));
 }
 
 fn steps_first(stand: &StandIn, kept: &Kept, refused: &Refused) -> String {

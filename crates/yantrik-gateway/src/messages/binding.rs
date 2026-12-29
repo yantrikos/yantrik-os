@@ -1,4 +1,4 @@
-//! What an account has refused of the thinking-binding controls (#2110, round 2), remembered until the restart.
+//! What an account has refused of the thinking-binding controls (#2110, round 2), remembered until the restart, by account and model.
 //!
 //! The documentation (build-with-claude/preserved-thinking/prefix-checks): the beta header [`BETA`] adds
 //! `thinking.block_binding.prefix_mismatch_behavior`. With `drop_block` a thinking block kept from an earlier step that no longer
@@ -16,10 +16,10 @@ pub(crate) const BETA: &str = "thinking-binding-controls-2026-08-01";
 #[derive(Default)]
 pub(crate) struct Refused(Mutex<HashSet<u64>>);
 
-/// An account as the key and the address make it: a digest, so that nothing of either is held or shown.
-pub(crate) fn account(base_url: &str, key: Option<&str>) -> u64 {
+/// An account as the key and the address make it, and the model asked: a digest, so that nothing of any is held or shown.
+pub(crate) fn account(base_url: &str, key: Option<&str>, model: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (base_url, key).hash(&mut h);
+    (base_url, key, model).hash(&mut h);
     h.finish()
 }
 
@@ -50,10 +50,39 @@ pub(crate) fn dropped(message: &serde_json::Value) -> u32 {
     message["input_transformations"].as_array().map_or(0, |a| a.len() as u32)
 }
 
-/// Whether a 400's words are about the header or the field (and not about the conversation).
-pub(crate) fn is_about_the_controls(error_words: &str) -> bool {
+/// What a 400 on a call that carried kept thinking says it is about. The mismatch error itself names `thinking.block_binding` (its words
+/// are "The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to
+/// "drop_block"."), so the conversation is looked for first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trouble {
+    /// The chat's: something before a kept block changed. Not the account's, never remembered.
+    Conversation,
+    /// The account or the model does not know the header or the field. Remembered.
+    Controls,
+    /// A signature that does not verify, or a block that cannot be modified. Not remembered.
+    Signature,
+}
+
+pub(crate) fn trouble(error_words: &str) -> Option<Trouble> {
     let w = error_words.to_ascii_lowercase();
-    ["block_binding", "prefix_mismatch", "anthropic-beta", "thinking-binding"].iter().any(|k| w.contains(k))
+    if w.contains("different conversation") {
+        return Some(Trouble::Conversation);
+    }
+    if ["block_binding", "prefix_mismatch", "anthropic-beta", "thinking-binding"].iter().any(|k| w.contains(k)) {
+        return Some(Trouble::Controls);
+    }
+    (w.contains("invalid `signature`") || w.contains("invalid signature") || w.contains("cannot be modified")).then_some(Trouble::Signature)
+}
+
+impl Trouble {
+    /// A word for the log: never any of the content.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Trouble::Conversation => "the chat changed",
+            Trouble::Controls => "the account does not take the controls",
+            Trouble::Signature => "a signature did not verify",
+        }
+    }
 }
 
 #[cfg(test)]

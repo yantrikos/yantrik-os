@@ -135,7 +135,8 @@ pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>
     let Ok(openai) = serde_json::from_slice::<Value>(body) else {
         return Some(Ok(refused(400, "The request body must be JSON.")));
     };
-    let account = binding::account(base_url, key);
+    let model = openai["model"].as_str().unwrap_or_default();
+    let account = binding::account(base_url, key, model);
     let mut plan = request::Plan { bind: !ctx.refused.has(account) };
     // An account that refuses the thinking-binding controls is sent the call once more without them (and without the kept blocks); a
     // lost block is no error the person sees.
@@ -164,10 +165,12 @@ pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>
             let mut text = Vec::new();
             let _ = raw.body.take(1 << 20).read_to_end(&mut text);
             let words = serde_json::from_slice::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or_default();
-            let controls = binding::is_about_the_controls(&words);
-            let conversation = words.contains("different conversation");
-            if status == 400 && built.bound && !second_try && (controls || conversation) {
-                if controls {
+            // Kept thinking can be what the API refuses: the call goes once more without it (and without the controls), the person sees
+            // no error. Only an account that does not know the controls is remembered, by model.
+            let trouble = binding::trouble(&words).filter(|t| plan.bind && !second_try && (*t != binding::Trouble::Controls || built.bound));
+            if let (400, Some(trouble)) = (status, trouble) {
+                tracing::warn!(model = %model, why = trouble.word(), "thinking kept for this chat was left out and the call is sent again");
+                if trouble == binding::Trouble::Controls {
                     ctx.refused.note(account);
                 }
                 plan = request::Plan { bind: false };

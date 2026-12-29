@@ -60,6 +60,7 @@ impl Http {
 impl crate::Gateway {
     /// One send to `target`'s account, the way that account's entry says (#2110): the same call from any place that sends.
     pub(crate) fn send_to(&self, target: &crate::policy::Target, body: &[u8]) -> Result<Reply, Unreachable> {
+        crate::interrupt::note_old_way(target.way == crate::messages::Way::ChatCompletions);
         self.upstream.chat(&target.base_url, target.key.as_deref(), body)
     }
 }
@@ -87,8 +88,7 @@ impl Upstream for Http {
         // An account at Anthropic's own address is spoken to in its native API (#2110), unless switched back.
         // The blocks are the harness's own, by its grant: the running turn's agent is empty outside a turn.
         let grant = crate::interrupt::harness().unwrap_or_default();
-        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(crate::interrupt::old_way()), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: Default::default(), beat: crate::messages::BEAT_GAP };
-        crate::interrupt::track_thinking_dropped(native.drops.clone());
+        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(crate::interrupt::old_way()), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: crate::interrupt::thinking_counter(), beat: crate::messages::BEAT_GAP };
         let real = crate::messages::Ureq;
         let wire: &dyn crate::messages::Wire = self.wire.as_deref().unwrap_or(&real);
         if let Some(answer) = crate::messages::chat(wire, &native, base_url, key, body) {

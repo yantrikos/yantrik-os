@@ -48,7 +48,7 @@ fn thinking_is_asked_in_summaries_and_bound_so_that_a_changed_history_drops_a_bl
 #[test]
 fn the_answer_has_room_for_the_thinking_as_the_old_way_gives_it() {
     for (effort, least) in [("medium", 8_192), ("high", 20_480), ("xhigh", 36_864)] {
-        for m in ["claude-sonnet-5-6", "claude-opus-4-8", "claude-haiku-4-5-20251001"] {
+        for m in ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-4-5-20251001"] {
             let named = native(json!({"model": m, "effort": effort, "max_tokens": 4000, "messages": [user("hi")]}));
             assert!(named["max_tokens"].as_u64().unwrap() >= least, "{m} {effort}: {}", named["max_tokens"]);
             let unnamed = native(json!({"model": m, "effort": effort, "messages": [user("hi")]}));

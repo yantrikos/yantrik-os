@@ -650,6 +650,7 @@ fn a_sign_of_life_from_the_translation_counts_as_part_of_the_answer_and_the_gate
         }
         let _ = feeder.send(Some(b"data: [DONE]\n\n".to_vec()));
     });
+    drop(tx);
     let text = rest(&mut w);
     assert!(text.contains("[DONE]"));
     assert!(spy.lines.lock().unwrap().is_empty(), "400 ms of signs of life every 50 ms is not 150 ms of quiet");

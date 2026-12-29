@@ -32,10 +32,13 @@ pub(crate) fn translate_with(openai: &Value, ctx: &Ctx, plan: Plan) -> Built {
     let stream = openai["stream"].as_bool() == Some(true);
     let model = openai["model"].as_str().unwrap_or_default();
     let asked = asked_effort(openai);
-    let (system, messages) = content::convert(openai["messages"].as_array().map(Vec::as_slice).unwrap_or_default(), ctx, plan.bind);
     let named = ["max_tokens", "max_completion_tokens"].iter().find_map(|k| openai[*k].as_u64()).filter(|n| *n > 0);
 
     let mut body = json!({ "model": model });
+    // What thinking the call gets is decided first: what is sent for the rest (kept blocks, a forced tool) follows from it.
+    let least = effort::apply(&mut body, model, asked, named);
+    let thinks = matches!(body["thinking"]["type"].as_str(), Some("adaptive" | "enabled"));
+    let (system, messages) = content::convert(openai["messages"].as_array().map(Vec::as_slice).unwrap_or_default(), ctx, plan.bind && thinks);
     if stream {
         body["stream"] = json!(true);
     }
@@ -46,11 +49,10 @@ pub(crate) fn translate_with(openai: &Value, ctx: &Ctx, plan: Plan) -> Built {
     let tools = tools::convert(&openai["tools"]);
     if !tools.is_empty() {
         body["tools"] = json!(tools);
-        if let Some(choice) = tools::choice(openai, model) {
+        if let Some(choice) = tools::choice(openai, model, body["thinking"]["type"] == "enabled") {
             body["tool_choice"] = choice;
         }
     }
-    let least = effort::apply(&mut body, model, asked);
     let max = named.unwrap_or_else(|| effort::default_max_tokens(asked));
     body["max_tokens"] = json!(max.max(least.unwrap_or(0)));
     // No sampling field is ever sent: the newest models answer a 400 to `temperature`, `top_p` and `top_k` with thinking on.
