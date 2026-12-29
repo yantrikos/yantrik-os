@@ -52,6 +52,7 @@ fn web_question(card: &Card) -> Option<(String, String)> {
             let words = field(second, "words")?;
             let destination = match place.as_str() {
                 "DuckDuckGo, and Google if that fails" => "DuckDuckGo, or to Google if that fails",
+                "Groq, or DuckDuckGo and Google if that fails" => "Groq, or to DuckDuckGo and Google if that fails",
                 "your SearXNG" => "your SearXNG",
                 _ => return None,
             };
