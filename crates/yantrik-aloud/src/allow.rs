@@ -13,8 +13,8 @@ pub fn refuses(sentence: &str) -> bool {
     if w.iter().any(|w| w == "allow") {
         return true;
     }
-    // "The desktop asks ...", "Yantrik wants ...": the desktop as the one who speaks. Where it is only spoken of ("the desktop is clean")
-    // a verb of asking must follow; `is`, `has`, `can` and `would` are in the list only for "would like", "is asking", "can I".
+    // "The desktop asks ...", "Yantrik wants ...", "The desktop is asking ...", "Yantrik would like ...": the desktop as the one who speaks.
+    // Where it is only spoken of ("the desktop is clean") a verb of asking must follow.
     w.windows(2).any(|p| (p[0] == "desktop" || p[0] == "yantrik") && matches!(p[1].as_str(), "asks" | "asking" | "says" | "wants" | "needs" | "requests" | "requesting" | "requires"))
         || w.windows(3).any(|p| (p[0] == "desktop" || p[0] == "yantrik") && matches!(p[1].as_str(), "is" | "would" | "must") && matches!(p[2].as_str(), "asking" | "like" | "requesting"))
 }
