@@ -215,8 +215,6 @@ class FrontConfig:
     # has no room to act (#1956); cut here, it is told to take a step.
     max_reply_tokens = 8192
     include_usage = True
-    memory = True
-    decider = None
 
     def __init__(self, settings_path: str = "", hosts: Tuple[str, ...] = GATEWAY_HOSTS) -> None:
         self.settings_path = settings_path or os.environ.get("YM_ENV_PATH", "")
