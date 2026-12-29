@@ -57,19 +57,22 @@ pub fn send<T: Send + 'static>(
         let (let_go, still) = (let_go.clone(), gates.wanted.clone());
         move || !let_go.load(Ordering::SeqCst) && still()
     };
-    let answered = match within(limit, move || request(&wanted)) {
+    let ended = within(limit, move || request(&wanted));
+    if !matches!(ended, Within::Done(_)) {
+        let_go.store(true, Ordering::SeqCst);
+    }
+    // A Stop, a lock, Private or Plan mode while it ran: that is what is said, however the request ended.
+    if let Some(why) = (gates.may_go)() {
+        return Err(format!("{why} Nothing is shown."));
+    }
+    let answered = match ended {
         Within::Done(answered) => answered,
         Within::TooSlow => {
-            let_go.store(true, Ordering::SeqCst);
             return Err(failed(gates.failed, &format!("the request took longer than {} seconds, so what it brings, if anything, is not read. Nothing is shown.", limit.as_secs().max(1))));
         }
         Within::Crashed => return Err(failed(gates.failed, "the request stopped without an answer. Nothing is shown.")),
     };
-    let answer = answered.map_err(|why| format!("{} Nothing more was sent.", failed(gates.failed, &why)))?;
-    if let Some(why) = (gates.may_go)() {
-        return Err(format!("{why} Nothing is shown."));
-    }
-    Ok(answer)
+    answered.map_err(|why| format!("{} Nothing more was sent.", failed(gates.failed, &why)))
 }
 
 /// `why` behind the fixed beginning, said once.

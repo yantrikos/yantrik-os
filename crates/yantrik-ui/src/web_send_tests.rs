@@ -101,6 +101,21 @@ fn a_stop_after_the_request_shows_nothing_of_it() {
     assert!(said.contains("stopped") && said.contains("Nothing is shown") && !said.contains("secret"), "{said}");
 }
 
+/// A Stop, a lock or Private mode ends the request with an error of its own: the person's own act is said, not that the web failed.
+#[test]
+fn a_stop_while_the_request_runs_is_said_however_it_ended() {
+    let ends: [fn() -> Result<&'static str, String>; 3] = [
+        || Err("the request is no longer wanted".to_string()),
+        || panic!("as a test"),
+        || { std::thread::sleep(Duration::from_millis(400)); Ok("late") },
+    ];
+    for end in ends {
+        let stand = Stand::new();
+        *stand.stop_after.borrow_mut() = Some(2);
+        assert_eq!(stand.run(Duration::from_millis(100), end).unwrap_err(), "the turn was stopped. Nothing is shown.");
+    }
+}
+
 #[test]
 fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
     let stand = Stand::new();
@@ -113,7 +128,7 @@ fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
         .unwrap_err();
     assert!(began.elapsed() < Duration::from_millis(400), "not waited for: {:?}", began.elapsed());
     assert!(said.contains("took longer than") && said.contains("Nothing is shown"), "{said}");
-    assert_eq!(stand.seen().last(), Some(&"request"), "the answer is not looked at again and nothing is remembered");
+    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_go"]);
 }
 
 /// Whatever ended a request that was sent, its answer begins with the one fixed sentence, said once; what stopped it before does not.
