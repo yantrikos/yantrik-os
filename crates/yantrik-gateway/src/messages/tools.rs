@@ -23,8 +23,11 @@ pub(crate) fn convert(tools: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// `tool_choice` and `parallel_tool_calls`, when there are tools.
-pub(crate) fn choice(body: &Value) -> Option<Value> {
+/// Models that answer a 400 to a forced tool (`any`, `tool`) while they think (documentation: thinking with tool use).
+const NO_FORCED: [&str; 6] = ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-fable-5-2"];
+
+/// `tool_choice` and `parallel_tool_calls`, when there are tools. A forced tool goes out as `auto` for the models that refuse it.
+pub(crate) fn choice(body: &Value, model: &str) -> Option<Value> {
     let mut choice = match &body["tool_choice"] {
         Value::String(s) if s == "none" => json!({ "type": "none" }),
         Value::String(s) if s == "required" => json!({ "type": "any" }),
@@ -36,6 +39,9 @@ pub(crate) fn choice(body: &Value) -> Option<Value> {
         _ if body["parallel_tool_calls"] == json!(false) => json!({ "type": "auto" }),
         _ => return None,
     };
+    if matches!(choice["type"].as_str(), Some("any" | "tool")) && NO_FORCED.iter().any(|m| model.to_ascii_lowercase().starts_with(m)) {
+        choice = json!({ "type": "auto" });
+    }
     if body["parallel_tool_calls"] == json!(false) && choice["type"] != "none" {
         choice["disable_parallel_tool_use"] = json!(true);
     }

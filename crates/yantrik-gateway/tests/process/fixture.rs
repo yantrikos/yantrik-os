@@ -250,7 +250,7 @@ impl Accounts for Shell {
         let port = self
             .provider()
             .ok_or_else(|| Refusal::new(503, "no_shell", "No live shell."))?;
-        Ok(Target {
+        Ok(Target { way: Default::default(),
             account: account.into(),
             model: model.into(),
             base_url: format!("http://127.0.0.1:{port}/v1"),

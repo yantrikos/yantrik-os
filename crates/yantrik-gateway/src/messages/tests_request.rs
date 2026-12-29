@@ -24,8 +24,9 @@ fn system_and_developer_texts_become_system_blocks_in_order_and_empty_ones_are_l
         {"role": "system", "content": "one"}, {"role": "developer", "content": [{"type": "text", "text": "two"}, {"type": "text", "text": ""}]},
         {"role": "system", "content": ""}, {"role": "user", "content": "hi"}, {"role": "system", "content": "late"}]}));
     let texts: Vec<_> = n["system"].as_array().unwrap().iter().map(|b| (b["type"].as_str().unwrap(), b["text"].as_str().unwrap())).collect();
-    assert_eq!(texts, vec![("text", "one"), ("text", "two"), ("text", "late")]);
+    assert_eq!(texts, vec![("text", "one"), ("text", "two")], "a text that comes later is not moved to the front (round 2)");
     assert_eq!(n["messages"].as_array().unwrap().len(), 1);
+    assert!(n["messages"][0]["content"].to_string().contains("late"), "it stays in the chat, in the last message");
 }
 
 #[test]
@@ -110,7 +111,7 @@ fn tools_become_name_description_input_schema_and_a_tool_of_anthropics_own_is_ne
 fn tool_choice_auto_none_required_and_one_function_and_no_parallel_calls() {
     let tool = json!([{"type": "function", "function": {"name": "a", "parameters": {"type": "object"}}}]);
     let with = |choice: Value, parallel: Option<bool>| {
-        let mut b = json!({"model": "claude-sonnet-5-6", "messages": [{"role": "user", "content": "x"}], "tools": tool, "tool_choice": choice});
+        let mut b = json!({"model": "claude-haiku-4-5-20251001", "messages": [{"role": "user", "content": "x"}], "tools": tool, "tool_choice": choice});
         if let Some(p) = parallel {
             b["parallel_tool_calls"] = json!(p);
         }
@@ -162,7 +163,8 @@ fn the_persons_pick_is_the_models_own_words_adaptive_effort_on_the_new_models_an
         for model in ["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5"] {
             let n = on(model, word);
             assert_eq!(n["output_config"]["effort"], said, "{model} {word}");
-            assert!(n.get("thinking").is_none(), "{model}: thinking is never switched off or given a budget there");
+            assert_eq!(n["thinking"]["type"], "adaptive", "{model}: thinking is never switched off or given a budget there");
+            assert!(n["thinking"].get("budget_tokens").is_none());
         }
     }
     // The models that do not take xhigh are given their highest.
@@ -175,7 +177,8 @@ fn the_persons_pick_is_the_models_own_words_adaptive_effort_on_the_new_models_an
     assert!(n.get("output_config").is_none());
     // Nothing asked: nothing set.
     let n = native(json!({"model": "claude-sonnet-5-6", "messages": [{"role": "user", "content": "x"}]}));
-    assert!(n.get("output_config").is_none() && n.get("thinking").is_none());
+    assert!(n.get("output_config").is_none());
+    assert_eq!(n["thinking"]["type"], "adaptive");
 }
 
 #[test]
@@ -186,10 +189,11 @@ fn cache_points_after_the_last_tool_the_last_system_block_and_the_newest_message
         {"role": "tool", "tool_call_id": "t1", "content": "r"}],
         "tools": [{"type": "function", "function": {"name": "a"}}, {"type": "function", "function": {"name": "b"}}]}));
     let ephemeral = json!({"type": "ephemeral"});
+    let hour = json!({"type": "ephemeral", "ttl": "1h"});
     assert!(n["tools"][0].get("cache_control").is_none());
-    assert_eq!(n["tools"][1]["cache_control"], ephemeral);
+    assert_eq!(n["tools"][1]["cache_control"], hour);
     assert!(n["system"][0].get("cache_control").is_none());
-    assert_eq!(n["system"][1]["cache_control"], ephemeral);
+    assert_eq!(n["system"][1]["cache_control"], hour);
     let last = n["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["content"].as_array().unwrap().last().unwrap()["cache_control"], ephemeral);
     assert_eq!(count_cache_points(&n), 3);
@@ -200,13 +204,12 @@ fn cache_points_after_the_last_tool_the_last_system_block_and_the_newest_message
 
 #[test]
 fn a_cache_point_never_stands_on_a_thinking_block_or_an_empty_text() {
-    let kept = Kept::default();
-    kept.put("pi", &["t1".to_string()], vec![json!({"type": "thinking", "thinking": "hm", "signature": "sig"})]);
-    let n = translate(&json!({"model": "claude-sonnet-5-6", "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "a", "arguments": "{}"}}]}]}), &ctx(&kept)).body;
-    let last = n["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap().clone();
-    assert_eq!(last[0]["type"], "thinking");
-    assert!(last[0].get("cache_control").is_none());
-    assert_eq!(count_cache_points(&n), 1);
+    let mut body = json!({"messages": [{"role": "user", "content": [{"type": "text", "text": "q"}]},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm", "signature": "sig"}, {"type": "text", "text": "  "}]}]});
+    super::cache::mark(&mut body);
+    let last = body["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap().clone();
+    assert!(last.iter().all(|b| b.get("cache_control").is_none()), "{last:?}");
+    assert_eq!(count_cache_points(&body), 0, "a message of nothing a point may stand on has none");
 }
 
 #[test]

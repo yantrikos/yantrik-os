@@ -18,6 +18,8 @@ pub(crate) struct Call {
     agent: OnceLock<String>,
     /// The harness whose grant this call came in on: whose thinking blocks are kept and read (#2110).
     harness: OnceLock<String>,
+    /// The account's entry says the old way (`chat/completions`), for the account this call is sent to.
+    old_way: std::sync::atomic::AtomicBool,
     /// How many kept thinking blocks the provider left out of this call's request.
     thinking_dropped: OnceLock<Arc<std::sync::atomic::AtomicU32>>,
     /// What the one send after a personal press must go to, and nothing else.
@@ -92,6 +94,7 @@ impl Gateway {
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
             harness: OnceLock::new(),
+            old_way: Default::default(),
             thinking_dropped: OnceLock::new(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
@@ -176,6 +179,20 @@ pub(crate) fn pinned() -> Option<Pin> {
 
 pub(crate) fn agent() -> Option<String> {
     current().and_then(|c| c.agent.get().cloned())
+}
+
+/// The way the entry of the account this call goes to asks for (#2110); a resend of the call goes to the same account.
+pub(crate) fn note_old_way(old: bool) {
+    if let Some(call) = current() {
+        call.old_way.store(old, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn old_way() -> crate::messages::Way {
+    match current().is_some_and(|c| c.old_way.load(std::sync::atomic::Ordering::Relaxed)) {
+        true => crate::messages::Way::ChatCompletions,
+        false => crate::messages::Way::Messages,
+    }
 }
 
 /// The grant's own harness: unlike [`agent`], it is there outside a running turn too.

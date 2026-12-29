@@ -9,7 +9,7 @@ use yantrik_ml::model_caps::effort::anthropic_budget;
 use yantrik_ml::model_caps::Effort;
 
 /// Whether the model takes `output_config.effort` with adaptive thinking.
-fn adaptive(model: &str) -> bool {
+pub(crate) fn adaptive(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     let Some(rest) = m.strip_prefix("claude-") else { return false };
     // `claude-sonnet-5-6`, `claude-opus-4-8-20260101`, `claude-haiku-4-5-20251001`.
@@ -35,16 +35,20 @@ fn word(model: &str, effort: Effort) -> &'static str {
     }
 }
 
-/// What to put in the body for `effort`: the fields to set, and the least `max_tokens` they need.
+/// What to put in the body for `effort`: the fields to set, and the least `max_tokens` they need (thinking counts in `max_tokens`:
+/// the budget and room for the answer, as the old way, `body.rs`, has it).
+///
+/// The models since 4.6 are always sent `thinking: adaptive`: Opus 4.6 to 4.8 and Sonnet 4.6 do not think without the field, and
+/// on the others it is the same as leaving it out. `display: summarized` brings the thinking, and Claude's short notes between tool
+/// calls, as the other accounts show them (the 5.x models' default is `omitted`).
 pub(crate) fn apply(body: &mut Value, model: &str, effort: Option<Effort>) -> Option<u64> {
-    let effort = effort?;
     if adaptive(model) {
+        body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+        let effort = effort?;
         body["output_config"] = json!({ "effort": word(model, effort) });
-        return None;
+        return (effort != Effort::Easy).then(|| anthropic_budget(effort) as u64 + 4096);
     }
-    if effort == Effort::Easy {
-        return None;
-    }
+    let effort = effort.filter(|e| *e != Effort::Easy)?;
     let budget = anthropic_budget(effort);
     body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
     Some(budget as u64 + 4096)

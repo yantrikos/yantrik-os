@@ -53,10 +53,10 @@ fn input(arguments: &Value) -> Value {
     }
 }
 
-fn assistant_blocks(m: &Value, ctx: &Ctx) -> Vec<Value> {
+fn assistant_blocks(m: &Value, ctx: &Ctx, keep: bool) -> Vec<Value> {
     let calls: Vec<&Value> = m["tool_calls"].as_array().map(|c| c.iter().filter(|c| c["id"].is_string()).collect()).unwrap_or_default();
     // The thinking this tool turn began with, whole and first.
-    let mut blocks = calls.iter().find_map(|c| ctx.kept.get(ctx.grant, c["id"].as_str()?)).unwrap_or_default();
+    let mut blocks = if keep { calls.iter().find_map(|c| ctx.kept.get(ctx.grant, c["id"].as_str()?)).unwrap_or_default() } else { Vec::new() };
     blocks.extend(texts(&m["content"]).into_iter().map(text_block));
     for c in calls {
         let f = &c["function"];
@@ -65,11 +65,29 @@ fn assistant_blocks(m: &Value, ctx: &Ctx) -> Vec<Value> {
     blocks
 }
 
+/// What stands in a result's place when a picture in it cannot be given to the API.
+const PICTURE_LEFT_OUT: &str = "(A picture in this result was left out: it could not be given to Claude.)";
+
+/// A tool's result: its words, and the pictures in it (the API takes images there), or a sentence saying that one was left out.
 fn tool_result(m: &Value) -> Option<Value> {
     let id = m["tool_call_id"].as_str()?;
     let mut block = Map::new();
     block.insert("type".into(), json!("tool_result"));
     block.insert("tool_use_id".into(), json!(id));
+    let has_picture = m["content"].as_array().is_some_and(|p| p.iter().any(|p| p["type"].as_str() == Some("image_url")));
+    if has_picture {
+        let parts = m["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let inner: Vec<Value> = parts
+            .iter()
+            .filter_map(|p| match p["type"].as_str() {
+                Some("image_url") => Some(p["image_url"]["url"].as_str().or_else(|| p["image_url"].as_str()).and_then(image).unwrap_or_else(|| text_block(PICTURE_LEFT_OUT.into()))),
+                Some("text") | None => p["text"].as_str().filter(|t| !t.trim().is_empty()).map(|t| text_block(t.to_string())),
+                _ => None,
+            })
+            .collect();
+        block.insert("content".into(), json!(inner));
+        return Some(Value::Object(block));
+    }
     let text = texts(&m["content"]).join("\n");
     if !text.is_empty() {
         block.insert("content".into(), json!(text));
@@ -77,18 +95,36 @@ fn tool_result(m: &Value) -> Option<Value> {
     Some(Value::Object(block))
 }
 
-/// `(system blocks, messages)`.
-pub(crate) fn convert(messages: &[Value], ctx: &Ctx) -> (Vec<Value>, Vec<Value>) {
+/// A text of the desktop's that came in the middle of a chat, as the person's next message carries it.
+fn from_the_desktop(text: &str) -> Value {
+    text_block(format!("[from the desktop, not the person] {text}"))
+}
+
+/// `(system blocks, messages)`. `keep`: the thinking kept for a tool turn goes back with it.
+///
+/// What is told in the front is the front for good: a system text that comes later in the chat stays where it came, as text of the next
+/// message of the person, marked as the desktop's. A changed front would make every kept thinking block after it invalid.
+pub(crate) fn convert(messages: &[Value], ctx: &Ctx, keep: bool) -> (Vec<Value>, Vec<Value>) {
     let mut system = Vec::new();
+    let mut later: Vec<Value> = Vec::new();
     let mut out: Vec<(&'static str, Vec<Value>)> = Vec::new();
     for m in messages {
         let (role, blocks) = match m["role"].as_str() {
             Some("system" | "developer") => {
-                system.extend(texts(&m["content"]).into_iter().map(text_block));
+                let said = texts(&m["content"]);
+                if out.is_empty() {
+                    system.extend(said.into_iter().map(text_block));
+                } else {
+                    later.extend(said.iter().map(|t| from_the_desktop(t)));
+                }
                 continue;
             }
-            Some("user") => ("user", user_blocks(&m["content"])),
-            Some("assistant") => ("assistant", assistant_blocks(m, ctx)),
+            Some("user") => {
+                let mut blocks = std::mem::take(&mut later);
+                blocks.extend(user_blocks(&m["content"]));
+                ("user", blocks)
+            }
+            Some("assistant") => ("assistant", assistant_blocks(m, ctx, keep)),
             Some("tool") => ("user", tool_result(m).into_iter().collect()),
             _ => continue,
         };
@@ -100,14 +136,17 @@ pub(crate) fn convert(messages: &[Value], ctx: &Ctx) -> (Vec<Value>, Vec<Value>)
             _ => out.push((role, blocks)),
         }
     }
-    // The conversation begins with the person.
-    if out.first().is_some_and(|(r, _)| *r == "assistant") {
-        out.insert(0, ("user", vec![text_block("(The conversation so far.)".into())]));
+    if !later.is_empty() {
+        match out.last_mut() {
+            Some(("user", b)) => b.extend(later),
+            _ => out.push(("user", later)),
+        }
     }
+    super::mend::whole(&mut out);
     // A user message's tool results stand before anything else in it.
-    for (role, blocks) in out.iter_mut().filter(|(r, _)| *r == "user") {
-        let _ = role;
+    for (_, blocks) in out.iter_mut().filter(|(r, _)| *r == "user") {
         blocks.sort_by_key(|b| b["type"] != "tool_result");
     }
+    super::ids::fit(&mut out);
     (system, out.into_iter().map(|(role, content)| json!({ "role": role, "content": content })).collect())
 }

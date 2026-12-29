@@ -21,6 +21,11 @@ enum Open {
 pub(crate) struct Chunks {
     inner: Box<dyn Read + Send>,
     kept: super::Kept,
+    drops: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    counted: bool,
+    /// The chunks of tool calls, held until the stop reason is known: a refusal after a whole call does not run it.
+    held: Vec<Value>,
+    said_text: bool,
     grant: String,
     pending: Vec<u8>,
     out: VecDeque<u8>,
@@ -40,15 +45,33 @@ pub(crate) struct Chunks {
 impl Chunks {
     pub(crate) fn new(inner: Box<dyn Read + Send>, ctx: &Ctx, model: &str) -> Chunks {
         Chunks {
-            inner, kept: ctx.kept.clone(), grant: ctx.grant.to_string(), pending: Vec::new(), out: VecDeque::new(), id: "chatcmpl-native".into(), model: model.into(), usage: json!({}),
+            inner, kept: ctx.kept.clone(), drops: ctx.drops.clone(), counted: false, held: Vec::new(), said_text: false, grant: ctx.grant.to_string(), pending: Vec::new(), out: VecDeque::new(), id: "chatcmpl-native".into(), model: model.into(), usage: json!({}),
             blocks: HashMap::new(), tools: 0, tool_ids: Vec::new(), thinking: Vec::new(), said_something: false, stop: None, end: None, finished: false,
         }
     }
 
+    fn made(&self, delta: Value, finish: Option<&str>) -> Value {
+        json!({ "id": self.id, "object": "chat.completion.chunk", "created": crate::server::now(), "model": self.model,
+            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] })
+    }
+
     fn chunk(&mut self, delta: Value, finish: Option<&str>) {
-        let c = json!({ "id": self.id, "object": "chat.completion.chunk", "created": crate::server::now(), "model": self.model,
-            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] });
+        let c = self.made(delta, finish);
         self.send(&c);
+    }
+
+    fn hold(&mut self, delta: Value) {
+        let c = self.made(delta, None);
+        self.held.push(c);
+    }
+
+    /// What the API says it left out of the request (`input_transformations`), once per message.
+    fn count_drops(&mut self, v: &Value) {
+        let n = super::binding::dropped(v);
+        if n > 0 && !self.counted {
+            self.counted = true;
+            self.drops.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn send(&mut self, v: &Value) {
@@ -64,6 +87,7 @@ impl Chunks {
                     self.model = model.into();
                 }
                 self.usage = m["usage"].clone();
+                self.count_drops(m);
                 self.chunk(json!({ "role": "assistant", "content": "" }), None);
             }
             Some("content_block_start") => {
@@ -78,8 +102,7 @@ impl Chunks {
                         let i = self.tools;
                         self.tools += 1;
                         self.tool_ids.push(block["id"].as_str().unwrap_or_default().to_string());
-                        self.said_something = true;
-                        self.chunk(json!({ "tool_calls": [{ "index": i, "id": block["id"], "type": "function", "function": { "name": block["name"], "arguments": "" } }] }), None);
+                        self.hold(json!({ "tool_calls": [{ "index": i, "id": block["id"], "type": "function", "function": { "name": block["name"], "arguments": "" } }] }));
                         Open::Tool
                     }
                     _ => Open::Text,
@@ -92,6 +115,7 @@ impl Chunks {
                     Some("text_delta") => {
                         if let Some(t) = d["text"].as_str().filter(|t| !t.is_empty()) {
                             self.said_something = true;
+                            self.said_text = true;
                             self.chunk(json!({ "content": t }), None);
                         }
                     }
@@ -113,7 +137,7 @@ impl Chunks {
                         let piece = d["partial_json"].as_str().unwrap_or_default();
                         let i = self.tools.saturating_sub(1);
                         if !piece.is_empty() {
-                            self.chunk(json!({ "tool_calls": [{ "index": i, "function": { "arguments": piece } }] }), None);
+                            self.hold(json!({ "tool_calls": [{ "index": i, "function": { "arguments": piece } }] }));
                         }
                     }
                     _ => {}
@@ -132,10 +156,26 @@ impl Chunks {
                         }
                     }
                 }
+                self.count_drops(v);
                 self.stop = v["delta"]["stop_reason"].as_str().map(str::to_string);
-                let (finish, said) = fail::finish(self.stop.as_deref().unwrap_or("end_turn"));
-                if let (false, Some(said)) = (self.said_something, said) {
-                    self.chunk(json!({ "content": said }), None);
+                let stop = self.stop.clone().unwrap_or_else(|| "end_turn".into());
+                let refusal = stop == "refusal";
+                if refusal {
+                    // A refusal after a whole tool call does not run that call: nothing of it reaches the mind, and its thinking is not kept.
+                    self.held.clear();
+                    self.tool_ids.clear();
+                    self.thinking.clear();
+                } else {
+                    for c in std::mem::take(&mut self.held) {
+                        self.said_something = true;
+                        self.send(&c);
+                    }
+                }
+                let (finish, said) = fail::finish(&stop);
+                match said {
+                    Some(said) if refusal => self.chunk(json!({ "content": if self.said_text { format!("\n\n{said}") } else { said } }), None),
+                    Some(said) if !self.said_something => self.chunk(json!({ "content": said }), None),
+                    _ => {}
                 }
                 answer::keep(&self.kept, &self.grant, &self.tool_ids, std::mem::take(&mut self.thinking));
                 self.chunk(json!({}), Some(finish));

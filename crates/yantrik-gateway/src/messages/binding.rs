@@ -38,6 +38,18 @@ impl Refused {
     }
 }
 
+/// Ask the API to leave out a kept thinking block that no longer fits what stands before it, and not to end the chat.
+pub(crate) fn ask(body: &mut serde_json::Value) {
+    if body["thinking"]["type"] == "adaptive" {
+        body["thinking"]["block_binding"] = serde_json::json!({ "prefix_mismatch_behavior": "drop_block" });
+    }
+}
+
+/// How many blocks the API says it left out: the length of `input_transformations`.
+pub(crate) fn dropped(message: &serde_json::Value) -> u32 {
+    message["input_transformations"].as_array().map_or(0, |a| a.len() as u32)
+}
+
 /// Whether a 400's words are about the header or the field (and not about the conversation).
 pub(crate) fn is_about_the_controls(error_words: &str) -> bool {
     let w = error_words.to_ascii_lowercase();

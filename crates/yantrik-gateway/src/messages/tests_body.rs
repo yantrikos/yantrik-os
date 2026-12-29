@@ -7,7 +7,7 @@ use crate::body::rewrite;
 use crate::policy::{Sharing, Target};
 
 fn target(base_url: &str) -> Target {
-    Target {
+    Target { way: Default::default(),
         account: "claude".into(), model: "claude-sonnet-5-6".into(), base_url: base_url.into(), key: None, efforts: Reasoning::AnthropicBudget.efforts(), reasoning: Reasoning::AnthropicBudget,
         local: false, forwards: false, unasked: false, sharing: Sharing::Share, provider: "Claude".into(), tight: false,
     }

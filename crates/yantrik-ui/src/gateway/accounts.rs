@@ -190,6 +190,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             unasked: judged.unasked,
             provider: a.name.clone(),
             tight: a.tight(model),
+            way: Default::default(),
         })
     }
 

@@ -15,7 +15,7 @@ use crate::account_search_tests::{desk, reply, result, said, served, the_shell_a
 use crate::policy::{Sharing, Target};
 
 fn target(base: &str, name: &str) -> Target {
-    Target {
+    Target { way: Default::default(),
         account: "mine".into(), model: "x".into(), base_url: base.into(), key: Some("k".into()), reasoning: Reasoning::None, efforts: vec![], local: false,
         forwards: false, sharing: Sharing::Share, unasked: false, provider: name.into(), tight: false,
     }

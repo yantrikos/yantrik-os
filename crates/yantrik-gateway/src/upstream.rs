@@ -72,7 +72,7 @@ impl Upstream for Http {
         // An account at Anthropic's own address is spoken to in its native API (#2110), unless switched back.
         // The blocks are the harness's own, by its grant: the running turn's agent is empty outside a turn.
         let grant = crate::interrupt::harness().unwrap_or_default();
-        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: Default::default() };
+        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(crate::interrupt::old_way()), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: Default::default() };
         crate::interrupt::track_thinking_dropped(native.drops.clone());
         if let Some(answer) = crate::messages::chat(&crate::messages::Ureq, &native, base_url, key, body) {
             return answer;

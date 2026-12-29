@@ -78,7 +78,7 @@ fn the_five_requests_of_a_turn_are_each_the_one_before_and_something_at_the_end(
         for field in ["model", "max_tokens", "tools", "system", "output_config", "stream", "tool_choice", "thinking"] {
             assert_eq!(strip(&r[field]), strip(&before[field]), "step {i}: {field} changed between two steps of a turn");
         }
-        assert_eq!(r["tools"][1]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(r["tools"][1]["cache_control"], json!({"type": "ephemeral", "ttl": "1h"}));
         let (now, then) = (strip(&r["messages"]), strip(&before["messages"]));
         let (now, then) = (now.as_array().unwrap(), then.as_array().unwrap());
         assert!(now.len() > then.len(), "step {i}");
@@ -122,7 +122,7 @@ fn thinking_lost_by_a_restart_goes_on_without_it_and_the_person_sees_no_error() 
     let a = &sent[0].body["messages"][1]["content"];
     assert_eq!(a.as_array().unwrap().len(), 1);
     assert_eq!(a[0]["type"], "tool_use");
-    assert!(!sent[0].text.contains("thinking"), "no thinking is made up");
+    assert!(!sent[0].text.contains("\"type\":\"thinking\""), "no thinking block is made up");
 }
 
 #[test]

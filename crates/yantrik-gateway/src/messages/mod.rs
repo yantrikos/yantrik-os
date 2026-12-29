@@ -11,7 +11,9 @@ mod cache;
 mod content;
 mod effort;
 mod fail;
+mod ids;
 mod kept;
+mod mend;
 mod request;
 mod stream;
 mod tools;
@@ -52,6 +54,8 @@ use yantrik_ml::provider::pool::headers::observe;
 
 pub(crate) use binding::shared_refused;
 pub(crate) use kept::{shared, Kept};
+pub use way::Way;
+pub(crate) use way::old_way_for;
 pub(crate) use wire::Ureq;
 
 use crate::upstream::{Reply, Unreachable};
@@ -81,9 +85,9 @@ pub(crate) struct Ctx<'a> {
     pub drops: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
-/// The switch back, from the environment: `YANTRIK_CLAUDE_OLD_WAY=1`.
-pub(crate) fn old_way_set() -> bool {
-    std::env::var("YANTRIK_CLAUDE_OLD_WAY").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
+/// The switch back: the account's entry says which way, and `YANTRIK_CLAUDE_OLD_WAY` (1 or 0) is above it.
+pub(crate) fn old_way_set(entry: Way) -> bool {
+    old_way_for(std::env::var("YANTRIK_CLAUDE_OLD_WAY").ok().as_deref(), entry)
 }
 
 /// Whether an account at `address` is spoken to natively: its parsed host is Anthropic's (the way
@@ -120,37 +124,58 @@ pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>
     let Ok(openai) = serde_json::from_slice::<Value>(body) else {
         return Some(Ok(refused(400, "The request body must be JSON.")));
     };
-    let built = request::translate(&openai, ctx);
-    let mut headers = vec![("anthropic-version", "2023-06-01".to_string()), ("accept", "application/json, text/event-stream".to_string())];
-    if let Some(k) = key.filter(|k| !k.is_empty()) {
-        headers.push(("x-api-key", k.to_string()));
-    }
-    let payload = serde_json::to_vec(&built.body).unwrap_or_default();
-    let raw = match wire.post(&url, &headers, &payload) {
-        Ok(raw) => raw,
-        Err(u) => return Some(Err(u)),
-    };
-    let model = built.body["model"].as_str().unwrap_or_default().to_string();
-    let get = |name: &str| header(&raw, name).map(str::to_string);
-    let observed = observe(get);
-    let retry_after = matches!(raw.status, 429 | 503 | 529).then(|| crate::wait::named_wait(header(&raw, "retry-after"), header(&raw, "ratelimit-reset"))).flatten();
-    let reply = |content_type: &str, body: Box<dyn Read + Send>| Reply { status: raw.status, content_type: content_type.into(), retry_after, observed: observed.clone(), body };
-    let (status, native_stream) = (raw.status, header(&raw, "content-type").is_some_and(|c| c.contains("event-stream")));
-    if !(200..300).contains(&status) {
+    let account = binding::account(base_url, key);
+    let mut plan = request::Plan { bind: !ctx.refused.has(account) };
+    // An account that refuses the thinking-binding controls is sent the call once more without them (and without the kept blocks); a
+    // lost block is no error the person sees.
+    for second_try in [false, true] {
+        let built = request::translate_with(&openai, ctx, plan);
+        let mut headers = vec![("anthropic-version", wire::VERSION.to_string()), ("accept", "application/json, text/event-stream".to_string())];
+        if built.bound {
+            headers.push(("anthropic-beta", binding::BETA.to_string()));
+        }
+        if let Some(k) = key.filter(|k| !k.is_empty()) {
+            headers.push(("x-api-key", k.to_string()));
+        }
+        let payload = serde_json::to_vec(&built.body).unwrap_or_default();
+        let raw = match wire.post(&url, &headers, &payload) {
+            Ok(raw) => raw,
+            Err(u) => return Some(Err(u)),
+        };
+        let model = built.body["model"].as_str().unwrap_or_default().to_string();
+        let get = |name: &str| header(&raw, name).map(str::to_string);
+        let observed = observe(get);
+        let retry_after = matches!(raw.status, 429 | 503 | 529).then(|| crate::wait::named_wait(header(&raw, "retry-after"), header(&raw, "ratelimit-reset"))).flatten();
+        let status = raw.status;
+        let native_stream = header(&raw, "content-type").is_some_and(|c| c.contains("event-stream"));
+        let reply = |content_type: &str, body: Box<dyn Read + Send>| Reply { status, content_type: content_type.into(), retry_after, observed: observed.clone(), body };
+        if !(200..300).contains(&status) {
+            let mut text = Vec::new();
+            let _ = raw.body.take(1 << 20).read_to_end(&mut text);
+            let words = serde_json::from_slice::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or_default();
+            let controls = binding::is_about_the_controls(&words);
+            let conversation = words.contains("different conversation");
+            if status == 400 && built.bound && !second_try && (controls || conversation) {
+                if controls {
+                    ctx.refused.note(account);
+                }
+                plan = request::Plan { bind: false };
+                continue;
+            }
+            let out = serde_json::to_vec(&fail::error_body(status, &text)).unwrap_or_default();
+            return Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(out)))));
+        }
+        if built.stream && native_stream {
+            return Some(Ok(reply("text/event-stream", Box::new(stream::Chunks::new(raw.body, ctx, &model)))));
+        }
+        // A whole answer: read, translated, handed over whole.
         let mut text = Vec::new();
-        let _ = raw.body.take(1 << 20).read_to_end(&mut text);
-        let out = serde_json::to_vec(&fail::error_body(status, &text)).unwrap_or_default();
-        return Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(out)))));
+        let read = raw.body.take(64 << 20).read_to_end(&mut text);
+        let out = match (read, serde_json::from_slice::<Value>(&text)) {
+            (Ok(_), Ok(native)) => answer::completion(&native, ctx),
+            _ => return Some(Err(Unreachable { code: "answer_cut", message: "Connection lost: the answer was cut off.".into() })),
+        };
+        return Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(serde_json::to_vec(&out).unwrap_or_default())))));
     }
-    if built.stream && native_stream {
-        return Some(Ok(reply("text/event-stream", Box::new(stream::Chunks::new(raw.body, ctx, &model)))));
-    }
-    // A whole answer: read, translated, handed over whole.
-    let mut text = Vec::new();
-    let read = raw.body.take(64 << 20).read_to_end(&mut text);
-    let out = match (read, serde_json::from_slice::<Value>(&text)) {
-        (Ok(_), Ok(native)) => answer::completion(&native, ctx),
-        _ => return Some(Err(Unreachable { code: "answer_cut", message: "Connection lost: the answer was cut off.".into() })),
-    };
-    Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(serde_json::to_vec(&out).unwrap_or_default())))))
+    None
 }

@@ -37,10 +37,21 @@ pub(crate) fn completion(native: &Value, ctx: &Ctx) -> Value {
             _ => {}
         }
     }
-    let (finish, said) = fail::finish(native["stop_reason"].as_str().unwrap_or("end_turn"));
-    if let (true, Some(said)) = (text.is_empty(), said) {
-        text = said;
+    let stop = native["stop_reason"].as_str().unwrap_or("end_turn");
+    // A refusal after a whole tool call does not run that call: nothing of the calls (or of their thinking) goes on.
+    let refusal = stop == "refusal";
+    if refusal {
+        calls.clear();
+        ids.clear();
+        thinking.clear();
     }
+    let (finish, said) = fail::finish(stop);
+    match said {
+        Some(said) if refusal && !text.is_empty() => text = format!("{text}\n\n{said}"),
+        Some(said) if text.is_empty() => text = said,
+        _ => {}
+    }
+    ctx.drops.fetch_add(super::binding::dropped(native), std::sync::atomic::Ordering::Relaxed);
     keep(ctx.kept, ctx.grant, &ids, thinking);
     let mut message = json!({ "role": "assistant", "content": if text.is_empty() && !calls.is_empty() { Value::Null } else { json!(text) } });
     if !thought.is_empty() {

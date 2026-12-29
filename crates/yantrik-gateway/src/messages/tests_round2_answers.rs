@@ -68,15 +68,6 @@ fn tool_step() -> Say {
     Say::Events(vec![p])
 }
 
-fn steps(stand: &StandIn, kept: &Kept, refused: &Refused) -> Vec<String> {
-    let c = ctx_sharing(kept, refused);
-    let first = text_of(ask(stand, &c, json!({"model": "claude-sonnet-5-6", "stream": true, "messages": [user("q")]})));
-    let second = text_of(ask(stand, &c, json!({"model": "claude-sonnet-5-6", "stream": true, "messages": [user("q"),
-        {"role": "assistant", "content": null, "tool_calls": [{"id": "toolu_a", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "toolu_a", "content": "r"}]})));
-    vec![first, second]
-}
-
 #[test]
 fn an_account_that_refuses_the_binding_controls_gets_the_call_once_more_without_them_and_is_not_asked_again() {
     let stand = StandIn::strict_without_binding(vec![tool_step(), json_answer(json!([{"type": "text", "text": "done"}]), "end_turn")]);

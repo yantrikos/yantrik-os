@@ -143,7 +143,7 @@ impl Accounts for Shop {
         }
         Ok(Target {
             account: "groq".into(), model: "x".into(), base_url: self.base.clone(), key: self.key.map(str::to_string), reasoning: Reasoning::None,
-            efforts: vec![], local: false, forwards: false, sharing: self.shared, unasked: false, provider: "Groq".into(), tight: false,
+            efforts: vec![], local: false, forwards: false, sharing: self.shared, unasked: false, provider: "Groq".into(), tight: false, way: Default::default(),
         })
     }
     fn daily(&self, _: &str, _: &str) -> Daily {

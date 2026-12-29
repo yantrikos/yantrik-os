@@ -62,7 +62,7 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
     });
     // An account spoken to in Claude's own API (#2110) is given the pick as an effort, which `messages` puts in the model's own words:
     // no budget here, and so no raised answer length.
-    let natively = target.reasoning == Reasoning::AnthropicBudget && crate::messages::native_at(&target.base_url, crate::messages::old_way_set());
+    let natively = target.reasoning == Reasoning::AnthropicBudget && crate::messages::native_at(&target.base_url, crate::messages::old_way_set(target.way));
     if let (Some(effort), true) = (applied, natively) {
         map.insert("effort".into(), json!(effort.as_str()));
     } else if let Some(effort) = applied {
@@ -241,7 +241,7 @@ mod tests {
             unasked: false,
             sharing: crate::policy::Sharing::Off,
             provider: "A".into(),
-            tight: false,
+            tight: false, way: Default::default(),
         }
     }
 
@@ -307,7 +307,7 @@ mod tests {
             unasked: false,
             sharing: crate::policy::Sharing::Share,
             provider: "Custom".into(),
-            tight: false,
+            tight: false, way: Default::default(),
         };
         let mut b = json!({"model": "home/qwen3.5:27b", "effort": "easy", "chat_template_kwargs": {"keep": 1}, "messages": []});
         rewrite(&mut b, &target).unwrap();

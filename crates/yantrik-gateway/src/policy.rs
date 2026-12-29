@@ -78,6 +78,9 @@ pub struct Target {
     /// The account allows few requests (`yantrik_ml::provider::pool::tiers::FreeTier::tight_limit`):
     /// the built-in companion's own calls are kept from it ([`crate::asked`]).
     pub tight: bool,
+    /// How the account is spoken to when it is Claude's own (#2110): its own Messages API, or the old `chat/completions`. A value of
+    /// the account's entry; the default is the new way.
+    pub way: crate::messages::Way,
 }
 
 impl Target {
@@ -198,7 +201,7 @@ mod tests {
     use super::*;
 
     fn target(local: bool, sharing: Sharing) -> Target {
-        Target {
+        Target { way: Default::default(),
             account: "ollama-cloud".into(),
             model: "m".into(),
             base_url: "https://ollama.com/v1".into(),

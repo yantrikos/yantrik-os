@@ -10,6 +10,10 @@ pub enum Way {
 }
 
 /// Whether the old way is used, from the environment's word (when it says anything) and the entry's value.
-pub(crate) fn old_way_for(_env: Option<&str>, _entry: Way) -> bool {
-    false
+pub(crate) fn old_way_for(env: Option<&str>, entry: Way) -> bool {
+    match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "on" | "yes" | "old") => true,
+        Some("0" | "false" | "off" | "no" | "new") => false,
+        _ => entry == Way::ChatCompletions,
+    }
 }
