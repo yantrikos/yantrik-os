@@ -432,10 +432,10 @@ class PlainLoop(Handler):
         self._on_trial = False
         # A server that thinks past the limit was stopped here once in this turn; the second time it is let finish.
         self._stopped_it = False
-        # The files this turn was asked to make and has not; those it made; and the calls that changed files.
+        # The files this turn was asked to make and has not; those it made; and whether a write mentioned a program.
         self._wanted: List[str] = []
         self._made: List[str] = []
-        self._changed: List[Dict[str, Any]] = []
+        self._changed = self._changed_program = False
         self._called: List[str] = []
         # The next reply is to act: it is asked for without thinking.
         self._act_now = False
@@ -593,7 +593,8 @@ class PlainLoop(Handler):
         pushes = looks = 0
         began, words, due = time.monotonic(), 0, (diligence.FIRST_STEPS, diligence.FIRST_SECONDS)
         self._wanted = orders.asked_files(turn.text) if self.diligent and schemas else []
-        self._made, self._changed, self._called = [], [], []
+        self._made, self._called = [], []
+        self._changed = self._changed_program = False
         rounds = circles.Circles()
         for step in range(self.config.max_steps):
             if turn.cancelled.is_set():
@@ -772,13 +773,15 @@ class PlainLoop(Handler):
                 there = diligence.there_before(self._wanted, arguments, told) + diligence.was_read(self._wanted, arguments, told)
                 self._wanted = [n for n in self._wanted if n not in there]
             if diligence.changes_files(c["name"], arguments):
-                self._changed.append({"function": {"name": c["name"], "arguments": arguments}})
+                self._changed = True
+                if self.looks_twice and not self._changed_program:
+                    self._changed_program = diligence.is_a_program(arguments)
 
     def _worth_a_look(self, turn: Turn, step: int, looks: int, content: str) -> bool:
         """Finished work that made or changed files, of several steps or a program, with nobody's no in it and nothing that waits for
         the person. (Of 96 bench runs 13 finished without a look, for a program written in two steps or a polite last sentence.)"""
         return (self.looks_twice and looks < 2 and bool(self._changed or self._made)
-                and (step >= 3 or diligence.is_a_program(self._changed, self._made))
+                and (step >= 3 or self._changed_program or any(diligence.is_a_program(n) for n in self._made))
                 and not self._refused and not self._ran_out and not turn.cancelled.is_set() and not diligence.leaves_it_open(content))
 
     def _second_look(self, turn: Turn, schemas: List[Dict[str, Any]]) -> str:

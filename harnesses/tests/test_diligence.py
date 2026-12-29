@@ -83,11 +83,9 @@ class Rules(unittest.TestCase):
             self.assertTrue(diligence.leaves_it_open(words), words)
 
     def test_what_is_a_program(self):
-        writes = [{"function": {"name": "run_command", "arguments": '{"command": "cat > /app/run.py << EOF"}'}}]
-        self.assertTrue(diligence.is_a_program(writes, []))
-        self.assertTrue(diligence.is_a_program([], ["solve.c"]))
-        notes = [{"function": {"name": "run_command", "arguments": '{"command": "echo version 1.5 > plan.md"}'}}]
-        self.assertFalse(diligence.is_a_program(notes, ["list.txt"]))
+        self.assertTrue(diligence.is_a_program('{"command": "cat > /app/run.py << EOF"}'))
+        self.assertTrue(diligence.is_a_program("solve.c"))
+        self.assertFalse(diligence.is_a_program('{"command": "echo version 1.5 > plan.md"}'))
 
     def test_a_long_paste_does_not_hold_it_up(self):
         began = time.monotonic()
@@ -153,6 +151,19 @@ class InTheLoop(unittest.TestCase):
             opener, _, loop = self.make(script, kind=self.Twice)
             loop.answer(recording_turn("Write %s" % path)[0])
             self.assertEqual(len(opener.requests), 2 + looks, path)
+
+    def test_program_change_survives_a_later_note_but_not_a_new_turn(self):
+        code = call("run_command", {"command": "echo x > /app/run.py"}, "p")
+        note = call("run_command", {"command": "echo x > /app/note.md"}, "n")
+        script = [code, note, text_frames("Done."), text_frames("HOLDS"), note, text_frames("Done.")]
+        opener, _, loop = self.make(script, kind=self.Twice)
+        loop.answer(recording_turn("Make both")[0])
+        self.assertEqual(len(opener.requests), 4)
+        self.assertIs(loop._changed, True)
+        self.assertIn(diligence.LOOK, self.said(opener.requests[3]))
+        loop.answer(recording_turn("Update the note")[0])
+        self.assertEqual(len(opener.requests), 6)
+        self.assertNotIn(diligence.LOOK, self.said(opener.requests[5]))
 
     def test_an_untried_thing_is_tried_though_help_is_offered(self):
         script = [call("run_command", {"command": "echo x > /app/a.py"}, "w"),

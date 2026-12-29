@@ -7,7 +7,7 @@ Rules over words, no model in them. `plain_loop.PlainLoop` asks them for a mind 
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Sequence
+from typing import List, Sequence
 
 # Measured on 98 runs of coding tasks with a model at home: where a run was solved, the file that was asked for was there by
 # step 6 in all but one task and by step 11 in every one; of the runs that failed a third never wrote it at all.
@@ -70,9 +70,9 @@ def leaves_it_open(words: str) -> bool:
 _PROGRAM = re.compile(r"[\w-]\.(?:py|js|mjs|ts|tsx|jsx|sh|bash|c|h|cc|cpp|rs|go|java|kt|rb|php|pl|lua|r|sql|hs|ml|jl|swift|v|asm|s)\b", re.I)
 
 
-def is_a_program(calls: Sequence[Dict[str, Any]], names: Sequence[str]) -> bool:
-    """Whether what was made or changed is a program: something that can be wrong however quickly it was written."""
-    return any(_PROGRAM.search(n) for n in names) or any(_PROGRAM.search(str(c["function"].get("arguments"))) for c in calls)
+def is_a_program(text: str) -> bool:
+    """Does a file name or a write command mention a program?"""
+    return bool(_PROGRAM.search(text))
 
 
 def works_with_files(calls: Sequence[str]) -> bool:
