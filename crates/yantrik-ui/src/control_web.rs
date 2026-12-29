@@ -400,7 +400,7 @@ fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request:
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
-        setting_changed: &|| &crate::web_place::now() != place,
+        setting_changed: &|| !place.card_names(&crate::web_place::now_fresh()),
         setting_said: SETTING_CHANGED,
         failed: crate::assistant_words_web::SEARCH_FAILED,
         receipt: &|| leaving(c, |w| w.searches.push(receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed })),

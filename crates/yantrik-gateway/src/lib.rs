@@ -34,6 +34,7 @@ pub mod account_search;
 pub mod account_search_client;
 pub mod account_search_http;
 mod account_search_serve;
+pub mod account_search_source;
 pub use account_search_serve::SHELL;
 pub mod ahead;
 pub mod asked;
@@ -83,6 +84,8 @@ pub mod waiting;
 
 #[cfg(test)]
 mod account_search_tests;
+#[cfg(test)]
+mod account_search_source_tests;
 #[cfg(test)]
 mod account_search_rest_tests;
 #[cfg(test)]

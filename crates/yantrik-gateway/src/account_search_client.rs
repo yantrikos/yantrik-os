@@ -23,7 +23,6 @@ pub fn ask(token: &str, words: &str, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>
 /// [`ask`] at `addr` (a test serves a gateway on a port of its own).
 pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
     let cut = std::sync::Arc::new(yantrik_ml::CutFlag::default());
-    let cut = std::sync::Arc::new(yantrik_ml::CutFlag::default());
     let config = ureq::config::Config::builder()
         .timeout_global(Some(within))
         .timeout_connect(Some(Duration::from_secs(3)))

@@ -17,9 +17,14 @@ pub fn choose(setting: Place, source: impl FnOnce() -> Option<String>) -> Place 
     }
 }
 
-/// The place as it stands now.
+/// The place as it stands now, for the drawing thread: the account as last found, never read from the vault here.
 pub fn now() -> Place {
     choose(Place::now(), crate::gateway::search::source)
+}
+
+/// The place found again, for a worker (it may wait on the vault): what the card is compared with once the person has answered.
+pub fn now_fresh() -> Place {
+    choose(Place::now(), crate::gateway::search::source_fresh)
 }
 
 /// The account's search, then the engines the card named if it gave nothing, with a time of their own after it.
@@ -36,7 +41,7 @@ pub fn limit_of(place: &Place) -> Duration {
 /// The search in the account's place: [`search_account_first`], the engines being the shell's browser's own.
 pub fn search_in_account(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result<Found, String> {
     let ask = |q: &str| crate::gateway::search::ask(q, wanted).map(|hits| hits.into_iter().map(|h| Offer { title: h.title, address: h.address, extract: h.extract }).collect());
-    search_account_first(words, place, &now(), wanted, ask, || search(words, &Place::Browser, wanted))
+    search_account_first(words, place, &now_fresh(), wanted, ask, || search(words, &Place::Browser, wanted))
 }
 
 #[cfg(test)]

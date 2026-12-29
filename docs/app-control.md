@@ -1104,6 +1104,15 @@ instruction and the `browser_search` tool, and reads only `executed_tools[].sear
 the model's own answer is thrown away. Up to ten results (title 120, extract 400 characters, no hidden or
 direction signs, no private or local address, each address once) go on in the shape the engines' results
 have, as outside text. A spent day, no answer or no results ask the engines, because the card said so.
+Round 2: only an account at `https://api.groq.com` is taken, and the card says "Groq" whatever it is
+called (`account_search::as_groq`). A mind cannot search through an account by the chat route either:
+`/v1/chat/completions` passes only tools of the type `function`, and refuses `web_search_options`,
+`plugins`, any setting or model name that searches (`:online`, `compound`, `sonar`, `search`) in one
+sentence before any account is asked (`own_search.rs`). After a 429 the account rests for the time Groq
+names and the next search goes to the engines at once. The place on the card is read from what was last
+found (`gateway/search.rs`), never from the vault on the drawing thread; a worker finds it again. An
+account with no room when the card is answered is not a changed setting: the card named the engines too.
+A Stop, Plan mode, a lock or Private mode ends the running request at Groq.
 
 Web 3b: the two tools for every mind (`yos-mcp`, `web_search` and `web_fetch`).
 

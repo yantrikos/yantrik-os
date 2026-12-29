@@ -104,12 +104,34 @@ fn when_both_fail_it_is_one_honest_sentence_with_the_fixed_beginning() {
 }
 
 #[test]
-fn a_setting_changed_since_the_card_sends_nothing_anywhere() {
-    for now in [Place::Browser, Place::Account("Other".into()), Place::Unusable("x".into())] {
+fn a_place_the_card_did_not_name_is_a_change_and_sends_nothing_anywhere() {
+    for now in [Place::Account("Other".into()), Place::Unusable("x".into())] {
         let r = run(groq(), now, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
         assert_eq!(r.out.unwrap_err(), "The search setting changed in between. Nothing was sent.");
         assert!(r.asked.borrow().is_empty() && !r.engines.get());
     }
+}
+
+#[test]
+fn an_account_that_has_no_room_when_the_card_is_answered_goes_straight_to_the_engines_the_card_named() {
+    // The account's day or minute was spent while the card was up: the place is the engines now, and the card named them too.
+    let r = run(groq(), Place::Browser, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert_eq!(r.out.unwrap().by, "DuckDuckGo");
+    assert!(r.engines.get());
+    assert!(r.asked.borrow().is_empty(), "the account is not asked: it has no room");
+    // Still wanted, as everywhere.
+    let r = run(groq(), Place::Browser, &|| false, Ok(vec![]), engines_found());
+    assert!(r.out.unwrap_err().contains("was stopped") && !r.engines.get());
+}
+
+#[test]
+fn the_card_names_the_account_and_the_engines_and_nothing_else() {
+    assert!(groq().card_names(&Place::Browser) && groq().card_names(&groq()));
+    assert!(!groq().card_names(&Place::Account("Other".into())) && !groq().card_names(&Place::Unusable("x".into())));
+    // The engines' own card did not name an account: an account that appeared since is a change.
+    assert!(Place::Browser.card_names(&Place::Browser));
+    assert!(!Place::Browser.card_names(&groq()));
+    assert!(!Place::Unusable("x".into()).card_names(&Place::Browser));
 }
 
 #[test]

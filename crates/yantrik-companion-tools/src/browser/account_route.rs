@@ -33,7 +33,9 @@ pub fn search_account_first(
     ask: impl FnOnce(&str) -> Result<Vec<Offer>, String>,
     engines: impl FnOnce() -> Result<Found, String>,
 ) -> Result<Found, String> {
-    if place != now {
+    // Only a place the card did not name is a change. The card for an account names the engines too, so an account whose day or minute
+    // was spent while the card was up goes straight to them.
+    if !place.card_names(now) {
         return Err("The search setting changed in between. Nothing was sent.".to_string());
     }
     let Place::Account(name) = place else {
@@ -41,6 +43,10 @@ pub fn search_account_first(
     };
     if !wanted() {
         return Err(STOPPED.to_string());
+    }
+    if now == &Place::Browser {
+        tracing::info!("the account has no room now; the engines the card named are asked");
+        return engines();
     }
     let trouble = match ask(words.as_str()) {
         Ok(raw) => {

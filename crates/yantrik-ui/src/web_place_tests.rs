@@ -44,3 +44,29 @@ fn only_this_file_asks_the_gateway_for_a_search() {
         assert!(!code.contains("gateway::search::ask"), "{other} does not ask the account itself");
     }
 }
+
+/// The drawing thread reads what was found; only a worker finds it again, and that is where the vault may be waited on.
+#[test]
+fn the_place_on_the_card_never_reads_the_vault_on_the_drawing_thread() {
+    let code = include_str!("gateway/search.rs").split("#[cfg(test)]").next().unwrap();
+    let source = code.split("pub(crate) fn source() ").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(source.contains(".peek(") && !source.contains("search_source(") && !source.contains("refresh("), "{source}");
+    assert!(code.split("pub(crate) fn source_fresh() ").nth(1).unwrap().contains("search_source()"));
+    let here = include_str!("web_place.rs").split("#[cfg(test)]").next().unwrap();
+    assert!(here.contains("choose(Place::now(), crate::gateway::search::source)"));
+    assert!(here.contains("choose(Place::now(), crate::gateway::search::source_fresh)"));
+    assert!(here.contains("search_account_first(words, place, &now_fresh(),"), "what the card is compared with is read by the worker");
+}
+
+/// Only an account at Groq's own address gets the key, and the card names Groq, whatever the account is called.
+#[test]
+fn the_account_is_taken_only_at_groqs_own_address() {
+    let code = include_str!("gateway/accounts.rs");
+    assert!(code.contains("yantrik_gateway::account_search::as_groq(target)"));
+}
+
+/// The setting is compared again after the card with the card's own words: the engines are named on it, so no room is no change.
+#[test]
+fn the_setting_is_compared_by_what_the_card_named() {
+    assert!(include_str!("control_web.rs").contains("!place.card_names(&crate::web_place::now_fresh())"));
+}

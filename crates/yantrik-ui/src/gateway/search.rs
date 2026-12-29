@@ -4,15 +4,38 @@
 //! process's memory (the gateway keeps its hash), and given to nobody: no mind's configuration, no file, no argument of an action. A mind's
 //! own token names its own harness and is refused there.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use yantrik_gateway::account_search::Hit;
+use yantrik_gateway::account_search_source::Known;
 use yantrik_gateway::{Grant, SHELL};
 
-/// The name of the account whose search is used now, if there is one: shared, Groq, its key within reach, room left today, and Private
-/// mode off. `None` when the gateway is not running.
+/// What was last found of the account whose search is used: never read on the drawing thread, which must not wait on the vault.
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(Known::default)
+}
+
+/// The name of the account whose search is used now, as last found (shared, Groq's own address, its key within reach, room left today, and
+/// Private mode off): for the drawing thread. It reads nothing; when what it knows is old, a worker finds it again. `None` before that, and
+/// when the gateway is not running.
 pub(crate) fn source() -> Option<String> {
-    super::GATEWAY.get()?.search_source()
+    let (name, stale) = known().peek(Instant::now());
+    if stale {
+        std::thread::spawn(|| {
+            source_fresh();
+        });
+    }
+    name
+}
+
+/// [`source`] found again now, which reads the vault: for a worker, never the drawing thread.
+pub(crate) fn source_fresh() -> Option<String> {
+    match known().refresh(|| super::GATEWAY.get()?.search_source()) {
+        Some(name) => name,
+        None => known().peek(Instant::now()).0,
+    }
 }
 
 /// The shell's token, minted on first use and again when the gateway no longer knows it.
@@ -35,7 +58,8 @@ pub(crate) fn ask(words: &str, wanted: &dyn Fn() -> bool) -> Result<Vec<Hit>, St
     if super::GATEWAY.get().is_none() {
         return Err("the desktop's own gateway is not running".to_string());
     }
-    yantrik_gateway::account_search_client::ask(&token()?, words, &|| !wanted())
+    // A search that did not answer leaves the account unknown until a worker has looked again: the next one does not wait for it.
+    yantrik_gateway::account_search_client::ask(&token()?, words, &|| !wanted()).inspect_err(|_| known().forget())
 }
 
 #[cfg(test)]

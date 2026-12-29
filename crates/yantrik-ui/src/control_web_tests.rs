@@ -150,7 +150,7 @@ fn an_allow_and_then_a_stop_sends_nothing() {
 #[test]
 fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
     let send = body("send_search");
-    assert!(send.contains("&crate::web_place::now() != place") && send.contains("SETTING_CHANGED"));
+    assert!(send.contains("!place.card_names(&crate::web_place::now_fresh())") && send.contains("SETTING_CHANGED"));
     assert_ne!(Place::Browser, Place::Unusable("x".into()));
     assert!(SETTING_CHANGED.contains("nothing was sent"));
     let asked = body("search_asked");

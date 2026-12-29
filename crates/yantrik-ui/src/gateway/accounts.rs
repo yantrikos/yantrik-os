@@ -203,7 +203,11 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         let mut why = None;
         for a in ai_accounts::accounts().iter().filter(|a| a.provider_type == "groq") {
             match self.target(&a.id, yantrik_gateway::account_search::MODEL) {
-                Ok(target) if target.sharing == Sharing::Share && !target.unasked => return Ok(target),
+                // Only Groq's own address gets the key, and the card says "Groq" whatever the person called the account.
+                Ok(target) if target.sharing == Sharing::Share && !target.unasked => match yantrik_gateway::account_search::as_groq(target) {
+                    Ok(target) => return Ok(target),
+                    Err(refusal) => why = Some(refusal),
+                },
                 Ok(target) => why = Some(yantrik_gateway::policy::not_shared(&target.provider)),
                 Err(refusal) => why = Some(refusal),
             }
