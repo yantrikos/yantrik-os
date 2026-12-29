@@ -75,10 +75,28 @@ class Upstream:
             h.wfile.write(("data: " + json.dumps(dict(chunk, id="x", object="chat.completion.chunk", model=body.get("model"))) + "\n\n").encode())
         h.wfile.write(b"data: [DONE]\n\n")
 
+    def stream(self, h, reply):
+        """Words in several chunks: {"pieces": [...], "before": fn}, with `fn(i)` called before piece i is sent (a test that watches what the
+        person has seen so far, or presses Stop, between two pieces of one reply)."""
+        self.log.append({"status": 200, "scripted": True})
+        h.send_response(200)
+        h.send_header("content-type", "text/event-stream")
+        h.end_headers()
+        for i, piece in enumerate(reply["pieces"]):
+            if reply.get("before"):
+                reply["before"](i)
+            chunk = {"choices": [{"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": None}]}
+            h.wfile.write(("data: " + json.dumps(dict(chunk, id="x", object="chat.completion.chunk")) + "\n\n").encode())
+            h.wfile.flush()
+        chunk = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        h.wfile.write(("data: " + json.dumps(dict(chunk, id="x", object="chat.completion.chunk")) + "\n\ndata: [DONE]\n\n").encode())
+
     def play(self, h, reply):
         """One scripted reply, streamed as the API does."""
         if isinstance(reply, tuple):
             reply = {"call": reply}
+        if isinstance(reply, dict) and "pieces" in reply:
+            return self.stream(h, reply)
         calls = [] if isinstance(reply, str) else reply.get("calls") or [reply["call"]]
         delta = ({"role": "assistant", "content": reply} if isinstance(reply, str) else
                  {"role": "assistant", "content": None, "tool_calls": [
