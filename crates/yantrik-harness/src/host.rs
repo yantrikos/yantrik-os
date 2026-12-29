@@ -715,6 +715,8 @@ pub struct Host {
     /// Asks whether a caller's process runs under the one that attached a session:
     /// `pid_descends` by default, unless a test injected its own with [`Host::with_descent`].
     descends: Arc<dyn Fn(u32, u32) -> bool + Send + Sync>,
+    /// Asks whether a side chat that was answering when the desktop ended may carry on: see [`Host::with_carry_on`].
+    carry_on: Arc<dyn Fn(&AgentId) -> bool + Send + Sync>,
     /// Where each turn is kept as a run (#25), when the shell gave the host somewhere to keep
     /// them: see [`Host::with_runs`].
     runs: Arc<durable::Stores>,
@@ -780,6 +782,7 @@ impl Host {
             boot_clock: Arc::new(leased::clock),
             liveness: Arc::new(pid_alive),
             descends: Arc::new(pid_descends),
+            carry_on: Arc::new(|_| true),
             runs: Default::default(),
             inputs: None,
             memory: None,
@@ -795,6 +798,14 @@ impl Host {
             #[cfg(test)]
             before_wait: None,
         }
+    }
+
+    /// The same host, asking `may` before a side chat with an open turn, which this run of the desktop never gave out, is taken back
+    /// (#246). The shell refuses an agent that was held to a role: what a role may reach is kept in memory only, so its token would come
+    /// back without the limits it had.
+    pub fn with_carry_on(mut self, may: impl Fn(&AgentId) -> bool + Send + Sync + 'static) -> Host {
+        self.carry_on = Arc::new(may);
+        self
     }
 
     /// The same host, telling `hook` once when a turn ends well after the person had left its chat
@@ -1701,7 +1712,10 @@ impl Host {
             }
         }
         let mut kept: HashMap<u64, Flight> = HashMap::new();
+        // The agents this desktop still held for it, with their tokens: none of them when this run of the desktop never saw it.
+        let mut held: Option<HashMap<String, String>> = None;
         if let Some(mut previous) = state.attached.remove(&key) {
+            held = Some(previous.agents.iter().map(|(conversation, agent)| (conversation.clone(), agent.token.clone())).collect());
             previous.wake.notify();
             for turn in announced.resume.iter().filter_map(|r| r.turn_id) {
                 if let Some(flight) = previous.in_flight.remove(&turn) {
@@ -1749,7 +1763,7 @@ impl Host {
                 .collect();
             (Vec::new(), refused)
         } else {
-            self.resume(&mut state, &id, kept, survivors)
+            self.resume(&mut state, &id, held, kept, survivors)
         };
 
         // The first mind to attach on a machine with no built-in becomes the one answering,
@@ -1877,10 +1891,15 @@ impl Host {
     /// kept under its id and its listener. One a restarted shell never knew is re-opened under a
     /// new id, and its answer waits for [`Host::take_resumed`]. Returns the turns as
     /// `{"was", "turn_id"}` and what was not taken back as `{"conversation", "why"}`.
+    ///
+    /// `held`: what this desktop had for it when it went. Then only that comes back: an agent stopped meanwhile stays stopped, whether or
+    /// not the harness had heard of it. `None` when this run of the desktop never saw it (the desktop started again): the person's own chat
+    /// comes back, and a side chat only with an open turn and only when [`Host::with_carry_on`] says so.
     fn resume(
         &self,
         state: &mut State,
         harness_id: &str,
+        held: Option<HashMap<String, String>>,
         mut kept: HashMap<u64, Flight>,
         mut survivors: HashMap<u64, leased::recovery::Survivor>,
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
@@ -1894,6 +1913,7 @@ impl Host {
             .collect();
         let (mut resumed, mut refused) = (Vec::new(), Vec::new());
         let mut taken: HashSet<String> = HashSet::new();
+        let mut named: HashSet<String> = HashSet::new();
         for r in asked {
             let negotiated = state.attached.get(harness_id).is_some_and(|h| h.leased);
             if r.turn_id.is_some_and(|was| !survivors.contains_key(&was)
@@ -1911,8 +1931,18 @@ impl Host {
                 && (held_elsewhere.contains(&r.agent_token) || !taken.insert(r.agent_token.clone()))
             {
                 Some("that token is held by another agent")
+            } else if !named.insert(r.conversation.clone()) {
+                Some("that conversation was handed back twice")
+            } else if r.turn_id.is_some_and(|id| survivors.contains_key(&id)) {
+                None // a leased turn proves itself, and its limits are looked up with it
             } else {
-                None
+                match &held {
+                    Some(held) if held.get(&r.conversation).is_some_and(|token| r.agent_token.is_empty() || *token == r.agent_token) => None,
+                    Some(_) => Some("this desktop no longer holds that agent"),
+                    None if r.conversation == AgentId::MAIN => None,
+                    None if r.turn_id.is_some() && (self.carry_on)(&AgentId::new(harness_id, &r.conversation)) => None,
+                    None => Some("a side chat ends with the desktop it was started in"),
+                }
             };
             if let Some(why) = why {
                 refused.push(serde_json::json!({ "conversation": r.conversation, "why": why }));
@@ -2808,6 +2838,54 @@ mod tests {
         assert_eq!(host.lock().attached["pi"].agents["main"].token, token, "under the token it had");
         let fresh = host.handle(protocol::ATTACH, &json!({ "id": "deepseek", "name": "DeepSeek" })).unwrap();
         assert!(fresh.get("resumed").is_none(), "one that hands nothing back is told nothing");
+    }
+
+    /// What an attach that hands back `resume` is refused, as (conversation, why).
+    fn refused_of(host: &Host, resume: serde_json::Value) -> Vec<(String, String)> {
+        let reply = host.handle(protocol::ATTACH, &json!({ "id": "pi", "name": "Pi", "conversations": true, "resume": resume })).unwrap();
+        let of = |r: &serde_json::Value, key: &str| r[key].as_str().unwrap().to_string();
+        reply["refused"].as_array().unwrap().iter().map(|r| (of(r, "conversation"), of(r, "why"))).collect()
+    }
+
+    #[test]
+    fn a_side_chat_at_rest_does_not_outlive_the_desktop_it_was_started_in() {
+        let host = host();
+        let token = "b".repeat(32);
+        let refused = refused_of(&host, json!([{ "conversation": "c-abcdef", "agent_token": token }]));
+        assert_eq!(refused.len(), 1, "its limits were in the memory of the desktop that is gone: {refused:?}");
+        assert!(host.agent_for_token(&token).is_none(), "and its token names nobody");
+        let host = self::host();
+        let twice = json!([{ "conversation": "main", "agent_token": "c".repeat(32) }, { "conversation": "main", "agent_token": "d".repeat(32) }]);
+        assert_eq!(refused_of(&host, twice).len(), 1, "one chat comes back once");
+        assert!(host.agent_for_token(&"c".repeat(32)).is_some() && host.agent_for_token(&"d".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn an_agent_stopped_while_its_mind_was_away_stays_stopped() {
+        let host = host();
+        attach_many(&host, "pi");
+        let kept = host.start_agent("pi").unwrap();
+        let stopped = host.start_agent("pi").unwrap();
+        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].token.clone();
+        let (kept_token, stopped_token) = (token(&kept), token(&stopped));
+        assert!(host.stop_agent(&stopped));
+        let back = json!([
+            { "conversation": kept.conversation(), "agent_token": kept_token },
+            { "conversation": stopped.conversation(), "agent_token": stopped_token },
+        ]);
+        let refused = refused_of(&host, back);
+        assert_eq!(refused.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), [stopped.conversation()], "{refused:?}");
+        assert_eq!(host.agent_for_token(&kept_token).map(|(id, _)| id), Some(kept), "one that only lost its connection goes on");
+        assert!(host.agent_for_token(&stopped_token).is_none());
+    }
+
+    #[test]
+    fn a_side_chat_that_was_answering_carries_on_only_when_the_shell_says_so() {
+        for (may, takes) in [(true, 0), (false, 1)] {
+            let host = host().with_carry_on(move |agent| { assert_eq!(agent.0, "pi:c-abcdef"); may });
+            let back = json!([{ "conversation": "c-abcdef", "agent_token": "e".repeat(32), "turn_id": 7, "prompt": "go on" }]);
+            assert_eq!(refused_of(&host, back).len(), takes, "{may}");
+        }
     }
 
     #[test]

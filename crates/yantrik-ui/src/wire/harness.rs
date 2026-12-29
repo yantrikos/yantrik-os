@@ -216,6 +216,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             yantrik_app_runtime::notify::send(notice);
         }
     });
+    // A side chat that was answering when the desktop ended carries on (#246), but not one held to a role: `reaches` keeps what a role may
+    // reach in memory only, and `None` there means an agent without limits. One this store does not know is not taken back either.
+    let host = host.with_carry_on(|agent| crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.meta.role.is_none())));
     let _ = HOST.set(host.clone());
 
     // The agent terminal's side of agents (design/agents-workspace-2026-09-23.md, decision 3):
