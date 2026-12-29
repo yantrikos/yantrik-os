@@ -279,7 +279,7 @@ fn all_pages() {
 fn unknown_questions_get_static_names_and_pages_only() {
     let text = "Where can I change the wallpaper on my phone?";
     let context = r#"{"notes":["existing"],"machine":{}}"#;
-    let turn = yantrik_harness::Turn::new(text).with_context(with_directory(context.into(), text, true));
+    let turn = yantrik_harness::Turn::new(text).with_context(with_directory(context.into(), text));
     assert_eq!(turn.text, text);
     let data: Value = serde_json::from_str(turn.context.as_deref().unwrap()).unwrap();
     assert_eq!(data["notes"][0], "existing");
@@ -292,12 +292,13 @@ fn unknown_questions_get_static_names_and_pages_only() {
     for p in PLACES {
         assert!(intro.contains(p.name));
     }
-    assert_eq!(with_directory(context.into(), text, false), context);
+    // A spoken question gets the note as well (#2153): the words are the person's however they came.
+    assert_ne!(with_directory(context.into(), text), context);
     for unrelated in ["Hi", "How do I cook rice?", "How do I share a recipe?", "Where can I read about birds?", "Where do I change my wallpaper?"] {
-        assert_eq!(with_directory(context.into(), unrelated, true), context, "{unrelated}");
+        assert_eq!(with_directory(context.into(), unrelated), context, "{unrelated}");
     }
     for subject in ["settings", "desktop", "computer", "Wi-Fi", "text size"] {
-        assert!(directory(&format!("Where can I get help with {subject}?"), true).is_some());
+        assert!(directory(&format!("Where can I get help with {subject}?")).is_some());
     }
 }
 
