@@ -47,7 +47,7 @@ from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_B
 from yos_mcp_brief import brief  # noqa: E402
 from yos_mcp_kind import facts, by_kind  # noqa: E402
 from yos_web import _fenced_text  # noqa: E402
-from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, web_ref  # noqa: E402
+from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, show_hint, web_ref  # noqa: E402
 
 # How `yos` ends when it made no call because the app it is for is starting (try again) or could
 # not be started (deploy/yantrik-os/yos: EX_STARTING, EX_NOT_STARTED).
@@ -1536,7 +1536,9 @@ def run_browser_tool(tool, args):
     inner = {k: v for k, v in tool["browser_args"](args).items() if v is not None}
     act = {"app": "browser", "action": action, "args": inner}
     full = dict(BY_NAME["os_act"], argv=lambda a: ["act", a["app"], a["action"], "--args-stdin", "--full"])
-    return run_tool(full, act, present=present_browser)
+    text, is_error = run_tool(full, act, present=present_browser)[:2]
+    hint = show_hint(inner.get("url")) if action == "go" and not is_error else ""
+    return (text + "\n" + hint if hint else text), is_error
 
 
 def browser_args(args):

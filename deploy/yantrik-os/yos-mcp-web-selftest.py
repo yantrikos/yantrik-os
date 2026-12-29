@@ -109,6 +109,15 @@ check("an error reply carries no picture", len(content) == 1 and content[0]["typ
 
 module.run_tool(module.BY_NAME["web_read"], {})
 check("the next call starts with no picture", module._LOCAL.pictures == [], module._LOCAL.pictures)
+# A local file given to web_go: the answer says, in one line, how to show it to the person (#2153).
+hint = getattr(yos_mcp_web, "show_hint", lambda url: "")
+for url in ("~/site/index.html", "/home/ann/site/index.html", "file:///home/ann/site/index.html"):
+    said = hint(url)
+    check("a local file gets one line on showing it: " + url,
+          said.count("\n") == 0 and "files_open" in said and "person" in said, said)
+for url in ("https://example.com/", "http://localhost:8000/", "about:blank", "", None):
+    check("no line for " + repr(url), hint(url) == "", hint(url))
+
 quiet.cleanup()
 
 print()
