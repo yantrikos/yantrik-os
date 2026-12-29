@@ -447,6 +447,8 @@ impl Gateway {
         }
         let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
+        // A mind never searches through an account: before any turn is asked, any account is routed, anything is sent.
+        crate::own_search::check(&body)?;
         // Tool names every provider takes on the way out, the mind's own on the way back.
         let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)

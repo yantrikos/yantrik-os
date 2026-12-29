@@ -103,7 +103,7 @@ pub(crate) fn gateway(private_mode: bool) -> (Arc<Gateway>, Arc<Echo>, String, S
     gateway_with(Fake { private_mode, cloud: Sharing::Off, lane: None })
 }
 
-fn gateway_with(fake: Fake) -> (Arc<Gateway>, Arc<Echo>, String, String) {
+pub(crate) fn gateway_with(fake: Fake) -> (Arc<Gateway>, Arc<Echo>, String, String) {
     let tokens = Arc::new(Tokens::in_memory());
     let pi = mint().unwrap();
     let mind = mint().unwrap();

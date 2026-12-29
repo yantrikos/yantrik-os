@@ -76,12 +76,15 @@ pub mod refused_store;
 mod resend;
 mod thinking;
 mod tool_names;
+mod own_search;
 mod wait;
 pub mod learned;
 pub mod waiting;
 
 #[cfg(test)]
 mod account_search_tests;
+#[cfg(test)]
+mod own_search_tests;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
