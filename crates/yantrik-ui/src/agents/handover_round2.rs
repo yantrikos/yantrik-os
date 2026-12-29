@@ -102,7 +102,7 @@ fn a_new_chat_whose_save_failed_is_saved_at_the_next_try() {
     speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
     store.save(&good).unwrap();
     clock.store(1_010, Ordering::SeqCst);
-    store.new_conversation();
+    store.new_conversation(None);
     assert!(store.save(&broken).is_err(), "the disk refuses");
     assert_eq!(for_turn_at(&store, "mind", 1_020, new_attach()), None, "the fence in memory holds meanwhile");
     store.save(&good).expect("the next try works");
@@ -112,7 +112,7 @@ fn a_new_chat_whose_save_failed_is_saved_at_the_next_try() {
     let _ = std::fs::remove_dir_all(&good);
 }
 
-/// A word a program or a phone sent did not stand in the chat on the screen: it is in the record of the turns, and in no hand-over,
+/// A word a program sent did not stand in the chat on the screen: it is in the record of the turns, and in no hand-over,
 /// also after a start of the shell.
 #[test]
 fn a_turn_the_person_did_not_see_in_the_chat_is_not_handed_over() {

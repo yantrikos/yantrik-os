@@ -113,7 +113,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut saves = 0u64;
                     while saving.load(Ordering::Relaxed) {
-                        store().save_now();
+                        store().save_now(false);
                         saves += 1;
                     }
                     saves

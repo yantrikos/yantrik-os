@@ -39,6 +39,8 @@ pub mod handover_words;
 mod handover_round2;
 #[cfg(test)]
 mod handover_round3;
+#[cfg(test)]
+mod handover_round4;
 pub mod launch;
 pub mod outside;
 pub mod model;
@@ -86,6 +88,8 @@ pub struct Agents {
     disk: Mutex<()>,
     /// How a disk that refuses is asked (`saving::Backoff`).
     trouble: Mutex<saving::Backoff>,
+    /// The one save that may wait for the disk (`saving::Lane`).
+    lane: saving::Lane,
     /// Raised when a holder of `store` lets go having changed it (`changes`).
     moved: Condvar,
 }
@@ -113,7 +117,7 @@ pub fn store() -> &'static Agents {
         #[cfg(test)]
         let store = store.keeping(usize::MAX);
         tracing::info!(agents = store.agents().len(), dir = %dir.display(), "Agents loaded");
-        Agents { store: Mutex::new(store), dir, saved: Mutex::new(Instant::now()), disk: Mutex::new(()), trouble: Mutex::default(), moved: Condvar::new() }
+        Agents { store: Mutex::new(store), dir, saved: Mutex::new(Instant::now()), disk: Mutex::new(()), trouble: Mutex::default(), lane: Default::default(), moved: Condvar::new() }
     })
 }
 
@@ -155,15 +159,27 @@ impl Agents {
         self.lock().note_attach(id, attach);
     }
 
-    /// The turn just opened for `id` was asked by a program or by phone and does not stand in the chat on the screen.
+    /// The turn just opened for `id` was asked by a program and does not stand in the chat on the screen.
     pub fn mark_outside(&self, id: &AgentId) {
         self.lock().mark_outside(id);
     }
 
-    pub fn new_conversation(&self) {
-        self.lock().new_conversation();
-        // The fence is read back by the next start of the shell: it is not left for the timer, which a crash could beat (#2128).
-        self.save_now();
+    /// New chat (`Store::new_conversation`): `owed` is the agent whose mind is sent `/new`, and whether the person pressed for it.
+    pub fn new_conversation(&self, owed: Option<(&AgentId, bool)>) {
+        self.lock().new_conversation(owed);
+        // The fence is read back by the next start of the shell: it is not left for the timer, which a crash could beat (#2128), and it is
+        // flushed to the disk.
+        self.save_now(true);
+    }
+
+    /// The mind of `id` has answered `/new` (`Store::new_confirmed`). When the person pressed for it, `forget_reads` takes the old chat's
+    /// private reads away: now that the mind has forgotten the chat, and not before.
+    pub fn new_confirmed(&self, id: &AgentId, forget_reads: impl FnOnce()) {
+        let by_press = self.lock().new_confirmed(id);
+        if by_press == Some(true) {
+            forget_reads();
+        }
+        self.save_now(true);
     }
 
     /// A turn of the person's chat with a mind (the Lens): listed in Agents only if it does work.
@@ -288,38 +304,57 @@ impl Agents {
         if !self.trouble.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now(), revision) {
             return;
         }
-        self.save_now();
+        self.save_now(false);
     }
 
-    /// Write out what changed, now: New chat does not wait for the timer or for a failed disk's wait.
+    /// The last save, at a clean end of the shell: what changed in the last seconds is flushed to the disk, and the end waits for it for
+    /// `wait` at most, however the disk answers.
+    pub fn save_last(&self, wait: Duration) {
+        if saving::within(wait, || store().write_once(true)).is_none() {
+            tracing::warn!("The last save of the agents' sessions did not finish in time");
+        }
+    }
+
+    /// Write out what changed, now: New chat does not wait for the timer or for a failed disk's wait; it is flushed (`durable`).
     ///
     /// What is written is taken on the writing thread, under the disk's lock (`saving::take_and_write`), so that a copy taken earlier is
     /// never written after a newer one. An erasure holds the same lock and the store's, so a copy is taken wholly before it or wholly
     /// after it, and never holds the words it erased.
-    fn save_now(&self) {
-        if !self.lock().has_unsaved() {
+    fn save_now(&self, durable: bool) {
+        if !self.lock().has_unsaved() || !self.lane.ask(durable) {
             return;
         }
-        let _ = std::thread::Builder::new().name("agents-save".into()).spawn(move || {
+        let started = std::thread::Builder::new().name("agents-save".into()).spawn(move || {
             let agents = store();
-            let dir = &agents.dir;
-            // Tried again at the next try, and at each one until it works: the fence of a New chat is on the disk or it is nothing (#2128).
-            let saved = saving::take_and_write(&agents.disk, dir, || agents.lock().take_dirty(dir), |deletes| agents.lock().mark_all_dirty(deletes, dir));
-            let mut trouble = agents.trouble.lock().unwrap_or_else(|e| e.into_inner());
-            match saved {
-                saving::Saved::Nothing => {}
-                saving::Saved::Written => {
-                    if trouble.worked() {
-                        tracing::info!(dir = %dir.display(), "The agents' sessions are saved again");
-                    }
-                }
-                saving::Saved::Failed(e) => {
-                    if trouble.failed(Instant::now(), agents.revision()) {
-                        tracing::warn!(error = %e, dir = %dir.display(), "Could not save the agents' sessions; trying again, less and less often");
-                    }
+            while {
+                agents.write_once(agents.lane.take_durable());
+                agents.lane.go_on()
+            } {}
+        });
+        if started.is_err() {
+            self.lane.go_on();
+        }
+    }
+
+    /// One write of what changed, as the saving thread and the last save do it.
+    fn write_once(&self, durable: bool) {
+        let dir = &self.dir;
+        // Tried again at the next try, and at each one until it works: the fence of a New chat is on the disk or it is nothing (#2128).
+        let saved = saving::take_and_write(&self.disk, dir, durable, || self.lock().take_dirty(dir), |deletes| self.lock().mark_all_dirty(deletes, dir));
+        let mut trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        match saved {
+            saving::Saved::Nothing => {}
+            saving::Saved::Written => {
+                if trouble.worked() {
+                    tracing::info!(dir = %dir.display(), "The agents' sessions are saved again");
                 }
             }
-        });
+            saving::Saved::Failed(e) => {
+                if trouble.failed(Instant::now(), self.revision()) {
+                    tracing::warn!(error = %e, dir = %dir.display(), "Could not save the agents' sessions; trying again, less and less often");
+                }
+            }
+        }
     }
 }
 

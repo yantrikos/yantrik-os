@@ -404,26 +404,20 @@ OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
 
 
-# The sentences of the frame that quoted words must not be able to write: the end of the desktop's own record (`handover_words.rs`), the
-# marks of a turn that was cut short, and the lines `render_turn` writes for one that was cut short or failed.
+# The lines `render_turn` writes for a turn that was cut short or failed: quoted words must not be able to write them.
 FRAME_SENTENCES = (
-    ("That is the whole record; the person's message follows.", "(the end of a record, quoted)"),
-    ("(this turn was cut short: it is not finished, and may have been done in part)", "(a cut-short mark, quoted)"),
     ("(This turn was cut short and is NOT finished.)", "(a cut-short mark, quoted)"),
     ("(This turn failed and is NOT finished.)", "(a failed mark, quoted)"),
 )
 
 
 def quoted(text: str) -> str:
-    """Somebody's words as they stand inside a record: with no square bracket, none of the frame's own sentences and none of its marks
-    of a cut-short turn, so that nothing quoted can pass for the frame. The same rule as `quoted` in `handover_words.rs`."""
-    out = str(text).replace("[", "(").replace("]", ")")
-    while True:
-        before = out
-        for sentence, instead in FRAME_SENTENCES:
-            out = out.replace(sentence, instead)
-        if out == before:
-            return out
+    """Somebody's words as they stand inside a record, without the frame's own lines for a turn that was cut short or failed. Brackets
+    stay as they are: every line of the record starts with `| ` and it ends at a random mark no text in it can contain (`frame_chat`)."""
+    out = str(text)
+    for sentence, instead in FRAME_SENTENCES:
+        out = out.replace(sentence, instead)
+    return out
 
 
 def render_turn(person: str, answer: str, acts: Sequence[str], end: str) -> str:

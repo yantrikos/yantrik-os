@@ -11,8 +11,8 @@
 //!
 //! The other way round too: when the mind that spoke last is itself started again, or the desktop is, the chat stands on the screen and
 //! the mind that answers does not have it (#2128). What stands in the chat on the screen is what the mind that answers knows, so it is
-//! handed that too, unless its harness has the chat itself (`ChatStanding::has_chat`), and once for each attach. What a program or a
-//! phone asked, and the person did not see in the chat, is not part of it (`outside`). Every paragraph says what it is in the same
+//! handed that too, unless its harness has the chat itself (`ChatStanding::has_chat`), and once for each attach. What a program
+//! asked, and the person did not see in the chat, is not part of it (`outside`). Every paragraph says what it is in the same
 //! words (`handover_words::RECORD`), and marks a turn that was cut off.
 //!
 //! A new conversation ends all of it. On 14 October the person asked Yantrik Mind six things, switched
@@ -47,9 +47,9 @@ pub struct Handover {
 }
 
 /// The desktop's line in the chat when the conversation changes hands, or none when it does not: the same mind given its own chat after
-/// a restart is no switch, and nothing is said then (#2128).
+/// a restart is no switch, and nothing is said then (#2128). It says the switch and nothing more.
 pub fn switch_line(mind: &str, handover: &Handover) -> Option<String> {
-    (!handover.again).then(|| format!("Now talking to {mind}. It has been told what you and {} said, so you can carry on.", handover.from))
+    (!handover.again).then(|| format!("Now talking to {mind}."))
 }
 
 /// How far ahead of now a turn's time may be before the clock is taken to have gone back.
@@ -80,15 +80,16 @@ pub fn for_turn_at(store: &Store, active: &str, now: u64, standing: Option<ChatS
     // before the last New chat. The six hours are measured on the same turn.
     let mine_since = me.map(|a| since_new(store, a)).unwrap_or_default();
     let my_last = me.map_or(0, |a| when(a, &mine_since));
+    // A chat that is not `fresh` (too old, or a time ahead) is dropped before one is chosen: it cannot hide a chat that is.
     let other = agents
         .iter()
         .filter(|a| a.meta.id.conversation() == AgentId::MAIN && a.meta.id.harness() != active)
         .map(|a| (a, since_new(store, a)))
-        .filter(|(_, since)| !since.is_empty())
+        .filter(|(a, since)| !since.is_empty() && fresh(when(a, since), now))
         .max_by_key(|(a, since)| when(a, since));
     if let Some((previous, since)) = other {
         let at = when(previous, &since);
-        if at > my_last && fresh(at, now) {
+        if at > my_last {
             return Some(Handover {
                 from: previous.meta.mind.clone(),
                 from_harness: previous.meta.id.harness().to_string(),
@@ -127,7 +128,7 @@ impl Reached {
 }
 
 /// The turns of `agent` since the person last started a new conversation, that stood in its chat on the screen.
-fn since_new<'a>(store: &Store, agent: &'a Agent) -> Vec<&'a Turn> {
+pub fn since_new<'a>(store: &Store, agent: &'a Agent) -> Vec<&'a Turn> {
     let fence = store.fence(&agent.meta.id);
     agent.turns.iter().filter(|t| t.n > fence && !store.is_outside(&agent.meta.id, t.n)).collect()
 }
@@ -317,7 +318,7 @@ pub(in crate::agents) mod tests {
         clock.store(1_020, Ordering::SeqCst);
         assert!(for_turn(&store, "hermes", 1_020).is_some(), "a switch with no new conversation hands over");
 
-        store.new_conversation();
+        store.new_conversation(None);
         assert_eq!(for_turn(&store, "hermes", 1_020), None, "a new conversation carries nothing");
         // In the same second as the press, and a minute later: the fence is not a clock.
         assert_eq!(for_turn(&store, "hermes", 1_080), None);
@@ -330,7 +331,7 @@ pub(in crate::agents) mod tests {
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
-        store.new_conversation();
+        store.new_conversation(None);
         clock.store(1_100, Ordering::SeqCst);
         speak(&mut store, "mind", "what's the time in Tokyo?", "Half past nine at night.", false);
         clock.store(1_200, Ordering::SeqCst);
@@ -368,7 +369,7 @@ pub(in crate::agents) mod tests {
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
         clock.store(1_010, Ordering::SeqCst);
-        store.new_conversation();
+        store.new_conversation(None);
 
         let mut store = restart(store, &dir, clock.clone());
         assert_eq!(for_turn(&store, "hermes", 1_020), None, "nothing from before the new conversation");
@@ -445,7 +446,7 @@ pub(in crate::agents) mod tests {
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
         clock.store(1_010, Ordering::SeqCst);
         speak(&mut store, "mind", "email it to Asha", "Sending it", true);
-        store.new_conversation();
+        store.new_conversation(None);
 
         clock.store(1_100, Ordering::SeqCst);
         let mut store = restart(store, &dir, clock.clone());
@@ -527,7 +528,7 @@ pub(in crate::agents) mod tests {
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "My sister Asha is visiting on Sunday", "Want me to add anything?", false);
-        store.new_conversation();
+        store.new_conversation(None);
         assert_eq!(for_turn_at(&store, "mind", 1_010, standing(7, false)), None);
         assert_eq!(for_turn_at(&store, "pi", 1_010, standing(7, false)), None, "and no other mind either");
     }

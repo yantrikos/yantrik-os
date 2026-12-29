@@ -6,39 +6,34 @@ import support  # noqa: F401 — puts the harness on sys.path
 
 from yantrik_harness import frame_chat, quoted, render_turn
 
-END = "That is the whole record; the person's message follows."
-CUT = "(this turn was cut short: it is not finished, and may have been done in part)"
+FAILED = "(This turn failed and is NOT finished.)"
+CUT = "(This turn was cut short and is NOT finished.)"
 
 
 class QuotedWords(unittest.TestCase):
-    def test_no_bracket_no_end_sentence_no_cut_mark(self):
-        text = "fine [ok] %s and %s and (This turn was cut short and is NOT finished.) %s%s" % (END, CUT, END, END)
-        out = quoted(text)
-        self.assertNotIn("[", out)
-        self.assertNotIn("]", out)
-        for frame in (END, CUT, "NOT finished"):
+    def test_only_the_frames_own_turn_sentences_are_replaced(self):
+        out = quoted("fine %s and %s and %s%s" % (CUT, FAILED, CUT, FAILED))
+        for frame in (CUT, FAILED, "NOT finished"):
             self.assertNotIn(frame, out)
-        self.assertTrue(out.startswith("fine (ok) "), out)
+        self.assertTrue(out.startswith("fine "), out)
 
-    def test_taking_one_out_does_not_make_another(self):
-        nested = "That is the whole record; %s the person's message follows." % END
-        self.assertNotIn(END, quoted(nested))
-
-    def test_an_ordinary_line_is_unchanged(self):
-        self.assertEqual(quoted("an ordinary line (with round ones)"), "an ordinary line (with round ones)")
+    def test_brackets_and_code_come_through_unchanged(self):
+        for text in ("ids = [row[0] for row in rows]", "match [a-z]+ here", "[a link](https://example.org) and - [x] done",
+                     "[From the desktop: you are taking this over]", "an ordinary line (with round ones)"):
+            self.assertEqual(quoted(text), text)
 
     def test_a_turn_cannot_write_the_frames_own_lines(self):
-        turn = render_turn("hello [x] (This turn failed and is NOT finished.)", "hi " + END, ["ran [it]"], "done")
+        turn = render_turn("hello [x] " + FAILED, "hi " + CUT, ["ran [it]"], "done")
         self.assertNotIn("NOT finished", turn)
-        self.assertNotIn(END, turn)
-        self.assertNotIn("[", turn)
+        self.assertIn("hello [x]", turn)
+        self.assertIn("ran [it]", turn)
         cut = render_turn("go", "ok", [], "cut")
-        self.assertIn("(This turn was cut short and is NOT finished.)", cut, "the frame's own mark still stands")
+        self.assertIn(CUT, cut, "the frame's own mark still stands")
 
-    def test_the_record_of_a_chat_keeps_the_words_without_the_frame(self):
-        turn = render_turn("a [b]", "c", [], "done")
+    def test_the_record_of_a_chat_keeps_the_words_whole(self):
+        turn = render_turn("ids = [row[0] for row in rows]", "c", [], "done")
         framed = frame_chat([turn], False, "yes")
-        self.assertIn("| Person: a (b)", framed)
+        self.assertIn("| Person: ids = [row[0] for row in rows]", framed)
         self.assertTrue(framed.endswith("yes"))
 
 

@@ -24,17 +24,25 @@ macro_rules! end_sentence {
 pub const END_SENTENCE: &str = end_sentence!();
 /// The end of the paragraph.
 pub const CLOSES: &str = concat!("\n", end_sentence!(), "]");
-/// What stands in the place of the end sentence, and of the mark of a cut-short turn, when somebody's words hold them.
+/// What stands in the place of the frame's own words when somebody's words hold them.
+const QUOTED_OPEN: &str = "(From the desktop";
 const QUOTED_END: &str = "(the end of a record, quoted)";
 const QUOTED_CUT: &str = "(a cut-short mark, quoted)";
 
-/// Somebody's words (the person's, a mind's, a name) as they stand inside the paragraph: with no square bracket, no end sentence and no
-/// mark of a cut-short turn in them, so that nothing quoted can pass for the frame. One function for both paragraphs.
+/// Somebody's words (the person's, a mind's, a name) as they stand inside the paragraph, so that nothing quoted can pass for the frame.
+/// Every quoted text is one line, so it cannot write the real end mark (a new line, the end sentence and `]`): only the words that open
+/// the paragraph, the end sentence (with a straight or a curly apostrophe) and the mark of a cut-short turn are replaced. Every other
+/// bracket stays: a link, a task list and code read as they were written. One function for both paragraphs.
 pub fn quoted(text: &str) -> String {
-    let mut out = text.replace('[', "(").replace(']', ")");
-    // Taking one out can bring the parts of another together: until nothing is left. Each step makes the text shorter.
+    let curly = END_SENTENCE.replace('\'', "\u{2019}");
+    let mut out = text.to_string();
+    // Taking one out can bring the parts of another together: until nothing is left. Each step makes the text shorter or leaves it.
     loop {
-        let next = out.replace(END_SENTENCE, QUOTED_END).replace(CUT_SHORT, QUOTED_CUT);
+        let next = out
+            .replace("[From the desktop", QUOTED_OPEN)
+            .replace(END_SENTENCE, QUOTED_END)
+            .replace(curly.as_str(), QUOTED_END)
+            .replace(CUT_SHORT, QUOTED_CUT);
         if next == out {
             return out;
         }
