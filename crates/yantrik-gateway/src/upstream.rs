@@ -52,6 +52,10 @@ pub struct Http {
 /// The account's host as a mind may read it in an error: never a part of the sign-in details,
 /// query or fragment (`yantrik_shown_address`, review of #856). "its provider" when the host
 /// cannot be told from those details.
+pub(crate) fn shown(url: &str) -> String {
+    host(url)
+}
+
 fn host(url: &str) -> String {
     match yantrik_shown_address::shown_host(url) {
         host if host.is_empty() => "its provider".to_string(),
@@ -65,6 +69,12 @@ impl Upstream for Http {
     }
 
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+        // An account at Anthropic's own address is spoken to in its native API (#2110), unless switched back.
+        let grant = crate::interrupt::agent().unwrap_or_default();
+        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(), kept: crate::messages::shared(), grant: &grant };
+        if let Some(answer) = crate::messages::chat(&crate::messages::Ureq, &native, base_url, key, body) {
+            return answer;
+        }
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let cut = crate::interrupt::sockets();
         let stopped = || Unreachable { code: "cancelled", message: "The call was stopped.".into() };

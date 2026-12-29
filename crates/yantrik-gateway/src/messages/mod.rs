@@ -1,0 +1,139 @@
+//! Claude through its own API (#2110): an account at `api.anthropic.com` is spoken to in the Messages API, so that its prompt
+//! cache works. The minds still speak the OpenAI shape to the gateway; the translation lives behind [`crate::upstream::Upstream::chat`].
+//!
+//! One purpose a file: [`request`] (the body), [`content`] (messages), [`tools`], [`cache`] (cache points), [`effort`] (thinking),
+//! [`kept`] (thinking blocks kept for a tool turn), [`answer`] (a JSON answer), [`stream`] (an event stream), [`fail`] (errors and
+//! stop reasons), [`wire`] (the one place a key is used).
+
+mod answer;
+mod cache;
+mod content;
+mod effort;
+mod fail;
+mod kept;
+mod request;
+mod stream;
+mod tools;
+mod wire;
+
+#[cfg(test)]
+mod stand_in;
+#[cfg(test)]
+mod tests_answer;
+#[cfg(test)]
+mod tests_body;
+#[cfg(test)]
+mod tests_errors;
+#[cfg(test)]
+mod tests_request;
+#[cfg(test)]
+mod tests_route;
+#[cfg(test)]
+mod tests_stream;
+#[cfg(test)]
+mod tests_turn;
+
+use std::io::Read;
+
+use serde_json::{json, Value};
+use yantrik_ml::provider::pool::headers::observe;
+
+pub(crate) use kept::{shared, Kept};
+pub(crate) use wire::Ureq;
+
+use crate::upstream::{Reply, Unreachable};
+
+/// What a native send returns before it is made into a [`Reply`]: the status, the headers as the provider wrote them, the body.
+pub(crate) struct Raw {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Box<dyn Read + Send>,
+}
+
+/// The transport. The real one is [`Ureq`]; a test's stand-in server is another.
+pub(crate) trait Wire: Send + Sync {
+    fn post(&self, url: &str, headers: &[(&str, String)], body: &[u8]) -> Result<Raw, Unreachable>;
+}
+
+/// What a call needs besides its body.
+pub(crate) struct Ctx<'a> {
+    /// The switch back to `chat/completions` (off by default).
+    pub old_way: bool,
+    pub kept: &'a Kept,
+    /// Whose thinking blocks are kept and read: the harness's own identity.
+    pub grant: &'a str,
+}
+
+/// The switch back, from the environment: `YANTRIK_CLAUDE_OLD_WAY=1`.
+pub(crate) fn old_way_set() -> bool {
+    std::env::var("YANTRIK_CLAUDE_OLD_WAY").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
+}
+
+/// Whether an account at `address` is spoken to natively: its parsed host is Anthropic's (the way
+/// [`crate::own_search_models::kind_at`] parses it, no second parser), and the switch back is not set.
+pub(crate) fn native_at(address: &str, old_way: bool) -> bool {
+    !old_way && crate::own_search_models::kind_at(address) == Some(crate::own_search_models::Kind::Anthropic)
+}
+
+/// `scheme://host[:port]/v1/messages` from the account's address: the sign-in details, path, query and fragment of the address are not
+/// carried over.
+fn messages_url(address: &str) -> Option<String> {
+    let u = url::Url::parse(address.trim()).ok()?;
+    let host = u.host_str()?.trim_end_matches('.');
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{}://{host}{port}/v1/messages", u.scheme()))
+}
+
+fn header<'a>(raw: &'a Raw, name: &str) -> Option<&'a str> {
+    raw.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn refused(status: u16, message: &str) -> Reply {
+    let body = fail::error_body(status, b"");
+    let body = serde_json::to_vec(&json!({ "error": { "message": message, "type": body["error"]["type"], "code": body["error"]["type"] } })).unwrap_or_default();
+    Reply { status, content_type: "application/json".into(), retry_after: None, observed: Default::default(), body: Box::new(std::io::Cursor::new(body)) }
+}
+
+/// The call, when the account is spoken to natively; `None` when it is not (the caller sends it the old way).
+pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>, body: &[u8]) -> Option<Result<Reply, Unreachable>> {
+    if !native_at(base_url, ctx.old_way) {
+        return None;
+    }
+    let url = messages_url(base_url)?;
+    let Ok(openai) = serde_json::from_slice::<Value>(body) else {
+        return Some(Ok(refused(400, "The request body must be JSON.")));
+    };
+    let built = request::translate(&openai, ctx);
+    let mut headers = vec![("anthropic-version", "2023-06-01".to_string()), ("accept", "application/json, text/event-stream".to_string())];
+    if let Some(k) = key.filter(|k| !k.is_empty()) {
+        headers.push(("x-api-key", k.to_string()));
+    }
+    let payload = serde_json::to_vec(&built.body).unwrap_or_default();
+    let raw = match wire.post(&url, &headers, &payload) {
+        Ok(raw) => raw,
+        Err(u) => return Some(Err(u)),
+    };
+    let model = built.body["model"].as_str().unwrap_or_default().to_string();
+    let get = |name: &str| header(&raw, name).map(str::to_string);
+    let observed = observe(get);
+    let retry_after = matches!(raw.status, 429 | 503 | 529).then(|| crate::wait::named_wait(header(&raw, "retry-after"), header(&raw, "ratelimit-reset"))).flatten();
+    let reply = |content_type: &str, body: Box<dyn Read + Send>| Reply { status: raw.status, content_type: content_type.into(), retry_after, observed: observed.clone(), body };
+    let (status, native_stream) = (raw.status, header(&raw, "content-type").is_some_and(|c| c.contains("event-stream")));
+    if !(200..300).contains(&status) {
+        let mut text = Vec::new();
+        let _ = raw.body.take(1 << 20).read_to_end(&mut text);
+        let out = serde_json::to_vec(&fail::error_body(status, &text)).unwrap_or_default();
+        return Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(out)))));
+    }
+    if built.stream && native_stream {
+        return Some(Ok(reply("text/event-stream", Box::new(stream::Chunks::new(raw.body, ctx, &model)))));
+    }
+    // A whole answer: read, translated, handed over whole.
+    let mut text = Vec::new();
+    let read = raw.body.take(64 << 20).read_to_end(&mut text);
+    let out = match (read, serde_json::from_slice::<Value>(&text)) {
+        (Ok(_), Ok(native)) => answer::completion(&native, ctx),
+        _ => return Some(Err(Unreachable { code: "answer_cut", message: "Connection lost: the answer was cut off.".into() })),
+    };
+    Some(Ok(reply("application/json", Box::new(std::io::Cursor::new(serde_json::to_vec(&out).unwrap_or_default())))))
+}

@@ -60,7 +60,12 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
         }
         fitted
     });
-    if let Some(effort) = applied {
+    // An account spoken to in Claude's own API (#2110) is given the pick as an effort, which `messages` puts in the model's own words:
+    // no budget here, and so no raised answer length.
+    let natively = target.reasoning == Reasoning::AnthropicBudget && crate::messages::native_at(&target.base_url, crate::messages::old_way_set());
+    if let (Some(effort), true) = (applied, natively) {
+        map.insert("effort".into(), json!(effort.as_str()));
+    } else if let Some(effort) = applied {
         let p = effort_params(target.reasoning, effort);
         for (k, v) in p.set {
             // A caller's own chat_template_kwargs keeps its other keys: only the switch is set.

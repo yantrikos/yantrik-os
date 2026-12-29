@@ -60,7 +60,7 @@ fn sentence(message: &str) -> Option<(Option<u64>, u64)> {
 /// overflow code (`context_length_exceeded`, `exceed_context_size_error`) or a whole known sentence
 /// counts; a size outside 4,096 to 16,777,216 is no size.
 #[cfg(test)]
-fn overflow(text: &str) -> Option<(Option<u64>, u64)> {
+pub(crate) fn overflow(text: &str) -> Option<(Option<u64>, u64)> {
     overflow_said(text).map(|(count, limit, _)| (count, limit))
 }
 

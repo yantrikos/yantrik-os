@@ -12,16 +12,19 @@ pub(crate) enum Kind {
     NanoGpt,
     Perplexity,
     OpenAi,
+    /// Anthropic's own API: spoken to in the Messages API ([`crate::messages`]); no model of it searches by itself.
+    Anthropic,
 }
 
 /// Hosts by kind. NanoGPT also answers at `nano-gpt.com/api/v1` (its documentation's address), which our catalogue does not ship.
-const HOSTS: [(&str, Kind); 6] = [
+const HOSTS: [(&str, Kind); 7] = [
     ("api.groq.com", Kind::Groq),
     ("openrouter.ai", Kind::OpenRouter),
     ("api.nano-gpt.com", Kind::NanoGpt),
     ("nano-gpt.com", Kind::NanoGpt),
     ("api.perplexity.ai", Kind::Perplexity),
     ("api.openai.com", Kind::OpenAi),
+    ("api.anthropic.com", Kind::Anthropic),
 ];
 
 /// OpenAI's models that search: search-preview, search-api and deep-research. Each as the bare name or with a snapshot date (`-YYYY-MM-DD`).
@@ -71,6 +74,8 @@ pub fn searches_alone_at(address: &str, model: &str) -> bool {
                 || openai(model.strip_prefix("openai/").unwrap_or(&model))
         }
         Kind::OpenAi => openai(&model),
+        // Claude's own web search is a tool of Anthropic's that only a request names, and we never send one for a mind.
+        Kind::Anthropic => false,
         // Every Perplexity model answers from a search.
         Kind::Perplexity => true,
     }
