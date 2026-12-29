@@ -5,11 +5,12 @@
 //! Two rules, both the safe list and not a list of what may not be:
 //! - **What a request may carry** ([`admit`]): the fields of [`SAFE`] by name, tools of the type `function` and nothing else. Any other field is
 //!   left out, not refused, and named once in the log without its value.
-//! - **Which model** ([`searches_alone`], [`Gateway::may_be_sent_to`]): decided on the resolved target, directly before every send, by a short
-//!   exact list per kind of account. Such a model is sent only when the person picked it for the mind or as its default; a name is never guessed.
+//! - **Which model** ([`searches_alone_at`], [`Gateway::may_be_sent_to`]): decided on the resolved target, directly before every send, by a short
+//!   exact list per kind of account (`own_search_models`). Such a model is sent only when the person picked it for the mind or as its default; a name is never guessed.
 
 use serde_json::Value;
 
+use crate::own_search_models::searches_alone_at;
 use crate::policy::{Refusal, Target};
 use crate::server::Gateway;
 use crate::tokens::Grant;
@@ -27,9 +28,16 @@ pub(crate) const SAFE: [&str; 35] = [
     "chat_template_kwargs", "thinking_budget_tokens", "n", "user", "store", "metadata", "logit_bias", "prompt_cache_key", "logprobs", "top_logprobs", "reasoning_format",
     "include_reasoning",
 ];
-/// The most names of left-out fields kept for one call, and the longest.
-const MOST_NAMES: usize = 8;
-const LONGEST_NAME: usize = 40;
+/// The fields that are left out and named in the log: the ones a mind or an SDK is known to send. A mind chooses the names of its fields and a
+/// name can carry text, so any other is only counted ("and 3 unknown"). `n` and `store` are here for the values that are left out.
+const KNOWN_LEFT_OUT: [&str; 31] = [
+    "models", "preset", "plugins", "web_search_options", "extra_body", "search_parameters", "enable_search", "service_tier", "prediction", "provider", "route", "transforms", "n",
+    "store", "web_search", "search", "citations", "modalities", "audio", "verbosity", "safety_identifier", "repetition_penalty", "min_p", "top_a", "best_of", "suffix", "echo",
+    "max_output_tokens", "previous_response_id", "stop_sequences", "tool_config",
+];
+
+/// What a mind that still writes the old way is told.
+const OLD_STYLE: &str = "`functions` and `function_call` are the old way and are not passed on. Send `tools` (each `{\"type\": \"function\", \"function\": {…}}`) and `tool_choice`.";
 
 fn refused() -> Refusal {
     Refusal::new(400, "search_by_itself", SAID)
@@ -45,15 +53,13 @@ fn bare(tool: &Value) -> Value {
     serde_json::json!({ "type": "function", "function": tool["function"] })
 }
 
-/// A name for the log: letters, digits and `_-.` only (the rest `_`), cut short.
-fn loggable(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).take(LONGEST_NAME).collect()
-}
-
 /// `body` cut to the safe list. `Err` when it asks for a search of the account's own (a tool of another type); else the names of the fields left
 /// out, once each, without their values.
 pub(crate) fn admit(body: &mut Value) -> Result<Vec<String>, Refusal> {
     let Some(map) = body.as_object_mut() else { return Ok(Vec::new()) };
+    if ["functions", "function_call"].iter().any(|old| map.get(*old).is_some_and(|v| !v.is_null())) {
+        return Err(Refusal::new(400, "use_tools", OLD_STYLE));
+    }
     match map.get("tools") {
         None | Some(Value::Null) => {
             map.remove("tools");
@@ -76,7 +82,13 @@ pub(crate) fn admit(body: &mut Value) -> Result<Vec<String>, Refusal> {
         }
         Some(_) => return Err(refused()),
     }
-    let mut left_out: Vec<String> = Vec::new();
+    // Without tools there is nothing to choose among or to call at once: an account refuses either.
+    if map.get("tools").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+        for gone in ["tools", "tool_choice", "parallel_tool_calls"] {
+            map.remove(gone);
+        }
+    }
+    let (mut left_out, mut unknown): (Vec<String>, usize) = (Vec::new(), 0);
     map.retain(|name, value| {
         let keep = SAFE.contains(&name.as_str())
             && match name.as_str() {
@@ -85,43 +97,38 @@ pub(crate) fn admit(body: &mut Value) -> Result<Vec<String>, Refusal> {
                 _ => true,
             };
         if !keep {
-            let name = loggable(name);
-            if !name.is_empty() && left_out.len() < MOST_NAMES && !left_out.contains(&name) {
-                left_out.push(name);
+            match KNOWN_LEFT_OUT.contains(&name.as_str()) {
+                true => left_out.push(name.clone()),
+                false => unknown += 1,
             }
         }
         keep
     });
+    if unknown > 0 {
+        left_out.push(format!("and {unknown} unknown"));
+    }
     Ok(left_out)
 }
 
-/// Whether this target, as resolved, is a model that searches by itself: the whole list, by the kind of account (its address) and the model.
-/// A model at home never is.
-pub(crate) fn searches_alone(target: &Target) -> bool {
-    let Some(rest) = target.base_url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
-    let model = target.model.to_ascii_lowercase();
-    match host.as_str() {
-        // Groq's compound systems search and run code on their own.
-        "api.groq.com" => model.strip_prefix("groq/").unwrap_or(&model).starts_with("compound"),
-        "openrouter.ai" | "nano-gpt.com" => model.ends_with(":online"),
-        // Every Perplexity model answers from a search.
-        "api.perplexity.ai" => true,
-        _ => false,
-    }
-}
-
 impl Gateway {
-    /// `Ok` when `target` may be sent this call: a model that does not search by itself, or one that does and that the person picked for this
-    /// mind or as its default. Asked of the resolved target directly before every send: after `picked`, a move or a fall to another model.
+    /// `Ok` when `target` may be sent this call: a model that does not search by itself, or one that does and that the person themselves
+    /// picked for this mind or as its default. Asked of the resolved target directly before every send: after `picked`, a move or a fall to
+    /// another model. Not "the model `picked` gives": that is also the first usable one when nothing is picked or the pick is too small.
     pub(crate) fn may_be_sent_to(&self, grant: &Grant, target: &Target) -> Result<(), Refusal> {
-        if !searches_alone(target) {
+        if !searches_alone_at(&target.base_url, &target.model) {
             return Ok(());
         }
-        let picked = self.accounts.picked_model(&grant.harness).ok().and_then(|id| crate::route::parse(&id));
-        match picked {
-            Some(p) if p.account == target.account && p.model == target.model => Ok(()),
-            _ => Err(Refusal::new(400, "search_by_itself", SAID_MODEL)),
+        let is = |id: &String| crate::route::parse(id).is_some_and(|p| p.account == target.account && p.model == target.model);
+        if self.accounts.picked_by_person(&grant.harness).iter().any(is) {
+            Ok(())
+        } else {
+            Err(Refusal::new(400, "search_by_itself", SAID_MODEL))
         }
+    }
+
+    /// Whether a mind is offered this model: not one that would be refused by name, unless it is the person's own pick (`picks`).
+    pub(crate) fn offers(&self, account: &str, model: &str, picks: &[String]) -> bool {
+        let alone = self.accounts.address(account).is_some_and(|address| searches_alone_at(&address, model));
+        !alone || picks.iter().any(|id| crate::route::parse(id).is_some_and(|p| p.account == account && p.model == model))
     }
 }

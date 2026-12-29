@@ -129,7 +129,9 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
             accounts.iter().any(|a| {
                 if a.id != m.account { return false; }
                 let j = crate::gateway::forwards::listed(a, m, &answers);
-                let usable = (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
+                // A model that searches by itself is never the one chosen for the person: only their own pick sends it (#2121).
+                let alone = yantrik_gateway::searches_alone_at(&a.base_url, &m.model);
+                let usable = !alone && (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
                     && (!private || (a.local && !j.forwards));
                 let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
                 skipped |= usable && !fits;

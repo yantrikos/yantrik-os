@@ -807,7 +807,8 @@ fn a_key_a_caller_makes_up_is_left_out_so_the_upstream_cannot_echo_it_to_make_th
         // The made-up key is not on the safe list: it never reaches the upstream, which then has only the model's own refusal of temperature to give.
         assert_eq!(status, 200, "{key}");
         assert_eq!(*calls.0.lock().unwrap(), 2, "one refusal of temperature, one send without it: {key}");
-        assert_eq!(g.log.last_for("pi").unwrap().dropped, vec![key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect::<String>(), "temperature".to_string()], "{key}");
+        // Its name is the caller's text, so the log only counts it.
+        assert_eq!(g.log.last_for("pi").unwrap().dropped, vec!["and 1 unknown".to_string(), "temperature".to_string()], "{key}");
     }
 }
 

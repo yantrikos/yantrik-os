@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 /// How long what was found is taken as it is, before a worker is asked to find it again.
 pub const FRESH: Duration = Duration::from_secs(20);
 
+/// The most reads one refresh makes while the accounts keep changing under it.
+const READS: usize = 3;
+
 #[derive(Default)]
 struct Found {
     at: Option<Instant>,
@@ -42,25 +45,31 @@ impl Known {
         (f.name.clone(), stale && !f.reading)
     }
 
-    /// Find it again with `read` (which may wait on the vault) and keep it, unless [`Known::forget`] came while it read: what stands is
-    /// returned. `None` when another is reading already: nothing is read twice at once. A read that panics ends the reading too.
-    pub fn refresh(&self, read: impl FnOnce() -> Option<String>) -> Option<Option<String>> {
-        let began = {
+    /// Find it again with `read` (which may wait on the vault) and keep it. When [`Known::forget`] came while it read (the accounts changed),
+    /// what it found is thrown away and it is read once more when it ends, so that the change is not lost to a second look-up that was refused
+    /// while this one read: at most [`READS`] times, and then nothing wrong is kept. What stands is returned. `None` when another is reading
+    /// already: nothing is read twice at once. A read that panics ends the reading too.
+    pub fn refresh(&self, mut read: impl FnMut() -> Option<String>) -> Option<Option<String>> {
+        {
             let mut f = self.found();
             if f.reading {
                 return None;
             }
             f.reading = true;
-            f.forgotten
-        };
-        let _reading = Reading(self);
-        let name = read();
-        let mut f = self.found();
-        if f.forgotten == began {
-            f.at = Some(Instant::now());
-            f.name = name;
         }
-        Some(f.name.clone())
+        let _reading = Reading(self);
+        for _ in 0..READS {
+            let began = self.found().forgotten;
+            let name = read();
+            let mut f = self.found();
+            if f.forgotten == began {
+                f.at = Some(Instant::now());
+                f.name = name;
+                break;
+            }
+        }
+        let name = self.found().name.clone();
+        Some(name)
     }
 
     /// Forget what was found: a rest, a Private mode or a changed account makes it wrong at once.

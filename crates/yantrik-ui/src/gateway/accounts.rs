@@ -265,6 +265,16 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         }
     }
 
+    /// What the person themselves picked: this mind's stored pick and the default pick. Never what `picked` falls to when nothing is picked
+    /// or the pick is too small (the first usable model): a model that searches by itself is sent only on these (#2121).
+    fn picked_by_person(&self, harness: &str) -> Vec<String> {
+        [crate::picker::remembered_model(harness), crate::picker::default_model()].into_iter().flatten().collect()
+    }
+
+    fn address(&self, account: &str) -> Option<String> {
+        ai_accounts::accounts().iter().find(|a| a.id == account).map(|a| a.base_url.clone())
+    }
+
     fn private_lane(&self) -> Option<String> {
         let accounts = ai_accounts::accounts();
         consent::lane(&consent::load(&consent::path()), &accounts)

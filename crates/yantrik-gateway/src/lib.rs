@@ -78,6 +78,8 @@ mod resend;
 mod thinking;
 mod tool_names;
 mod own_search;
+mod own_search_models;
+pub use own_search_models::searches_alone_at;
 mod wait;
 pub mod learned;
 pub mod waiting;
@@ -90,6 +92,8 @@ mod account_search_source_tests;
 mod account_search_rest_tests;
 #[cfg(test)]
 mod own_search_tests;
+#[cfg(test)]
+mod own_search_models_tests;
 #[cfg(test)]
 mod searching_alone_tests;
 #[cfg(test)]

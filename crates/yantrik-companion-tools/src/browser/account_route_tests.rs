@@ -132,11 +132,16 @@ fn the_card_names_the_account_and_the_engines_and_nothing_else() {
     assert!(!Place::Unusable("x".into()).card_names(&Place::Browser));
 }
 
+fn searxng() -> Place {
+    use yantrik_web_search::{Service, WebSearch};
+    Place::of(WebSearch { service: Service::Searxng, searxng_url: "http://192.168.4.42:8888".into(), saved_at: String::new(), unreadable: None }.target())
+}
+
 /// The first search after each start: the cache is empty, the card names the engines, and by the time the person has pressed Allow the account has
-/// been found. A card that named the engines goes to the engines, whatever is there now: it is what the card said.
+/// been found. A card that named the engines goes to the engines when what is there now is the engines or the account: it is what the card said.
 #[test]
-fn a_card_that_named_the_engines_goes_to_the_engines_whatever_is_there_now() {
-    for now in [Place::Browser, groq(), Place::Account("Other".into()), Place::Unusable("x".into())] {
+fn a_card_that_named_the_engines_goes_to_the_engines_whatever_account_is_there_now() {
+    for now in [Place::Browser, groq(), Place::Account("Other".into())] {
         assert!(Place::Browser.card_names(&now), "{now:?}");
     }
     // The pair as the shell makes it: the card from the cache that was empty (`choose` with no account), the setting asked again after the Allow.
@@ -145,6 +150,20 @@ fn a_card_that_named_the_engines_goes_to_the_engines_whatever_is_there_now() {
     // And the place the request goes to is the card's, not what was found since: the account is not asked.
     let r = run(card, Place::Browser, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
     assert!(r.asked.borrow().is_empty());
+}
+
+/// The person has just said where searches go: a SearXNG set between the card and the search is never passed over, by a card of the engines or
+/// of the account. The refusal is the card's own check (`setting_changed`), which the shell makes before the receipt is written.
+#[test]
+fn a_searxng_set_between_the_card_and_the_search_is_never_passed_over() {
+    for card in [Place::Browser, groq()] {
+        for now in [searxng(), Place::Unusable("x".into())] {
+            assert!(!card.card_names(&now), "{card:?} against {now:?}");
+            let r = run(card.clone(), now, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+            assert!(r.out.unwrap_err().contains("changed in between"));
+            assert!(r.asked.borrow().is_empty() && !r.engines.get(), "nothing was sent");
+        }
+    }
 }
 
 #[test]

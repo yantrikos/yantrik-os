@@ -167,6 +167,16 @@ pub trait Accounts: Send + Sync {
     fn picked_model(&self, _harness: &str) -> Result<String, Refusal> {
         Err(no_pick())
     }
+    /// What the person themselves picked for this harness: the stored pick for it and the default pick, `<account>/<model>`, and nothing
+    /// else: never the first model usable when nothing is picked, or when the pick is too small ([`Self::picked_model`] may give that).
+    /// A model that searches by itself is sent only when it is one of these (#2121).
+    fn picked_by_person(&self, _harness: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// The address of this account as the person set it, without its key: what kind of account it is is known by it.
+    fn address(&self, _account: &str) -> Option<String> {
+        None
+    }
     /// The private lane, `<account>/<model>`: the model on this machine or network that a call
     /// carrying private context goes to when the person keeps it on this computer for the account
     /// the call names. `None` when none is set up.
@@ -357,10 +367,13 @@ impl Gateway {
             "owned_by": "yantrik",
             "yantrik": { "name": "The model picked in the ask bar", "picked": self.accounts.picked_model(&grant.harness).ok() },
         })];
+        // A model that searches by itself is offered only when the person picked it: a mind that named it would be refused.
+        let picks = self.accounts.picked_by_person(&grant.harness);
         let listed: Vec<Value> = self
             .accounts
             .models()
             .into_iter()
+            .filter(|m| self.offers(&m.account, &m.name, &picks))
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
             .filter(|m| !grant.private_context || m.at_home() || m.unasked || m.sharing != Sharing::Off)

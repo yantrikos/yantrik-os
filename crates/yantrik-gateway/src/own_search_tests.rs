@@ -1,5 +1,5 @@
-//! A mind never searches through an account, by any route (#2121, round 2): the chat route passes only tools of the type `function`,
-//! (the models that search by themselves are in `searching_alone_tests`, the fields that are left out in `own_search_fields_tests`).
+//! A mind never searches through an account, by any route (#2121, round 2): the chat route passes only tools of the type `function`. The models
+//! that search by themselves are in `searching_alone_tests`, the fields that are left out in `own_search_fields_tests`.
 
 use serde_json::{json, Value};
 
