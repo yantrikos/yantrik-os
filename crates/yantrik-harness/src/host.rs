@@ -1784,7 +1784,9 @@ impl Host {
             reply["features"] = features;
             reply["initiative"] = initiative;
         }
-        if !resumed.is_empty() || !refused.is_empty() {
+        // Also with two empty lists: a chat with no open turn is taken back without an entry, and a harness that hears nothing takes that
+        // for an older desktop and ends what it holds. Until 29 December 2026 that lost every idle chat at a restart of the desktop (#2128).
+        if state.attached.get(&id).is_some_and(|a| !a.announced.resume.is_empty()) {
             reply["resumed"] = resumed.into();
             reply["refused"] = refused.into();
         }
@@ -2794,6 +2796,18 @@ mod tests {
              "not a conversation this desktop could have given it"]
         );
         assert_eq!(host.agent_for_token(&pis).map(|(id, _)| id), Some(agent), "pi keeps its own agent");
+    }
+
+    #[test]
+    fn an_idle_chat_that_is_handed_back_is_said_to_be_taken_back() {
+        let host = host(); // a desktop that started again: it knows nothing of the chat
+        let token = "a".repeat(32);
+        let back = json!({ "id": "pi", "name": "Pi", "conversations": true, "resume": [{ "conversation": "main", "agent_token": token }] });
+        let reply = host.handle(protocol::ATTACH, &back).unwrap();
+        assert_eq!((&reply["resumed"], &reply["refused"]), (&json!([]), &json!([])), "no turn was open and nothing was refused: {reply}");
+        assert_eq!(host.lock().attached["pi"].agents["main"].token, token, "under the token it had");
+        let fresh = host.handle(protocol::ATTACH, &json!({ "id": "deepseek", "name": "DeepSeek" })).unwrap();
+        assert!(fresh.get("resumed").is_none(), "one that hands nothing back is told nothing");
     }
 
     #[test]
