@@ -150,8 +150,8 @@ pub fn restore_if_empty(ui: &App) -> usize {
     let restored = crate::agents::store()
         .read(|s| {
             s.agent(&agent).map(|a| {
-                // Only the chat the mind knows: what follows the last New chat, and nothing a program asked that the person did not see.
-                let known = crate::agents::handover::since_new(s, a);
+                // What follows the last New chat, and nothing a program asked that the person did not see.
+                let known: Vec<_> = a.turns.iter().filter(|t| s.stands_in_the_lens(&agent, t.n)).collect();
                 bubbles_answered_by(&known, RESTORED_TURNS, &a.meta.mind, |t| {
                     // The call this very turn ended on (`answered_turns`), never one found by time.
                     let rid = crate::answered_turns::ledger().call_of(&agent.0, t.n);

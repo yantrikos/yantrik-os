@@ -106,7 +106,7 @@ fn a_new_chat_whose_question_is_picked_up_after_a_restart_stays_behind_the_fence
     speak(&mut store, "mind", "one", "a", false);
     speak(&mut store, "mind", "two", "b", false);
     store.open_saved(&mind(), "book the hotel", "key-3", true);
-    store.new_conversation(None); // the desktop ends before `/new` reached the mind
+    store.new_conversation(None, false); // the desktop ends before `/new` reached the mind
     let mut store = restart(store, &dir, clock.clone());
     assert_eq!(store.fence(&mind()), 3);
     store.open_saved(&mind(), "book the hotel", "key-3", true);
@@ -154,7 +154,7 @@ fn a_new_agent_with_the_id_of_a_removed_one_does_not_get_its_turns_hidden() {
     let mut store = store_at(clock.clone());
     speak(&mut store, "mind", "from a program", "ok", false);
     store.mark_outside(&mind());
-    store.new_conversation(None);
+    store.new_conversation(None, false);
     assert!(store.remove_agent(&mind()));
     clock.store(1_100, Ordering::SeqCst);
     speak(&mut store, "mind", "My sister Asha is visiting on Sunday", "Want me to add anything to the calendar?", false);

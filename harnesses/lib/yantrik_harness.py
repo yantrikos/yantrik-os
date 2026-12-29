@@ -1452,8 +1452,8 @@ class Harness:
                 else:
                     self.handler.reset()
             except Exception as exc:
-                turn.emit("could not start a new conversation: %s" % _readable(exc))
-                self._close(turn)
+                # As a failure: the desktop takes any other answer for "forgotten", and lets the old chat's private reads go (#2128).
+                self._close(turn, error="could not start a new conversation: %s" % _readable(exc))
                 return
             turn.emit("new conversation — what came before is forgotten." if not running
                       else "stopped, and started a new conversation.")

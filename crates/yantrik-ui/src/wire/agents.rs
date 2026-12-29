@@ -510,6 +510,11 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
         if host.input_owner().is_some() {
             crate::control_agents::watch_remaining(host, &r.agent);
         }
+        // Asked before a New chat that its mind has not heard of yet: it ends, and nothing of it lands in the new chat (#2128).
+        if agents::store().read(|s| s.new_owed(&r.agent)).is_some() {
+            host.interrupt(&r.agent);
+            continue;
+        }
         let lens = feed::main_agent(&host.active_id()) == r.agent;
         tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
         let mind = feed::meta_for(&r.agent).mind;

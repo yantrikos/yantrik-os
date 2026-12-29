@@ -84,6 +84,9 @@ pub struct Store {
     /// The agents whose last New chat the mind has not confirmed (`store/new_chat.rs`): `true` when it was the person's own press, which
     /// also takes the old chat's private reads away once the mind has forgotten it. Kept with the fence.
     owed: BTreeMap<AgentId, bool>,
+    /// The agents whose file held no fence at all: written before it was kept. None of it is handed over, since nobody knows what the person
+    /// had put behind them, but the Lens still opens on it (`stands_in_the_lens`), as it did before. Until the next New chat.
+    unfenced: BTreeSet<AgentId>,
 }
 
 impl Default for Store {
@@ -112,6 +115,7 @@ impl Store {
             attach_seen: BTreeMap::new(),
             outside: Default::default(),
             owed: BTreeMap::new(),
+            unfenced: BTreeSet::new(),
         }
     }
 
@@ -168,6 +172,11 @@ impl Store {
     /// The number of `id`'s last turn before the last new conversation; 0 if there was none.
     pub fn fence(&self, id: &AgentId) -> u64 {
         self.fence.get(id).copied().unwrap_or(0)
+    }
+
+    /// Whether the Lens opens on turn `n` of `id`: it follows the last New chat, and stood in the chat on the screen.
+    pub fn stands_in_the_lens(&self, id: &AgentId, n: u64) -> bool {
+        (n > self.fence(id) || self.unfenced.contains(id)) && !self.is_outside(id, n)
     }
 
     pub fn agent(&self, id: &AgentId) -> Option<&Agent> {
@@ -262,6 +271,7 @@ impl Store {
         // the same id from the hand-over.
         self.outside.forget(id);
         self.fence.remove(id);
+        self.unfenced.remove(id);
         self.owed.remove(id);
         self.removed.insert(id.clone());
         self.revision += 1;
@@ -1114,7 +1124,10 @@ impl Store {
         found.truncate(KEEP_AGENTS);
         // Oldest first, so creation order survives the round trip.
         found.reverse();
-        for (_, mut agent, Kept { fence, outside, owed }) in found {
+        for (_, mut agent, Kept { fence, unfenced, outside, owed }) in found {
+            if unfenced {
+                store.unfenced.insert(agent.meta.id.clone());
+            }
             store.outside.set(&agent.meta.id, outside);
             if let Some(by_press) = owed {
                 store.owed.insert(agent.meta.id.clone(), by_press);
@@ -1835,6 +1848,8 @@ const INTERRUPTED: &str = "The shell stopped while this turn was running.";
 /// What a file keeps beside the turns (`serialize`).
 struct Kept {
     fence: Option<u64>,
+    /// The file holds no fence, which is not one that does not read.
+    unfenced: bool,
     outside: Vec<u64>,
     owed: Option<bool>,
 }
@@ -1843,6 +1858,7 @@ fn parse(text: &str, now: u64) -> Option<(Agent, Kept)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let Line::Agent(mut record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
     let fence = record.fence.as_ref().and_then(serde_json::Value::as_u64);
+    let unfenced = record.fence.is_none();
     let record_outside = std::mem::take(&mut record.outside);
     let owed = record.new_owed.take().map(|v| v.as_str() == Some("press"));
     let mut agent = Agent {
@@ -1994,7 +2010,7 @@ fn parse(text: &str, now: u64) -> Option<(Agent, Kept)> {
         None => Vec::new(),
         Some(value) => outside_numbers(&value).unwrap_or_else(|| agent.turns.iter().map(|t| t.n).collect()),
     };
-    Some((agent, Kept { fence, outside, owed }))
+    Some((agent, Kept { fence, unfenced, outside, owed }))
 }
 
 /// The turn numbers a saved `outside` holds; `None` when it is anything but a list of whole numbers.

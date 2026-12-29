@@ -477,15 +477,18 @@ mod tests {
                 }
             }
         }
-        assert_eq!(begins, vec!["src/wire/chat.rs"], "a taint scope is begun by the Lens's + only");
-        let chat = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wire/chat.rs")).unwrap();
+        begins.sort();
+        assert_eq!(begins, vec!["src/agents/launch.rs", "src/wire/chat.rs"], "a taint scope is begun by the Lens's + only: at once, or when the mind has done it");
         // Each place is past the person's press: the check itself, or what was kept of it with the fence of the New chat (`new_confirmed`
         // runs its closure only for a New chat the person pressed for).
-        for (at, _) in chat.match_indices("begin_by_person(") {
-            assert!(
-                ["if press {", "new_confirmed("].iter().any(|check| chat[..at].rfind(check).is_some_and(|p| at - p < 600)),
-                "begin_by_person is called past the person's press"
-            );
+        for file in &begins {
+            let code = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+            for (at, _) in code.match_indices("begin_by_person(") {
+                assert!(
+                    ["if press {", "new_confirmed("].iter().any(|check| code[..at].rfind(check).is_some_and(|p| at - p < 600)),
+                    "{file}: begin_by_person is called past the person's press"
+                );
+            }
         }
         assert_eq!(invokes.len(), 1, "invoke_lens_new_chat is called in one place: {:?}", invokes.iter().map(|i| &i.0).collect::<Vec<_>>());
         let (file, code) = &invokes[0];

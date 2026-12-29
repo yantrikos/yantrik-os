@@ -208,6 +208,7 @@ mod frecency;
 mod i18n;
 #[allow(dead_code)]
 mod mime_dispatch;
+mod last_words;
 mod lens;
 /// The Lens's conversation put back from the saved session when it opens empty (#246).
 mod answered_turns;
@@ -565,6 +566,7 @@ fn main() {
     // frame: the software renderer has no frame callback to hang one on. A zero-delay timer runs
     // on that first pass.
     slint::Timer::single_shot(std::time::Duration::ZERO, || tracing::info!("shell-ready"));
+    last_words::on_term(|| agents::store().save_last(std::time::Duration::from_secs(2)));
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
 
     // Clean shutdown

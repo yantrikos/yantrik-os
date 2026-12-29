@@ -3,7 +3,7 @@
 //! confirmed is owed again, after a start too, and a question saved before it is not picked up; the Lens puts back only the chat the mind knows.
 
 use super::handover::tests::{restart, scratch_dir, speak, store_at};
-use super::handover::{for_turn, for_turn_at, since_new, switch_line, Handover};
+use super::handover::{for_turn, for_turn_at, switch_line, Handover};
 use super::handover_words::{persons_words, quoted, CLOSES, CUT_SHORT, END_SENTENCE};
 use super::model::AgentId;
 use super::store::{file_for, Store};
@@ -108,7 +108,7 @@ fn a_new_chat_the_mind_has_not_confirmed_is_owed_again_after_a_start_until_it_is
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
     assert_eq!(store.new_owed(&mind()), None, "nothing was pressed");
-    store.new_conversation(Some((&mind(), true)));
+    store.new_conversation(Some(&mind()), true);
     assert_eq!(store.new_owed(&mind()), Some(true));
     let mut store = restart(store, &dir, clock.clone());
     assert_eq!(store.fence(&mind()), 3);
@@ -128,8 +128,8 @@ fn a_new_chat_that_was_no_press_owes_the_mind_but_never_takes_the_reads_away() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
-    store.new_conversation(Some((&mind(), false)));
-    store.new_conversation(Some((&mind(), false)));
+    store.new_conversation(Some(&mind()), false);
+    store.new_conversation(Some(&mind()), false);
     let mut store = restart(store, &dir, clock.clone());
     assert_eq!(store.new_owed(&mind()), Some(false));
     assert_eq!(store.new_confirmed(&mind()), Some(false), "the mind is told; nobody pressed, so no read goes");
@@ -141,8 +141,8 @@ fn a_second_new_chat_does_not_lose_the_press_of_the_first() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
-    store.new_conversation(Some((&mind(), true)));
-    store.new_conversation(Some((&mind(), false))); // a program's, before the mind answered the first
+    store.new_conversation(Some(&mind()), true);
+    store.new_conversation(Some(&mind()), false); // a program's, before the mind answered the first
     assert_eq!(store.new_confirmed(&mind()), Some(true));
 }
 
@@ -152,7 +152,7 @@ fn what_is_owed_that_cannot_be_read_is_owed_and_takes_no_read_away() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
-    store.new_conversation(Some((&mind(), true)));
+    store.new_conversation(Some(&mind()), true);
     store.save(&dir).unwrap();
     let file = file_for(&dir, &mind());
     let text = std::fs::read_to_string(&file).unwrap();
@@ -170,7 +170,7 @@ fn a_new_agent_with_the_id_of_a_removed_one_does_not_inherit_what_was_owed() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
-    store.new_conversation(Some((&mind(), true)));
+    store.new_conversation(Some(&mind()), true);
     assert!(store.remove_agent(&mind()));
     assert_eq!(store.new_owed(&mind()), None);
 }
@@ -183,7 +183,7 @@ fn a_saved_question_at_or_below_the_fence_is_not_picked_up_and_one_after_it_is()
     speak(&mut store, "mind", "one", "a", false);
     store.open_saved(&mind(), "book the hotel", "key-2", true);
     assert!(!store.saved_behind_fence(&mind(), "key-2"), "before any New chat it is the chat's own");
-    store.new_conversation(Some((&mind(), true))); // the desktop ends before `/new` reached the mind
+    store.new_conversation(Some(&mind()), true); // the desktop ends before `/new` reached the mind
     let mut store = restart(store, &dir, clock.clone());
     assert!(store.saved_behind_fence(&mind(), "key-2"), "the question was asked before New chat: it is withdrawn, nothing lands in the new chat");
     assert!(!store.saved_behind_fence(&mind(), "another-key"));
@@ -202,7 +202,7 @@ fn the_lens_puts_back_only_turns_after_the_fence_and_none_from_outside() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     three_turns(&clock, &mut store);
-    store.new_conversation(None);
+    store.new_conversation(None, false);
     for (n, outside) in [(4, false), (5, true), (6, false)] {
         clock.store(1_000 + n, Ordering::SeqCst);
         speak(&mut store, "mind", &format!("question {n}"), &format!("answer {n}"), false);
@@ -212,7 +212,51 @@ fn the_lens_puts_back_only_turns_after_the_fence_and_none_from_outside() {
     }
     let store = restart(store, &dir, clock.clone());
     let agent = store.agent(&mind()).unwrap();
-    let shown: Vec<&str> = since_new(&store, agent).iter().map(|t| t.prompt.as_str()).collect();
+    let shown: Vec<&str> = agent.turns.iter().filter(|t| store.stands_in_the_lens(&mind(), t.n)).map(|t| t.prompt.as_str()).collect();
     assert_eq!(shown, ["question 4", "question 6"], "not the chat before New chat, and not what a program asked");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file from before the fence was kept: the Lens opens on its chat, as it always did, and no mind is handed any of it.
+#[test]
+fn a_file_without_a_fence_is_shown_and_not_handed_over() {
+    let dir = scratch_dir("unfenced");
+    let clock = clock_at(1_000);
+    let mut store = store_at(clock.clone());
+    speak(&mut store, "mind", "question 1", "answer 1", false);
+    store.save(&dir).unwrap();
+    let file = file_for(&dir, &mind());
+    let (head, rest) = { let text = std::fs::read_to_string(&file).unwrap(); let (h, r) = text.split_once('
+').unwrap(); (h.to_string(), r.to_string()) };
+    let mut head: serde_json::Value = serde_json::from_str(&head).unwrap();
+    head.as_object_mut().unwrap().remove("fence").expect("the fence is kept");
+    std::fs::write(&file, format!("{head}
+{rest}")).unwrap();
+    let now = clock.clone();
+    let mut store = Store::load(&dir, Box::new(move || now.load(Ordering::SeqCst)));
+    assert!(store.stands_in_the_lens(&mind(), 1), "the person sees the chat they had");
+    assert_eq!(for_turn_at(&store, "mind", 1_010, new_attach()), None, "what they had put behind them is not known, so none is handed over");
+    store.new_conversation(None, true);
+    assert!(!store.stands_in_the_lens(&mind(), 1), "New chat puts it away");
+    assert_eq!(store.new_owed(&mind()), Some(true), "and its mind is told");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// New chat is new for every mind that has something of the old chat, whoever is answering at the press.
+#[test]
+fn every_mind_that_spoke_since_the_last_new_chat_is_owed_the_next_one() {
+    let clock = clock_at(1_000);
+    let mut store = store_at(clock.clone());
+    let hermes = AgentId::new("hermes", AgentId::MAIN);
+    speak(&mut store, "hermes", "the locker code is in the mail", "I see it", false);
+    // After a restart the built-in companion answers until the chosen mind is back: nobody is named.
+    store.new_conversation(None, true);
+    assert_eq!((store.new_owed(&hermes), store.new_owed(&mind())), (Some(true), None), "it would come back with the old chat");
+    assert_eq!(store.new_confirmed(&hermes), Some(true));
+    clock.store(1_010, Ordering::SeqCst);
+    speak(&mut store, "mind", "hello", "hi", false);
+    store.new_conversation(Some(&mind()), false);
+    assert_eq!((store.new_owed(&hermes), store.new_owed(&mind())), (None, Some(false)), "Hermes has said nothing since it was told");
+    store.new_conversation(None, true);
+    assert_eq!(store.new_owed(&mind()), Some(true), "one that has not confirmed the last one is still owed, and the person pressed now");
 }

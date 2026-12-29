@@ -318,7 +318,7 @@ pub(in crate::agents) mod tests {
         clock.store(1_020, Ordering::SeqCst);
         assert!(for_turn(&store, "hermes", 1_020).is_some(), "a switch with no new conversation hands over");
 
-        store.new_conversation(None);
+        store.new_conversation(None, false);
         assert_eq!(for_turn(&store, "hermes", 1_020), None, "a new conversation carries nothing");
         // In the same second as the press, and a minute later: the fence is not a clock.
         assert_eq!(for_turn(&store, "hermes", 1_080), None);
@@ -331,7 +331,7 @@ pub(in crate::agents) mod tests {
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
-        store.new_conversation(None);
+        store.new_conversation(None, false);
         clock.store(1_100, Ordering::SeqCst);
         speak(&mut store, "mind", "what's the time in Tokyo?", "Half past nine at night.", false);
         clock.store(1_200, Ordering::SeqCst);
@@ -369,7 +369,7 @@ pub(in crate::agents) mod tests {
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
         clock.store(1_010, Ordering::SeqCst);
-        store.new_conversation(None);
+        store.new_conversation(None, false);
 
         let mut store = restart(store, &dir, clock.clone());
         assert_eq!(for_turn(&store, "hermes", 1_020), None, "nothing from before the new conversation");
@@ -446,7 +446,7 @@ pub(in crate::agents) mod tests {
         speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
         clock.store(1_010, Ordering::SeqCst);
         speak(&mut store, "mind", "email it to Asha", "Sending it", true);
-        store.new_conversation(None);
+        store.new_conversation(None, false);
 
         clock.store(1_100, Ordering::SeqCst);
         let mut store = restart(store, &dir, clock.clone());
@@ -528,7 +528,7 @@ pub(in crate::agents) mod tests {
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut store = store_at(clock.clone());
         speak(&mut store, "mind", "My sister Asha is visiting on Sunday", "Want me to add anything?", false);
-        store.new_conversation(None);
+        store.new_conversation(None, false);
         assert_eq!(for_turn_at(&store, "mind", 1_010, standing(7, false)), None);
         assert_eq!(for_turn_at(&store, "pi", 1_010, standing(7, false)), None, "and no other mind either");
     }

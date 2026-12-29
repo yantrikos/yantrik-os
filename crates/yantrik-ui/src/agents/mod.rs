@@ -165,8 +165,8 @@ impl Agents {
     }
 
     /// New chat (`Store::new_conversation`): `owed` is the agent whose mind is sent `/new`, and whether the person pressed for it.
-    pub fn new_conversation(&self, owed: Option<(&AgentId, bool)>) {
-        self.lock().new_conversation(owed);
+    pub fn new_conversation(&self, active: Option<&AgentId>, by_press: bool) {
+        self.lock().new_conversation(active, by_press);
         // The fence is read back by the next start of the shell: it is not left for the timer, which a crash could beat (#2128), and it is
         // flushed to the disk.
         self.save_now(true);
@@ -321,7 +321,8 @@ impl Agents {
     /// never written after a newer one. An erasure holds the same lock and the store's, so a copy is taken wholly before it or wholly
     /// after it, and never holds the words it erased.
     fn save_now(&self, durable: bool) {
-        if !self.lock().has_unsaved() || !self.lane.ask(durable) {
+        // A New chat asks even when nothing is unsaved: an ordinary save may have taken its change a moment ago, and that one is not flushed.
+        if !(durable || self.lock().has_unsaved()) || !self.lane.ask(durable) {
             return;
         }
         let started = std::thread::Builder::new().name("agents-save".into()).spawn(move || {
@@ -350,6 +351,9 @@ impl Agents {
                 }
             }
             saving::Saved::Failed(e) => {
+                if durable {
+                    self.lane.still_wanted();
+                }
                 if trouble.failed(Instant::now(), self.revision()) {
                     tracing::warn!(error = %e, dir = %dir.display(), "Could not save the agents' sessions; trying again, less and less often");
                 }

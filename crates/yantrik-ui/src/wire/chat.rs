@@ -382,9 +382,9 @@ fn hand_over(
     // This attach is spoken to once a chunk comes back that is not a failure (`Reached`): a word that never got there leaves the next
     // one to be handed the chat. A slash command is no word of the chat.
     let spoken_to = standing.filter(|_| !text.trim_start().starts_with('/')).map(|s| (run_of.clone(), s.attach));
-    // A New chat the mind has not confirmed (the desktop ended before `/new` reached it) is sent again before this word, as a word of its own.
-    if !text.trim_start().starts_with('/') && crate::agents::store().read(|s| s.new_owed(&run_of)).is_some() {
-        tell_new(host, &run_of);
+    // A New chat this mind has not confirmed (it was away, or another was chosen, or the desktop ended first) comes before this word.
+    if !text.trim_start().starts_with('/') {
+        crate::agents::launch::tell_owed_new(host, &run_of);
     }
     // The desktop's line "Now talking to ...": said at once, above the reply, for a real switch only (`switch_line`).
     let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
@@ -722,52 +722,30 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         // begin, which the search row it used to fall back to did not.
         ui.set_lens_chat_mode(true);
         // From here the conversation is new: the next word to any mind goes without a handover of what was said before
-        // (agents/handover.rs). Set only now, past the refusal above. The mind that is answering is owed `/new` until it has confirmed
-        // it: that is kept with the fence, so a desktop that ends before the mind has heard it sends it again (#2128).
+        // (agents/handover.rs). Set only now, past the refusal above. Every mind that has something of the old chat is owed `/new` until it
+        // has confirmed it: that is kept with the fence, so it is told also when it was away or the desktop ended first (#2128).
         let active = super::harness::host().map(|h| h.active_id());
         let harness = active.as_deref().filter(|id| *id != super::harness::BUILTIN_ID);
-        let owed = harness.map(crate::agents::feed::main_agent);
+        let answering = harness.map(crate::agents::feed::main_agent);
         let press = crate::taint_scope::is_press();
-        crate::agents::store().new_conversation(owed.as_ref().map(|agent| (agent, press)));
+        crate::agents::store().new_conversation(answering.as_ref(), press);
         crate::control_approvals::new_chat(&ui);
-        match owed.as_ref() {
-            Some(agent) => {
-                if let Some(host) = super::harness::host() {
-                    tell_new(host, agent);
-                }
-            }
-            // The built-in companion keeps no agent file. Only the person's own press of + begins a taint scope that has read nothing
-            // (`taint_scope`); not `new_chat` on the control surface, which invokes this same callback: a caller there may be a mind that
-            // passes for the person, and only the person may untaint a conversation.
-            None => {
+        // The mind that is answering at once; any other before its next word (`launch::tell_owed_new`).
+        if let (Some(agent), Some(host)) = (answering.as_ref(), super::harness::host()) {
+            crate::agents::launch::tell_owed_new(host, agent);
+        }
+        // The built-in companion keeps no agent file, so it is told each time, also when another mind is answering. Only the person's own press
+        // of + begins a taint scope that has read nothing (`taint_scope`); not `new_chat` on the control surface, which invokes this same
+        // callback: a caller there may be a mind that passes for the person, and only the person may untaint a conversation.
+        match bridge.handle().new_conversation() {
+            Ok(()) => {
                 if press {
                     crate::taint_scope::begin_by_person(super::harness::BUILTIN_ID);
                 }
-                if let Err(e) = bridge.handle().new_conversation() {
-                    tracing::warn!(error = %e, "New chat: the companion was not told");
-                }
             }
+            Err(e) => tracing::warn!(error = %e, "New chat: the companion was not told"),
         }
         tracing::info!(mind = ?active, "New chat");
-    });
-}
-
-/// Tell the mind of `agent` `/new`. Its answer is not news; that it came is: from the first chunk that is no failure the mind has forgotten
-/// the old chat, and the old chat's private reads go with it, when the person pressed for the New chat (`Agents::new_confirmed`). A `/new`
-/// that did not get there leaves both as they are, and is sent again before the next word (`hand_over`).
-fn tell_new(host: &yantrik_harness::Host, agent: &crate::agents::AgentId) {
-    let answer = host.send(yantrik_harness::Turn::new("/new".to_string()));
-    let agent = agent.clone();
-    std::thread::spawn(move || {
-        let mut reached = crate::agents::handover::Reached::default();
-        while let Ok(chunk) = answer.recv() {
-            if reached.by(matches!(chunk, yantrik_harness::Chunk::Failed(_))) {
-                // Past the person's press, kept with the fence: only then does a scope that has read nothing begin.
-                crate::agents::store().new_confirmed(&agent, || {
-                    crate::taint_scope::begin_by_person(agent.harness());
-                });
-            }
-        }
     });
 }
 

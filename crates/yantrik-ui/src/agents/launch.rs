@@ -186,6 +186,40 @@ pub fn tell(agent: &AgentId, text: &str) -> Result<(), String> {
     send_on(host, agent, text)
 }
 
+/// Send the mind of `agent` the `/new` it is owed, if it is (`Store::new_conversation`): before its next word, whoever sends that. Its answer
+/// is not news; that it ended well is. Then the mind has forgotten the old chat, and the old chat's private reads go with it, when the
+/// person pressed for the New chat (`Agents::new_confirmed`). A `/new` that did not get there, or that the mind could not do, leaves both as
+/// they are, and is sent again before the next word.
+pub fn tell_owed_new(host: &Host, agent: &AgentId) {
+    if super::store().read(|s| s.new_owed(agent)).is_none() {
+        return;
+    }
+    let turn = Turn::new("/new".to_string());
+    let answer = if host.active_id() == agent.harness() { Ok(host.send(turn)) } else { host.send_to(agent, turn) };
+    let Ok(answer) = answer else { return };
+    let agent = agent.clone();
+    std::thread::spawn(move || {
+        if forgot(answer) {
+            // Past the person's press, kept with the fence: only then does a scope that has read nothing begin.
+            super::store().new_confirmed(&agent, || {
+                crate::taint_scope::begin_by_person(agent.harness());
+            });
+        }
+    });
+}
+
+/// Whether the mind did what `/new` asks: it said something, and nothing failed until its answer ended.
+fn forgot(answer: yantrik_harness::Answer) -> bool {
+    let mut said = false;
+    while let Ok(chunk) = answer.recv() {
+        if matches!(chunk, yantrik_harness::Chunk::Failed(_)) {
+            return false;
+        }
+        said = true;
+    }
+    said
+}
+
 /// Say something more to an agent, on `host`.
 pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
     let text = text.trim();
@@ -211,6 +245,7 @@ pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
     }
     let meta = super::store().read(|s| s.agent(agent).map(|a| a.meta.clone()))
         .unwrap_or_else(|| super::feed::meta_for(agent));
+    tell_owed_new(host, agent);
     let (answer, key) = super::durable::send_visible(host, &meta, turn(text), None, None, text, false)?;
     super::store().upsert_agent(super::feed::meta_for(agent));
     super::store().open_submission(agent, text, key.as_deref(), false);
@@ -341,4 +376,26 @@ pub fn reachable(agent: &AgentId, live: &[AgentId], attached: &[String]) -> bool
     !builtin(harness)
         && attached.iter().any(|a| a == harness)
         && (agent.conversation() == AgentId::MAIN || agent.conversation() == AgentId::GATEWAY || live.contains(agent))
+}
+
+#[cfg(test)]
+mod new_chat_tests {
+    use yantrik_harness::Chunk;
+
+    #[test]
+    fn a_mind_has_forgotten_only_when_its_answer_ended_and_nothing_failed() {
+        let cases: [(Vec<Chunk>, bool); 4] = [
+            (vec![Chunk::Text("new conversation".into())], true),
+            (vec![Chunk::Text("one moment".into()), Chunk::Failed("could not start a new conversation".into())], false),
+            (vec![Chunk::Failed("Pi stopped responding".into())], false),
+            (vec![], false),
+        ];
+        for (chunks, forgot) in cases {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let shown = format!("{chunks:?}");
+            chunks.into_iter().for_each(|c| tx.send(c).unwrap());
+            drop(tx);
+            assert_eq!(super::forgot(rx), forgot, "{shown}");
+        }
+    }
 }

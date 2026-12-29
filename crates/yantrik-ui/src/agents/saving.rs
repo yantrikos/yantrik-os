@@ -34,7 +34,11 @@ pub fn take_and_write(disk: &Mutex<()>, dir: &Path, durable: bool, take: impl Fn
     let _disk = disk.lock().unwrap_or_else(|e| e.into_inner());
     let (writes, deletes) = take();
     if writes.is_empty() && deletes.is_empty() {
-        return Saved::Nothing;
+        // A flush was asked for, and an ordinary save has written the change already: what stands there is flushed.
+        return match durable.then(|| flush_written(dir)) {
+            Some(Err(e)) => Saved::Failed(e),
+            _ => Saved::Nothing,
+        };
     }
     match write_pending(dir, &writes, &deletes, durable) {
         Ok(()) => Saved::Written,
@@ -45,11 +49,27 @@ pub fn take_and_write(disk: &Mutex<()>, dir: &Path, durable: bool, take: impl Fn
     }
 }
 
+/// Whether `path` is the file of a mind's own chat, the only ones that are handed over.
+fn is_main(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&format!(":{}.jsonl", AgentId::MAIN)))
+}
+
+/// Flush the `:main` files as they stand, and the folder.
+fn flush_written(dir: &Path) -> io::Result<()> {
+    let files = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        files => files?,
+    };
+    for path in files.filter_map(|f| Some(f.ok()?.path())).filter(|p| is_main(p)) {
+        std::fs::File::open(path)?.sync_all()?;
+    }
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// How the files of a save are written, in this order: the file, and whether it is flushed before the rename. Without `durable` none is.
 /// With it the `:main` files come first and are flushed (only they are handed over to a mind), the others are written as ever, and the
 /// folder is flushed once at the end, for them all.
 pub fn plan(writes: &[(PathBuf, String)], durable: bool) -> Vec<(&Path, &str, bool)> {
-    let is_main = |path: &Path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&format!(":{}.jsonl", AgentId::MAIN)));
     let (main, rest): (Vec<_>, Vec<_>) = writes.iter().partition(|(path, _)| is_main(path));
     let flushed = main.into_iter().map(|(path, text)| (path.as_path(), text.as_str(), durable));
     flushed.chain(rest.into_iter().map(|(path, text)| (path.as_path(), text.as_str(), false))).collect()
@@ -81,6 +101,8 @@ pub(super) fn write_pending(dir: &Path, writes: &[(PathBuf, String)], deletes: &
 pub struct Lane {
     running: AtomicBool,
     durable: AtomicBool,
+    /// A flushed save failed: the next save, whoever asks for it, is flushed.
+    retry: AtomicBool,
 }
 
 impl Lane {
@@ -94,7 +116,12 @@ impl Lane {
 
     /// The thread is about to write: whether a flush was asked for since the last one.
     pub fn take_durable(&self) -> bool {
-        self.durable.swap(false, Ordering::SeqCst)
+        self.retry.swap(false, Ordering::SeqCst) | self.durable.swap(false, Ordering::SeqCst)
+    }
+
+    /// The flushed save failed. Not tried again at once (`go_on`): the timer does it, at the pace of `Backoff`.
+    pub fn still_wanted(&self) {
+        self.retry.store(true, Ordering::SeqCst);
     }
 
     /// The thread has written. True when it is to write again: a flush was asked for while it did.
@@ -157,6 +184,26 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flush_that_failed_is_wanted_by_the_next_save_and_not_tried_at_once() {
+        let lane = Lane::default();
+        assert!(lane.ask(true) && lane.take_durable());
+        lane.still_wanted();
+        assert!(!lane.go_on(), "not again at once on a disk that refuses");
+        assert!(lane.ask(false) && lane.take_durable(), "the timer's save is the flushed one now");
+        assert!(!lane.go_on());
+        assert!(lane.ask(false) && !lane.take_durable(), "once");
+    }
+
+    #[test]
+    fn a_flush_with_nothing_left_to_write_flushes_what_stands_there() {
+        let dir = scratch("flush");
+        std::fs::write(dir.join("mind:main.jsonl"), "x").unwrap();
+        assert!(matches!(take_and_write(&Mutex::new(()), &dir, true, Default::default, |_| ()), Saved::Nothing));
+        assert!(matches!(take_and_write(&Mutex::new(()), &dir.join("not-there"), true, Default::default, |_| ()), Saved::Nothing), "no folder yet: nothing to flush");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 

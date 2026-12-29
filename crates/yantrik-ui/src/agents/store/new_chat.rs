@@ -8,14 +8,18 @@ use super::*;
 
 impl Store {
     /// The person started a new conversation: what every mind has said so far stays in its history, and none of it is handed over to the
-    /// next mind spoken to. `owed` is the agent whose mind is to be sent `/new`, and whether the person pressed for it: until the mind
-    /// confirms it (`new_confirmed`) it is owed again, after a start of the shell too.
-    pub fn new_conversation(&mut self, owed: Option<(&AgentId, bool)>) {
-        self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
-        if let Some((id, by_press)) = owed {
-            let by_press = by_press || self.owed.get(id).copied().unwrap_or(false);
-            self.owed.insert(id.clone(), by_press);
+    /// next mind spoken to. `/new` is owed to `active`, the agent of the mind that is answering, and to every other mind whose chat has
+    /// said something since the last New chat: it may be away, or not the one that is chosen now, and would come back with the old chat.
+    /// `by_press`: the person pressed for it. Until a mind confirms it (`new_confirmed`) it is owed, after a start of the shell too, and it is
+    /// told before its next word (`launch::tell_owed_new`).
+    pub fn new_conversation(&mut self, active: Option<&AgentId>, by_press: bool) {
+        let spoke = |a: &&Agent| a.meta.id.conversation() == AgentId::MAIN && a.turns.last().is_some_and(|t| t.n > self.fence(&a.meta.id) || self.unfenced.contains(&a.meta.id));
+        let told: BTreeSet<AgentId> = self.agents.iter().filter(spoke).map(|a| a.meta.id.clone()).chain(self.owed.keys().cloned()).chain(active.cloned()).collect();
+        for id in told {
+            *self.owed.entry(id).or_insert(false) |= by_press;
         }
+        self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
+        self.unfenced.clear();
         // The fence is kept with the turns, so that a start of the shell reads it back: every file is written again.
         self.dirty.extend(self.agents.iter().map(|a| a.meta.id.clone()));
         self.revision += 1;

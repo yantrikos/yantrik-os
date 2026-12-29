@@ -102,7 +102,7 @@ fn a_new_chat_whose_save_failed_is_saved_at_the_next_try() {
     speak(&mut store, "mind", "book the hotel", "Booked: confirmation 77-QX.", false);
     store.save(&good).unwrap();
     clock.store(1_010, Ordering::SeqCst);
-    store.new_conversation(None);
+    store.new_conversation(None, false);
     assert!(store.save(&broken).is_err(), "the disk refuses");
     assert_eq!(for_turn_at(&store, "mind", 1_020, new_attach()), None, "the fence in memory holds meanwhile");
     store.save(&good).expect("the next try works");
