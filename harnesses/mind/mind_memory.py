@@ -29,6 +29,7 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import lean
+from yantrik_harness import MOST_READ_NAMES, OTHER_READS
 
 HOST = "127.0.0.1"
 PORT = 7440
@@ -41,6 +42,7 @@ REMEMBER_TIMEOUT = 5.0
 # The second try of starting memory: after this pause, and for no longer than this (#2128).
 RETRY_PAUSE = 0.25
 RETRY_TIMEOUT = 1.0
+MIN_RETRY = 0.2
 # The chat whose reads the desktop can mark (see `reads_here`).
 MAIN_CHAT = "main"
 # The engine's tools the front offers, as `memory_<name>`.
@@ -277,15 +279,20 @@ class MemoryDoor:
         """The `memory_*` tool schemas this turn, or none. The whole of it within `timeout`."""
         if self.down:
             return []
+        began = self._clock()
         try:
             try:
-                listed = self._open(self._clock() + self.timeout)
+                listed = self._open(began + self.timeout)
             except MemoryDown as first:
-                # The desktop that checks the credential can be busy for a quarter of a second (#2128): once more, quickly, and not twice.
+                # The desktop that checks the credential can be busy for a quarter of a second (#2128): once more, quickly, and not twice,
+                # and the two together take no longer than one try did: `timeout` in all.
+                left = began + self.timeout - self._clock() - RETRY_PAUSE
+                if left < MIN_RETRY:
+                    raise
                 self._log(self._clean("memory did not answer; asked once more: %s" % first))
                 time.sleep(RETRY_PAUSE)
                 self._session = ""
-                listed = self._open(self._clock() + min(self.timeout, RETRY_TIMEOUT))
+                listed = self._open(self._clock() + min(left, RETRY_TIMEOUT))
         except MemoryDown as exc:
             self._fail(exc)
             return []
@@ -522,6 +529,7 @@ class MindTools:
         self._conversation = MAIN_CHAT
         self._read = False
         self._reads: List[str] = []
+        self._more_reads = False
         self._lean = lean.Lean()
         self._groups_before: Any = frozenset()
 
@@ -578,7 +586,11 @@ class MindTools:
 
     def reads_made(self) -> List[str]:
         """The names of what this turn used that reads something private, for the record of the chat (#2128)."""
-        return list(self._reads)
+        return self._reads + ([OTHER_READS] if self._more_reads else [])
+
+    def record_given(self) -> None:
+        """This turn is given the record of the chat, which may hold what was read: it counts as a turn that has read something."""
+        self._read = True
 
     def mark_earlier(self, names: Any) -> bool:
         """The record of the chat holds a turn that read something private: mark this conversation as that one was, before anything is
@@ -590,8 +602,11 @@ class MindTools:
         return True
 
     def _noted_read(self, name: str) -> None:
-        if name not in self._reads and len(self._reads) < 12:
-            self._reads.append(name)
+        if name not in self._reads:
+            if len(self._reads) < MOST_READ_NAMES:
+                self._reads.append(name)
+            else:
+                self._more_reads = True
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
@@ -600,7 +615,7 @@ class MindTools:
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
-        self._reads = []
+        self._reads, self._more_reads = [], False
         self._groups_before = self._lean.opened()
         self._door = None
 

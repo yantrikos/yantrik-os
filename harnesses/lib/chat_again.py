@@ -24,3 +24,18 @@ def usable(turn: Any, tools: Any, history: List[Any]) -> bool:
 
 def before(turn: Any, text: str) -> str:
     return turn.earlier_before(text)
+
+
+# For a side chat whose record is not used (it held something private, and a side chat cannot be marked): the model is told in one line,
+# so that it does not deny the earlier part. Nothing of what was said or read is in it.
+NOT_IN_FRONT = ("[from the desktop, not the person] An earlier part of this chat is not in front of you: it held something that cannot be "
+                "carried into this conversation. If they speak of it, say you no longer have it here; never say it did not happen.")
+
+
+def held_back(turn: Any, history: List[Any]) -> bool:
+    """Whether a record with private reads was left out of this side chat's first request, and the model is to be told."""
+    return bool(not history and turn.conversation != "main" and turn.chat[0] and tuple(getattr(turn, "chat_read", ())))
+
+
+def told(text: str) -> str:
+    return "%s\n\n%s" % (NOT_IN_FRONT, text)

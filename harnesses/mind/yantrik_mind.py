@@ -137,7 +137,7 @@ def theirs_alone(turn: Turn) -> bool:
     long message or one of several lines may be something they pasted."""
     notes = turn.notes
     return (turn.conversation == mind_memory.MAIN_CHAT and len(notes) == 1 and notes[0].startswith(NOW_LINE)
-            and not handed_over(turn) and len(turn.text) <= TYPED_CHARS and "\n" not in turn.text.strip())
+            and not handed_over(turn) and not handed_files.line(turn.attachments) and len(turn.text) <= TYPED_CHARS and "\n" not in turn.text.strip())
 
 
 def handed_over(turn: Turn) -> str:
@@ -150,12 +150,12 @@ def handed_over(turn: Turn) -> str:
     return told.strip() if isinstance(told, str) else ""
 
 
-def now_before(turn: Turn) -> str:
+def now_before(turn: Turn, later: bool = False) -> str:
     """The person's message, with this machine's state now and the desktop's notes in front.
 
     Pi's `notes_before` is the model for it: what changes goes with the message, never into the
     system text."""
-    text = handed_files.before(turn, turn.notes_before(turn.text))
+    text = handed_files.before(turn, turn.notes_before(turn.text), later)
     told = handed_over(turn)
     if told:
         text = "%s\n\n%s" % (told, text)
@@ -290,8 +290,9 @@ class MindFront(PlainLoop):
         self._system_text = system_text()
         # An act may carry the sentence that ends the turn (#2066); `YANTRIK_MIND_CLOSING=0` for measuring without it.
         self.closes = closing.enabled()
-        # This turn's first request is given the record of the chat (`chat_again`).
+        # This turn's first request is given the record of the chat (`chat_again`), or told that it is left out.
         self._with_record = False
+        self._left_out = False
 
     def __repr__(self) -> str:
         return "MindFront(%d messages)" % len(self.messages)
@@ -339,8 +340,10 @@ class MindFront(PlainLoop):
         # it while the person types (`yantrik_gateway::ahead`). Never say this of a text that holds anything of theirs.
         return {"X-Yantrik-Beginning": "fixed"}
 
-    def user_content(self, turn: Turn) -> str:
-        text = now_before(turn)
+    def user_content(self, turn: Turn, later: bool = False) -> str:
+        text = now_before(turn, later)
+        if self._left_out:
+            return chat_again.told(text)
         return chat_again.before(turn, text) if self._with_record else text
 
     def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
@@ -376,10 +379,15 @@ class MindFront(PlainLoop):
         if heard is not None:
             heard(turn.text)
         self._with_record = chat_again.usable(turn, self.tools, self.messages)
+        self._left_out = not self._with_record and chat_again.held_back(turn, self.messages)
+        if self._with_record:
+            given = getattr(self.tools, "record_given", None)
+            if given is not None:
+                given()
         try:
             super().answer(turn)
         finally:
-            self._with_record = False
+            self._with_record = self._left_out = False
             memory_gone.take_out(self.messages)
             reads = getattr(self.tools, "reads_made", None)
             if reads is not None:

@@ -399,6 +399,8 @@ def _pieces(text: str, budget: int = EVENT_PIECE_BYTES) -> List[str]:
 #: The newest characters of a conversation's turns kept for a mind that is started again.
 CHAT_RECORD_CHARS = 12000
 MOST_READ_NAMES = 12
+# Kept when one more name of a read would be dropped: the record then counts as having read something more, the careful side.
+OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
 
 
@@ -906,7 +908,10 @@ class PerConversation(Handler):
             if chat is None or chat[2] != generation:
                 return  # /new or the end of the conversation came in the meantime
             chat[0].append(text)
-            chat[3].extend(n for n in turn.read_names if n not in chat[3] and len(chat[3]) < MOST_READ_NAMES)
+            for name in turn.read_names:
+                if name not in chat[3]:
+                    chat[3].append(name if len(chat[3]) < MOST_READ_NAMES else OTHER_READS)
+            chat[3][:] = list(dict.fromkeys(chat[3]))
             while len(chat[0]) > 1 and sum(len(t) for t in chat[0]) > CHAT_RECORD_CHARS:
                 chat[0].pop(0)
                 chat[1] = True

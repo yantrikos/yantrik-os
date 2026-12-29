@@ -16,6 +16,8 @@ KEY = "ygw-" + "ab12" * 16
 
 
 class ChatRig(unittest.TestCase):
+    desktop_tools = ("os_apps",)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="mind-keeps-")
         self.upstream = Upstream()
@@ -36,9 +38,12 @@ class ChatRig(unittest.TestCase):
             return plain(h, body, tokens)
         self.upstream.answer = answer
 
+        names = self.desktop_tools
+
         class Desktop:
             def as_openai_tools(self):
-                return [{"type": "function", "function": {"name": "os_apps", "description": "apps", "parameters": {"type": "object", "properties": {}}}}]
+                return [{"type": "function", "function": {"name": n, "description": n, "parameters": {"type": "object", "properties": {}}}}
+                        for n in names]
 
             def call(self, name, arguments, timeout=None):
                 return ("open: notes", False)
@@ -53,9 +58,10 @@ class ChatRig(unittest.TestCase):
                                           log=self.log.append)
         self.addCleanup(self.front.close)
 
-    def ask(self, text, token=AGENT_TOKEN, script=("ok",), conversation="main", credential=CREDENTIAL):
+    def ask(self, text, token=AGENT_TOKEN, script=("ok",), conversation="main", credential=CREDENTIAL,
+            context=None, options=None):
         self.upstream.script = list(script)
-        turn, _ = recording_turn(text, agent_token=token, conversation=conversation)
+        turn, _ = recording_turn(text, context=context, agent_token=token, conversation=conversation, options=options)
         turn.memory_credential = credential
         before = len(self.upstream.bodies)
         self.front.answer(turn)

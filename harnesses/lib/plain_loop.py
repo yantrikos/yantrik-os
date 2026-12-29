@@ -479,9 +479,9 @@ class PlainLoop(Handler):
 
     # ── what a harness may hook ─────────────────────────────────────────
 
-    def user_content(self, turn: Turn) -> str:
-        """What the model is sent as this turn's user message."""
-        return handed_files.before(turn, turn.text)
+    def user_content(self, turn: Turn, later: bool = False) -> str:
+        """What the model is sent as this turn's user message; `later`: what it is in the turns after, when a hand-over is not handed over again."""
+        return handed_files.before(turn, turn.text, later)
 
     def gateway_hosts(self) -> Tuple[str, ...]:
         """Where a turn's picked `<account>/<model>` means something."""
@@ -528,7 +528,10 @@ class PlainLoop(Handler):
                 messages.pop()
             # Thinking belongs to the turn it was for: the next one, perhaps by another model, never sees it.
             self._forget_thoughts(messages)
-            handed_files.settle(messages)
+            later = getattr(self._local, "later", None)
+            if later is not None:
+                later[0]["content"] = later[1]
+            self._local.later = None
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)
             self._local.messages = None
@@ -566,7 +569,10 @@ class PlainLoop(Handler):
         on_gateway = urlsplit(self.config.base_url).netloc in self.gateway_hosts()
         self._turn_model = turn.model if on_gateway else ""
         self._turn_effort = turn.effort if on_gateway else ""
-        messages.append({"role": "user", "content": self.user_content(turn)})
+        message = {"role": "user", "content": self.user_content(turn)}
+        messages.append(message)
+        # The same message as it reads in the turns after, kept beside it: the line of a hand-over is not searched for in the text.
+        self._local.later = (message, self.user_content(turn, True)) if handed_files.line(turn.attachments) else None
         try:
             schemas = self.tools.as_openai_tools()
         except Exception as exc:
