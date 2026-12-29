@@ -38,6 +38,9 @@ TIMEOUT = 2.0
 # A remember may take longer: it is the one call whose answer is the person's trust that something
 # was kept, and a slow write that did land is better than one given up on at 2 s.
 REMEMBER_TIMEOUT = 5.0
+# The second try of starting memory: after this pause, and for no longer than this (#2128).
+RETRY_PAUSE = 0.25
+RETRY_TIMEOUT = 1.0
 # The chat whose reads the desktop can mark (see `reads_here`).
 MAIN_CHAT = "main"
 # The engine's tools the front offers, as `memory_<name>`.
@@ -274,18 +277,27 @@ class MemoryDoor:
         """The `memory_*` tool schemas this turn, or none. The whole of it within `timeout`."""
         if self.down:
             return []
-        deadline = self._clock() + self.timeout
         try:
-            self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                                     "clientInfo": {"name": "Yantrik Mind front", "version": "1.0"}}, deadline)
-            self._notify("notifications/initialized", deadline)
-            listed = self._rpc("tools/list", {}, deadline).get("tools") or []
+            try:
+                listed = self._open(self._clock() + self.timeout)
+            except MemoryDown as first:
+                # The desktop that checks the credential can be busy for a quarter of a second (#2128): once more, quickly, and not twice.
+                self._log(self._clean("memory did not answer; asked once more: %s" % first))
+                time.sleep(RETRY_PAUSE)
+                self._session = ""
+                listed = self._open(self._clock() + min(self.timeout, RETRY_TIMEOUT))
         except MemoryDown as exc:
             self._fail(exc)
             return []
         self._tools = [t for t in listed if isinstance(t, dict) and t.get("name") in TOOLS
                        and (self.reads or t.get("name") not in READS)]
         return [{"type": "function", "function": dict(self._described(t), name=PREFIX + t["name"])} for t in self._tools]
+
+    def _open(self, deadline: float) -> List[Dict[str, Any]]:
+        self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                 "clientInfo": {"name": "Yantrik Mind front", "version": "1.0"}}, deadline)
+        self._notify("notifications/initialized", deadline)
+        return self._rpc("tools/list", {}, deadline).get("tools") or []
 
     @staticmethod
     def _described(tool: Dict[str, Any]) -> Dict[str, Any]:
@@ -547,6 +559,10 @@ class MindTools:
     def refused(self, words: str) -> str:
         """The group to ask for, when a provider refused a tool only because it was not on the list."""
         return self._lean.refused(words)
+
+    def memory_missing(self) -> bool:
+        """Whether memory is not there for this turn (no credential, or it did not answer twice): the model is to know."""
+        return self._door is not None and self._door.down
 
     def fired(self) -> Dict[str, str]:
         """What the turn's line in the journal says of the Mind's tools: memory, there or not and why, and the groups of tools that were
