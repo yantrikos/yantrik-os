@@ -391,12 +391,18 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     let mut clashes: Option<bool> = None;
     let said_as_typed = asked.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
     for (what, patterns) in asks {
+        // "What's next?" is as often said to a mind, about what it just told. A title can end in the mark itself ("Dentist?"), so an
+        // event is looked for by both; two that fit are two readings.
+        let heard: &[&[words::Word]] = match what {
+            ask::Ask::Next => &[&words],
+            ask::Ask::When if asked.len() != words.len() || asked.last() != words.last() => &[&words, &asked],
+            _ => &[&asked],
+        };
         for pattern in *patterns {
-            // "What's next?" is as often said to a mind, about what it just told.
-            for fit in pattern::fits(pattern, if *what == ask::Ask::Next { &words } else { &asked }, now) {
+            for fit in heard.iter().flat_map(|w| pattern::fits(pattern, w, now)) {
                 // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
                 // A sum is not checked at all: "2 + 2" is not a title worth waiting for.
-                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world) || clash(&asked, world)) {
+                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world)) {
                     return Answer::NotMine;
                 }
                 let got = ask::resolve(*what, &fit, &said_as_typed, world);

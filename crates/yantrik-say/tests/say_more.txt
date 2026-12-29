@@ -392,6 +392,18 @@
 - 12 * 7 =
 - 12 * 7??
 - what time is it??
+- what time is it ??
+- what time is it? ?
+- lock ?
+= what time is it ? => tell It's 10:00 on Thursday 24 December · This computer's clock
+# an event whose own title ends in the mark: two readings when both are there, none when only it is
+extra_event: Dentist?
+- when is dentist?
+= when is dentist => tell Dentist: Tuesday 29 December 09:00¶From your calendar
+= when is planning? => tell Planning: Today 15:00¶From your calendar
+extra_event: Swim?
+= when is swim? => tell Swim?: Saturday 26 December 08:00¶From your calendar
+reset:
 - 1,200 / 4
 - 1e3 * 2
 - 0x10 * 2
