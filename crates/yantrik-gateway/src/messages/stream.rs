@@ -137,7 +137,7 @@ impl Chunks {
                 if let (false, Some(said)) = (self.said_something, said) {
                     self.chunk(json!({ "content": said }), None);
                 }
-                answer::keep(&super::Ctx { old_way: false, kept: &self.kept, grant: &self.grant }, &self.tool_ids, std::mem::take(&mut self.thinking));
+                answer::keep(&self.kept, &self.grant, &self.tool_ids, std::mem::take(&mut self.thinking));
                 self.chunk(json!({}), Some(finish));
             }
             Some("message_stop") => {

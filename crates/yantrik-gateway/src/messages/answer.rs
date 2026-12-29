@@ -14,9 +14,9 @@ pub(crate) fn usage(u: &Value) -> Value {
 }
 
 /// What a tool turn must give back to the API: the thinking blocks, whole.
-pub(crate) fn keep(ctx: &Ctx, tool_ids: &[String], thinking: Vec<Value>) {
+pub(crate) fn keep(kept: &super::Kept, grant: &str, tool_ids: &[String], thinking: Vec<Value>) {
     if !tool_ids.is_empty() {
-        ctx.kept.put(ctx.grant, tool_ids, thinking);
+        kept.put(grant, tool_ids, thinking);
     }
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn completion(native: &Value, ctx: &Ctx) -> Value {
     if let (true, Some(said)) = (text.is_empty(), said) {
         text = said;
     }
-    keep(ctx, &ids, thinking);
+    keep(ctx.kept, ctx.grant, &ids, thinking);
     let mut message = json!({ "role": "assistant", "content": if text.is_empty() && !calls.is_empty() { Value::Null } else { json!(text) } });
     if !thought.is_empty() {
         message["reasoning_content"] = json!(thought);

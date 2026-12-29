@@ -70,8 +70,10 @@ impl Upstream for Http {
 
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
         // An account at Anthropic's own address is spoken to in its native API (#2110), unless switched back.
-        let grant = crate::interrupt::agent().unwrap_or_default();
-        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(), kept: crate::messages::shared(), grant: &grant };
+        // The blocks are the harness's own, by its grant: the running turn's agent is empty outside a turn.
+        let grant = crate::interrupt::harness().unwrap_or_default();
+        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: Default::default() };
+        crate::interrupt::track_thinking_dropped(native.drops.clone());
         if let Some(answer) = crate::messages::chat(&crate::messages::Ureq, &native, base_url, key, body) {
             return answer;
         }

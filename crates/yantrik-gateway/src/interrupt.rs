@@ -16,6 +16,10 @@ pub(crate) struct Call {
     cancel: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     sockets: Arc<CutFlag>,
     agent: OnceLock<String>,
+    /// The harness whose grant this call came in on: whose thinking blocks are kept and read (#2110).
+    harness: OnceLock<String>,
+    /// How many kept thinking blocks the provider left out of this call's request.
+    thinking_dropped: OnceLock<Arc<std::sync::atomic::AtomicU32>>,
     /// What the one send after a personal press must go to, and nothing else.
     pinned: OnceLock<Pin>,
     /// What this call named before any move (`<account>/<model>`).
@@ -87,6 +91,8 @@ impl Gateway {
             client: client.try_clone().ok(),
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
+            harness: OnceLock::new(),
+            thinking_dropped: OnceLock::new(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
             run: OnceLock::new(),
@@ -170,6 +176,28 @@ pub(crate) fn pinned() -> Option<Pin> {
 
 pub(crate) fn agent() -> Option<String> {
     current().and_then(|c| c.agent.get().cloned())
+}
+
+/// The grant's own harness: unlike [`agent`], it is there outside a running turn too.
+pub(crate) fn harness() -> Option<String> {
+    current().and_then(|c| c.harness.get().cloned())
+}
+
+pub(crate) fn note_harness(harness: &str) {
+    if let Some(call) = current() {
+        let _ = call.harness.set(harness.to_string());
+    }
+}
+
+/// The counter a native send adds the provider's dropped thinking blocks to; the call's log line reads it.
+pub(crate) fn track_thinking_dropped(counter: Arc<std::sync::atomic::AtomicU32>) {
+    if let Some(call) = current() {
+        let _ = call.thinking_dropped.set(counter);
+    }
+}
+
+pub(crate) fn thinking_dropped() -> u32 {
+    current().and_then(|c| c.thinking_dropped.get().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))).unwrap_or(0)
 }
 
 pub(crate) fn note_requested(id: String) {

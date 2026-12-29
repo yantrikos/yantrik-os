@@ -57,11 +57,25 @@ impl Read for Pieces {
 pub(crate) struct StandIn {
     seen: Mutex<Vec<Sent>>,
     script: Mutex<VecDeque<Say>>,
+    /// The refusals of the real API; none for a stand-in that takes everything.
+    rules: Option<super::strict::Rules>,
+    /// Every status it answered, in order (a refused request is a 400 that took nothing of the script).
+    pub statuses: Mutex<Vec<u16>>,
+    /// How many kept thinking blocks it dropped, by request.
+    pub dropped: Mutex<Vec<usize>>,
 }
 
 impl StandIn {
     pub(crate) fn saying(script: Vec<Say>) -> StandIn {
-        StandIn { seen: Mutex::new(Vec::new()), script: Mutex::new(script.into()) }
+        StandIn { script: Mutex::new(script.into()), ..Default::default() }
+    }
+    /// One that refuses as the real API does (`strict`).
+    pub(crate) fn strict(script: Vec<Say>) -> StandIn {
+        StandIn { script: Mutex::new(script.into()), rules: Some(Default::default()), ..Default::default() }
+    }
+    /// A strict one whose account does not know the thinking-binding beta.
+    pub(crate) fn strict_without_binding(script: Vec<Say>) -> StandIn {
+        StandIn { script: Mutex::new(script.into()), rules: Some(super::strict::Rules { refuses_binding: true, ..Default::default() }), ..Default::default() }
     }
     pub(crate) fn sent(&self) -> std::sync::MutexGuard<'_, Vec<Sent>> {
         self.seen.lock().unwrap()
@@ -77,7 +91,27 @@ impl Wire for StandIn {
             body: serde_json::from_str(&text).expect("the body is JSON"),
             text,
         });
-        let say = self.script.lock().unwrap().pop_front().expect("the stand-in was asked more than it was told to answer");
+        let mut verdict = None;
+        if let Some(rules) = &self.rules {
+            let parsed: Value = serde_json::from_slice(body).unwrap();
+            let heads: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            match rules.judge(&heads, &parsed) {
+                Ok(v) => verdict = Some((parsed, v)),
+                Err((status, refusal)) => {
+                    self.statuses.lock().unwrap().push(status);
+                    return Ok(Raw { status, headers: vec![("content-type".into(), "application/json".into())], body: Box::new(std::io::Cursor::new(refusal.to_string().into_bytes())) });
+                }
+            }
+        }
+        let mut say = self.script.lock().unwrap().pop_front().expect("the stand-in was asked more than it was told to answer");
+        if let (Some(rules), Some((parsed, v))) = (&self.rules, &verdict) {
+            self.statuses.lock().unwrap().push(200);
+            self.dropped.lock().unwrap().push(v.drops);
+            rules.bind(parsed, v, signatures_in(&say));
+            if v.drops > 0 {
+                say = with_transformations(say, v.drops);
+            }
+        }
         Ok(match say {
             Say::Json(status, headers, v) => Raw {
                 status,
@@ -90,12 +124,53 @@ impl Wire for StandIn {
     }
 }
 
+/// The thinking signatures an answer carries.
+fn signatures_in(say: &Say) -> Vec<String> {
+    let text = match say {
+        Say::Json(_, _, v) => v.to_string(),
+        Say::Events(p) | Say::Cut(p) => p.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect(),
+    };
+    let mut out = Vec::new();
+    for key in ["\"signature\":\"", "\"signature_delta\",\"signature\":\""] {
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find(key) {
+            rest = &rest[i + key.len()..];
+            let end = rest.find('"').unwrap_or(0);
+            if end > 0 {
+                out.push(rest[..end].to_string());
+            }
+        }
+    }
+    out
+}
+
+/// How the API says what it left out of the request: `input_transformations`, on the message.
+fn with_transformations(say: Say, n: usize) -> Say {
+    let list: Vec<Value> = (0..n).map(|_| json!({"type": "thinking_mismatch_dropped", "path": "messages.1.content.0", "reason": "prefix_binding_mismatch"})).collect();
+    match say {
+        Say::Json(s, h, mut v) => {
+            v["input_transformations"] = json!(list);
+            Say::Json(s, h, v)
+        }
+        Say::Events(mut p) | Say::Cut(mut p) => {
+            let first = String::from_utf8_lossy(&p[0]).replacen("\"message\":{", &format!("\"message\":{{\"input_transformations\":{},", json!(list)), 1);
+            p[0] = first.into_bytes();
+            Say::Events(p)
+        }
+    }
+}
+
 fn cut(pieces: Vec<Vec<u8>>) -> Raw {
     Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: pieces.into(), then_break: true }) }
 }
 
+/// A context whose memory of what the account refused is the caller's own, so that two calls can share it.
+pub(crate) fn ctx_sharing<'a>(kept: &'a Kept, refused: &'a super::binding::Refused) -> Ctx<'a> {
+    Ctx { old_way: false, kept, grant: "pi", refused, drops: Default::default() }
+}
+
 pub(crate) fn ctx<'a>(kept: &'a Kept) -> Ctx<'a> {
-    Ctx { old_way: false, kept, grant: "pi" }
+    Ctx { old_way: false, kept, grant: "pi", refused: super::binding::shared_refused_for_tests(), drops: Default::default() }
 }
 
 /// One call through the translation, as the gateway makes it.

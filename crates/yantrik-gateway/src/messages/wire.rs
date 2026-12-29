@@ -6,6 +6,9 @@ use std::time::Duration;
 use super::{Raw, Wire};
 use crate::upstream::Unreachable;
 
+/// The one place the API's version is named.
+pub(crate) const VERSION: &str = "1999-01-01";
+
 #[derive(Default)]
 pub(crate) struct Ureq;
 

@@ -417,7 +417,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -466,6 +466,7 @@ impl Gateway {
             tracing::info!(fields = ?left_out, "fields that are not on the safe list were left out of the request");
             crate::server::note_left_out(call, left_out);
         }
+        crate::interrupt::note_harness(&grant.harness);
         // Tool names every provider takes on the way out, the mind's own on the way back.
         let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)
@@ -857,6 +858,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
         call.completion_tokens = c;
         call.cached_tokens = crate::usage::cached(&tail);
     }
+    call.dropped_thinking = crate::interrupt::thinking_dropped();
 }
 
 pub(crate) fn now() -> i64 {

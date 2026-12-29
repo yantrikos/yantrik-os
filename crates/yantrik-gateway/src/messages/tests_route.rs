@@ -39,7 +39,7 @@ fn the_switch_sends_the_account_the_old_way_and_nothing_natively() {
     let kept = Kept::default();
     let stand = StandIn::saying(vec![]);
     assert!(!native_at(BASE, true));
-    let ctx = Ctx { old_way: true, kept: &kept, grant: "pi" };
+    let ctx = Ctx { old_way: true, kept: &kept, grant: "pi", refused: super::binding::shared_refused_for_tests(), drops: Default::default() };
     assert!(chat(&stand, &ctx, BASE, Some(KEY), body().to_string().as_bytes()).is_none());
     assert!(stand.sent().is_empty());
 }

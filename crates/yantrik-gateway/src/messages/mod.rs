@@ -6,6 +6,7 @@
 //! stop reasons), [`wire`] (the one place a key is used).
 
 mod answer;
+mod binding;
 mod cache;
 mod content;
 mod effort;
@@ -14,10 +15,15 @@ mod kept;
 mod request;
 mod stream;
 mod tools;
+mod way;
 mod wire;
 
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod stand_in;
+#[cfg(test)]
+mod strict;
 #[cfg(test)]
 mod tests_answer;
 #[cfg(test)]
@@ -25,7 +31,13 @@ mod tests_body;
 #[cfg(test)]
 mod tests_errors;
 #[cfg(test)]
+mod tests_real_loop;
+#[cfg(test)]
 mod tests_request;
+#[cfg(test)]
+mod tests_round2;
+#[cfg(test)]
+mod tests_round2_answers;
 #[cfg(test)]
 mod tests_route;
 #[cfg(test)]
@@ -38,6 +50,7 @@ use std::io::Read;
 use serde_json::{json, Value};
 use yantrik_ml::provider::pool::headers::observe;
 
+pub(crate) use binding::shared_refused;
 pub(crate) use kept::{shared, Kept};
 pub(crate) use wire::Ureq;
 
@@ -62,6 +75,10 @@ pub(crate) struct Ctx<'a> {
     pub kept: &'a Kept,
     /// Whose thinking blocks are kept and read: the harness's own identity.
     pub grant: &'a str,
+    /// What the account has refused of the thinking-binding controls.
+    pub refused: &'a binding::Refused,
+    /// How many kept thinking blocks the API left out of this call (`input_transformations`), for the call's log line.
+    pub drops: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// The switch back, from the environment: `YANTRIK_CLAUDE_OLD_WAY=1`.
