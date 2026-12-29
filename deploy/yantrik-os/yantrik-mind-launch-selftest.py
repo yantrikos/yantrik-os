@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
@@ -448,6 +449,23 @@ def describe_process(pid):
             pid, fields.get("State", "?").strip(), fields.get("PPid", "?").strip(), wchan)
     except OSError:
         return "pid %d: gone" % pid
+
+
+class SaidAttached(unittest.TestCase):
+    """`yantrik-update install-mind` waits for the Mind to say it is attached, and takes the install back when it does not (#2128)."""
+
+    def test_the_update_knows_the_line_of_the_front_and_the_engines(self):
+        with open(os.path.join(HERE, "yantrik-update"), encoding="utf-8") as f:
+            line = re.search(r"^MIND_ATTACHED='(.*)'$", f.read(), re.M).group(1)
+        with open(os.path.join(HERE, "../../harnesses/lib/yantrik_harness.py"), encoding="utf-8") as f:
+            client = f.read()
+        # What the front really writes: the client's words behind the front's name.
+        self.assertIn('self.log("attached as `%s`" % self.id)', client)
+        self.assertRegex("[mind] attached as `mind`", line)
+        self.assertRegex("[harness] attached to the desktop", line)
+        for other in ("[mind] could not attach: harness.attach: [Errno 111]", "[harness] desktop channel disabled (YM_HARNESS=off)",
+                      "said: [mind] attached as `mind`", "[pi] attached as `pi`"):
+            self.assertNotRegex(other, line)
 
 
 class DieWithTheLauncher(unittest.TestCase):

@@ -6152,7 +6152,10 @@ bundle_members_ok() { # <bundle>
     END { exit bad }'
 }
 
-# Whether the Mind attached to the desktop since <epoch>: active, and "[harness] attached" in its
+# How the Mind says that it is attached: its front ("[mind] attached as `mind`"), or the engine where that answers by itself
+# ("[harness] attached"). Only the second was looked for, so an install behind the front was always taken back (#2128).
+MIND_ATTACHED='^\[(mind|harness)\] attached'
+# Whether the Mind attached to the desktop since <epoch>: active, and one of those lines in its
 # journal from then, within 30 s. The selftest's stand-in answers from YANTRIK_MIND_HEALTH instead,
 # one word per start: `ok`, `rollback-only` (the new Mind fails, the previous one attaches), `never`.
 mind_attached() { # <epoch> <first|again>
@@ -6162,7 +6165,7 @@ mind_attached() { # <epoch> <first|again>
   fi
   for i in $(seq 1 30); do
     if systemctl is-active --quiet "$MIND_UNIT" \
-      && journalctl -u "$MIND_UNIT" --since "@$1" --no-pager -o cat 2>/dev/null | grep -q '^\[harness\] attached'; then
+      && journalctl -u "$MIND_UNIT" --since "@$1" --no-pager -o cat 2>/dev/null | grep -Eq "$MIND_ATTACHED"; then
       return 0
     fi
     sleep 1
