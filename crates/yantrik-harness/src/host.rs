@@ -2824,14 +2824,16 @@ mod tests {
         assert!(!host.chat_standing("pi").unwrap().has_chat, "a plain attach has not got it");
         attach_with(&host, json!({ "id": "hermes", "name": "Hermes", "conversations": true, "keeps_chat": true }));
         assert!(host.chat_standing("hermes").unwrap().has_chat, "its own session store");
-        // A conversation `main` taken back: its loop goes on.
+        // A conversation `main` taken back by a desktop that started again: its loop goes on.
+        let host = self::host();
         let token = "a".repeat(32);
         attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true,
             "resume": [{ "conversation": "main", "agent_token": token }] }));
         assert!(host.chat_standing("pi").unwrap().has_chat, "resumed: the loop goes on");
         // Another conversation taken back is not the person's chat.
+        let host = self::host();
         attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true,
-            "resume": [{ "conversation": "c-7f3a91", "agent_token": "b".repeat(32) }] }));
+            "resume": [{ "conversation": "c-7f3a91", "agent_token": "b".repeat(32), "turn_id": 7, "prompt": "go on" }] }));
         assert!(!host.chat_standing("pi").unwrap().has_chat, "a side chat is not the chat");
     }
 

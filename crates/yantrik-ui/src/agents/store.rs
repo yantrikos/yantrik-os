@@ -2435,7 +2435,8 @@ mod tests {
         assert_eq!((turns[0].lost, turns[0].ok), (false, Some(false)), "a failure of its own is still a failure");
         assert_eq!((turns[1].lost, turns[1].ok), (true, Some(false)), "cut off by the stop: lost");
         assert!(!s.agent(&pi).unwrap().may_carry_on(), "the desktop that still has it needs no such answer");
-        let mut cut_off = back.agent(&pi).unwrap().clone();
+        let mut read_again = Store::load(&dir, Box::new(|| 1_800_000_000));
+        let cut_off = &mut read_again.agents[0];
         assert!(cut_off.may_carry_on(), "cut off in an answer: a mind that comes back goes on with it");
         cut_off.meta.role = Some(RoleMeta { id: "reviewer".into(), name: "Reviewer".into(), reach: "notes".into(), reach_words: String::new(), turns: 1, minutes: 1 });
         assert!(!cut_off.may_carry_on(), "its role's limits were in the memory of the desktop that is gone");

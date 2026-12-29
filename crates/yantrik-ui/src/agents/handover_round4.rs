@@ -226,12 +226,10 @@ fn a_file_without_a_fence_is_shown_and_not_handed_over() {
     speak(&mut store, "mind", "question 1", "answer 1", false);
     store.save(&dir).unwrap();
     let file = file_for(&dir, &mind());
-    let (head, rest) = { let text = std::fs::read_to_string(&file).unwrap(); let (h, r) = text.split_once('
-').unwrap(); (h.to_string(), r.to_string()) };
+    let (head, rest) = { let text = std::fs::read_to_string(&file).unwrap(); let (h, r) = text.split_once('\n').unwrap(); (h.to_string(), r.to_string()) };
     let mut head: serde_json::Value = serde_json::from_str(&head).unwrap();
     head.as_object_mut().unwrap().remove("fence").expect("the fence is kept");
-    std::fs::write(&file, format!("{head}
-{rest}")).unwrap();
+    std::fs::write(&file, format!("{head}\n{rest}")).unwrap();
     let now = clock.clone();
     let mut store = Store::load(&dir, Box::new(move || now.load(Ordering::SeqCst)));
     assert!(store.stands_in_the_lens(&mind(), 1), "the person sees the chat they had");
