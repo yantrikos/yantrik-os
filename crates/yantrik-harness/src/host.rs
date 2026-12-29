@@ -426,6 +426,11 @@ struct Peer {
 }
 
 impl Attached {
+    /// Each conversation's agent token.
+    fn tokens(&self) -> HashMap<String, String> {
+        self.agents.iter().map(|(conversation, agent)| (conversation.clone(), agent.token.clone())).collect()
+    }
+
     /// Whether a call on this session comes from whoever attached it.
     ///
     /// A session id is only a name the harness repeats. Believed on its own, any process of the
@@ -668,9 +673,20 @@ pub struct EventCounts {
     pub redact_refused: u64,
 }
 
+/// What this desktop held for a harness when it went, for its next attach.
+struct Before {
+    /// Each conversation's agent token. An agent that is stopped comes off.
+    tokens: HashMap<String, String>,
+    /// It was silent too long and was given up (`Host::reap`): its turns were ended and the shell let go of what held them, so what it hands
+    /// back is judged as after a restart of the desktop, and against these tokens as well.
+    given_up: bool,
+}
+
 struct State {
     frozen: HashMap<u64, leased::Frozen>,
     attached: HashMap<String, Attached>,
+    /// The harnesses that were given up, by key, until they attach again.
+    given_up: HashMap<String, HashMap<String, String>>,
     active: String,
     next_turn: u64,
     pending: durable::Queue,
@@ -768,6 +784,7 @@ impl Host {
             builtins: Arc::new(builtins),
             state: Arc::new(Mutex::new(State {
                 attached: HashMap::new(),
+                given_up: HashMap::new(),
                 active,
                 next_turn: 1,
                 pending: durable::Queue::new(),
@@ -1042,6 +1059,9 @@ impl Host {
         for id in gone {
             if let Some(lost) = state.attached.remove(&id) {
                 lost.wake.notify();
+                if !lost.announced.shared {
+                    state.given_up.insert(id.clone(), lost.tokens());
+                }
                 // Anyone waiting on an answer from it is told, rather than left on a channel that
                 // will never produce anything.
                 let orphaned = lost.fail_everything(
@@ -1521,7 +1541,11 @@ impl Host {
         let mut state = self.lock();
         self.reap(&mut state);
         let Ok(pending) = self.stop_pending(&mut state, agent, u64::MAX) else { return false };
-        let Some(harness) = state.attached.get_mut(agent.harness()) else { return pending };
+        let Some(harness) = state.attached.get_mut(agent.harness()) else {
+            // Its mind was given up and may come back: this agent must not come back with it.
+            let known = state.given_up.get_mut(agent.harness()).is_some_and(|tokens| tokens.remove(agent.conversation()).is_some());
+            return known || pending;
+        };
         let conversation = agent.conversation();
         // Its token lives and dies with the attach: stopping it would only leave the gateway's
         // tools refused until it attaches again.
@@ -1664,6 +1688,14 @@ impl Host {
         let salt = random_hex(SESSION_RANDOM_BYTES)?;
         // Asked before the lock: the desk reads the person's settings, which are the shell's.
         let notice_fields = self.notice_attach_fields();
+        // Asked before the host is locked: the shell answers from its own store, and that store's readers ask the host.
+        let may_carry_on: HashSet<String> = announced
+            .resume
+            .iter()
+            .filter(|r| r.turn_id.is_some() && r.conversation != AgentId::MAIN && !announced.shared)
+            .filter(|r| well_formed_conversation(&r.conversation) && (self.carry_on)(&AgentId::new(&announced.id, &r.conversation)))
+            .map(|r| r.conversation.clone())
+            .collect();
         let mut state = self.lock();
         self.reap(&mut state);
         let session = format!("s{}-{salt}", state.next_session);
@@ -1712,10 +1744,10 @@ impl Host {
             }
         }
         let mut kept: HashMap<u64, Flight> = HashMap::new();
-        // The agents this desktop still held for it, with their tokens: none of them when this run of the desktop never saw it.
-        let mut held: Option<HashMap<String, String>> = None;
+        // None when this run of the desktop never saw it.
+        let mut before = state.given_up.remove(&key).map(|tokens| Before { tokens, given_up: true });
         if let Some(mut previous) = state.attached.remove(&key) {
-            held = Some(previous.agents.iter().map(|(conversation, agent)| (conversation.clone(), agent.token.clone())).collect());
+            before = Some(Before { tokens: previous.tokens(), given_up: false });
             previous.wake.notify();
             for turn in announced.resume.iter().filter_map(|r| r.turn_id) {
                 if let Some(flight) = previous.in_flight.remove(&turn) {
@@ -1763,7 +1795,7 @@ impl Host {
                 .collect();
             (Vec::new(), refused)
         } else {
-            self.resume(&mut state, &id, held, kept, survivors)
+            self.resume(&mut state, &id, before, &may_carry_on, kept, survivors)
         };
 
         // The first mind to attach on a machine with no built-in becomes the one answering,
@@ -1892,14 +1924,16 @@ impl Host {
     /// new id, and its answer waits for [`Host::take_resumed`]. Returns the turns as
     /// `{"was", "turn_id"}` and what was not taken back as `{"conversation", "why"}`.
     ///
-    /// `held`: what this desktop had for it when it went. Then only that comes back: an agent stopped meanwhile stays stopped, whether or
-    /// not the harness had heard of it. `None` when this run of the desktop never saw it (the desktop started again): the person's own chat
-    /// comes back, and a side chat only with an open turn and only when [`Host::with_carry_on`] says so.
+    /// `before`: what this desktop had for it when it went. Then only that comes back: an agent stopped meanwhile stays stopped, whether or
+    /// not the harness had heard of it. When this run of the desktop never saw it (the desktop started again), or had given it up, the
+    /// person's own chat comes back, a side chat only with an open turn and only when it is one of `may_carry_on`, and no turn from a
+    /// phone: the shell keeps a role's and a phone's limits in memory only.
     fn resume(
         &self,
         state: &mut State,
         harness_id: &str,
-        held: Option<HashMap<String, String>>,
+        before: Option<Before>,
+        may_carry_on: &HashSet<String>,
         mut kept: HashMap<u64, Flight>,
         mut survivors: HashMap<u64, leased::recovery::Survivor>,
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
@@ -1936,12 +1970,14 @@ impl Host {
             } else if r.turn_id.is_some_and(|id| survivors.contains_key(&id)) {
                 None // a leased turn proves itself, and its limits are looked up with it
             } else {
-                match &held {
-                    Some(held) if held.get(&r.conversation).is_some_and(|token| r.agent_token.is_empty() || *token == r.agent_token) => None,
-                    Some(_) => Some("this desktop no longer holds that agent"),
-                    None if r.conversation == AgentId::MAIN => None,
-                    None if r.turn_id.is_some() && (self.carry_on)(&AgentId::new(harness_id, &r.conversation)) => None,
-                    None => Some("a side chat ends with the desktop it was started in"),
+                let known = |b: &Before| b.tokens.get(&r.conversation).is_some_and(|token| r.agent_token.is_empty() || *token == r.agent_token);
+                match &before {
+                    Some(b) if !known(b) => Some("this desktop no longer holds that agent"),
+                    Some(b) if !b.given_up => None,
+                    _ if r.turn_id.is_some_and(|was| self.from_a_phone(was)) => Some("a turn from a phone ends with the desktop that limited it"),
+                    _ if r.conversation == AgentId::MAIN => None,
+                    _ if r.turn_id.is_some() && may_carry_on.contains(&r.conversation) => None,
+                    _ => Some("a side chat ends with the desktop it was started in"),
                 }
             };
             if let Some(why) = why {
@@ -2858,6 +2894,40 @@ mod tests {
         let twice = json!([{ "conversation": "main", "agent_token": "c".repeat(32) }, { "conversation": "main", "agent_token": "d".repeat(32) }]);
         assert_eq!(refused_of(&host, twice).len(), 1, "one chat comes back once");
         assert!(host.agent_for_token(&"c".repeat(32)).is_some() && host.agent_for_token(&"d".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn an_agent_stopped_after_its_mind_was_given_up_stays_stopped_and_the_other_carries_on() {
+        let host = host();
+        attach_many(&host, "pi");
+        let kept = host.start_agent("pi").unwrap();
+        let stopped = host.start_agent("pi").unwrap();
+        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].token.clone();
+        let (kept_token, stopped_token) = (token(&kept), token(&stopped));
+        host.lock().attached.get_mut("pi").unwrap().last_seen = Instant::now() - Duration::from_secs(3600);
+        assert!(host.list().iter().all(|e| e.id != "pi"), "given up");
+        assert!(host.stop_agent(&stopped), "there was something to stop");
+        let open = |a: &AgentId, token: &str, was: u64| json!({ "conversation": a.conversation(), "agent_token": token, "turn_id": was, "prompt": "go on" });
+        let refused = refused_of(&host, json!([open(&kept, &kept_token, 7), open(&stopped, &stopped_token, 8)]));
+        assert_eq!(refused.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), [stopped.conversation()], "{refused:?}");
+        assert!(host.agent_for_token(&kept_token).is_some() && host.agent_for_token(&stopped_token).is_none());
+    }
+
+    #[test]
+    fn the_shell_is_asked_before_the_host_is_locked() {
+        // The shell's store is locked by code that asks the host for the active mind: asked under the host's lock, the two would wait for
+        // each other for good.
+        let slot: Arc<Mutex<Option<Host>>> = Default::default();
+        let inner = slot.clone();
+        let host = host().with_carry_on(move |_| {
+            let host = inner.lock().unwrap().clone().unwrap();
+            let free = host.state.try_lock().is_ok();
+            assert!(free, "asked under the host's lock");
+            true
+        });
+        *slot.lock().unwrap() = Some(host.clone());
+        let back = json!([{ "conversation": "c-abcdef", "agent_token": "e".repeat(32), "turn_id": 7, "prompt": "go on" }]);
+        assert!(refused_of(&host, back).is_empty());
     }
 
     #[test]
