@@ -267,8 +267,8 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
         self.reads = reads
         self.read = read
-        # The words of the agenda notes in this chat, and what the person typed in this turn (`own_word`).
-        self.agenda, self.typed = frozenset(), ""
+        # Whether the desktop's agenda note stands in this chat, and the words the person typed in it (`own_word`).
+        self.agenda, self.typed = False, frozenset()
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -337,7 +337,7 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            read = self.read or own_word.from_the_agenda(str(arguments.get("text") or ""), self.agenda, self.typed)
+            read = self.read or self.agenda and not own_word.is_theirs(str(arguments.get("text") or ""), self.typed)
             arguments["source"] = AFTER_READING if read else NOTED
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
@@ -502,7 +502,7 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
-        self._agenda, self._typed = frozenset(), ""
+        self._agenda, self._typed = False, frozenset()
         self._lean = lean.Lean()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
@@ -524,12 +524,12 @@ class MindTools:
 
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
-        self._read, self._agenda = False, frozenset()
+        self._read, self._agenda, self._typed = False, False, frozenset()
         self._lean.new_chat()
 
-    def beside(self, agenda: FrozenSet[str], typed: str) -> None:
-        """The agenda's words that came with this turn, kept for the chat, and what the person typed in it (`own_word`)."""
-        self._agenda, self._typed = self._agenda | agenda, typed
+    def beside(self, agenda: bool, typed: str) -> None:
+        """Whether the agenda note came with this turn, and what the person typed in it: both hold for the chat (`own_word`)."""
+        self._agenda, self._typed = self._agenda or agenda, self._typed | own_word.said(typed)
 
     def heard(self, words: str) -> None:
         """What the person just wrote, for which descriptions this chat needs (`lean`)."""
