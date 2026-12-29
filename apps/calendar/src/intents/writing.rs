@@ -23,7 +23,7 @@ pub fn table(table: &mut Intents<Calendar>) {
                 .arg(Param::text("title"))
                 .arg(Param::text("date").describe("YYYY-MM-DD"))
                 .arg(Param::text("time")
-                    .describe("HH:MM, 24-hour; needed unless `all_day` is set")
+                    .describe("HH:MM, 24-hour; without it, and without `all_day`, the event is an all-day one, and the answer says so")
                     .optional())
                 .arg(Param::text("notes").optional())
                 // The form has no duration field and the template path already carries minutes,
