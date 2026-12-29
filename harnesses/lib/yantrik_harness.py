@@ -398,6 +398,9 @@ def _pieces(text: str, budget: int = EVENT_PIECE_BYTES) -> List[str]:
 
 #: The newest characters of a conversation's turns kept for a mind that is started again.
 CHAT_RECORD_CHARS = 12000
+MOST_READ_NAMES = 12
+# Kept when one more name of a read would be dropped: the record then counts as having read something more, the careful side.
+OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
 
 
@@ -504,6 +507,10 @@ class Turn:
         # The chat before this turn, from `PerConversation` (turns as text, and whether older ones
         # were left out), and what this turn has shown so far. Memory only (#1897).
         self.chat: Tuple[Tuple[str, ...], bool] = ((), False)
+        # The tools this turn used that read something private (#2128): kept with the record, so that a loop made again for the chat can
+        # mark its new conversation as the old one was. `chat_read` is the same for the whole record. Names only.
+        self.read_names: List[str] = []
+        self.chat_read: Tuple[str, ...] = ()
         self._shown: List[str] = []
         self._acts: Dict[str, List[str]] = {}
         self._wire = threading.RLock()
@@ -881,8 +888,9 @@ class PerConversation(Handler):
     def answer(self, turn: Turn) -> None:
         mind = self._for(turn)
         with self._lock:
-            chat = self._chat.setdefault(turn.conversation, [[], False, 0])
+            chat = self._chat.setdefault(turn.conversation, [[], False, 0, []])
             turn.chat = (tuple(chat[0]), chat[1])
+            turn.chat_read = tuple(chat[3])
             generation = chat[2]
         end = "failed"
         try:
@@ -900,6 +908,10 @@ class PerConversation(Handler):
             if chat is None or chat[2] != generation:
                 return  # /new or the end of the conversation came in the meantime
             chat[0].append(text)
+            for name in turn.read_names:
+                if name not in chat[3]:
+                    chat[3].append(name if len(chat[3]) < MOST_READ_NAMES else OTHER_READS)
+            chat[3][:] = list(dict.fromkeys(chat[3]))
             while len(chat[0]) > 1 and sum(len(t) for t in chat[0]) > CHAT_RECORD_CHARS:
                 chat[0].pop(0)
                 chat[1] = True
@@ -909,7 +921,7 @@ class PerConversation(Handler):
             for name in ([conversation] if conversation is not None else list(self._chat)):
                 chat = self._chat.get(name)
                 if chat is not None:
-                    chat[0], chat[1], chat[2] = [], False, chat[2] + 1
+                    chat[0], chat[1], chat[2], chat[3] = [], False, chat[2] + 1, []
 
     def cancel(self, turn: Turn) -> None:
         mind = self.mind(turn.conversation)
