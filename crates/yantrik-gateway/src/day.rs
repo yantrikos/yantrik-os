@@ -205,6 +205,10 @@ impl Gateway {
         if self.said_blocks(&other, need) {
             return None;
         }
+        // A move is never to a model that searches by itself, unless the person picked it.
+        if self.may_be_sent_to(grant, &other).is_err() {
+            return None;
+        }
         let daily = self.accounts.daily(&r.account, &r.model);
         let today = self.today_of(&other, &daily);
         // An account with no published limit has no day to be spent.

@@ -7,7 +7,7 @@ use crate::mind_mode::{Decision, Mode};
 
 /// The most one web action may take, card, the browser's start and request: `yos` waits longer (`WAITING_ACTIONS`), so an answer is
 /// never given up on while the shell is still going to send. Ten seconds for the answer to travel.
-const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 10);
+const LONGEST: Duration = Duration::from_secs(WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 10);
 
 fn production() -> &'static str {
     include_str!("control_web.rs").split("#[cfg(test)]").next().unwrap()
@@ -133,8 +133,10 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
 #[test]
 fn an_allow_and_then_a_stop_sends_nothing() {
     let (send, read) = (body("send_search"), body("read_page"));
+    assert!(send.contains("web_send::send(&gates, crate::web_place::limit_of(place), request)"), "a search's time is its place's");
+    assert!(read.contains("web_send::send(&gates, REQUEST_MOST, request)"), "a page's is the engines' own");
     for (what, code) in [("send_search", send), ("read_page", read)] {
-        assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)"), "{what}: the one way a request leaves");
+        assert!(code.contains("web_send::send(&gates, "), "{what}: the one way a request leaves");
         assert!(code.contains("may_go: &|| may_go_now(&c.agent, c.turn)"), "{what}: Private, Plan, a lock and a Stop are read as the gate's");
         assert!(code.contains("may_show: &|| may_show_now(&c.agent, c.turn)"), "{what}: and once more when the request has ended");
         assert!(code.contains("receipt: &||") && code.contains("mark_outside: &||"), "{what}");
@@ -148,7 +150,7 @@ fn an_allow_and_then_a_stop_sends_nothing() {
 #[test]
 fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
     let send = body("send_search");
-    assert!(send.contains("&Place::now() != place") && send.contains("SETTING_CHANGED"));
+    assert!(send.contains("!place.card_names(&crate::web_place::now_fresh())") && send.contains("SETTING_CHANGED"));
     assert_ne!(Place::Browser, Place::Unusable("x".into()));
     assert!(SETTING_CHANGED.contains("nothing was sent"));
     let asked = body("search_asked");
@@ -158,7 +160,7 @@ fn a_setting_that_changed_while_the_card_was_up_sends_nothing() {
 #[test]
 fn the_words_are_judged_before_any_card_and_the_card_before_anything_is_sent() {
     let asked = body("search_asked");
-    let order = ["Words::new(", "Place::now()", "held_back(&c.agent", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
+    let order = ["Words::new(", "web_place::now()", "held_back(&c.agent", "DESK.mind()", "Asking::<WebAsk>::enter(", "raise(&c, SEARCH_QUESTION", "answered(&c, id", "send_search("];
     let at: Vec<usize> = order.iter().map(|n| asked.find(n).unwrap_or_else(|| panic!("{n}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     let fetch = body("fetch_asked");
@@ -274,12 +276,12 @@ fn the_receipt_comes_first_and_the_outside_text_goes_to_its_own_list() {
 
 #[test]
 fn the_longest_wait_is_pinned_as_mails_is() {
-    assert_eq!(LONGEST, Duration::from_secs(290));
+    assert_eq!(LONGEST, Duration::from_secs(315), "the card 125, the account 25, the browser's start 75, the request 80, and ten to travel");
     let yos = include_str!("../../../deploy/yantrik-os/yos");
-    assert!(yos.contains("\"web_search\": 290") && yos.contains("\"web_fetch\": 290"), "yos waits at least as long as the whole of one");
+    assert!(yos.contains("\"web_search\": 320") && yos.contains("\"web_fetch\": 290"), "yos waits at least as long as the whole of one");
     assert!(yos.contains("WEB_ASKED = (\"web_search\", \"web_fetch\")"));
     assert!(LONGEST > WAIT, "the request has time after the card");
-    assert!(WAIT + START_MOST + REQUEST_MOST <= LONGEST, "a card's wait, the browser's start and the request's own time fit in what `yos` waits, so the mind hears the true end");
+    assert!(WAIT + crate::web_place::ACCOUNT_MOST + START_MOST + REQUEST_MOST <= LONGEST, "a card's wait, the browser's start and the request's own time fit in what `yos` waits, so the mind hears the true end");
 }
 
 /// The browser's start has a time of its own, apart from the request's: warmed before the request's clock starts (#2049, round 6), by the
@@ -297,11 +299,11 @@ fn the_browsers_start_is_warmed_before_the_requests_clock_and_the_times_add_up()
     assert!(!body("send_search").contains("warm"), "the request's own clock never holds the start");
     let yos = include_str!("../../../deploy/yantrik-os/yos");
     let bridge: u64 = yos.split("\"web_search\": ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("web_search's wait in yos");
-    assert!(WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() <= bridge, "card + start + engines + plain page fit in what `yos` waits");
+    assert!(WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() <= bridge, "card + the account + start + engines + plain page fit in what `yos` waits");
     // And what the bridge (`yos-mcp`) waits for `yos` is more than `yos` waits, by `yos`'s own margin.
     let bridge_waits: u64 = include_str!("../../../deploy/yantrik-os/yos-mcp").split("WEB_ASKED_TIMEOUT = ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse().ok()).expect("WEB_ASKED_TIMEOUT in yos-mcp");
     assert!(bridge_waits >= bridge + 20, "the bridge waits longer than `yos` does, with its margin: {bridge_waits}");
-    assert!(bridge_waits >= WAIT.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 20);
+    assert!(bridge_waits >= WAIT.as_secs() + crate::web_place::ACCOUNT_MOST.as_secs() + START_MOST.as_secs() + REQUEST_MOST.as_secs() + 20);
 }
 
 /// The one desktop-wide gate is the one in `web_turn`, and every search takes it.

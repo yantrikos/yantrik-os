@@ -11629,9 +11629,11 @@ dependencies = [
  "sha2",
  "tracing",
  "ureq 3.2.0",
+ "url",
  "yantrik-invisible",
  "yantrik-ml",
  "yantrik-offline",
+ "yantrik-public-fetch",
  "yantrik-shown-address",
 ]
 

@@ -348,7 +348,7 @@ fn answered(c: &Caller, id: &str, action: &str, card: &serde_json::Value, what: 
 fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
     let c = caller()?;
     let words = Words::new(args["words"].as_str().unwrap_or_default()).map_err(|why| format!("{why} Nothing was asked and nothing was sent."))?;
-    let place = Place::now();
+    let place = crate::web_place::now();
     if let Place::Unusable(_) = place {
         return Err(format!("web search {}. Nothing was sent.", place.shown()));
     }
@@ -372,9 +372,11 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             Warm::Failed(said) => Some(said),
         };
         let (asked, at) = (words.clone(), place.clone());
-        send_search(&c, &words, &place, allowed, move |wanted| match &unstarted {
-            None => search(&asked, &at, wanted),
-            Some(said) => search_unstarted(&asked, &at, wanted, said),
+        send_search(&c, &words, &place, allowed, move |wanted| match (&at, &unstarted) {
+            // The account's own search first; the engines only when the card said so (`web_place::search_in_account`).
+            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, wanted),
+            (_, None) => search(&asked, &at, wanted),
+            (_, Some(said)) => search_unstarted(&asked, &at, wanted, said),
         })
     };
     agent_asks::off_the_ui_thread(work)
@@ -398,14 +400,14 @@ fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request:
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
-        setting_changed: &|| &Place::now() != place,
+        setting_changed: &|| !place.card_names(&crate::web_place::now_fresh()),
         setting_said: SETTING_CHANGED,
         failed: crate::assistant_words_web::SEARCH_FAILED,
         receipt: &|| leaving(c, |w| w.searches.push(receipts::Search { words: words.as_str().to_string(), place: place.shown(), allowed })),
         mark_outside: &|| c.outside.mark(SEARCH),
         wanted: still_wanted(c),
     };
-    let found = web_send::send(&gates, REQUEST_MOST, request).inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
+    let found = web_send::send(&gates, crate::web_place::limit_of(place), request).inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
     let (text, shown) = found.for_a_mind(words);
     let addresses = found.hits.iter().take(shown).map(|h| normal(h.address.as_str())).collect();
     turns().searched(&c.whose, addresses, Instant::now());
