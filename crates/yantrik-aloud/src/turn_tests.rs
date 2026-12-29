@@ -2,7 +2,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::fake::{desk, until};
-use crate::queue::Quiet;
 use crate::turn::Origin;
 use crate::{CODE_ON_SCREEN, PRIVATE_CHAT, THE_REST};
 
@@ -110,7 +109,7 @@ fn a_turn_that_read_mail_says_only_that_it_is_on_the_screen() {
     let (aloud, voice, _) = desk();
     let mut t = aloud.begin_turn(Origin::Spoken);
     t.push("Your first mail is from Priya. ");
-    t.note_read("email.search");
+    t.chat_reads(&["email.search"], 64);
     t.push("It says the code is 482913. Your card number is 4111.");
     t.finish();
     assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT]);
@@ -122,8 +121,8 @@ fn a_mark_on_the_turn_before_its_first_word_keeps_every_word_off_the_speaker() {
     let (aloud, voice, _) = desk();
     for mark in ["email.read", "vault.get", "browser.password_fill", "card.details"] {
         let mut t = aloud.begin_turn(Origin::Spoken);
-        t.note_read("clock.now");
-        t.note_read(mark);
+        t.chat_reads(&["clock.now"], 64);
+        t.chat_reads(&[mark], 64);
         t.push("Here you go. All done.");
         t.finish();
         assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT], "{mark}");
@@ -135,8 +134,8 @@ fn a_mark_on_the_turn_before_its_first_word_keeps_every_word_off_the_speaker() {
 fn reads_that_hold_no_private_state_do_not_silence_the_answer() {
     let (aloud, voice, _) = desk();
     let mut t = aloud.begin_turn(Origin::Spoken);
-    t.note_read("clock.now");
-    t.note_read("calendar.today");
+    t.chat_reads(&["clock.now"], 64);
+    t.chat_reads(&["calendar.today"], 64);
     t.push("You are free at noon.");
     t.finish();
     assert_eq!(said_all(&voice, &aloud), ["You are free at noon."]);
@@ -154,13 +153,13 @@ fn the_words_of_the_answer_do_not_decide_it() {
 
 #[test]
 fn every_way_to_be_quiet_drops_the_rest_of_an_answer_still_arriving() {
-    for why in [Quiet::VoiceKey, Quiet::Esc, Quiet::Stop, Quiet::Speaker, Quiet::NewChat, Quiet::Lock, Quiet::Private, Quiet::ChatClosed] {
+    for why in ["voice key", "Esc", "stop", "speaker", "new chat", "lock", "private", "chat closed"] {
         let (aloud, voice, _) = desk();
         voice.hold.store(true, Ordering::SeqCst);
         let mut t = aloud.begin_turn(Origin::Spoken);
         t.push("First sentence here. Second one now. ");
         assert!(until(|| !voice.began.lock().unwrap().is_empty()));
-        aloud.quiet(why);
+        aloud.quiet();
         voice.hold.store(false, Ordering::SeqCst);
         t.push("A third that comes late. ");
         t.finish();
@@ -168,7 +167,6 @@ fn every_way_to_be_quiet_drops_the_rest_of_an_answer_still_arriving() {
         assert!(voice.said.lock().unwrap().is_empty(), "{why:?}: {:?}", voice.said.lock().unwrap());
         assert_eq!(voice.began.lock().unwrap().len(), 1, "{why:?}");
         assert!(!aloud.speaking());
-        assert!(!t.is_read_aloud());
     }
 }
 
@@ -186,7 +184,10 @@ fn a_lock_while_it_speaks_ends_it_even_if_nobody_tells_the_speaker() {
     assert!(voice.began.lock().unwrap().len() <= 2, "{:?}", voice.began.lock().unwrap());
     assert!(!aloud.speaking());
     gate.open.store(true, Ordering::SeqCst);
-    assert!(!t.is_read_aloud(), "unlocking does not resume the answer");
+    t.push("Five comes after the unlock. ");
+    t.finish();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(voice.began.lock().unwrap().len() <= 2, "unlocking does not resume the answer");
 }
 
 #[test]
@@ -225,7 +226,6 @@ fn two_answers_after_each_other_are_each_said_and_a_new_message_ends_the_first()
     typed.push("never");
     std::thread::sleep(Duration::from_millis(40));
     assert_eq!(voice.said.lock().unwrap().len(), 2);
-    assert_eq!(aloud.last_quiet(), Some(Quiet::NewMessage));
 }
 
 #[test]
@@ -234,9 +234,9 @@ fn after_stop_the_queue_is_empty_and_a_new_turn_speaks_again() {
     voice.hold.store(true, Ordering::SeqCst);
     let mut t = aloud.begin_turn(Origin::Spoken);
     t.push("One. Two. Three. Four.");
-    assert!(until(|| aloud.waiting() > 0));
-    aloud.quiet(Quiet::Stop);
-    assert_eq!(aloud.waiting(), 0);
+    assert!(until(|| aloud.speaking()));
+    aloud.quiet();
+    assert!(!aloud.speaking());
     voice.hold.store(false, Ordering::SeqCst);
     let mut again = aloud.begin_turn(Origin::Spoken);
     again.push("Back again.");
@@ -276,7 +276,7 @@ fn a_read_that_is_not_on_the_safe_list_keeps_the_answer_on_the_screen_even_when_
     for mark in ["brand_new_tool", "os_describe", "contacts.list", "shell.hand_off", "", "mail.read"] {
         let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
         t.push("Here is the first thing. ");
-        t.note_read(mark);
+        t.chat_reads(&[mark], 64);
         t.push("Here is the second thing. And a third.");
         t.finish();
         assert!(aloud.wait_until_still(Duration::from_secs(3)));
@@ -384,14 +384,4 @@ fn the_marks_of_a_full_list_count_as_private() {
     t.push("You are free at noon.");
     t.finish();
     assert_eq!(said_all(&voice, &aloud), ["You are free at noon."], "not yet full");
-}
-
-#[test]
-fn the_private_sentence_is_once_per_chat_also_going_back_and_forth() {
-    let mut told = crate::told::Told::default();
-    assert!(!told.has("a"));
-    told.add("a");
-    told.add("b");
-    assert!(told.has("a") && told.has("b"), "back to the first chat: it was told already");
-    assert!(!told.has("c"));
 }

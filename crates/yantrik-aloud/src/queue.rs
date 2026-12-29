@@ -40,22 +40,6 @@ pub trait Gate: Send + Sync + 'static {
     }
 }
 
-/// Why it went quiet, for the record. All of them act the same way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quiet {
-    VoiceKey,
-    Esc,
-    NewMessage,
-    Stop,
-    Speaker,
-    NewChat,
-    Lock,
-    Private,
-    ChatClosed,
-    /// The gate said no in the middle of an answer.
-    Gate,
-}
-
 #[derive(Default)]
 struct State {
     epoch: u64,
@@ -67,7 +51,6 @@ struct State {
     playing_notice: bool,
     playing: Option<u64>,
     closed: bool,
-    last: Option<Quiet>,
 }
 
 struct Shared {
@@ -87,15 +70,12 @@ impl Shared {
         !st.closed && st.epoch == epoch
     }
 
-    fn silence(&self, why: Option<Quiet>) -> u64 {
+    fn silence(&self) -> u64 {
         let epoch = {
             let mut st = self.lock();
             st.epoch += 1;
             st.todo.clear();
             st.ready.clear();
-            if why.is_some() {
-                st.last = why;
-            }
             st.epoch
         };
         self.voice.stop();
@@ -120,7 +100,7 @@ impl Shared {
             };
             if !self.gate.may_speak() {
                 self.lock().making = None;
-                self.silence(Some(Quiet::Gate));
+                self.silence();
                 continue;
             }
             let made = self.voice.make(&text, &|| self.live(epoch));
@@ -171,10 +151,10 @@ impl Shared {
                     open.get() && self.live(epoch)
                 });
                 if !open.get() {
-                    self.silence(Some(Quiet::Gate));
+                    self.silence();
                 }
             } else {
-                self.silence(Some(Quiet::Gate));
+                self.silence();
             }
             self.lock().playing = None;
             self.wake.notify_all();
@@ -210,18 +190,13 @@ impl Aloud {
 
     /// Quiet at once: what is said ends, what is queued is dropped, and every answer still arriving for the
     /// turns before this moment is dropped too.
-    pub fn quiet(&self, why: Quiet) {
-        self.shared.silence(Some(why));
+    pub fn quiet(&self) {
+        self.shared.silence();
     }
 
     /// A new turn begins: whatever was said or queued is over (a new message is a way to be quiet). Returns the turn's epoch.
     pub(crate) fn begin(&self) -> u64 {
-        self.shared.silence(Some(Quiet::NewMessage))
-    }
-
-    /// Drop what is queued and said for this turn and go on with it (a read that keeps the answer on the screen).
-    pub(crate) fn restart(&self) -> u64 {
-        self.shared.silence(None)
+        self.shared.silence()
     }
 
     pub(crate) fn live(&self, epoch: u64) -> bool {
@@ -251,7 +226,7 @@ impl Aloud {
         }
         if !self.may_speak() {
             if self.live(epoch) {
-                self.quiet(Quiet::Gate);
+                self.quiet();
             }
             return false;
         }
@@ -292,17 +267,6 @@ impl Aloud {
             || st.ready.iter().any(|(_, _, notice)| !notice)
             || (st.making == Some(st.epoch) && !st.making_notice)
             || (st.playing == Some(st.epoch) && !st.playing_notice)
-    }
-
-    /// Why it last went quiet.
-    pub fn last_quiet(&self) -> Option<Quiet> {
-        self.shared.lock().last
-    }
-
-    /// How many sentences wait to be made or said (not the one being said).
-    pub fn waiting(&self) -> usize {
-        let st = self.shared.lock();
-        st.todo.len() + st.ready.len()
     }
 
     /// Wait until nothing is said or queued, or until `limit` passes. For "Try it" and for tests.

@@ -460,7 +460,7 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
     ui.on_close_lens(move || {
         tracing::debug!("Lens closed");
         // Closing the chat (Esc closes it) ends what it says.
-        crate::aloud_shell::quiet(yantrik_aloud::queue::Quiet::ChatClosed);
+        crate::aloud_shell::quiet();
         if let Some(ui) = ui_weak_close.upgrade() {
             ui.set_lens_results(ModelRc::new(VecModel::<LensResult>::default()));
             ui.set_lens_suggestions(ModelRc::new(VecModel::<LensResult>::default()));

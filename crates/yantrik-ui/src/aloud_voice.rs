@@ -32,6 +32,18 @@ fn has_a_card() -> bool {
     std::fs::read_to_string("/proc/asound/cards").is_ok_and(|text| text.lines().any(|l| l.trim_start().split_whitespace().next().is_some_and(|n| n.parse::<u32>().is_ok())))
 }
 
+/// Sinks that nobody hears: the capture sink that our own image makes (`yantrik_capture`, so that a machine with no card can listen), and
+/// the dummy a sound server falls back to when it has no device (`auto_null`, anything called `null` or `dummy`).
+fn is_virtual(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("yantrik_capture") || name.contains("null") || name.contains("dummy")
+}
+
+/// Whether the lines of `pactl list short sinks` (`id<TAB>name<TAB>driver<TAB>...`) name a sink that a person can hear.
+fn has_a_real_sink(listing: &str) -> bool {
+    listing.lines().filter_map(|line| line.split('\t').nth(1)).any(|name| !name.trim().is_empty() && !is_virtual(name))
+}
+
 /// Whether the sound server lists a sink that is heard (a Bluetooth speaker, an HDMI screen, a card; not the capture sink of our own image). `pactl` is given a second to answer.
 fn has_a_sink() -> bool {
     let Ok(mut child) = Command::new("pactl") // fixed-program: pactl
@@ -57,7 +69,7 @@ fn has_a_sink() -> bool {
     }
     let _ = child.kill();
     let _ = child.wait();
-    reader.join().is_ok_and(|text| yantrik_aloud::output::has_a_real_sink(&text))
+    reader.join().is_ok_and(|text| has_a_real_sink(&text))
 }
 
 /// Ask again whether there is a sound output (not whether the program that plays it exists). Called when Settings opens and at the start
@@ -81,12 +93,17 @@ pub fn look_now() {
     OUTPUT.store(has_a_card() || has_a_sink(), Ordering::SeqCst);
 }
 
-/// Whether a sound output was found by the last look. Where none was and a look is out (the start of an answer asked for it), that look
-/// is waited for, a second at most: a sink that appeared since the last one (a speaker that was just connected) is found before the
-/// first words of an answer are dropped for want of one.
+/// Whether a sound output was found by the last look, or a look is out. It never waits: it is asked on the thread that draws. Where a look
+/// is out, the sentence goes into the queue, and the thread that makes the sound waits for the look ([`wait_for_output`]).
 pub fn has_output() -> bool {
+    OUTPUT.load(Ordering::SeqCst) || LOOKING.load(Ordering::SeqCst)
+}
+
+/// For the thread that makes the sound: the look that is out is waited for, a second at most, so that a sink that appeared since the last
+/// look (a speaker that was just connected) is found before the first words of an answer are dropped. False when there is none.
+fn wait_for_output(live: &dyn Fn() -> bool) -> bool {
     let until = Instant::now() + Duration::from_millis(1200);
-    while !OUTPUT.load(Ordering::SeqCst) && LOOKING.load(Ordering::SeqCst) && Instant::now() < until {
+    while !OUTPUT.load(Ordering::SeqCst) && LOOKING.load(Ordering::SeqCst) && Instant::now() < until && live() {
         std::thread::sleep(Duration::from_millis(10));
     }
     OUTPUT.load(Ordering::SeqCst)
@@ -111,6 +128,8 @@ pub fn voice() -> Arc<PiperVoice> {
 
 #[derive(Default)]
 struct Programs {
+    /// The shell is ending: no program is kept from now on, and one that was just started is ended where it stands.
+    closing: bool,
     /// Piper, while it makes a sentence (its pipes are with the thread that makes).
     piper: Option<Child>,
     /// `aplay`, while it plays one.
@@ -132,10 +151,25 @@ impl PiperVoice {
         [kept.piper.take(), kept.aplay.take()].into_iter().flatten().collect()
     }
 
+    /// Keeps a program that was just started, under the same lock that `end_all` closes. Where the shell is ending it is handed back,
+    /// ended and reaped here (on the thread that makes or plays, never the one that draws), and nothing is kept.
+    fn keep(&self, mut child: Child, piper: bool) -> bool {
+        let mut kept = self.programs();
+        if kept.closing {
+            drop(kept);
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        *(if piper { &mut kept.piper } else { &mut kept.aplay }) = Some(child);
+        true
+    }
+
     /// The shell ends: both programs are ended and waited for, for at most `limit` (never on the thread that draws). A stop that was
     /// asked a moment ago handed its programs to a thread already, so there may be none left to take: the endings that are under way
     /// are counted by the crate, and waited for.
     pub fn end_all(&self, limit: Duration) {
+        self.programs().closing = true;
         end_in_background(self.take());
         wait_for_endings(limit);
     }
@@ -147,9 +181,14 @@ impl Voice for PiperVoice {
         if !live() {
             return Err("stopped".into());
         }
+        if !wait_for_output(live) {
+            return Err("no sound output".into());
+        }
         let mut child = piper.raw_command().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        self.programs().piper = Some(child);
+        if !self.keep(child, true) {
+            return Err("the shell is ending".into());
+        }
         // A stop that came before the program was kept here is heard now: it is ended at once, not when the sentence is made.
         if !live() {
             end_in_background(self.take());
@@ -189,7 +228,9 @@ impl Voice for PiperVoice {
                 let _ = stdin.write_all(&data);
             }
         });
-        self.programs().aplay = Some(child);
+        if !self.keep(child, false) {
+            return;
+        }
         loop {
             let mut kept = self.programs();
             let Some(child) = kept.aplay.as_mut() else { return }; // a stop took it, and ends it
@@ -214,5 +255,50 @@ impl Voice for PiperVoice {
     /// Both programs are ended, on a thread of their own: this is asked from the thread that draws.
     fn stop(&self) {
         end_in_background(self.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_virtual_sink_is_no_sound_output_and_a_real_one_is() {
+        // The capture sink that our own image makes, and the dummy that a sound server falls back to, are not outputs.
+        assert!(!has_a_real_sink("0\tyantrik_capture\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED\n"));
+        assert!(!has_a_real_sink("0\tauto_null\tmodule-null-sink.c\ts16le 2ch 44100Hz\tIDLE\n"));
+        assert!(!has_a_real_sink("0\tyantrik_capture\tPipeWire\ts16le\tIDLE\n1\tauto_null\tPipeWire\ts16le\tIDLE\n"));
+        assert!(!has_a_real_sink("") && !has_a_real_sink("\n  \n"));
+        // A sink that appears next to it is found.
+        assert!(has_a_real_sink("0\tyantrik_capture\tPipeWire\ts16le\tIDLE\n47\talsa_output.pci-0000_00_1f.3.analog-stereo\tPipeWire\ts32le 2ch 48000Hz\tRUNNING\n"));
+        assert!(has_a_real_sink("3\tbluez_output.AA_BB_CC.1\tPipeWire\ts16le 2ch 48000Hz\tIDLE\n"));
+    }
+
+    #[test]
+    fn asking_for_the_output_never_waits_and_a_look_that_is_out_counts_as_one() {
+        OUTPUT.store(false, Ordering::SeqCst);
+        LOOKING.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        assert!(has_output(), "a look is out: the sentence goes into the queue, and the maker waits");
+        assert!(began.elapsed() < Duration::from_millis(50), "{:?}", began.elapsed());
+        LOOKING.store(false, Ordering::SeqCst);
+        assert!(!has_output() && !wait_for_output(&|| true), "no look out, no output: nothing to wait for");
+    }
+
+    #[test]
+    fn a_program_started_while_the_shell_ends_is_ended_where_it_stands_and_never_kept() {
+        let voice = PiperVoice::default();
+        let sleeper = || Command::new("sleep").arg("30").stdin(Stdio::null()).spawn().expect("sleep"); // fixed-program: sleep
+        let before = sleeper();
+        assert!(voice.keep(before, true), "kept before the end");
+        voice.end_all(Duration::from_secs(1));
+        let (late, pid) = {
+            let child = sleeper();
+            let pid = child.id();
+            (child, pid)
+        };
+        assert!(!voice.keep(late, false), "not kept once the shell is ending");
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "and ended and reaped when it was handed back");
+        assert!(voice.take().is_empty());
     }
 }

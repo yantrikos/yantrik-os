@@ -1,6 +1,7 @@
 //! What a voice stumbles on, said as a person says it: times ("09:00" is "nine o'clock"), days and months written short ("Wed 30 Dec"),
-//! units, "~", "e.g.", arrows, and formulas (left out, with their bracket). English only: the language of the answer is not told here, so
-//! the other languages keep what they had (and the words are said as the voice reads them).
+//! units, signs ("−5 °C", "m²", "≥", "CO₂"), "~", "e.g." and arrows. Only a real formula is left out (a word with `/`, `^`, `=` or `_` and
+//! a sign no voice can say, with its bracket), and then [`say`] tells it, so that the screen is named. English only: a small count of
+//! common words decides, and any other language goes to the voice unchanged.
 
 const ONES: [&str; 20] = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
@@ -25,24 +26,50 @@ const UNITS: &[(&str, &str)] = &[
     ("\u{b0}C", "degrees Celsius"), ("\u{2103}", "degrees Celsius"), ("\u{b0}F", "degrees Fahrenheit"), ("\u{2109}", "degrees Fahrenheit"), ("\u{b0}", "degrees"),
     ("km/h", "kilometres per hour"), ("kmh", "kilometres per hour"), ("kph", "kilometres per hour"), ("mph", "miles per hour"), ("m/s", "metres per second"),
     ("GB", "gigabytes"), ("MB", "megabytes"), ("KB", "kilobytes"), ("kB", "kilobytes"), ("TB", "terabytes"), ("GHz", "gigahertz"), ("MHz", "megahertz"),
+    ("m\u{b2}", "square metres"), ("km\u{b2}", "square kilometres"), ("cm\u{b2}", "square centimetres"), ("m\u{b3}", "cubic metres"), ("cm\u{b3}", "cubic centimetres"),
     ("kg", "kilograms"), ("km", "kilometres"), ("cm", "centimetres"), ("mm", "millimetres"), ("%", "percent"),
 ];
 
-fn is_formula_char(c: char) -> bool {
+/// A sign no voice can say: Greek, superscripts and subscripts, mathematical operators.
+fn is_unsayable(c: char) -> bool {
     matches!(c as u32, 0x370..=0x3FF | 0x2070..=0x209F | 0xB2 | 0xB3 | 0xB9 | 0x2200..=0x22FF)
 }
 
-/// A bracket with a formula in it goes, bracket and all.
-fn without_formula_brackets(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+/// A real formula: a word with `/`, `^`, `=` or `_` together with a sign no voice can say (`1/λ⁴`, `k_B^2`). A Greek word is a word.
+fn is_formula(token: &str) -> bool {
+    token.contains(['/', '^', '=', '_']) && token.chars().any(is_unsayable)
+}
+
+/// Whether the words of a text are not more of another language than of English: the words that English has the most of (`the`, `and`,
+/// `is`) against those of German, Spanish, French and Portuguese, and words with a letter that English does not use (`Türcode`, not Greek:
+/// a formula has Greek in it). A tie, and a text with neither, counts as English.
+pub fn english(text: &str) -> bool {
+    const ENGLISH: &[&str] = &["the", "and", "is", "are", "of", "to", "that", "with", "for", "you", "this", "have", "your", "it", "at", "be", "will", "from", "or", "not", "can", "my", "we", "has", "by", "if"];
+    const OTHER: &[&str] = &[
+        "der", "die", "das", "und", "ist", "nicht", "mit", "ein", "eine", "zu", "von", "um", "im", "el", "la", "los", "las", "una", "que", "es", "por", "con",
+        "para", "est", "les", "des", "une", "le", "du", "et", "pas", "mais", "um", "uma", "nao", "com",
+    ];
+    let words = text.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_lowercase);
+    let (mut english, mut other) = (0, 0);
+    for w in words {
+        english += usize::from(ENGLISH.contains(&w.as_str()));
+        other += usize::from(OTHER.contains(&w.as_str()) || w.chars().any(|c| c.is_alphabetic() && c as u32 >= 0xC0 && !matches!(c as u32, 0x370..=0x3FF)));
+    }
+    english >= other
+}
+
+/// A bracket with a formula in it goes, bracket and all (true when one did).
+fn without_formula_brackets(s: &str) -> (String, bool) {
+    let (mut out, mut left) = (String::with_capacity(s.len()), false);
     let mut rest = s;
     while let Some(open) = rest.find('(') {
         let after = &rest[open + 1..];
         match after.find(')').filter(|close| !after[..*close].contains('(')) {
-            Some(close) if after[..close].chars().any(is_formula_char) => {
+            Some(close) if after[..close].split_whitespace().any(is_formula) => {
                 out.push_str(rest[..open].trim_end());
                 out.push(' ');
                 rest = &after[close + 1..];
+                left = true;
             }
             _ => {
                 out.push_str(&rest[..=open]);
@@ -51,7 +78,7 @@ fn without_formula_brackets(s: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    (out, left)
 }
 
 /// A token without the signs that end it, and those signs.
@@ -101,8 +128,19 @@ fn month(t: &str, any: bool) -> Option<(&'static str, bool)> {
     })
 }
 
-/// A time `9:30`, `21:15`, with an `am`/`pm` that follows (`next`, or attached): its words, and whether `next` was used up.
-fn time(core: &str, next: Option<&str>) -> Option<(String, bool)> {
+/// Words in front of a time, and the words that make a day or a date: a sign that `1:30` is a time and not a ratio or a verse.
+const BEFORE_TIME: &[&str] = &["at", "from", "until", "till", "by", "before", "after", "around", "since", "to", "between", "and", "on", "today", "tomorrow", "tonight", "yesterday"];
+const NEAR_TIME: &[&str] = &["today", "tomorrow", "tonight", "yesterday", "morning", "evening", "noon", "midnight", "daily", "sharp"];
+
+/// A time `9:30`, `21:15`, `10:00-11:30`, with an `am`/`pm` that follows (`next`, or attached): its words, and whether `next` was used up.
+/// `near`: a word of a time or a day is beside it. Without a sign of a time (`near`, am/pm, a leading zero, an hour from 13 up, a range) it
+/// is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
+fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
+    if let Some((from, to)) = core.split_once(['-', '\u{2013}']).filter(|(a, b)| a.contains(':') && b.contains(':')) {
+        let (first, _) = time(from, None, true)?;
+        let (second, _) = time(to, None, true)?;
+        return Some((format!("{} to {second}", first.trim_end_matches(" o'clock")), false));
+    }
     let lower = core.to_ascii_lowercase();
     let (clock, attached) = match lower.strip_suffix("pm").or_else(|| lower.strip_suffix("am")) {
         Some(clock) => (clock.to_string(), Some(lower.ends_with("pm"))),
@@ -112,33 +150,36 @@ fn time(core: &str, next: Option<&str>) -> Option<(String, bool)> {
     if h.is_empty() || h.len() > 2 || m.len() != 2 || !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let (mut h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    let (mut hour_of_day, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
     let (zone, used) = match (attached, next.map(|n| n.trim_end_matches(['.', ',', ';', '!', '?']).to_ascii_lowercase())) {
         (Some(pm), _) => (Some(pm), false),
         (None, Some(n)) if n == "pm" || n == "am" || n == "p.m" || n == "a.m" => (Some(n.starts_with('p')), true),
         _ => (None, false),
     };
+    // The leading zero and the hour from 13 up are signs of a clock of 24 hours.
+    let clock24 = (h.len() == 2 && h.starts_with('0')) || hour_of_day >= 13;
     match zone {
-        Some(pm) if (1..=12).contains(&h) => h = h % 12 + if pm { 12 } else { 0 },
+        Some(pm) if (1..=12).contains(&hour_of_day) => hour_of_day = hour_of_day % 12 + if pm { 12 } else { 0 },
         Some(_) => return None,
         None => {}
     }
-    if h > 23 || m > 59 {
+    if hour_of_day > 23 || m > 59 || !(zone.is_some() || clock24 || near) {
         return None;
     }
-    if (h, m) == (0, 0) {
+    if (hour_of_day, m) == (0, 0) {
         return Some(("midnight".into(), used));
     }
-    if (h, m) == (12, 0) {
+    if (hour_of_day, m) == (12, 0) {
         return Some(("noon".into(), used));
     }
-    let hour = num(if h % 12 == 0 { 12 } else { h % 12 });
+    let hour = num(if hour_of_day % 12 == 0 { 12 } else { hour_of_day % 12 });
     let minutes = match m {
         0 => " o'clock".to_string(),
         1..=9 => format!(" oh {}", num(m)),
         _ => format!(" {}", num(m)),
     };
-    let part = match h {
+    let part = match hour_of_day {
+        _ if zone.is_none() && !clock24 => "",
         12..=17 => " in the afternoon",
         18..=21 => " in the evening",
         22..=23 | 0..=4 => " at night",
@@ -159,9 +200,34 @@ fn number_with_unit(core: &str) -> Option<String> {
     unit(&core[at..]).filter(|_| &core[at..] != "%").map(|w| format!("{} {w}", &core[..at]))
 }
 
-/// The sentence with its times, dates, units and signs written as they are said.
-pub fn say(sentence: &str) -> String {
-    let mut text = without_formula_brackets(sentence);
+/// `CO₂` as "C O two".
+fn chemical(core: &str) -> Option<String> {
+    (core.chars().any(|c| ('\u{2080}'..='\u{2089}').contains(&c)) && core.chars().next().is_some_and(char::is_uppercase)).then(|| {
+        let mut out = String::new();
+        for c in core.chars() {
+            let sub = (c as u32).checked_sub(0x2080).filter(|d| *d < 10);
+            match sub {
+                Some(d) => out.push_str(&format!(" {}", ONES[d as usize])),
+                None if c.is_uppercase() && !out.is_empty() => out.push_str(&format!(" {c}")),
+                None => out.push(c),
+            }
+        }
+        out
+    })
+}
+
+/// A number said in words when it is small (`5` is "five"), as it is after "minus".
+fn small(n: &str) -> String {
+    n.parse::<u32>().ok().filter(|n| *n < 60).map_or_else(|| n.to_string(), num)
+}
+
+/// The sentence with its times, dates, units and signs written as they are said, and whether a formula was left out of it. An answer that
+/// is not in English is not touched.
+pub fn say(sentence: &str) -> (String, bool) {
+    if !english(sentence) {
+        return (sentence.to_string(), false);
+    }
+    let (mut text, mut left) = without_formula_brackets(sentence);
     for arrow in ["->", "=>", "\u{2192}", "\u{21d2}", "\u{27f6}", "\u{27f9}", "\u{2190}", "\u{21d0}"] {
         text = text.replace(&format!(" {arrow} "), ", ").replace(arrow, ", ");
     }
@@ -169,13 +235,17 @@ pub fn say(sentence: &str) -> String {
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
-        let (core, tail) = split_tail(tokens[i]);
+        let (mut core, tail) = split_tail(tokens[i]);
         let next = tokens.get(i + 1).copied();
-        if core.chars().any(is_formula_char) {
+        if is_formula(core) {
+            left = true;
             i += 1;
             continue;
         }
-        if let Some((words, used)) = time(core, next) {
+        let word = |t: Option<&&str>| t.map(|t| split_tail(t).0.to_lowercase()).unwrap_or_default();
+        let near = |t: String| BEFORE_TIME.contains(&t.as_str()) || NEAR_TIME.contains(&t.as_str()) || weekday(&t, true).is_some() || month(&t, true).is_some();
+        let beside = near(word(i.checked_sub(1).and_then(|p| tokens.get(p)))) || NEAR_TIME.contains(&word(next.as_ref()).as_str()) || weekday(&word(next.as_ref()), true).is_some();
+        if let Some((words, used)) = time(core, next, beside) {
             out.push(format!("{words}{}", if used { split_tail(next.unwrap_or("")).1 } else { tail }));
             i += 1 + usize::from(used);
             continue;
@@ -185,25 +255,30 @@ pub fn say(sentence: &str) -> String {
             i += used;
             continue;
         }
+        let mut minus = "";
+        if let Some(rest) = core.strip_prefix(['\u{2212}', '-']).filter(|r| r.starts_with(|c: char| c.is_ascii_digit())) {
+            (minus, core) = ("minus ", rest);
+        }
+        let figure = if minus.is_empty() { core.to_string() } else { small(core) };
         if let Some(spoken) = number_with_unit(core) {
-            out.push(format!("{spoken}{tail}"));
+            out.push(format!("{minus}{spoken}{tail}"));
         } else if is_number(core) && next.is_some_and(|n| unit(split_tail(n).0).is_some()) {
             let (u, utail) = split_tail(next.unwrap_or(""));
-            out.push(format!("{core} {}{utail}", unit(u).unwrap_or("")));
+            out.push(format!("{minus}{figure} {}{utail}", unit(u).unwrap_or("")));
             i += 2;
             continue;
         } else if let Some(said) = abbreviation(core, tail) {
             out.push(said);
-        } else if core == "~" && next.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
-            out.push("about".into());
-        } else if core.len() > 1 && core.starts_with('~') && core[1..].starts_with(|c: char| c.is_ascii_digit()) {
-            out.push(format!("about {}{tail}", &core[1..]));
+        } else if let Some(said) = chemical(core) {
+            out.push(format!("{said}{tail}"));
+        } else if let Some((words, rest)) = [("\u{2265}", "at least"), ("\u{2264}", "at most"), ("\u{2248}", "about"), ("~", "about")].iter().find_map(|(sign, words)| core.strip_prefix(sign).map(|r| (*words, r))).filter(|(_, r)| r.is_empty() || r.starts_with(|c: char| c.is_ascii_digit())) {
+            out.push(format!("{words}{}{rest}{tail}", if rest.is_empty() { "" } else { " " }));
         } else {
             out.push(tokens[i].to_string());
         }
         i += 1;
     }
-    out.join(" ")
+    (out.join(" "), left)
 }
 
 /// `e.g.`, `i.e.`, `vs.`.

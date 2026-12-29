@@ -174,3 +174,15 @@ fn a_piece_is_cut_at_three_hundred_characters_at_a_space_if_there_is_one() {
     let wide = "\u{3042}".repeat(700);
     assert!(cut(&[&wide]).iter().all(|p| p.chars().count() <= 300));
 }
+
+#[test]
+fn a_run_of_digits_is_never_cut_in_two() {
+    // A stop between two groups of digits is no end of a sentence.
+    assert_eq!(cut(&["The card is 4111 1111. 1111 1111. Fine."]), ["The card is 4111 1111. 1111 1111.", "Fine."]);
+    // The cut at 300 characters falls before the run, not inside it.
+    let text = format!("{}4111 1111 1111 1111 end", "word ".repeat(59));
+    assert!(cut(&[&text]).iter().any(|s| s.contains("4111 1111 1111 1111")), "{:?}", cut(&[&text]));
+    // The cut at forty words too.
+    let text = format!("{}4111 1111 1111 1111 end", "w ".repeat(38));
+    assert!(cut(&[&text]).iter().any(|s| s.contains("4111 1111 1111 1111")), "{:?}", cut(&[&text]));
+}

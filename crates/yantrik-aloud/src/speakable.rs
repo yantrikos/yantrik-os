@@ -3,15 +3,34 @@
 
 /// The sentence as it is to be said, or `None` when nothing of it is for a person (a bare link, a hash, a mark).
 pub fn speakable(sentence: &str) -> Option<String> {
+    speak(sentence).0
+}
+
+/// The same, and whether something a person may need was left out of it (a formula, an id, a whole link): the screen is named for it.
+pub fn speak(sentence: &str) -> (Option<String>, bool) {
     let without_code = drop_code_spans(&strip_tags(sentence));
-    let without_links = crate::speech::say(&markdown_links(&without_code));
-    let words: Vec<String> = without_links.split_whitespace().filter_map(word).collect();
-    let text = words.join(" ");
-    let text: String = text.chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect();
+    let (said, mut left) = crate::speech::say(&markdown_links(&without_code));
+    let words: Vec<String> = said
+        .split_whitespace()
+        .filter_map(|w| {
+            let kept = word(w);
+            left |= kept.is_none();
+            kept
+        })
+        .collect();
+    let text: String = words.join(" ").chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect();
     let text = collapse(&text);
     // Nothing to hear without two letters, or only "a link" left over.
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    (letters >= 2 && text != "a link" && text != "a file").then_some(text)
+    if letters >= 2 && text != "a link" && text != "a file" {
+        return (Some(text), left);
+    }
+    (None, left || sentence.chars().any(|c| c.is_alphanumeric()) && !is_only_code(sentence))
+}
+
+/// A sentence that is only a code span or a tag is no loss to a person: it was never for the ear.
+fn is_only_code(sentence: &str) -> bool {
+    drop_code_spans(&strip_tags(sentence)).chars().all(|c| !c.is_alphanumeric())
 }
 
 /// HTML tags (`<b>`, `</a href="...">`, `<br/>`, `<!-- note -->`) are removed whole; a `<` that is only a sign is left alone.
@@ -154,7 +173,7 @@ fn iso_date(w: &str) -> Option<String> {
 }
 
 fn is_mark(c: char) -> bool {
-    matches!(c, '*' | '_' | '#' | '`' | '~' | '|' | '<' | '>' | '\\' | '^')
+    matches!(c, '*' | '_' | '#' | '`' | '~' | '|' | '<' | '>' | '\\' | '^' | '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
 }
 
 pub(crate) fn is_emoji(c: char) -> bool {

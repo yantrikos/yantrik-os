@@ -5,14 +5,11 @@
 //! "allow" in an ordinary sentence ("Airlines allow one bag of 23 kg.") is spoken. A sentence that is left out is said as "It's on the
 //! screen." by whoever asked for it ([`crate::turn`]).
 
-/// Words that go before the name of a button in an order to the person.
-const ORDERS: &[&str] = &["press", "pressing", "click", "clicking", "tap", "tapping", "hit", "say", "saying", "choose", "select", "pick", "tick", "touch", "answer", "reply", "type", "with"];
+/// Words of an order to the person about a button, anywhere in a sentence that has "allow" in it ("Press the big green allow.").
+const ORDERS: &[&str] = &["press", "pressing", "click", "clicking", "tap", "tapping", "hit", "say", "saying", "choose", "select", "touch", "tick"];
 
-/// Words that follow the desktop's name when it is the one who speaks.
-const ASKS: &[&str] = &["asks", "asking", "says", "wants", "needs", "requests", "requesting", "requires", "would", "must", "will", "is", "has", "can"];
-/// After "is", "would", ...: what makes it the desktop that asks.
-const ASKING: &[&str] = &["asking", "like", "requesting", "waiting", "ask", "want", "need", "request", "require", "saying"];
-const ADVERBS: &[&str] = &["now", "also", "still", "just", "again", "then", "here"];
+/// Words that make "the desktop" the one who asks ("The desktop asks...", "Yantrik OS is asking...", "The desktop now would like...").
+const ASKS: &[&str] = &["asks", "asking", "ask", "says", "wants", "needs", "requests", "requesting", "requires", "like", "waiting"];
 
 fn bare(token: &str) -> &str {
     token.trim_matches(|c: char| !c.is_alphanumeric())
@@ -31,7 +28,7 @@ fn names_allow(tokens: &[&str], w: &[String]) -> bool {
         if word != "allow" {
             return false;
         }
-        let ordered = w[i.saturating_sub(3)..i].iter().any(|p| ORDERS.contains(&p.as_str()));
+        let ordered = w.iter().any(|p| ORDERS.contains(&p.as_str()));
         let named = tokens[i] == "ALLOW" || (i > 0 && tokens[i] == "Allow");
         let next = w.get(i + 1).map(String::as_str);
         let alone = i == 0 && (w.len() <= 2 || matches!(next, Some("or" | "button" | "and")));
@@ -39,24 +36,8 @@ fn names_allow(tokens: &[&str], w: &[String]) -> bool {
     })
 }
 
-/// "The desktop asks ...", "Yantrik OS wants ...", "The desktop now asks", "The desktop is asking": the desktop as the one who speaks.
-/// Where it is only spoken of ("the desktop is clean") a verb of asking must follow.
+/// "The desktop asks ...", "Yantrik OS wants ...", "The desktop is asking": the desktop as the one who speaks, with a verb of asking within
+/// three words after its name. Where it is only spoken of ("the desktop is clean") there is none.
 fn speaks_as_the_desktop(w: &[String]) -> bool {
-    w.iter().enumerate().any(|(i, word)| {
-        if word != "desktop" && word != "yantrik" {
-            return false;
-        }
-        let mut j = i + 1;
-        if w.get(j).is_some_and(|n| n == "os") {
-            j += 1;
-        }
-        while w.get(j).is_some_and(|n| ADVERBS.contains(&n.as_str())) {
-            j += 1;
-        }
-        let Some(verb) = w.get(j).map(String::as_str) else { return false };
-        match verb {
-            "is" | "would" | "must" | "will" | "has" | "can" => w.get(j + 1).is_some_and(|n| ASKING.contains(&n.as_str())),
-            v => ASKS.contains(&v),
-        }
-    })
+    w.iter().enumerate().any(|(i, word)| matches!(word.as_str(), "desktop" | "yantrik") && w[i + 1..].iter().take(3).any(|n| ASKS.contains(&n.as_str())))
 }

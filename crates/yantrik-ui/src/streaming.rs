@@ -587,7 +587,7 @@ fn pump(
                 drop(receiver.borrow_mut().take());
                 // Its conversation was emptied (a new chat): nothing of it is said any more.
                 if reply.borrow().aloud.is_some() {
-                    crate::aloud_shell::quiet(yantrik_aloud::queue::Quiet::NewChat);
+                    crate::aloud_shell::quiet();
                 }
             }
         }

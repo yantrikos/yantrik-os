@@ -73,7 +73,7 @@ pub fn wire(ui: &App) {
             });
     });
     // The speaker sign beside an answer being read aloud: a press ends it. Esc ends it before it closes the chat.
-    actions.on_stop_aloud(|| crate::aloud_shell::quiet(yantrik_aloud::queue::Quiet::Speaker));
+    actions.on_stop_aloud(|| crate::aloud_shell::quiet());
     actions.on_aloud_escape(|| crate::aloud_shell::escape());
     // A code block's Copy: the result goes back to the block that asked, by its id.
     actions.on_copy_text(move |text, id| {

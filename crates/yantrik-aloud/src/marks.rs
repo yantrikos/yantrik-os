@@ -6,7 +6,8 @@
 //! nobody has met yet, and a name that cannot be read. The list names what is safe and never what is dangerous, so a read
 //! added tomorrow is private until someone puts it here. A list of marks that is full counts as private: what came after
 //! the last one kept is not known. The marks are the only judge of a mind that writes them; the answer is never judged by
-//! its words (that is `codes`, a second and separate line), and step lines are never judged at all.
+//! its words (that is `codes`, a second and separate line), and step lines are never judged at all. Which minds write marks is not
+//! decided here, by name: a mind says so when it attaches (`marks_recall`, #2111), and the shell asks the host.
 
 /// Apps whose acts (`<app>.<action>`) read only what the person may hear: the calendar, the clock, the weather, the music
 /// player. An app that calls itself "calendar" counts as one: the shell does not check whether it is ours, and nothing here pretends to.
@@ -35,22 +36,7 @@ pub fn is_safe(read: &str) -> bool {
     }
 }
 
-/// Whether this one read keeps the answers of its chat on the screen.
-pub fn keeps_on_screen(read: &str) -> bool {
-    !is_safe(read)
-}
-
-/// Whether any read of the chat does, or the list is full (`kept` is how many marks the shell keeps for a chat).
+/// Whether any read of the chat is not on the safe list, or the list is full (`kept` is how many marks the shell keeps for a chat).
 pub fn any_keeps_on_screen<S: AsRef<str>>(reads: &[S], kept: usize) -> bool {
-    reads.len() >= kept || reads.iter().any(|r| keeps_on_screen(r.as_ref()))
-}
-
-/// The minds that write marks for what they recall, so that the marks can be judged: in 1a only Yantrik Mind (`mind`). Hermes, Pi,
-/// OpenClaw and DeepSeek look into their own memory without a mark, and the built-in companion writes none: all of those answer
-/// on the screen, with no sentence about it. (Marks for the others are a job of their own.)
-pub const MARKED_MINDS: &[&str] = &["mind"];
-
-/// Whether the answers of this mind (by its id) may be read aloud.
-pub fn reads_aloud_for(mind: &str) -> bool {
-    MARKED_MINDS.contains(&mind)
+    reads.len() >= kept || reads.iter().any(|r| !is_safe(r.as_ref()))
 }

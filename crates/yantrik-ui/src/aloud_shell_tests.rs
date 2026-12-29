@@ -34,23 +34,23 @@ fn the_gate_is_shut_on_a_locked_screen_and_in_private_mode() {
 #[test]
 fn every_way_to_be_quiet_reaches_the_speaker() {
     let hooks = [
-        (include_str!("voice.rs"), "Quiet::VoiceKey"),
-        (include_str!("session_lock.rs"), "Quiet::Lock"),
-        (include_str!("private_mode.rs"), "Quiet::Private"),
-        (include_str!("wire/lens_stop.rs"), "Quiet::Stop"),
-        (include_str!("wire/chat.rs"), "Quiet::NewChat"),
-        (include_str!("wire/lens.rs"), "Quiet::ChatClosed"),
-        (include_str!("streaming.rs"), "Quiet::NewChat"),
+        (include_str!("voice.rs"), "aloud_shell::quiet()"),
+        (include_str!("session_lock.rs"), "aloud_shell::quiet()"),
+        (include_str!("private_mode.rs"), "aloud_shell::quiet()"),
+        (include_str!("wire/lens_stop.rs"), "aloud_shell::quiet()"),
+        (include_str!("wire/chat.rs"), "aloud_shell::quiet()"),
+        (include_str!("wire/lens.rs"), "aloud_shell::quiet()"),
+        (include_str!("streaming.rs"), "aloud_shell::quiet()"),
     ];
     for (src, mark) in hooks {
         assert!(src.contains(mark), "{mark}");
     }
     // The voice key ends it before the microphone is opened.
     let press = between(include_str!("voice.rs"), "pub fn press(", "disarm();\n        let ticket");
-    assert!(press.contains("Quiet::VoiceKey"));
+    assert!(press.contains("aloud_shell::quiet()"));
     // Locking ends it before the lock does anything else a mind could see.
     let lock = between(include_str!("session_lock.rs"), "pub fn screen_up()", "pub fn screen_down()");
-    assert!(lock.contains("Quiet::Lock"));
+    assert!(lock.contains("aloud_shell::quiet()"));
 }
 
 #[test]
@@ -89,11 +89,15 @@ fn the_chat_counts_not_the_turn_and_it_is_the_chat_of_the_mind_that_answers_kept
 }
 
 #[test]
-fn only_yantrik_mind_is_read_aloud_all_other_minds_are_treated_as_the_built_in_companion() {
+fn a_mind_is_read_aloud_when_it_says_it_marks_what_it_recalls_and_never_by_its_name() {
     let shell = include_str!("aloud_shell.rs");
     let begin = between(shell, "pub fn begin(", "/// A spoken turn as the answer arrives.");
-    assert!(begin.contains("marks::reads_aloud_for") && begin.contains("turn.unmarked()"), "{begin}");
-    assert!(!begin.contains("BUILTIN_ID"), "one list, one place: `marks::MARKED_MINDS`");
+    assert!(begin.contains("host.marks_recall(id)") && begin.contains("turn.unmarked()"), "{begin}");
+    assert!(!begin.contains("BUILTIN_ID") && !shell.contains("reads_aloud_for") && !shell.contains("MARKED_MINDS"), "no list of names");
+    assert!(!include_str!("../../yantrik-aloud/src/marks.rs").contains("MARKED_MINDS"));
+    // The front of Yantrik Mind says it when it attaches; the engine, which attaches under the same id, does not.
+    assert!(include_str!("../../../harnesses/mind/yantrik_mind.py").contains("marks_recall=True"));
+    assert!(include_str!("../../yantrik-harness/src/protocol.rs").contains("pub marks_recall: bool"));
     // The row says it.
     let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
     assert!(settings.contains("Yantrik Mind's answers. Other minds answer on the screen for now."));
@@ -129,7 +133,7 @@ fn a_spoken_word_to_a_recipe_is_answered_by_the_companion_and_so_stays_on_the_sc
 #[test]
 fn the_private_sentence_is_once_per_chat_and_not_once_per_change_of_chat() {
     let shell = include_str!("aloud_shell.rs");
-    assert!(shell.contains("static TOLD: Mutex<Told>") && shell.contains(".has(&id)") && shell.contains(".add(&self.chat)"), "a set of chats, not one");
+    assert!(shell.contains("static TOLD: Mutex<Told>") && shell.contains("struct Told") && shell.contains(".has(&id)") && shell.contains(".add(&self.chat)"), "a set of chats, not one");
 }
 
 #[test]
@@ -195,7 +199,7 @@ fn esc_makes_quiet_first_and_closes_the_chat_only_when_nothing_is_spoken() {
     assert!(wire.contains("on_aloud_escape(") && wire.contains("crate::aloud_shell::escape()"));
     let shell = include_str!("aloud_shell.rs");
     let esc = between(shell, "pub fn escape()", "\n}\n");
-    assert!(esc.contains("a.speaking()") && esc.contains("Quiet::Esc"), "{esc}");
+    assert!(esc.contains("a.speaking()") && esc.contains("aloud.quiet()"), "{esc}");
 }
 
 #[test]
@@ -203,7 +207,7 @@ fn the_speaker_sign_stands_beside_the_answer_and_a_press_ends_it() {
     let message = include_str!("../../yantrik-ui-slint/ui/components/chat_message.slint");
     assert!(message.contains("ReplyActions.aloud-speaking") && message.contains("ReplyActions.stop-aloud()"));
     let wire = include_str!("wire/reply_actions.rs");
-    assert!(between(wire, "on_stop_aloud(", "});").contains("Quiet::Speaker"));
+    assert!(between(wire, "on_stop_aloud(", "});").contains("aloud_shell::quiet()"));
     let streaming = include_str!("streaming.rs");
     assert_eq!(streaming.matches("crate::aloud_shell::watch(&ui_weak)").count(), 2, "both places a spoken turn begins");
 }
@@ -310,7 +314,7 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     let make = between(voice, "fn make(&self", "fn play(&self");
     assert!(!make.contains(".kill()"), "{make}");
     // A stop before the program was kept is heard right after it is.
-    assert!(make.find("self.programs().piper = Some(child)").unwrap() < make.rfind("if !live()").unwrap());
+    assert!(make.find("self.keep(child, true)").unwrap() < make.rfind("if !live()").unwrap());
     // The end of the shell ends both and waits, off the drawing thread.
     let shell = include_str!("aloud_shell.rs");
     assert!(between(shell, "pub fn shutdown()", "\n}\n").contains("end_all("));
@@ -335,7 +339,17 @@ fn it_is_asked_whether_there_is_a_sound_output_and_not_whether_a_program_exists(
 #[test]
 fn a_sink_that_our_own_image_makes_is_no_sound_output_and_one_that_appears_later_is_found_before_the_first_words_are_dropped() {
     let voice = include_str!("aloud_voice.rs");
-    assert!(voice.contains("yantrik_aloud::output::has_a_real_sink("), "the sinks are judged in the crate, where a test holds it");
+    assert!(voice.contains("fn has_a_real_sink(") && !voice.contains("yantrik_aloud::output"), "the sinks are judged here, where the look is made");
+    // Asked on the thread that draws: it never waits. The thread that makes the sound waits for a look that is out.
     let has_output = between(voice, "pub fn has_output()", "\n}\n");
-    assert!(has_output.contains("LOOKING"), "a look that is out is waited for: {has_output}");
+    assert!(has_output.contains("LOOKING") && !has_output.contains("sleep"), "{has_output}");
+    assert!(between(voice, "fn make(", "let mut child").contains("wait_for_output(live)"), "the maker waits, not the gate");
+}
+
+#[test]
+fn the_end_of_the_shell_closes_the_voice_under_the_lock_that_a_program_is_kept_under() {
+    let voice = include_str!("aloud_voice.rs");
+    assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("closing = true"), "closed first, then taken and waited for");
+    assert!(between(voice, "fn keep(", "\n    }\n").contains("kept.closing"), "checked under the lock where the program is kept");
+    assert!(voice.contains("self.keep(child, true)") && voice.contains("self.keep(child, false)"), "Piper and aplay both");
 }

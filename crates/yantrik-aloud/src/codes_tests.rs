@@ -7,7 +7,7 @@ use crate::turn::Origin;
 use crate::CODE_ON_SCREEN;
 
 /// What is said for this answer to this question, with the answer given in the way `how` says.
-fn said(question: &str, answer: &str, how: usize) -> Vec<String> {
+pub(crate) fn said(question: &str, answer: &str, how: usize) -> Vec<String> {
     let (aloud, voice, _) = desk();
     let mut t = aloud.begin_turn(Origin::Spoken);
     t.question(question);
@@ -24,7 +24,7 @@ fn said(question: &str, answer: &str, how: usize) -> Vec<String> {
 }
 
 /// The same in every way the text can arrive.
-fn always(question: &str, answer: &str) -> Vec<String> {
+pub(crate) fn always(question: &str, answer: &str) -> Vec<String> {
     let whole = said(question, answer, 0);
     for how in [1, 2, 3, 7] {
         assert_eq!(said(question, answer, how), whole, "{answer:?} in pieces of {how}");
@@ -43,7 +43,6 @@ fn what_a_person_says_in_ordinary_talk_is_spoken() {
         "25 times 50 is 1250 exactly.",
         "Your order number is 1234567 today.",
         "Call 555-123-4567 after lunch.",
-        "Call +91 98765 43210 after lunch.",
         "The source code is clean.",
         "The key is to rest well.",
         "You walked 12000 steps today.",
@@ -60,8 +59,8 @@ fn a_date_written_in_digits_is_spoken_as_a_date() {
 #[test]
 fn a_secret_word_in_a_sentence_leaves_out_that_sentence_and_the_next_and_the_screen_is_named_once() {
     for word in [
-        "password", "Password", "PASSWORD", "passwort", "passcode", "passphrase", "PIN", "pin", "OTP", "CVV", "CVC", "one-time", "verification",
-        "security code", "combination", "recovery phrase", "Kennwort", "contraseña", "mot de passe", "पासवर्ड", "密码", "パスワード",
+        "password", "Password", "PASSWORD", "passwort", "passcode", "passphrase", "PIN", "pin", "OTP", "CVV", "CVC", "one-time", "pwd", "SSN",
+        "security code", "recovery phrase", "Kennwort", "contraseña", "mot de passe", "पासवर्ड", "密码", "パスワード",
     ] {
         let said = always("tell me", &format!("The {word} is zebra. It is a long one. This is fine."));
         assert_eq!(said, [CODE_ON_SCREEN], "{word}: from the first secret word on, the rest of the answer stays on the screen");
@@ -83,6 +82,7 @@ fn the_cases_of_the_spec_are_left_out() {
         ("what is it", "The locker code is \u{ff14}\u{ff18}\u{ff12}\u{ff11}."),
         ("what is it", "Your locker opens with four eight two one."),
         ("what is my locker code", "It's 4821."),
+        ("what is it", "Call +91 98765 43210 after lunch."),
         ("what is it", "The card is 4111 1111 1111 1111."),
         ("what is it", "The card is 4111-1111-1111-1111 and so on."),
         ("what is it", "The card is 4111111111111111 and so on."),
@@ -167,4 +167,41 @@ fn a_card_with_dots_dashes_and_long_dashes_is_never_read_nor_in_halves() {
     let padded = format!("{}4111 1111 1111 1111 {}", "word ".repeat(59), "and then it ends.");
     let whole = always("what is it", &padded);
     assert!(whole.iter().all(|s| !s.contains("4111") && !s.contains("1111")), "{whole:?}");
+}
+
+#[test]
+fn combination_verification_key_and_code_count_only_with_a_value() {
+    for fine in [
+        "The combination works well.",
+        "The verification took a minute.",
+        "The codebase has 12 crates.",
+        "A new coder joined on 3 May.",
+        "The barcode is on the back.",
+    ] {
+        assert_eq!(always("hi", fine), [fine], "{fine}");
+    }
+    assert_eq!(always("hi", "The key thing is rest. Meet at 9."), ["The key thing is rest.", "Meet at 9."]);
+    for secret in [
+        "The code is nine fifteen.", "The code is double four eight two.", "The combination is 042.", "The verification is 482913.",
+        "The key is A7X9.", "Der T\u{fc}rcode ist 4821.", "The pwd is bluehorse.", "The passwd is bluehorse.", "My SSN is on the card.",
+    ] {
+        assert_eq!(always("hi", secret), [CODE_ON_SCREEN], "{secret}");
+    }
+}
+
+#[test]
+fn signs_of_no_width_and_soft_hyphens_do_not_hide_a_secret() {
+    for secret in ["The pass\u{200b}word is bluehorse.", "The pass\u{ad}word is bluehorse.", "The P\u{2060}IN is 1984.", "The co\u{feff}de is 4 8 2 1 99."] {
+        assert_eq!(always("hi", secret), [CODE_ON_SCREEN], "{secret:?}");
+    }
+}
+
+#[test]
+fn allow_is_never_spoken_where_the_person_is_told_to_press_it() {
+    for s in ["Press the big green allow.", "Please tap allow when it asks.", "Say yes, then click Allow.", "Hit the allow button."] {
+        assert_eq!(always("hi", s), [CODE_ON_SCREEN], "{s}");
+    }
+    for (s, said) in [("With luck they allow dogs.", "With luck they allow dogs."), ("Airlines allow one bag of 23 kg.", "Airlines allow one bag of 23 kilograms.")] {
+        assert_eq!(always("hi", s), [said], "{s}");
+    }
 }

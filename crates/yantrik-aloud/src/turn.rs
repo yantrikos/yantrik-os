@@ -9,8 +9,8 @@ use crate::budget::{Admit, Budget};
 use crate::codes::{self, Watch};
 use crate::marks;
 use crate::prose::Prose;
-use crate::queue::{Aloud, Quiet};
-use crate::speakable::speakable;
+use crate::queue::Aloud;
+use crate::speakable::speak;
 use crate::{CODE_ON_SCREEN, PRIVATE_CHAT, THE_REST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +51,6 @@ impl Aloud {
 }
 
 impl Turn {
-    /// Whether this turn is read aloud at all (it is spoken, and has not been made quiet).
-    pub fn is_read_aloud(&self) -> bool {
-        self.aloud.as_ref().is_some_and(|a| a.live(self.epoch))
-    }
-
     /// Whether the chat has been told that it is private (false: say it at the end of this answer, once).
     pub fn announce_private(&mut self, on: bool) {
         self.announce = on;
@@ -82,13 +77,6 @@ impl Turn {
         self.keep_on_screen();
     }
 
-    /// The chat read this just now (a mark of `taint_scope`).
-    pub fn note_read(&mut self, read: &str) {
-        if marks::keeps_on_screen(read) {
-            self.keep_on_screen();
-        }
-    }
-
     fn keep_on_screen(&mut self) {
         let Some(aloud) = &self.aloud else { return };
         if self.screen_only {
@@ -96,7 +84,7 @@ impl Turn {
         }
         self.screen_only = true;
         if aloud.live(self.epoch) {
-            self.epoch = aloud.restart();
+            self.epoch = aloud.begin();
         }
     }
 
@@ -116,7 +104,7 @@ impl Turn {
         if !aloud.live(self.epoch) {
             return;
         }
-        self.epoch = aloud.restart();
+        self.epoch = aloud.begin();
         self.prose = Prose::default();
         self.budget = Budget::default();
         self.code_named = false;
@@ -145,7 +133,7 @@ impl Turn {
             return false;
         }
         if !aloud.may_speak() {
-            aloud.quiet(Quiet::Gate);
+            aloud.quiet();
             return false;
         }
         true
@@ -156,26 +144,19 @@ impl Turn {
             return;
         }
         for raw in sentences {
-            let spoken = speakable(&raw);
             // Both are judged: the sentence as written and as the voice would say it; and the desktop's own voice and "Allow" never.
-            let secret = self.watch.leaves_out(&raw, spoken.as_deref());
-            let hidden = secret | self.secret_question | spoken.as_deref().is_some_and(allow::refuses);
-            let text = if hidden {
-                // However the answer came to be, a secret is not said: the screen is named once, in its place.
-                if std::mem::replace(&mut self.code_named, true) {
-                    continue;
+            let (spoken, left) = speak(&raw);
+            let hidden = self.watch.leaves_out(&raw, spoken.as_deref()) | self.secret_question | spoken.as_deref().is_some_and(allow::refuses);
+            // A secret is not said and nor is a whole sentence that was left out: the screen is named once, in its place. A sentence that
+            // lost a word on the way (a formula) is said, and the screen is named after it.
+            let text = spoken.filter(|_| !hidden);
+            let name_screen = (hidden || left) && !std::mem::replace(&mut self.code_named, true);
+            for line in text.into_iter().chain(name_screen.then(|| CODE_ON_SCREEN.to_string())) {
+                match self.budget.admit(&line) {
+                    Admit::Say => self.queue(line),
+                    Admit::TellRest => self.queue(THE_REST.to_string()),
+                    Admit::Nothing => {}
                 }
-                CODE_ON_SCREEN.to_string()
-            } else {
-                match spoken {
-                    Some(text) => text,
-                    None => continue,
-                }
-            };
-            match self.budget.admit(&text) {
-                Admit::Say => self.queue(text),
-                Admit::TellRest => self.queue(THE_REST.to_string()),
-                Admit::Nothing => {}
             }
         }
     }

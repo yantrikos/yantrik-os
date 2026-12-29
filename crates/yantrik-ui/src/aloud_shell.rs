@@ -5,7 +5,8 @@
 //! A turn is known to be spoken by `turn_source::source() == Spoken`, set by the voice key or the microphone in the chat
 //! around the send (`voice.rs`, `send_spoken`), never from the words. What the chat has read comes from `taint_scope`, the
 //! marks the shell wrote where the read happened: the chat counts, not the turn, so every answer of a chat that holds a
-//! read that is not on the safe list (`yantrik_aloud::marks`) stays on the screen until New chat.
+//! read that is not on the safe list (`yantrik_aloud::marks`) stays on the screen until New chat. A mind is read aloud only if it said
+//! when it attached that it marks what it recalls (`Attach::marks_recall`).
 //!
 //! The desktop's own note in front of a spoken turn (it names promises and notes) is no part of this: if an answer uses it, it may be
 //! spoken, as the person asked for it.
@@ -14,9 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use yantrik_aloud::queue::Quiet;
-use yantrik_aloud::told::Told;
-use yantrik_aloud::{marks, Aloud, Gate, Origin, Turn};
+use yantrik_aloud::{Aloud, Gate, Origin, Turn};
 
 use crate::turn_source::Source;
 
@@ -29,7 +28,7 @@ pub fn enabled() -> bool {
 /// The switch in Settings, "Answer aloud when I ask aloud". Where the setting could not be saved, it is what it was.
 pub fn set_enabled(on: bool) -> Result<(), String> {
     if !on {
-        quiet(Quiet::Stop);
+        quiet();
     }
     crate::wire::settings::set_answer_aloud(on)
 }
@@ -64,9 +63,9 @@ fn speaker() -> &'static Aloud {
 }
 
 /// Quiet at once. Cheap, and safe to call from any thread and at any time (what is not there is not started to be quieted).
-pub fn quiet(why: Quiet) {
+pub fn quiet() {
     if let Some(aloud) = ALOUD.get() {
-        aloud.quiet(why);
+        aloud.quiet();
     }
 }
 
@@ -79,7 +78,7 @@ pub fn speaking() -> bool {
 /// was, and Esc closes the chat as it always did.
 pub fn escape() -> bool {
     let Some(aloud) = ALOUD.get().filter(|a| a.speaking()) else { return false };
-    aloud.quiet(Quiet::Esc);
+    aloud.quiet();
     true
 }
 
@@ -93,7 +92,7 @@ pub fn say_line(words: String) {
 
 /// The shell ends: so does the sound, and the programs that make and play it are ended and waited for (off the thread that draws).
 pub fn shutdown() {
-    quiet(Quiet::ChatClosed);
+    quiet();
     crate::aloud_voice::voice().end_all(std::time::Duration::from_secs(1));
 }
 
@@ -142,7 +141,32 @@ fn chat(mind: &str) -> (String, Vec<String>) {
     (scope.id, scope.read)
 }
 
-/// The chats that were told, once each, that they are private (`yantrik_aloud::PRIVATE_CHAT`), however the person goes back and forth.
+/// The chats that were told, once each, that they are private (`yantrik_aloud::PRIVATE_CHAT`), however the person goes back and forth:
+/// kept by their ids, 256 at most (past it the oldest is forgotten, and may be told once more).
+#[derive(Debug, Default)]
+struct Told(Vec<String>);
+
+impl Told {
+    const MOST: usize = 256;
+
+    const fn new() -> Told {
+        Told(Vec::new())
+    }
+
+    fn has(&self, chat: &str) -> bool {
+        self.0.iter().any(|c| c == chat)
+    }
+
+    fn add(&mut self, chat: &str) {
+        if !self.has(chat) {
+            if self.0.len() >= Self::MOST {
+                self.0.remove(0);
+            }
+            self.0.push(chat.to_string());
+        }
+    }
+}
+
 static TOLD: Mutex<Told> = Mutex::new(Told::new());
 
 /// How many spoken turns are being answered now: the speaker sign is watched while there is one, or while it speaks.
@@ -160,12 +184,14 @@ pub fn begin(source: Source) -> Option<Listening> {
         // Is there a sound output? Asked again at the start of every spoken answer.
         crate::aloud_voice::look_again();
         LISTENING.fetch_add(1, Ordering::SeqCst);
-        // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn).
+        // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn). It is trusted to
+        // mark what it recalls by what it said when it attached (`Attach::marks_recall`), not by its name: the old engine attaches as `mind`
+        // too, and says nothing. A mind that does not say so is treated as the built-in companion is: on the screen, with no sentence about
+        // it. So is the companion's own word to a recipe (`by_companion`).
         let mind = crate::wire::harness::host().map(|host| host.active_id());
-        let mut listening = Listening { turn, mind, chat: String::new() };
-        // Only a mind that marks what it recalls can be judged (`marks::MARKED_MINDS`: Yantrik Mind). All others are treated as the
-        // built-in companion is: on the screen, with no sentence about it. So is the companion's own word to a recipe (`by_companion`).
-        if COMPANION.with(Cell::get) || !listening.mind.as_deref().is_some_and(marks::reads_aloud_for) {
+        let marks_recall = crate::wire::harness::host().is_some_and(|host| mind.as_deref().is_some_and(|id| host.marks_recall(id)));
+        let mut listening = Listening { turn, mind, chat: String::new(), marks_recall };
+        if COMPANION.with(Cell::get) || !marks_recall {
             listening.turn.unmarked();
         }
         if let Some(question) = QUESTION.with(|q| q.borrow().clone()) {
@@ -183,6 +209,8 @@ pub struct Listening {
     mind: Option<String>,
     /// The chat it answers in, by the id of its taint scope.
     chat: String,
+    /// The mind said when it attached that it marks what it recalls.
+    marks_recall: bool,
 }
 
 impl Drop for Listening {
@@ -194,7 +222,7 @@ impl Drop for Listening {
 impl Listening {
     /// What the chat of that mind has read, all of it: asked again with every piece, so that a read made while the answer is coming counts.
     fn marks(&mut self) {
-        let Some(mind) = self.mind.as_deref().filter(|m| marks::reads_aloud_for(m)) else { return };
+        let Some(mind) = self.mind.as_deref().filter(|_| self.marks_recall) else { return };
         let (id, reads) = chat(mind);
         let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&id);
         self.turn.announce_private(!told);

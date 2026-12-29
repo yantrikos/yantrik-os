@@ -83,7 +83,7 @@ impl Prose {
     pub fn finish(&mut self) -> Vec<String> {
         let rest = self.think.finish();
         let mut out = self.take(&rest);
-        self.end_line(&mut out);
+        self.end_line(&mut out, true);
         out
     }
 
@@ -97,11 +97,19 @@ impl Prose {
                 continue;
             }
             if ch == '\n' {
-                self.end_line(&mut out);
+                self.end_line(&mut out, false);
                 continue;
             }
             match self.kind {
-                Kind::Skip => {}
+                Kind::Skip => {
+                    // A call whose brace comes after its name (`web_search(` and then `{`) opens its block there.
+                    if self.opens_block && matches!(ch, '{' | '[') {
+                        self.opens_block = false;
+                        let mut block = Block::default();
+                        block.feed(ch);
+                        self.block = Some(block);
+                    }
+                }
                 Kind::Say => out.extend(self.cut.push(ch.encode_utf8(&mut [0; 4]))),
                 Kind::Undecided => {
                     if self.line.is_empty() && ch.is_whitespace() {
@@ -119,9 +127,11 @@ impl Prose {
                             // A call or a list of values (`{ ... }`, `web_search({ ... })`, `Action Input: { ... }`): skipped to the end of
                             // it, wherever that is. It begins at the first brace or bracket of the line.
                             let mut block = Block::default();
-                            let from = self.line.find(['{', '[']).unwrap_or(0);
-                            if !self.line[from..].chars().any(|c| block.feed(c)) {
-                                self.block = Some(block);
+                            match self.line.find(['{', '[']) {
+                                Some(from) if !self.line[from..].chars().any(|c| block.feed(c)) => self.block = Some(block),
+                                Some(_) => {}
+                                // The brace comes later in the line (`web_search(` and then `{`).
+                                None => self.opens_block = true,
                             }
                         }
                         self.line.clear();
@@ -132,17 +142,21 @@ impl Prose {
         out
     }
 
-    fn end_line(&mut self, out: &mut Vec<String>) {
+    fn end_line(&mut self, out: &mut Vec<String>, last: bool) {
         if self.kind == Kind::Undecided {
             if let Some(Kind::Say) = self.decide(true) {
                 let body = strip_marker(&self.line).to_string();
                 out.extend(self.cut.push(&body));
             }
         }
-        out.extend(self.cut.flush());
+        // A line that ends inside a run of digits is held back until the next text or the end is there.
+        if last || !self.cut.ends_in_digits() {
+            out.extend(self.cut.flush());
+        }
         self.line.clear();
         self.lead = 0;
         self.lead_tab = false;
+        self.opens_block = false;
         self.kind = Kind::Undecided;
     }
 
@@ -205,7 +219,8 @@ enum CallLine {
     No,
 }
 
-/// `web_search({`, `shell.run([`, `Action Input: {`: the arguments may follow on the next lines. An ordinary word, or `f(x)`, is not a call.
+/// `web_search({`, `shell.run([`, `web_search(query="...")`, `Action Input: {`: a name with a bracket and anything inside it, and the arguments may
+/// follow on the next lines. An ordinary word, `f(x)` or `web_search is a tool` is not a call: the name has `_`, `.` or `:` in it.
 fn call_line(t: &str, ended: bool) -> CallLine {
     const LABEL: &str = "action input";
     let lower = t.to_lowercase();
@@ -220,11 +235,10 @@ fn call_line(t: &str, ended: bool) -> CallLine {
     if name == t.len() {
         return if ended || name > 40 { CallLine::No } else { CallLine::Maybe };
     }
-    let Some(args) = t[name..].strip_prefix('(').filter(|_| name > 0) else { return CallLine::No };
-    match args.trim_start().chars().next() {
-        None if !ended => CallLine::Maybe,
-        Some('{' | '[') => CallLine::Yes,
-        _ => CallLine::No,
+    if t[name..].starts_with('(') && t[..name].contains(['_', '.', ':']) {
+        CallLine::Yes
+    } else {
+        CallLine::No
     }
 }
 

@@ -169,3 +169,11 @@ fn a_call_with_its_arguments_on_the_next_lines_is_skipped_until_it_closes() {
 fn a_word_that_only_looks_like_a_call_is_spoken() {
     assert_eq!(prose_of("web_search is a tool.\nf(x) is a function.\nSure (really).", 1000), ["web_search is a tool.", "f(x) is a function.", "Sure (really)."]);
 }
+
+#[test]
+fn a_call_with_its_arguments_in_a_bracket_on_one_line_is_not_read() {
+    let mut p = crate::prose::Prose::default();
+    let mut said = p.push("web_search(query=\"weather in Pune\")\nIt is sunny.\nshell.run(\"ls\")\nAnd warm.\nf(x) is a function.\n");
+    said.extend(p.finish());
+    assert_eq!(said, ["It is sunny.", "And warm.", "f(x) is a function."]);
+}
