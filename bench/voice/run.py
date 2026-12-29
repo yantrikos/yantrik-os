@@ -314,7 +314,7 @@ def interrupt(engine, folder, trial):
     return [idx, db, delay, int(contains_stop), detected, onset, finish, engine.skips]
 
 
-def run(args):
+def run(args, make_engine=Engine):
     indices = []
     for line in (args.audio/"index").read_text().splitlines():
         i, group, a, b, text = line.split(" ", 4)
@@ -336,7 +336,7 @@ def run(args):
     time.sleep(5)
     monitor.state = "load"
     t = clock()
-    engine = Engine(args.root, args.engine)
+    engine = make_engine(args.root, args.engine)
     engine.reset()
     cold_ms = round(1000*(clock()-t))
     if engine.child:

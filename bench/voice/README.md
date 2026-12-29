@@ -1,6 +1,6 @@
 # CPU speech replay for [#1786](https://github.com/yantrikos/yantrik-os/issues/1786)
 
-[Tables](RESULTS.md) · [Trial data](results/) · [Decision criteria agreed before testing](https://github.com/yantrikos/yantrik-os/issues/1786#issuecomment-8156328597)
+[Parakeet and Nemotron follow-up](SHERPA.md) · [Original tables](RESULTS.md) · [Trial data](results/) · [Decision criteria agreed before testing](https://github.com/yantrikos/yantrik-os/issues/1786#issuecomment-8156328597)
 
 | WSL CPU | WER % clean / +20 / +10 | Exact commands % clean / +20 / +10 | Clean p95 first / stable / final (ms) | Clean edits/100 |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@
 | Vosk full | 3 | 0 | 100 | 830 |
 | Tiny sliding | 1 | 0 | 89 | 2270 |
 
-**Keep push-to-talk.** No candidate reached 95% exact commands or ≤12% WER in clean speech. Vosk alone met the 1.5 s final deadline, but missed the 500 ms first-word target and revised too many words. Tiny sliding skipped 27,909 windows including discarded pending results. No interrupt path reached 99 hits with zero false stops. All configurations stayed within the measured CPU and RSS limits.
+**Keep push-to-talk.** In this first comparison, no candidate reached 95% exact commands or ≤12% WER in clean speech. Vosk alone met the 1.5 s final deadline, but missed the 500 ms first-word target and revised too many words. Tiny sliding skipped 27,909 windows including discarded pending results. No interrupt path reached 99 hits with zero false stops. All configurations stayed within the measured CPU and RSS limits.
 
 Base produced 218 insertions on six-word clip 263 at +10 dB on each pass, with finals of 46,196, 49,532 and 44,544 ms. Those rows remain in the totals. No one-core winner to rerun. No hybrid measured. Neither final Whisper path met the deadline on its own.
 
