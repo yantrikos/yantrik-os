@@ -569,6 +569,9 @@ fn main() {
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
+    // What changed in the last seconds is not left for the timer: an answer that has just finished is finished in the file, and a New
+    // chat pressed just before the power goes holds. The end does not wait for a disk that does not answer for more than three seconds.
+    agents::store().save_last(std::time::Duration::from_secs(3));
     // A harness's held poll must not keep the shell waiting out its 25 seconds (#1615).
     if let Some(host) = wire::harness::host() {
         host.release_held_polls();

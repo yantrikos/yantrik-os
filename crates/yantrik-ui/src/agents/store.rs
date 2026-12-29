@@ -33,6 +33,7 @@ use crate::trail::ToolCall;
 
 mod closing;
 mod erase;
+mod new_chat;
 pub use erase::ErasurePlan;
 
 /// How many turns an agent keeps in memory. The oldest go first.
@@ -75,6 +76,14 @@ pub struct Store {
     /// conversation carries nothing from before. Kept by turn number, not by time, because the
     /// clock counts seconds and a turn can end in the same second the person presses the button.
     fence: BTreeMap<AgentId, u64>,
+    /// Which attach of its harness (`yantrik_harness::ChatStanding::attach`) an agent's chat last sent a word to, in this run of the shell.
+    /// In memory only, so that a start of the shell is an attach nobody has spoken to (#2128).
+    attach_seen: BTreeMap<AgentId, u64>,
+    /// The turns that did not stand in the chat on the screen: never handed to a mind (`agents/outside.rs`). Kept with the turns.
+    outside: super::outside::Outside,
+    /// The agents whose last New chat the mind has not confirmed (`store/new_chat.rs`): `true` when it was the person's own press, which
+    /// also takes the old chat's private reads away once the mind has forgotten it. Kept with the fence.
+    owed: BTreeMap<AgentId, bool>,
 }
 
 impl Default for Store {
@@ -100,6 +109,9 @@ impl Store {
             clock,
             keep: KEEP_AGENTS,
             fence: BTreeMap::new(),
+            attach_seen: BTreeMap::new(),
+            outside: Default::default(),
+            owed: BTreeMap::new(),
         }
     }
 
@@ -130,10 +142,27 @@ impl Store {
         &self.agents
     }
 
-    /// The person started a new conversation: what every mind has said so far stays in its
-    /// history, and none of it is handed over to the next mind spoken to.
-    pub fn new_conversation(&mut self) {
-        self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
+    /// A word of `id`'s chat went to attach number `attach` of its harness.
+    pub fn note_attach(&mut self, id: &AgentId, attach: u64) {
+        self.attach_seen.insert(id.clone(), attach);
+    }
+
+    /// The attach `id`'s chat last sent a word to in this run of the shell; `None` if it has sent none.
+    pub fn attach_seen(&self, id: &AgentId) -> Option<u64> {
+        self.attach_seen.get(id).copied()
+    }
+
+    /// The last turn of `id` was asked by a program or by phone, and does not stand in the chat on the screen.
+    pub fn mark_outside(&mut self, id: &AgentId) {
+        if let Some(n) = self.agent(id).and_then(|a| a.turns.last()).map(|t| t.n) {
+            self.outside.mark(id, n);
+            self.dirty.insert(id.clone());
+        }
+    }
+
+    /// Whether turn `n` of `id` did not stand in the chat on the screen.
+    pub fn is_outside(&self, id: &AgentId, n: u64) -> bool {
+        self.outside.has(id, n)
     }
 
     /// The number of `id`'s last turn before the last new conversation; 0 if there was none.
@@ -229,6 +258,11 @@ impl Store {
         let Some(i) = self.index(id) else { return false };
         self.agents.remove(i);
         self.dirty.remove(id);
+        // What was kept of the old one is not the next one's: not its marks, and not its fence, which would hide the turns of an agent of
+        // the same id from the hand-over.
+        self.outside.forget(id);
+        self.fence.remove(id);
+        self.owed.remove(id);
         self.removed.insert(id.clone());
         self.revision += 1;
         true
@@ -245,9 +279,6 @@ impl Store {
                 if saved == key && turn.n == *n && (turn.lost || turn.open()) {
                     if turn.lost && matches!(turn.items.last(), Some(Item::Note(s)) if s == INTERRUPTED) {
                         turn.items.pop();
-                    }
-                    if lens {
-                        self.fence.insert(id.clone(), turn.n.saturating_sub(1));
                     }
                     turn.lost = false;
                     turn.ended = None;
@@ -1013,7 +1044,7 @@ impl Store {
         let writes = dirty
             .iter()
             .filter_map(|id| self.agent(id))
-            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent)))
+            .map(|agent| (file_for(dir, &agent.meta.id), serialize(agent, self.fence(&agent.meta.id), self.outside.of(&agent.meta.id), self.owed.get(&agent.meta.id).copied())))
             .collect();
         let mut deletes: Vec<PathBuf> = std::mem::take(&mut self.pending_deletes);
         deletes.extend(removed.iter().map(|id| file_for(dir, id)));
@@ -1022,9 +1053,14 @@ impl Store {
         (writes, deletes)
     }
 
+    /// Whether anything waits to be written: an agent that changed, one that was removed, a file to delete.
+    pub fn has_unsaved(&self) -> bool {
+        !self.dirty.is_empty() || !self.removed.is_empty() || !self.pending_deletes.is_empty()
+    }
+
     /// One agent's file and what it should hold now, for a write that cannot wait for the timer.
     pub fn file_of(&self, dir: &Path, id: &AgentId) -> Option<(PathBuf, String)> {
-        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent)))
+        self.agent(id).map(|agent| (file_for(dir, id), serialize(agent, self.fence(id), self.outside.of(id), self.owed.get(id).copied())))
     }
 
     /// Every agent is written again on the next save: what an older save had taken is stale.
@@ -1039,45 +1075,59 @@ impl Store {
     /// Write every change now. For tests and for shutdown; the shell's timer uses `take_dirty`.
     pub fn save(&mut self, dir: &Path) -> std::io::Result<()> {
         let (writes, deletes) = self.take_dirty(dir);
-        write_all(dir, &writes, &deletes)
+        let done = super::saving::write_pending(dir, &writes, &deletes, true);
+        if done.is_err() {
+            // Not written: every agent, the fence among it, is written again at the next try (the timer's, or the next save).
+            self.mark_all_dirty(&deletes, dir);
+        }
+        done
     }
 
     /// The agents kept in `dir`, the newest [`KEEP_AGENTS`] of them. Older files are deleted, and a
     /// file that cannot be read is left alone and logged. A turn that was open when the shell
     /// stopped is closed, and its open calls interrupted: nothing is still running them.
     ///
-    /// A start of the shell is a new conversation ([`Store::new_conversation`]): the fence is kept
-    /// in memory only, so without this a restart would read it as 0 and hand the next mind turns
-    /// from before the person's last "+ new conversation" (#802). The fence is set after the open
-    /// turns are closed, so a turn cut off mid-stream is behind it like every other.
+    /// The fence of each agent is read back from its file ([`Store::new_conversation`] writes it with the turns): a start of the shell
+    /// is not a new conversation, the chat stands on the screen again, and what was said after the person's last "+ new conversation"
+    /// is handed to a mind that did not hear it (#2128). A file with no fence that reads (one from before it was kept) has all its
+    /// turns behind it, as when a start of the shell was a new conversation (#802): nothing from it is handed over. The turn cut off
+    /// mid-stream is closed here, after the fence, so it is part of the chat that stands on the screen.
     pub fn load(dir: &Path, clock: Box<dyn Fn() -> u64 + Send>) -> Store {
         let mut store = Store::with_clock(clock);
         let now = store.now();
         let Ok(entries) = std::fs::read_dir(dir) else { return store };
-        let mut found: Vec<(PathBuf, Agent)> = Vec::new();
+        let mut found: Vec<(PathBuf, Agent, Kept)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
             match std::fs::read_to_string(&path).ok().and_then(|text| parse(&text, now)) {
-                Some(agent) => found.push((path, agent)),
+                Some((agent, kept)) => found.push((path, agent, kept)),
                 None => tracing::warn!(path = %path.display(), "An agent's saved session could not be read; left as it is"),
             }
         }
-        found.sort_by(|(_, a), (_, b)| b.touched.cmp(&a.touched));
-        for (path, _) in found.iter().skip(KEEP_AGENTS) {
+        found.sort_by(|(_, a, _), (_, b, _)| b.touched.cmp(&a.touched));
+        for (path, _, _) in found.iter().skip(KEEP_AGENTS) {
             let _ = std::fs::remove_file(path);
         }
         found.truncate(KEEP_AGENTS);
         // Oldest first, so creation order survives the round trip.
         found.reverse();
-        for (_, mut agent) in found {
+        for (_, mut agent, Kept { fence, outside, owed }) in found {
+            store.outside.set(&agent.meta.id, outside);
+            if let Some(by_press) = owed {
+                store.owed.insert(agent.meta.id.clone(), by_press);
+            }
             agent.seq = store.next_seq;
             store.next_seq += 1;
+            // The fence is read back from the file: a start of the shell is not a new conversation, the chat is on the screen again
+            // (#2128). With none that reads, every turn is before it, as when a start was one.
+            if let Some(last) = agent.turns.last().map(|t| t.n) {
+                store.fence.insert(agent.meta.id.clone(), fence.map_or(last, |f| f.min(last)));
+            }
             store.agents.push(agent);
         }
-        store.new_conversation();
         store.revision = 1;
         store
     }
@@ -1471,38 +1521,26 @@ pub fn file_for(dir: &Path, id: &AgentId) -> PathBuf {
     dir.join(format!("{safe}.jsonl"))
 }
 
-pub fn write_all(dir: &Path, writes: &[(PathBuf, String)], deletes: &[PathBuf]) -> std::io::Result<()> {
-    if !writes.is_empty() {
-        std::fs::create_dir_all(dir)?;
-    }
-    for (path, contents) in writes {
-        // Written beside and renamed over, so a crash mid-write leaves the old session, not half
-        // of a new one.
-        let partial = path.with_extension("jsonl.partial");
-        std::fs::write(&partial, contents)?;
-        std::fs::rename(&partial, path)?;
-    }
-    for path in deletes {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+/// Write one session beside its file and rename it over, so a crash mid-write leaves the old session and never half of a new one. With
+/// `flush` the contents are on the disk before the rename (`saving` says when that is worth its time).
+pub fn write_beside(path: &Path, contents: &str, flush: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let partial = path.with_extension("jsonl.partial");
+    {
+        let mut file = std::fs::File::create(&partial)?;
+        file.write_all(contents.as_bytes())?;
+        if flush {
+            file.sync_all()?;
         }
     }
-    Ok(())
+    std::fs::rename(&partial, path)
 }
 
 /// Rewrite one session so that, once this returns, the disk holds the new contents and not the
 /// old: written beside, flushed, renamed over, and the directory flushed so the rename is kept.
 pub fn write_durably(dir: &Path, path: &Path, contents: &str) -> std::io::Result<()> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let partial = path.with_extension("jsonl.partial");
-    {
-        let mut file = std::fs::File::create(&partial)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&partial, path)?;
+    write_beside(path, contents, true)?;
     std::fs::File::open(dir)?.sync_all()
 }
 
@@ -1552,6 +1590,19 @@ struct AgentRecord {
     approvals_answered: u32,
     touched: u64,
     next_turn: u64,
+    /// The number of the agent's last turn when the person last started a new conversation (`Store::fence`): nothing up to it is handed
+    /// to a mind, in this run of the shell or in the next (#2128). Read as a bare value so that one that does not read costs only
+    /// the fence, never the agent: a file without a fence that can be read counts all its turns as before the last new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fence: Option<serde_json::Value>,
+    /// The numbers of the turns that were asked by a program and did not stand in the chat on the screen (`agents/outside.rs`).
+    /// Read as a bare value, as `fence` is: one that does not read costs the hand-over of that file, never the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outside: Option<serde_json::Value>,
+    /// Present while the mind has not confirmed the `/new` of the fence: `"press"` when it was the person's own press, anything else
+    /// (a value that does not read too) when it was not. Read as a bare value, so that it never costs the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_owed: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1668,7 +1719,7 @@ struct CardRecord {
     mask: Option<CardMaskRecord>,
 }
 
-fn serialize(agent: &Agent) -> String {
+fn serialize(agent: &Agent, fence: u64, outside: Vec<u64>, owed: Option<bool>) -> String {
     let meta = &agent.meta;
     let head = Line::Agent(AgentRecord {
         id: meta.id.clone(),
@@ -1699,6 +1750,9 @@ fn serialize(agent: &Agent) -> String {
         approvals_answered: agent.approvals_answered,
         touched: agent.touched,
         next_turn: agent.next_turn,
+        fence: Some(fence.into()),
+        outside: (!outside.is_empty()).then(|| serde_json::json!(outside)),
+        new_owed: owed.map(|by_press| serde_json::json!(if by_press { "press" } else { "program" })),
     });
     let mut lines = vec![serde_json::to_string(&head).unwrap_or_default()];
     let from = agent.turns.len().saturating_sub(PERSIST_TURNS);
@@ -1778,9 +1832,19 @@ const HARNESS_GONE: &str = "Its harness stopped answering.";
 const INTERRUPTED: &str = "The shell stopped while this turn was running.";
 
 /// Read one agent back. `None` when the first line is not an agent: the file is not ours.
-fn parse(text: &str, now: u64) -> Option<Agent> {
+/// What a file keeps beside the turns (`serialize`).
+struct Kept {
+    fence: Option<u64>,
+    outside: Vec<u64>,
+    owed: Option<bool>,
+}
+
+fn parse(text: &str, now: u64) -> Option<(Agent, Kept)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Line::Agent(record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
+    let Line::Agent(mut record) = serde_json::from_str::<Line>(lines.next()?).ok()? else { return None };
+    let fence = record.fence.as_ref().and_then(serde_json::Value::as_u64);
+    let record_outside = std::mem::take(&mut record.outside);
+    let owed = record.new_owed.take().map(|v| v.as_str() == Some("press"));
     let mut agent = Agent {
         meta: AgentMeta {
             id: record.id,
@@ -1924,7 +1988,18 @@ fn parse(text: &str, now: u64) -> Option<Agent> {
         agent.since = now;
         agent.status = "interrupted when the shell stopped".into();
     }
-    Some(agent)
+    // A value that cannot be read says nothing of which turns were not seen: every turn of the file counts as outside, and none is
+    // handed over, as with a fence that does not read.
+    let outside = match record_outside {
+        None => Vec::new(),
+        Some(value) => outside_numbers(&value).unwrap_or_else(|| agent.turns.iter().map(|t| t.n).collect()),
+    };
+    Some((agent, Kept { fence, outside, owed }))
+}
+
+/// The turn numbers a saved `outside` holds; `None` when it is anything but a list of whole numbers.
+fn outside_numbers(value: &serde_json::Value) -> Option<Vec<u64>> {
+    value.as_array()?.iter().map(serde_json::Value::as_u64).collect()
 }
 
 #[cfg(test)]

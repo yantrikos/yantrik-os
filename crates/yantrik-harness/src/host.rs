@@ -384,12 +384,26 @@ pub const MAX_NOTES: usize = 8;
 /// log; a longer one is cut, and says so.
 pub const MAX_NOTE_BYTES: usize = 1024;
 
+/// What the desktop knows of a harness's attach, for a hand-over of the chat after a restart (#2128). `attach` is a number that counts
+/// up for the life of this run of the shell: a harness that attaches again, for any reason, is given another. It is not the session,
+/// which is the harness's key and is never given to anyone else. `has_chat`: the harness says it keeps the chat itself
+/// (`Attach::keeps_chat`), or this attach took the conversation `main` back (`Attach::resume`), so its loop goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatStanding {
+    pub attach: u64,
+    pub has_chat: bool,
+}
+
 /// One harness that has attached.
 struct Attached {
     leased: bool,
     offer: Option<leased::Offer>,
     announced: Attach,
     session: String,
+    /// Which attach of this run of the shell it is (`ChatStanding::attach`).
+    number: u64,
+    /// This attach took the conversation `main` back (`Attach::resume`): the harness's loop of the person's chat goes on.
+    main_back: bool,
     last_seen: Instant,
     /// The process that attached, as the kernel reported it. `None` when the transport could not
     /// say (the TCP dev path) or the caller did not pass it.
@@ -1447,6 +1461,14 @@ impl Host {
         state.attached.get(harness_id).map(|h| h.announced.conversations)
     }
 
+    /// Which attach `harness_id` is in now, and whether it has the person's chat itself (#2128).
+    pub fn chat_standing(&self, harness_id: &str) -> Option<ChatStanding> {
+        let mut state = self.lock();
+        self.reap(&mut state);
+        let attached = state.attached.get(harness_id)?;
+        Some(ChatStanding { attach: attached.number, has_chat: attached.announced.keeps_chat || attached.main_back })
+    }
+
     /// Whether an attached harness reads a hand-over from the turn's context (`context.handover`)
     /// rather than in front of the person's words. False when nothing by that id is attached.
     pub fn reads_handover(&self, harness_id: &str) -> bool {
@@ -1676,6 +1698,7 @@ impl Host {
         let mut state = self.lock();
         self.reap(&mut state);
         let session = format!("s{}-{salt}", state.next_session);
+        let number = state.next_session;
         state.next_session += 1;
 
         let survivors = if leased && !announced.resume.is_empty() {
@@ -1746,6 +1769,8 @@ impl Host {
                 offer: None,
                 announced,
                 session: session.clone(),
+                number,
+                main_back: false,
                 last_seen: Instant::now(),
                 pid,
                 uid,
@@ -1774,6 +1799,9 @@ impl Host {
         } else {
             self.resume(&mut state, &id, held, &may_carry_on, kept, survivors)
         };
+        if let Some(attached) = state.attached.get_mut(&id) {
+            attached.main_back = attached.announced.takes_turns && !attached.announced.shared && attached.agents.contains_key(AgentId::MAIN);
+        }
 
         // The first mind to attach on a machine with no built-in becomes the one answering,
         // rather than leaving a desktop that has a harness and is not using it. A shared attach
@@ -2768,6 +2796,52 @@ mod tests {
         let said: Vec<String> = resumed.answer.iter().filter_map(|c| match c { Chunk::Text(t) => Some(t), _ => None }).collect();
         assert_eq!(said, vec!["Done: 212 photos.".to_string()], "the rest of the answer arrived");
         assert!(fresh.take_resumed().is_empty(), "taken once");
+    }
+
+    // ── The standing of a chat across attaches (#2128) ──────────────────
+
+    fn attach_with(host: &Host, params: serde_json::Value) -> serde_json::Value {
+        host.handle(protocol::ATTACH, &params).unwrap()
+    }
+
+    #[test]
+    fn every_attach_has_its_own_number_and_nothing_secret_is_in_it() {
+        let host = host();
+        assert_eq!(host.chat_standing("pi"), None, "not attached: nothing to say");
+        let first = attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true }));
+        let one = host.chat_standing("pi").expect("attached");
+        attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true }));
+        let two = host.chat_standing("pi").expect("attached again");
+        assert_ne!(one.attach, two.attach, "a new attach is told from the old one");
+        assert_eq!(host.chat_standing("pi"), Some(two), "and the number stays while it lasts");
+        assert!(!format!("{two:?}").contains(first["session"].as_str().unwrap()), "the session is not the number");
+    }
+
+    #[test]
+    fn a_harness_has_the_chat_only_when_it_says_so_or_the_desktop_gave_it_back() {
+        let host = host();
+        attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true }));
+        assert!(!host.chat_standing("pi").unwrap().has_chat, "a plain attach has not got it");
+        attach_with(&host, json!({ "id": "hermes", "name": "Hermes", "conversations": true, "keeps_chat": true }));
+        assert!(host.chat_standing("hermes").unwrap().has_chat, "its own session store");
+        // A conversation `main` taken back: its loop goes on.
+        let token = "a".repeat(32);
+        attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true,
+            "resume": [{ "conversation": "main", "agent_token": token }] }));
+        assert!(host.chat_standing("pi").unwrap().has_chat, "resumed: the loop goes on");
+        // Another conversation taken back is not the person's chat.
+        attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true,
+            "resume": [{ "conversation": "c-7f3a91", "agent_token": "b".repeat(32) }] }));
+        assert!(!host.chat_standing("pi").unwrap().has_chat, "a side chat is not the chat");
+    }
+
+    #[test]
+    fn a_resume_that_was_refused_is_not_the_chat_back() {
+        let host = host();
+        let reply = attach_with(&host, json!({ "id": "pi", "name": "pi", "conversations": true,
+            "resume": [{ "conversation": "main", "agent_token": "short" }] }));
+        assert_eq!(reply["refused"].as_array().map(Vec::len), Some(1), "{reply}");
+        assert!(!host.chat_standing("pi").unwrap().has_chat);
     }
 
     /// A harness that lost only its connection, while the shell stayed up: the shell still holds

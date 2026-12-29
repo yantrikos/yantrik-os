@@ -26,10 +26,10 @@ pub fn bubbles(turns: &[Turn], limit: usize, mind: &str) -> Vec<MessageData> {
 
 /// [`bubbles`], each reply naming the model `model_of` says answered its turn: a past answer keeps
 /// the model that answered it, across a restart (#1162).
-pub fn bubbles_answered_by(turns: &[Turn], limit: usize, mind: &str, model_of: impl Fn(&Turn) -> String) -> Vec<MessageData> {
+pub fn bubbles_answered_by<T: std::borrow::Borrow<Turn>>(turns: &[T], limit: usize, mind: &str, model_of: impl Fn(&Turn) -> String) -> Vec<MessageData> {
     let start = turns.len().saturating_sub(limit);
     let mut out = Vec::new();
-    for turn in &turns[start..] {
+    for turn in turns[start..].iter().map(|t| -> &Turn { std::borrow::Borrow::borrow(t) }) {
         if !turn.prompt.trim().is_empty() {
             out.push(MessageData {
                 run: Default::default(),
@@ -150,7 +150,9 @@ pub fn restore_if_empty(ui: &App) -> usize {
     let restored = crate::agents::store()
         .read(|s| {
             s.agent(&agent).map(|a| {
-                bubbles_answered_by(&a.turns, RESTORED_TURNS, &a.meta.mind, |t| {
+                // Only the chat the mind knows: what follows the last New chat, and nothing a program asked that the person did not see.
+                let known = crate::agents::handover::since_new(s, a);
+                bubbles_answered_by(&known, RESTORED_TURNS, &a.meta.mind, |t| {
                     // The call this very turn ended on (`answered_turns`), never one found by time.
                     let rid = crate::answered_turns::ledger().call_of(&agent.0, t.n);
                     crate::answered_turns::model_of_call(&calls, &mind_id, rid, |id| accounts.iter().any(|a| a == id))

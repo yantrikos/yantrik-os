@@ -489,6 +489,11 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
     let Some(host) = crate::wire::harness::host() else { return };
     recovery_notices(host);
     for r in agents::durable::take_restored(host) {
+        // A question saved before the last New chat is not the new chat's: it ends as withdrawn, and nothing of it lands there (#2128).
+        if agents::store().read(|s| s.saved_behind_fence(&r.agent, &r.key)) {
+            host.cancel_run(r.id);
+            continue;
+        }
         let mut meta = feed::meta_for(&r.agent);
         meta.mind = r.mind.clone();
         agents::store().upsert_agent(meta);

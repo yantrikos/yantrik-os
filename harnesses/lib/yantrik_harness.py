@@ -404,10 +404,27 @@ OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
 
 
+# The lines `render_turn` writes for a turn that was cut short or failed: quoted words must not be able to write them.
+FRAME_SENTENCES = (
+    ("(This turn was cut short and is NOT finished.)", "(a cut-short mark, quoted)"),
+    ("(This turn failed and is NOT finished.)", "(a failed mark, quoted)"),
+)
+
+
+def quoted(text: str) -> str:
+    """Somebody's words as they stand inside a record, without the frame's own lines for a turn that was cut short or failed. Brackets
+    stay as they are: every line of the record starts with `| ` and it ends at a random mark no text in it can contain (`frame_chat`)."""
+    out = str(text)
+    for sentence, instead in FRAME_SENTENCES:
+        out = out.replace(sentence, instead)
+    return out
+
+
 def render_turn(person: str, answer: str, acts: Sequence[str], end: str) -> str:
     """One finished turn as a few lines of text: what was written, the acts and how each ended,
     what was answered as shown, and, when it did not end well, that it did not. `end` is
     `done`, `cut` or `failed`. Thinking is never part of it."""
+    person, answer, acts = quoted(person), quoted(answer), [quoted(act) for act in acts]
     lines = ["Person: " + person.strip()]
     if acts:
         lines.append("Acts in this turn (already done or tried; do not do them again):")
