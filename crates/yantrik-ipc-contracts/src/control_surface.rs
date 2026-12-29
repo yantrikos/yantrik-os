@@ -275,6 +275,11 @@ pub struct Action {
     /// question asked often by another program (the memory server's `memory_validate`, #447),
     /// where the app's whole state beside a one-line answer was 35 KB of nothing it wanted.
     pub stateless: bool,
+    /// Whether the answer needs no window, so the dispatch may run it on the thread that serves
+    /// the connection instead of waiting for the app's drawing thread. Off by default, and only
+    /// for a `stateless`, `safe` action named in `yantrik_surface::NO_WINDOW_ACTIONS`: see
+    /// [`Action::no_window`]. Never published; it changes where an action runs, not what it says.
+    pub no_window: bool,
     /// The sentence about ONE call of this action, with that call's own arguments, when the app
     /// can say one (#137). Published as `explains: true` — the fact, never the sentence, which
     /// depends on arguments `describe` does not have; a client that saw the flag asks for it with
@@ -301,6 +306,7 @@ impl Action {
             deferred: false,
             expected_seconds: None,
             stateless: false,
+            no_window: false,
             explainer: None,
             shell_only: false,
             kind: None,
@@ -327,6 +333,15 @@ impl Action {
     /// [`Action::stateless`](Action#structfield.stateless).
     pub fn stateless(mut self) -> Self {
         self.stateless = true;
+        self
+    }
+
+    /// Declare that this action's handler touches nothing a window owns, so it may be answered
+    /// without waiting for the drawing thread (#2128). The dispatch honours it only for a
+    /// `stateless`, `safe` action on `yantrik_surface::NO_WINDOW_ACTIONS`; for any other it is a
+    /// declaration problem and the action still runs where it always did.
+    pub fn no_window(mut self) -> Self {
+        self.no_window = true;
         self
     }
 
