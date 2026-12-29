@@ -95,7 +95,6 @@ impl Entry {
 /// between steps is left out, and there is no status line.
 pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<Entry> {
     let steps = tracker.steps(a, t);
-    let ended = live.is_none();
     let mut out = Vec::new();
     for (i, seen) in tracker.seen().iter().enumerate() {
         match seen {
@@ -122,7 +121,7 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
                     _ => None,
                 };
                 out.push(match card {
-                    Some(card) => Entry::Step { step: with_result(step, card, ended && steps.iter().all(|(at, _)| *at <= i)), detail: Some(detail_of(card)) },
+                    Some(card) => Entry::Step { step: with_result(step, card), detail: Some(detail_of(card)) },
                     None => Entry::Step { step, detail: None },
                 });
             }
@@ -138,13 +137,12 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
     out
 }
 
-/// "Looked at your calendar — 3 events": the step's words and, once it has ended, its result. `ended` is whether the mind did nothing
-/// after this step, which a refusal for a call written wrong says (`assistant_words::refused_step`).
-fn with_result(step: Step, card: &Card, ended: bool) -> Step {
+/// "Looked at your calendar — 3 events": the step's words and, once it has ended, its result.
+fn with_result(step: Step, card: &Card) -> Step {
     let shown = card.shown();
     // A refusal is said as one sentence, never in the mind's capitals.
     if crate::assistant_words::is_refusal(&shown.summary) && !card.running() {
-        let text = crate::assistant_words::refused_step(&shown.summary, &shown.name, &shown.target, ended);
+        let text = crate::assistant_words::refused_step(&shown.summary, &shown.name, &shown.target);
         return Step { text, ..step };
     }
     let result = progress::brief(shown.summary.trim(), RESULT_CHARS);
@@ -205,7 +203,7 @@ pub fn step_block(card: &Card) -> ContentBlock {
         CallState::Failed | CallState::Interrupted => Step { text: phrase.failed(), state: StepState::Failed, action: true },
         _ => Step { text: phrase.done(), state: StepState::Done, action: true },
     };
-    let entry = Entry::Step { step: with_result(step, card, false), detail: Some(detail_of(card)) };
+    let entry = Entry::Step { step: with_result(step, card), detail: Some(detail_of(card)) };
     blocks(std::slice::from_ref(&entry)).remove(0)
 }
 
