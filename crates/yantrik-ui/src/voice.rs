@@ -92,6 +92,9 @@ pub fn cancel(ui: &App) {
 impl Voice {
     pub fn press(&self, ui: &App, config: &VoiceConfig) {
         use slint::ComponentHandle;
+        // The voice key ends what is being read aloud, at once and before the microphone opens: it never listens while the
+        // desktop speaks, and speaking again starts listening (#2111).
+        crate::aloud_shell::quiet(yantrik_aloud::queue::Quiet::VoiceKey);
         let via = if FROM_SHORTCUT.swap(false, Ordering::SeqCst) {
             yantrik_say::heard::Via::Shortcut
         } else {

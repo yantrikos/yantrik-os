@@ -649,6 +649,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
     ui.on_lens_new_chat(move || {
         use slint::Model as _;
         let Some(ui) = ui_weak.upgrade() else { return };
+        crate::aloud_shell::quiet(yantrik_aloud::queue::Quiet::NewChat);
         // A line that was only shown (a reminder, an entry) is put away with the conversation: nothing is written.
         crate::say_lane::put_away(&ui_weak);
         crate::say_lane::forget_volume_line();

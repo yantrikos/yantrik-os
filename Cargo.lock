@@ -12358,6 +12358,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "yantrik-agent-terminal",
+ "yantrik-aloud",
  "yantrik-app-runtime",
  "yantrik-bench",
  "yantrik-boot-key",

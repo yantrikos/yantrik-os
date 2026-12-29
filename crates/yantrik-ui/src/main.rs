@@ -343,6 +343,10 @@ mod private_file;
 mod programs;
 mod runs_on;
 mod trail;
+mod aloud_shell;
+mod aloud_voice;
+#[cfg(test)]
+mod aloud_shell_tests;
 // What protects the credential vault on this machine, and the honest answer when nothing does.
 mod vault_lane;
 mod vault_unlock;
