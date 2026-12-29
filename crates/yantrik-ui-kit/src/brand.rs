@@ -327,7 +327,7 @@ mod tests {
             ("chat header (bound)", "yantrik-ui-slint/ui/components/intent_lens.slint", "mind-id: PickerState.mind-id;"),
             ("reply header", "yantrik-ui-slint/ui/components/chat_message.slint", "kind: \"mind\";\n                    id: root.mind-id;"),
             ("receipts", "yantrik-ui-kit/slint/y_receipt_row.slint", "kind: \"mind\"; id: root.mind-id;"),
-            ("approval card", "yantrik-ui-slint/ui/components/intent_lens.slint", "kind: \"agent\";\n                        id: root.data.agent;"),
+            ("approval card", "yantrik-ui-slint/ui/components/intent_lens.slint", "kind: \"agent\";\n            id: root.data.agent;"),
         ];
         for (surface, file, binding) in SURFACES {
             let src = slint(file);

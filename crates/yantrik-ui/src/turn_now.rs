@@ -155,7 +155,13 @@ pub fn persons_turn_number_for(agent: &str) -> Option<u64> {
     if !persons_turn_open_for(agent) {
         return None;
     }
-    OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).map(|o| o.number)
+    turn_snapshot(agent).map(|(number, _)| number)
+}
+
+/// The open turn and its start, also used as a boundary for the Lens transcript.
+/// This alone does not check that the person started the turn or that it is still active.
+pub(crate) fn turn_snapshot(agent: &str) -> Option<(u64, Instant)> {
+    OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).map(|o| (o.number, o.since))
 }
 
 /// The turn of `agent` ended (answered, stopped, or the agent was removed).

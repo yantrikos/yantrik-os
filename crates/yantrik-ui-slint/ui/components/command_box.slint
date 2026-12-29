@@ -39,6 +39,26 @@ export component CommandBox inherits Rectangle {
     height: min(body.preferred-height, 180px, root.height-limit);
     clip: true;
 
+    // Tab can also reach the command itself. A page never skips more than the
+    // visible height, and only the existing viewport observer marks it read.
+    keys := FocusScope {
+        enabled: flick.viewport-height > flick.height;
+        key-pressed(e) => {
+            if e.text == Key.DownArrow || e.text == Key.PageDown
+                || e.text == Key.UpArrow || e.text == Key.PageUp {
+                let down = e.text == Key.DownArrow || e.text == Key.PageDown;
+                let step = e.text == Key.PageDown || e.text == Key.PageUp
+                    ? flick.height * 0.85 : min(36px, flick.height * 0.85);
+                flick.viewport-y = clamp(flick.viewport-y + (down ? -step : step),
+                    min(0px, flick.height - flick.viewport-height), 0px);
+                return accept;
+            }
+            reject
+        }
+    }
+    border-width: keys.has-focus ? Theme.focus-ring-width : 0px;
+    border-color: Theme.focus-ring;
+
     flick := Flickable {
         viewport-width: self.width;
         viewport-height: body.preferred-height;
