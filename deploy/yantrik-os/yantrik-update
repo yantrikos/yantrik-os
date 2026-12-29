@@ -6110,8 +6110,8 @@ cmd_reconcile() {
 #      BUILD and named in the binary's ym-capabilities marker: the image's own check, shared.
 #   4. Staged beside the target and renamed over it, root's, with the previous files kept as
 #      *.before-<commit>.
-#   5. If the Mind was running, it is restarted and must attach to the desktop ("[harness]
-#      attached", from this start) within 30 s, or the previous files go back.
+#   5. If the Mind was running, it is restarted and must attach to the desktop and answer on its
+#      memory's port within 30 s, and still do so ten seconds later, or the previous files go back.
 # Not while an arena run holds its lock (tests/arena/harness_arena.py): a restart mid-run would
 # grade a mind on a turn it never got to answer.
 # The last line says what happened, one way or the other:
@@ -6152,18 +6152,40 @@ bundle_members_ok() { # <bundle>
     END { exit bad }'
 }
 
-# Whether the Mind attached to the desktop since <epoch>: active, and "[harness] attached" in its
-# journal from then, within 30 s. The selftest's stand-in answers from YANTRIK_MIND_HEALTH instead,
-# one word per start: `ok`, `rollback-only` (the new Mind fails, the previous one attaches), `never`.
+# How the Mind says that it is attached: its front ("[mind] attached as `mind`"), or the engine where that answers by itself
+# ("[harness] attached"). Only the second was looked for, so an install behind the front was always taken back (#2128).
+MIND_ATTACHED='^\[(mind|harness)\] attached'
+# The front is the OS's and attaches also when the engine beside it hangs or cannot open its memory. So what was installed has to
+# answer too: any HTTP answer on the memory's port (401 without a credential), which it opens once its database is open.
+MIND_MEMORY_URL=http://127.0.0.1:7440/mcp
+mind_memory_answers() {
+  local code
+  code="$(curl -s -o /dev/null -m 2 --noproxy '*' -w '%{http_code}' "$MIND_MEMORY_URL" 2>/dev/null)"
+  case "$code" in [1-5][0-9][0-9]) return 0 ;; *) return 1 ;; esac
+}
+# Which start of the Mind this is; empty when it does not run.
+mind_start_id() { systemctl is-active --quiet "$MIND_UNIT" && systemctl show "$MIND_UNIT" -p MainPID -p ExecMainStartTimestampMonotonic 2>/dev/null; }
+MIND_STAYS_S=10
+
+# Whether the Mind attached to the desktop since <epoch>: active, one of those lines in its journal from then, and its memory
+# answering, all within 30 s; and the same start of it still answering ten seconds later. The selftest's
+# stand-in answers from YANTRIK_MIND_HEALTH instead, one word per start: `ok`, `rollback-only` (the new
+# Mind fails, the previous one attaches), `never`.
 mind_attached() { # <epoch> <first|again>
-  local i
+  local start until
   if install_mind_selftest && [ -n "${YANTRIK_MIND_HEALTH:-}" ]; then
     case "$YANTRIK_MIND_HEALTH:$2" in ok:*|rollback-only:again) return 0 ;; *) return 1 ;; esac
   fi
-  for i in $(seq 1 30); do
+  until=$((SECONDS + 30))
+  while [ "$SECONDS" -lt "$until" ]; do
     if systemctl is-active --quiet "$MIND_UNIT" \
-      && journalctl -u "$MIND_UNIT" --since "@$1" --no-pager -o cat 2>/dev/null | grep -q '^\[harness\] attached'; then
-      return 0
+      && journalctl -u "$MIND_UNIT" --since "@$1" --no-pager -o cat 2>/dev/null | grep -Eq "$MIND_ATTACHED" \
+      && mind_memory_answers; then
+      start="$(mind_start_id)"
+      sleep "$MIND_STAYS_S"
+      # Three tries: an engine that is busy at that moment is no reason to take it back.
+      [ -n "$start" ] && { mind_memory_answers || mind_memory_answers || mind_memory_answers; } && [ "$(mind_start_id)" = "$start" ]
+      return
     fi
     sleep 1
   done
@@ -6267,15 +6289,15 @@ cmd_install_mind() {
     fi
   done
   if [ "$restored" = 0 ]; then
-    printf 'ROLLED BACK %s: it did not attach within 30 s, and there was no previous Mind to put back\n' "$commit"
+    printf 'ROLLED BACK %s: it did not attach and answer within 30 s, and there was no previous Mind to put back\n' "$commit"
     return 1
   fi
   since="$(date +%s)"
   restart_mind
   if mind_attached "$since" again; then
-    printf 'ROLLED BACK %s: it did not attach within 30 s; the previous Mind is back and attached\n' "$commit"
+    printf 'ROLLED BACK %s: it did not attach and answer within 30 s; the previous Mind is back and attached\n' "$commit"
   else
-    printf 'ROLLED BACK %s: it did not attach within 30 s; the previous Mind is back but did NOT attach either\n' "$commit"
+    printf 'ROLLED BACK %s: it did not attach and answer within 30 s; the previous Mind is back but did NOT attach either\n' "$commit"
   fi
   return 1
 }
@@ -7994,13 +8016,35 @@ with tarfile.open(sys.argv[1], "w") as t:
     local next_sha; next_sha="$(sha256sum "$im/next.tar.zst" | cut -d' ' -f1)"
     out="$(im_run "$md" "$im/next.tar.zst" "$next_sha" YANTRIK_MIND_HEALTH=rollback-only)"
     t "install-mind: a Mind that does not attach is rolled back, and the previous one proven back" \
-      "ROLLED BACK def5678: it did not attach within 30 s; the previous Mind is back and attached" "$out"
+      "ROLLED BACK def5678: it did not attach and answer within 30 s; the previous Mind is back and attached" "$out"
     t "install-mind: ... with a failing exit" "[exit 1]" "$out"
     is "install-mind: ... the previous Mind back in place" "ELF...stamp abc1234...$marker_ok" "$(cat "$md/bin/yantrik-mind")"
     t "install-mind: ... and its BUILD" "commit=abc1234" "$(cat "$md/BUILD")"
     out="$(im_run "$md" "$im/next.tar.zst" "$next_sha" YANTRIK_MIND_HEALTH=never)"
     t "install-mind: when the previous Mind does not attach either, it says so" "the previous Mind is back but did NOT attach either" "$out"
     t "install-mind: ... with a failing exit" "[exit 1]" "$out"
+
+    # What `mind_attached` asks, with stand-ins for the unit, its journal, the memory's port and the clock.
+    ma_run() { # ma_run <answers: comma list of codes, the last one stays> <start ids, the same way> [journal line]
+      ( MA_CODES="$1" MA_IDS="$2" MA_LINE="${3-[mind] attached as mind}" MA_STATE="$im/ma"; rm -rf "$MA_STATE"; mkdir -p "$MA_STATE"
+        ma_next() { # ma_next <name> <list>
+          local n; n=$(($(cat "$MA_STATE/$1" 2>/dev/null || echo 0) + 1)); echo "$n" > "$MA_STATE/$1"
+          printf '%s' "$2" | awk -F, -v n="$n" '{ print (n > NF) ? $NF : $n }'
+        }
+        systemctl() { case "$1" in is-active) return 0 ;; show) echo "MainPID=$(ma_next ids "$MA_IDS")" ;; esac; }
+        journalctl() { echo "$MA_LINE"; }
+        curl() { ma_next codes "$MA_CODES"; }
+        sleep() { SECONDS=$((SECONDS + $1)); }
+        unset YANTRIK_MIND_HEALTH
+        if mind_attached 0 first; then echo attached; else echo no; fi )
+    }
+    is "install-mind: attached, its memory answers, and it stays: taken" attached "$(ma_run 401 7)"
+    is "install-mind: ... its memory answers a little later: taken" attached "$(ma_run 000,000,401 7)"
+    is "install-mind: the front attached and the engine's memory never answers: not taken" no "$(ma_run 000 7)"
+    is "install-mind: it answered and was started again within ten seconds: not taken" no "$(ma_run 401 7,8)"
+    is "install-mind: it answered once and then no more: not taken" no "$(ma_run 401,000 7)"
+    is "install-mind: it answered, was busy for one look, and answers again: taken" attached "$(ma_run 401,000,401 7)"
+    is "install-mind: its memory answers and nothing attached: not taken" no "$(ma_run 401 7 '[mind] could not attach')"
 
     local c csha
     for c in aaa0001 aaa0002 aaa0003; do
