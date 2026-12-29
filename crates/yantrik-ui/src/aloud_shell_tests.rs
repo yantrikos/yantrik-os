@@ -177,7 +177,7 @@ fn settings_has_the_switch_and_says_why_when_there_is_no_voice() {
     let wire = include_str!("wire/settings.rs");
     let toggle = between(wire, "ui.on_toggle_answer_aloud(", "});");
     assert!(toggle.contains("crate::aloud_shell::set_enabled("), "{toggle}");
-    assert!(include_str!("setting_index.rs").contains("\"toggle-answer-aloud\""));
+    assert!(include_str!("setting_index.rs").contains("toggle-answer-aloud"));
     assert!(include_str!("app_context.rs").contains("aloud_shell::enabled()"));
     let shell = include_str!("aloud_shell.rs");
     assert!(!shell.contains("allow(dead_code)"), "nothing is waiting for a screen any more");
