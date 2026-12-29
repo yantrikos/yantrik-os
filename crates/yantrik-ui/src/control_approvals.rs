@@ -2137,7 +2137,7 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
         ui.set_pending_approvals(model);
     }
     let start = crate::turn_now::turn_snapshot(lens).map(|t| t.1);
-    crate::approval_display::group_earlier(&mut shown, start, CHAT_START.get(), approvals::raised_at);
+    crate::approval_display::group_earlier(&mut shown, start, CHAT_START.get(), approvals::raised_at, approvals::decided_at);
     if let Some(model) = crate::models::update(ui.get_approvals(), shown, |r| r.id.clone()) {
         ui.set_approvals(model);
     }

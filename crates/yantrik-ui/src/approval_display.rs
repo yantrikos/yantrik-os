@@ -83,13 +83,22 @@ fn shipped_name(app: &str) -> Option<&'static str> {
         .map(|entry| entry.title.as_str())
 }
 
+/// Whether `said` is the catalogue's `name`, alone or with the version the bridge puts behind it ("Yantrik Mind 1.0"). Any other word
+/// after the name makes it another name.
+fn is_named(said: &str, name: &str) -> bool {
+    said == name
+        || said.strip_prefix(name).and_then(|rest| rest.strip_prefix(' ')).is_some_and(|version| {
+            version.len() <= 20 && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 fn asker(card: &Card, confirmed: bool) -> Option<String> {
     let v = &card.verified;
     let (id, name) = v.catalogue_identity.as_ref()?;
     let agent = crate::agents::AgentId(v.agent.clone());
     if !confirmed || !v.mind_by_pid || v.from_terminal || !v.discrepancies.is_empty()
         || id.is_empty() || id != agent.harness() || name.trim().is_empty()
-        || name != &v.attached_mind || (card.requester != v.agent && card.requester != *name)
+        || name != &v.attached_mind || (card.requester != v.agent && !is_named(&card.requester, name))
     {
         return None;
     }
@@ -208,9 +217,11 @@ pub(super) fn group_earlier(
     start: Option<std::time::Instant>,
     chat: Option<std::time::Instant>,
     raised: impl Fn(&str) -> Option<std::time::Instant>,
+    decided: impl Fn(&str) -> Option<std::time::Instant>,
 ) {
     if let Some(boundary) = chat {
-        rows.retain(|r| r.decision.is_empty() || raised(&r.id).is_some_and(|at| at >= boundary));
+        // By when it was decided: a card raised before New chat and answered in it leaves its line there.
+        rows.retain(|r| r.decision.is_empty() || decided(&r.id).is_some_and(|at| at >= boundary));
     }
     let decisions = rows.iter().take_while(|r| !r.decision.is_empty()).count();
     let n = match start {

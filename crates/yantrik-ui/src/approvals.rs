@@ -1456,6 +1456,11 @@ pub fn agent_of(id: &str) -> Option<String> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.verified.agent.clone())
 }
 
+/// When a request was answered; for one that ran out or was withdrawn, when it was raised.
+pub(crate) fn decided_at(id: &str) -> Option<Instant> {
+    locked().records.iter().find(|r| r.id == id).map(|r| r.decided.unwrap_or(r.created))
+}
+
 pub(crate) fn raised_at(id: &str) -> Option<Instant> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.created)
 }

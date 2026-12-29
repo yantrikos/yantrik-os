@@ -166,19 +166,20 @@ fn history_keeps_current_decisions_and_pending_cards_in_reach() {
     }).to_vec();
     group_earlier(&mut rows, Some(now), None, |id| {
         Some(if id == "c" { now } else { now - Duration::from_secs(1) })
-    });
+    }, |_| None);
     assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
     rows[2].session = true;
-    group_earlier(&mut rows, None, None, |_| None);
+    group_earlier(&mut rows, None, None, |_| None, |_| None);
     assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
-    group_earlier(&mut rows, None, Some(now), |id| {
+    // Raised before the new chat, all of them; "c" was answered in it.
+    group_earlier(&mut rows, None, Some(now), |_| Some(now - Duration::from_secs(1)), |id| {
         Some(if id == "c" { now } else { now - Duration::from_secs(1) })
     });
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "c");
     assert_eq!(rows[0].earlier_count, 0);
     assert_eq!(rows[1].id, "live");
-    group_earlier(&mut rows, None, Some(now), |_| None);
+    group_earlier(&mut rows, None, Some(now), |_| Some(now), |_| None);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "live");
 }
@@ -196,6 +197,23 @@ fn only_the_desktops_own_apps_can_stand_on_a_short_description() {
     assert!(row.compact_source);
     card.session = true;
     assert_eq!(row_for(card).action_label, "calendar.refresh");
+}
+
+/// The bridge sends the name with a version behind it, so every card for an app's action comes like this.
+#[test]
+fn the_catalogues_name_with_a_version_is_the_same_asker_and_with_any_other_word_is_not() {
+    let bridge = include_str!("../../../deploy/yantrik-os/yos-mcp");
+    assert!(bridge.contains("def requester_name"), "how the bridge names the one that asks");
+    let mut card = search("bookworm");
+    for same in ["mind:main", "Yantrik Mind", "Yantrik Mind 1.0", "Yantrik Mind 2.13.4", "Yantrik Mind 7"] {
+        card.requester = same.into();
+        assert!(!row_for(card.clone()).show_source, "{same}");
+    }
+    for other in ["Yantrik Mind says yes", "Yantrik Mind 1.0 says yes", "Yantrik Mind 1.", "Yantrik Mind .1", "Yantrik Mind ", "Yantrik Mind  1.0", "Yantrik Mind\u{a0}1.0",
+                  "Yantrik Mind\n1.0", "Yantrik Mind1.0", "Yantrik Mind 1.0\u{202e}", "Yantrik Mind 1234567890.1234567890.1", "Pi 1.0", "yantrik mind 1.0"] {
+        card.requester = other.into();
+        assert!(row_for(card.clone()).show_source, "{other:?}");
+    }
 }
 
 #[test]
@@ -232,6 +250,7 @@ fn only_a_complete_calendar_binding_can_shorten_a_delete() {
         json!({"title": "Trip planning", "date": "2027-01-12"}),
     );
     card.app = "calendar".into();
+    card.requester = "Yantrik Mind 1.0".into(); // as the bridge sends it
     let row = row_for(card.clone());
     assert_eq!(row.question, "Delete “Trip planning”, Jan 12, 2027, from Calendar?");
     assert!(row.compact_source && !row.show_source && row.destructive);
