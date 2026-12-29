@@ -57,13 +57,39 @@ fn add_event_takes_a_length_a_reminder_or_a_whole_day() {
     assert_eq!((holiday.start.as_str(), holiday.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
 }
 
+/// "An errand for a party" has no hour: it is a day's event, and the answer says it was taken so, in
+/// one step (#2153). It used to be refused, and the caller had to ask again with `all_day`.
+#[test]
+fn add_event_without_a_time_is_an_all_day_event_and_says_so() {
+    let f = open(a_week());
+    let answer = f.act("add_event", json!({ "title": "Party errands", "date": "2026-09-28" })).unwrap();
+    assert_eq!(answer["all_day"], json!(true), "{answer}");
+    assert_eq!(answer["on"], json!("2026-09-28"), "{answer}");
+    let said = answer["note"].as_str().expect("the answer says no time was given");
+    assert!(said.contains("all-day") && said.contains("time"), "{said}");
+    let stored = f.store.stored().into_iter().find(|e| e.title == "Party errands").unwrap();
+    assert!(stored.is_all_day);
+    assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
+    // A blank time is no time.
+    let blank = f.act("add_event", json!({ "title": "Second", "date": "2026-09-29", "time": "  " })).unwrap();
+    assert_eq!(blank["all_day"], json!(true), "{blank}");
+    // A day that was asked for as all-day needs no note, and a timed event is untouched.
+    let asked = f.act("add_event", json!({ "title": "Holiday", "date": "2026-09-30", "all_day": true })).unwrap();
+    assert!(asked.get("note").is_none(), "{asked}");
+    let timed = f.act("add_event", json!({ "title": "Call", "date": "2026-09-30", "time": "15:00" })).unwrap();
+    assert!(timed.get("note").is_none() && timed["all_day"] == json!(false), "{timed}");
+}
+
 #[test]
 fn add_event_refuses_what_it_always_refused() {
     let f = open(a_week());
     for (args, said) in [
         (json!({ "title": " ", "date": "2026-09-24", "time": "10:00" }), "`title` is empty"),
         (json!({ "title": "A", "date": "24/09/2026", "time": "10:00" }), "`date` should look like 2026-09-06, not `24/09/2026`"),
-        (json!({ "title": "A", "date": "2026-09-24" }), "`time` is needed for an event at a particular hour; set `all_day` for a whole day"),
+        // A length, an end time or a reminder say the event is at an hour: without the hour, that is refused as it was.
+        (json!({ "title": "A", "date": "2026-09-24", "duration_min": 30 }), "`time` is needed for an event at a particular hour; set `all_day` for a whole day"),
+        (json!({ "title": "A", "date": "2026-09-24", "end_time": "11:00" }), "`time` is needed for an event at a particular hour; set `all_day` for a whole day"),
+        (json!({ "title": "A", "date": "2026-09-24", "reminder_minutes": 5 }), "`time` is needed for an event at a particular hour; set `all_day` for a whole day"),
         (json!({ "title": "A", "date": "2026-09-24", "time": "ten" }), "`time` should look like 14:30, not `ten`"),
         (
             json!({ "title": "A", "date": "2026-09-24", "all_day": true, "duration_min": 30 }),

@@ -66,7 +66,7 @@ const BEFORE: &[Golden] = &[
         params: &[
             ("title", "string", true, r#""#),
             ("date", "string", true, r#"YYYY-MM-DD"#),
-            ("time", "string", false, r#"HH:MM, 24-hour; needed unless `all_day` is set"#),
+            ("time", "string", false, r#"HH:MM, 24-hour; without it, and without `all_day`, the event is an all-day one, and the answer says so"#),
             ("notes", "string", false, r#""#),
             ("duration_min", "integer", false, r#"How long it runs, in minutes; an hour when not given"#),
             ("end_date", "string", false, r#"YYYY-MM-DD, the last day when it runs past its first; for an all-day event, the last day it covers"#),
