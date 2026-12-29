@@ -202,6 +202,52 @@ fn rows() -> Vec<(String, String, Hears)> {
         ("hi", "Password one is alpha. Password two is beta. Password three is gamma. Have a nice day.", Screen(&["alpha", "beta", "gamma", "nice day"])),
         ("hi", "The password is easy. Write it down. It is bluehorse.", Screen(&["easy", "Write", "bluehorse"])),
         ("hi", "Lunch is at noon. The password is easy. Tea is at four.", Screen(&["easy", "Tea"])),
+        // round 7: what the voice takes out is taken out for the judge too
+        ("hi", "The card is 4111<br>1111<br>1111<br>1111 today.", Screen(&["4111", "1111"])),
+        ("hi", "The card is <b>4111</b> <b>1111</b> <b>1111</b> <b>1111</b> today.", Screen(&["4111", "1111"])),
+        ("hi", "The card is [4111](a) [1111](a) [1111](a) [1111](a) today.", Screen(&["4111", "1111"])),
+        ("hi", "The pass<b>word</b> is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass_word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass\\word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass|word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass#word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass^word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The pass\u{1f600}word is bluehorse.", Screen(&["bluehorse"])),
+        ("hi", "The locker code is H\u{2084}\u{2088}\u{2082}\u{2081}.", Screen(&["H"])),
+        ("hi", "The locker code is \u{2460}\u{2461}\u{2462}\u{2463}.", Screen(&["\u{2460}"])),
+        ("hi", "The locker code is \u{1d7d2}\u{1d7d6}\u{1d7d0}\u{1d7cf}.", Screen(&["\u{1d7d2}"])),
+        ("hi", "The \u{ff30}\u{ff29}\u{ff2e} is 1984.", Screen(&["1984"])),
+        // round 7: a secret word in a line that is not spoken
+        ("hi", "\u{1f510} **Password:**\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "<b>Password:</b>\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "[Password](x)\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "| Password |\n|---|\n| Home |\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "    Password:\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "```\nPassword:\n```\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "Receipt: password\nbluehorse", Screen(&["bluehorse"])),
+        ("hi", "Prices:\n| Milk | 2.50 |\n| Bread | 3.10 |\n| Tea | 4.20 |\n| Rice | 5.30 |\nHave a nice day.", Spoken("nice day")),
+        // round 7: "it" and "that" are the one who presses
+        ("hi", "To send it press allow.", Screen(&["press"])),
+        ("hi", "To go on click allow.", Screen(&["click"])),
+        ("hi", "I cannot say if they allow dogs.", Spoken("dogs")),
+        // round 7: calls
+        ("hi", "I ran web_search( query = \"x\") and found two.", Spoken("found two")),
+        ("hi", "I ran web_search(query: \"x\") and found two.", Spoken("found two")),
+        ("hi", "See os.path('it is fine) for that. And more words.", Spoken("more words")),
+        ("hi", "web_search(query=\"x\")", Screen(&["web_search"])),
+        // round 7: the desktop's voice
+        ("hi", "The desktop needs permission to go on.", Screen(&["permission"])),
+        ("hi", "Yantrik OS waits for your yes.", Screen(&["yes"])),
+        ("hi", "The desktop wants approval.", Screen(&["approval"])),
+        ("hi", "My desktop says low battery.", Spoken("low battery")),
+        // round 7: a time, a number or a price alone is read
+        ("hi", "10:15", Spoken("")),
+        ("hi", "2.50", Spoken("")),
+        ("hi", "$2.50", Spoken("")),
+        // round 7: years are no card
+        ("hi", "In 2023, 2024, 2025 it grew.", Spoken("grew")),
+        ("hi", "U.S.(West) is large. It is.", Spoken("(West) is large")),
+        ("hi", "Over it **09:00**. Then **10:15**.", Spoken("o'clock")),
         // "allow" and the desktop's voice are never said
         ("hi", "Press the big green allow.", Screen(&["Press"])),
         ("hi", "Please tap allow when it asks.", Screen(&["tap"])),
@@ -249,6 +295,22 @@ fn every_text_of_the_table_is_spoken_or_kept_on_the_screen_whole_letter_by_lette
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A text that is spoken is spoken too as a list's point that begins in bold (`- **Milk** is low`).
+#[test]
+fn a_spoken_row_is_spoken_as_a_list_point_that_begins_in_bold_too() {
+    let mut wrong = Vec::new();
+    for (question, answer, hears) in rows() {
+        let Spoken(word) = hears else { continue };
+        let Some((first, rest)) = answer.split_once(' ').filter(|_| !answer.contains('\n')) else { continue };
+        let point = format!("- **{first}** {rest}");
+        let got = said(&question, &point, 0);
+        if got.iter().any(|s| s == CODE_ON_SCREEN) || !got.join(" ").contains(word) {
+            wrong.push(format!("{point:?}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// The digits of a secret are never queued, wherever the cut falls: after 0 to 60 words and after 0 to 320 characters of text before it,
 /// over lines, sentences, forty words and three hundred characters.
 #[test]
@@ -271,4 +333,17 @@ fn no_digit_of_a_card_or_a_social_security_number_is_ever_queued_wherever_the_cu
         }
     }
     assert!(wrong.is_empty(), "{} wrong, the first: {:?}", wrong.len(), wrong.iter().take(5).collect::<Vec<_>>());
+}
+
+/// A long answer of short lines is judged in a short time: after the sixth sentence the judge is not asked again.
+#[test]
+fn a_hundred_thousand_characters_of_short_lines_are_judged_in_a_few_seconds() {
+    let case: usize = std::env::var("CASE").ok().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let (line, how) = [("Yes it is.\n", 0), ("Yes it is.\n", 7), ("a\n", 0), ("a\n", 1), ("- ok\n", 3), ("1 2\n", 3)][case];
+    let answer = line.repeat(100_000 / line.len());
+    let start = std::time::Instant::now();
+    let got = said("hi", &answer, how);
+    let took = start.elapsed();
+    eprintln!("{line:?} pieces {how}: {} characters, {} said, in {took:?}", answer.len(), got.len());
+    assert!(took < Duration::from_secs(10), "{line:?} in {took:?}");
 }

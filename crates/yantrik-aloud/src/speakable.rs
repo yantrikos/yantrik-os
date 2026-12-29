@@ -21,11 +21,18 @@ pub fn speak(sentence: &str) -> (Option<String>, bool) {
     let text: String = words.join(" ").chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect();
     let text = collapse(&text);
     // Nothing to hear without two letters, or only "a link" left over.
+    // A time, a number or a price alone is read as it is.
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    if letters >= 2 && text != "a link" && text != "a file" {
+    if (letters >= 2 || letters == 0 && text.chars().any(|c| c.is_ascii_digit())) && text != "a link" && text != "a file" {
         return (Some(text), left);
     }
     (None, left || sentence.chars().any(|c| c.is_alphanumeric()) && !is_only_code(sentence))
+}
+
+/// A text as the voice would have it, before its words are changed: tags and links taken out, no marks, no emoji. The judge of
+/// [`crate::codes`] reads it too, so that what the voice joins is never a thing the judge did not see.
+pub fn heard(text: &str) -> String {
+    markdown_links(&strip_tags(text)).chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect()
 }
 
 /// A sentence that is only a code span or a tag is no loss to a person: it was never for the ear.
@@ -95,7 +102,8 @@ fn markdown_links(s: &str) -> String {
 
 /// One word, said or changed or left out.
 fn word(w: &str) -> Option<String> {
-    let bare = w.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '*' | '_' | '~'));
+    let edge = |c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '*' | '_' | '~');
+    let bare = crate::speech::trim_edge_end(w.trim_start_matches(edge), edge);
     let core = bare.trim_end_matches(['.', ',', ';', ':', '!', '?']);
     let tail = &bare[core.len()..];
     let lower = core.to_ascii_lowercase();

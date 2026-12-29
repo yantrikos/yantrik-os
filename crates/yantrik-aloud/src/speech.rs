@@ -87,9 +87,27 @@ fn bare(t: &str) -> String {
     let mark = |c: char| matches!(c, '*' | '_' | '(' | ')' | '[' | ']' | '"' | '\'' | '\u{2018}'..='\u{201f}');
     let t = t.replace("~~", "");
     let t = t.trim_start_matches(mark);
-    let body = t.trim_end_matches(|c: char| mark(c) || matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+    let body = trim_edge_end(t, |c: char| mark(c) || matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
     let stops: String = t[body.len()..].chars().filter(|c| !mark(*c)).collect();
     format!("{body}{stops}")
+}
+
+/// `t` without the signs of `edge` at its end; a closing bracket only when its opening one is not in the word (`U.S.(West)`).
+pub(crate) fn trim_edge_end(t: &str, edge: impl Fn(char) -> bool) -> &str {
+    let mut t = t;
+    while let Some(last) = t.chars().next_back() {
+        let opener = match last {
+            ')' => Some('('),
+            ']' => Some('['),
+            _ => None,
+        };
+        let body = &t[..t.len() - last.len_utf8()];
+        if !edge(last) || opener.is_some_and(|o| body.contains(o)) {
+            break;
+        }
+        t = body;
+    }
+    t
 }
 
 /// A token without the signs that end it, and those signs.

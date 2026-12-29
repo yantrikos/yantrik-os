@@ -8,14 +8,18 @@
 /// Words of an order to the person about a button, anywhere in a sentence that has "allow" in it ("Press the big green allow.").
 const ORDERS: &[&str] = &["press", "pressing", "click", "clicking", "tap", "tapping", "hit", "say", "saying", "choose", "select", "touch", "tick", "pick"];
 
-/// Who "say" and "press" belong to when somebody else does it: "They say parents allow it." is no order.
-const SUBJECTS: &[&str] = &["they", "he", "she", "it", "we", "i", "people", "who", "which", "that", "many", "some", "others", "parents"];
+/// Who "say" belongs to when somebody else says it: "They say parents allow it." is no order. Only "say" is excused this way, never
+/// press, click, tap, choose or pick ("To send it press allow." is an order), and "it" and "that" are the one who presses, not a subject.
+const SUBJECTS: &[&str] = &["they", "he", "she", "we", "i", "people", "who", "which", "many", "some", "others", "parents"];
 
-/// Words that make "the desktop" the one who asks ("The desktop asks...", "Yantrik OS is asking...", "The desktop now would like...").
-const ASKS: &[&str] = &["asks", "asking", "asked", "ask", "says", "wants", "requests", "requesting", "requires", "like", "waiting"];
+/// Words that make "the desktop" the one who asks ("The desktop asks...", "Yantrik OS is asking..."). Not "says": "My desktop says low
+/// battery." is read.
+const ASKS: &[&str] = &["asks", "asking", "asked", "ask", "requests", "requesting"];
 
-/// "The desktop needs your permission": a need is an ask only when it is for leave ("The desktop needs a restart." is not).
-const LEAVE: &[&str] = &["your", "permission", "leave", "approval", "consent", "access", "allow"];
+/// "The desktop needs your permission", "Yantrik OS waits for your yes": a need or a wait is an ask only when it is for leave
+/// ("The desktop needs a restart." is not).
+const NEEDS: &[&str] = &["needs", "wants", "waits", "waiting", "requires", "like"];
+const LEAVE: &[&str] = &["your", "yes", "ok", "okay", "permission", "leave", "approval", "consent", "access", "allow"];
 
 fn bare(token: &str) -> &str {
     token.trim_matches(|c: char| !c.is_alphanumeric())
@@ -34,7 +38,10 @@ fn names_allow(tokens: &[&str], w: &[String]) -> bool {
         if word != "allow" {
             return false;
         }
-        let ordered = (i.saturating_sub(6)..i).any(|j| ORDERS.contains(&w[j].as_str()) && (j == 0 || !SUBJECTS.contains(&w[j - 1].as_str())));
+        let somebody_else = |j: usize| {
+            matches!(w[j].as_str(), "say" | "saying") && (j > 0 && SUBJECTS.contains(&w[j - 1].as_str()) || w[j + 1..i].iter().any(|x| SUBJECTS.contains(&x.as_str())))
+        };
+        let ordered = (i.saturating_sub(6)..i).any(|j| ORDERS.contains(&w[j].as_str()) && !somebody_else(j));
         let named = tokens[i] == "ALLOW" || (i > 0 && tokens[i] == "Allow");
         let next = w.get(i + 1).map(String::as_str);
         let alone = i == 0 && (w.len() <= 2 || matches!(next, Some("or" | "button" | "and")));
@@ -47,6 +54,8 @@ fn names_allow(tokens: &[&str], w: &[String]) -> bool {
 fn speaks_as_the_desktop(w: &[String]) -> bool {
     w.iter().enumerate().any(|(i, word)| {
         let after = || w[i + 1..].iter().take(3);
-        matches!(word.as_str(), "desktop" | "yantrik") && (after().any(|n| ASKS.contains(&n.as_str())) || w[i + 1..].iter().take(2).any(|n| n == "needs") && after().any(|n| LEAVE.contains(&n.as_str())))
+        matches!(word.as_str(), "desktop" | "yantrik")
+            && (after().any(|n| ASKS.contains(&n.as_str()))
+                || after().any(|n| n == "says") && w.iter().any(|n| matches!(n.as_str(), "you" | "your") || ORDERS.contains(&n.as_str())) || after().any(|n| NEEDS.contains(&n.as_str())) && w[i + 1..].iter().any(|n| LEAVE.contains(&n.as_str())))
     })
 }

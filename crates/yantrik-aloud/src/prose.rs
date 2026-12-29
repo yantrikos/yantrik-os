@@ -6,6 +6,7 @@
 //! the lines handed to the cutter, each line end as `\n`, list marks taken off, nothing glued and nothing rewritten. The judge
 //! of `codes` reads that, and not the sentences.
 
+use crate::digits::ascii_digits;
 use crate::sentence::Sentencer;
 use crate::speakable::is_emoji;
 
@@ -37,8 +38,17 @@ pub struct Prose {
     /// A word of a line that may turn out to be the name of a call (`web_search(query=`), held until it is known. A call is a name with
     /// `_`, `.` or `:` in it and a bracket whose first thing is a quote, `{`, `[` or `name=`.
     pending: String,
-    /// Everything that was handed to the cutter.
+    /// Everything that was handed to the cutter, and the lines that were skipped (see `end_line`).
     kept: String,
+    /// Every character of the line so far, and whether it may be kept if the line is skipped: not when a call that went over more than
+    /// one line is in it.
+    raw: String,
+    raw_ok: bool,
+    /// A call that begins as `name('` or `name("`: held until its quote closes. A quote that does not close on its line is no call, and
+    /// the held text is words after all.
+    probe: Option<String>,
+    /// A call was left out of this answer.
+    called: bool,
 }
 
 fn is_name_char(c: char) -> bool {
@@ -47,7 +57,7 @@ fn is_name_char(c: char) -> bool {
 
 impl Default for Prose {
     fn default() -> Self {
-        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false, pending: String::new(), kept: String::new() }
+        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false, pending: String::new(), kept: String::new(), raw: String::new(), raw_ok: true, probe: None, called: false }
     }
 }
 
@@ -103,6 +113,7 @@ impl Prose {
     pub fn finish(&mut self) -> Vec<String> {
         let rest = self.think.finish();
         let mut out = self.take(&rest);
+        self.abort_probe(&mut out);
         self.end_line(&mut out);
         out
     }
@@ -110,8 +121,26 @@ impl Prose {
     fn take(&mut self, text: &str) -> Vec<String> {
         let mut out = Vec::new();
         for ch in text.chars() {
+            if ch != '\n' {
+                self.raw.push(ch);
+            }
+            if self.block.is_some() && ch == '\n' && self.probe.is_some() {
+                self.abort_probe(&mut out);
+            }
             if let Some(block) = self.block.as_mut() {
-                if block.feed(ch) {
+                if ch == '\n' {
+                    self.raw_ok = false;
+                }
+                let quoted = block.quote.is_some();
+                let closed = block.feed(ch);
+                if let Some(held) = self.probe.as_mut() {
+                    held.push(ch);
+                    if quoted && block.quote.is_none() {
+                        self.probe = None;
+                        self.called = true;
+                    }
+                }
+                if closed {
                     self.block = None;
                 }
                 continue;
@@ -128,6 +157,7 @@ impl Prose {
                         let mut block = Block::default();
                         block.feed(ch);
                         self.block = Some(block);
+                        self.raw_ok = false;
                     }
                 }
                 Kind::Say => self.feed(ch, &mut out),
@@ -165,12 +195,17 @@ impl Prose {
     fn end_line(&mut self, out: &mut Vec<String>) {
         let mut said = self.kind == Kind::Say;
         if self.kind == Kind::Undecided {
-            if let Some(Kind::Say) = self.decide(true) {
-                let body = strip_marker(&self.line).to_string();
-                body.chars().for_each(|c| self.feed(c, out));
-                said = true;
+            match self.decide(true) {
+                Some(Kind::Say) => {
+                    let body = strip_marker(&self.line).to_string();
+                    body.chars().for_each(|c| self.feed(c, out));
+                    said = true;
+                }
+                Some(kind) => self.kind = kind,
+                None => {}
             }
         }
+        self.keep_skipped_line();
         // What was held back as a call's name is words after all. A line end always ends the sentence.
         self.let_go(out);
         out.extend(self.cut.flush());
@@ -178,10 +213,38 @@ impl Prose {
             self.kept.push('\n');
         }
         self.line.clear();
+        self.raw.clear();
+        self.raw_ok = true;
         self.lead = 0;
         self.lead_tab = false;
         self.opens_block = false;
         self.kind = Kind::Undecided;
+    }
+
+    /// A line that is not spoken still has words: a secret word in a tag, a link, a table's head, an indented line, code or a receipt
+    /// counts for the judge. Not thinking, a call or a step line. Each digit is written as `x`: its words count, its numbers are not
+    /// spoken and must not silence the rest (a table of prices).
+    fn keep_skipped_line(&mut self) {
+        let line = self.raw.trim();
+        let a_call = line.starts_with(STEP_MARK) || line.to_lowercase().starts_with(LABEL) || (line.starts_with(['{', '[']) && !line.contains("]("));
+        if self.kind != Kind::Skip || !self.raw_ok || a_call {
+            return;
+        }
+        self.kept.extend(ascii_digits(line).chars().map(|c| if c.is_ascii_digit() { 'x' } else { c }));
+        self.kept.push('\n');
+    }
+
+    /// The text held for a call whose quote never closed is words.
+    fn abort_probe(&mut self, out: &mut Vec<String>) {
+        if let Some(held) = self.probe.take() {
+            self.block = None;
+            held.chars().for_each(|c| self.emit(c, out));
+        }
+    }
+
+    /// Whether a call was left out of this answer.
+    pub fn dropped_a_call(&self) -> bool {
+        self.called
     }
 
     /// The kept text so far: every character handed to the cutter.
@@ -203,20 +266,25 @@ impl Prose {
     fn feed(&mut self, ch: char, out: &mut Vec<String>) {
         let open = self.pending.find('(');
         let arg = open.map_or("", |at| &self.pending[at + 1..]);
+        let ident = arg.trim();
+        let spaced_out = !ident.is_empty() && arg.ends_with(char::is_whitespace);
         let call = match open {
             None => false,
-            Some(_) if arg.is_empty() => matches!(ch, '"' | '\'' | '{' | '['),
-            Some(_) => ch == '=',
+            Some(_) if ident.is_empty() => matches!(ch, '"' | '\'' | '{' | '['),
+            Some(_) => matches!(ch, '=' | ':') && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
         };
         if call {
             let mut block = Block { depth: 1, parens: true, ..Block::default() };
             block.feed(ch);
+            // A quote may be no call: it is held until it closes.
+            self.probe = matches!(ch, '"' | '\'').then(|| format!("{}{ch}", self.pending));
             self.block = Some(block);
+            self.called |= self.probe.is_none();
             self.pending.clear();
         } else if self.pending.len() < 64
             && match open {
                 None => is_name_char(ch) || (ch == '(' && self.pending.contains(['_', '.', ':'])),
-                Some(_) => ch.is_ascii_alphabetic() || ch == '_' || (!arg.is_empty() && ch.is_ascii_alphanumeric()),
+                Some(_) => (ch.is_whitespace() && ch != '\n') || (!spaced_out && (ch.is_ascii_alphabetic() || ch == '_' || (!ident.is_empty() && ch.is_ascii_alphanumeric()))),
             }
         {
             self.pending.push(ch);

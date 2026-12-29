@@ -2,7 +2,7 @@
 //!
 //! A run is digits with at most three signs that are not letters between them; white space and a sign repeated count as one sign (space,
 //! line end, comma, slash, dot, dash, underscore, colon, anything). Real dates and times are taken out first, amounts are not.
-//! Twelve digits or more in one run, or the shape 3-2-4 (a social security number), is a secret.
+//! Twelve digits or more in one run, or the shape 3-2-4 (a social security number), is a secret; a run of years (1900 to 2099) is not.
 
 /// The code point of the zero of each script that has digits of its own (Arabic-Indic, Devanagari, Thai, full width, ...).
 const ZEROS: &[u32] = &[
@@ -74,11 +74,16 @@ fn without_dates_and_times(text: &str) -> String {
 }
 
 /// One run: how long each group of digits is, and the signs that stood before it.
-struct Run(Vec<(usize, String)>);
+struct Run(Vec<(usize, String, String)>);
 
 impl Run {
     fn digits(&self) -> usize {
         self.0.iter().map(|g| g.0).sum()
+    }
+
+    /// Two groups or more, each a year from 1900 to 2099 ("In 2023, 2024, 2025 it grew."): no card.
+    fn is_years(&self) -> bool {
+        self.0.len() >= 2 && self.0.iter().all(|g| g.0 == 4 && (1900..=2099).contains(&g.2.parse::<u32>().unwrap_or(0)))
     }
 
     /// The shape 3-2-4 anywhere in it, the two joins the same single sign.
@@ -90,17 +95,20 @@ impl Run {
 /// The runs of a folded text (digits of every script as `0`-`9`): digits with at most three signs between two groups; white space and a
 /// sign repeated count as one sign, and a letter ends a run.
 fn runs(text: &str) -> Vec<Run> {
-    let (mut out, mut groups): (Vec<Run>, Vec<(usize, String)>) = (Vec::new(), Vec::new());
+    let (mut out, mut groups): (Vec<Run>, Vec<(usize, String, String)>) = (Vec::new(), Vec::new());
     let (mut sep, mut signs, mut last) = (String::new(), 0, None::<char>);
     for c in text.chars() {
         if c.is_ascii_digit() {
             match groups.last_mut() {
-                Some(g) if sep.is_empty() => g.0 += 1,
+                Some(g) if sep.is_empty() => {
+                    g.0 += 1;
+                    g.2.push(c);
+                }
                 Some(_) if signs > 3 => {
                     out.push(Run(std::mem::take(&mut groups)));
-                    groups.push((1, String::new()));
+                    groups.push((1, String::new(), c.to_string()));
                 }
-                _ => groups.push((1, std::mem::take(&mut sep))),
+                _ => groups.push((1, std::mem::take(&mut sep), c.to_string())),
             }
             (sep, signs, last) = (String::new(), 0, None);
         } else if c.is_alphanumeric() {
@@ -123,7 +131,7 @@ fn runs(text: &str) -> Vec<Run> {
 
 /// Twelve digits or more in a run, or the shape 3-2-4 in one, once the real dates and times are taken out.
 pub fn has_a_long_run(text: &str) -> bool {
-    runs(&without_dates_and_times(text)).iter().any(|r| r.digits() >= 12 || r.is_shaped_like_a_social_security_number())
+    runs(&without_dates_and_times(text)).iter().any(|r| (r.digits() >= 12 && !r.is_years()) || r.is_shaped_like_a_social_security_number())
 }
 
 /// Three digits or more in one run, a word of letters and digits, or two number words in a row. Nothing is taken out first.

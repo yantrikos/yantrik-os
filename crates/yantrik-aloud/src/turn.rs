@@ -5,7 +5,7 @@
 //! (but a new message is still a way to be quiet: [`Aloud::begin`] ends what was said).
 
 use crate::allow;
-use crate::budget::{Admit, Budget};
+use crate::budget::{Admit, Budget, SENTENCES};
 use crate::codes;
 use crate::marks;
 use crate::prose::Prose;
@@ -40,6 +40,10 @@ pub struct Turn {
     waiting: Vec<String>,
     /// The judge said yes: nothing that waited is said, nor anything after it in this answer.
     hidden: bool,
+    /// Sentences the judge let go.
+    seen: usize,
+    /// Something of this answer was queued.
+    said_any: bool,
     /// A mind that writes no marks answers (the built-in companion, and every mind but Yantrik Mind in 1a): its answers stay on the
     /// screen, with no word about it, since nothing can judge them.
     unmarked: bool,
@@ -50,7 +54,7 @@ impl Aloud {
     pub fn begin_turn(&self, origin: Origin) -> Turn {
         let epoch = self.begin();
         let aloud = (origin == Origin::Spoken).then(|| self.clone());
-        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, question: String::new(), waiting: Vec::new(), hidden: false, unmarked: false }
+        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, question: String::new(), waiting: Vec::new(), hidden: false, seen: 0, said_any: false, unmarked: false }
     }
 }
 
@@ -114,6 +118,7 @@ impl Turn {
         self.code_named = false;
         self.waiting.clear();
         self.hidden = false;
+        self.seen = 0;
         self.push(whole);
     }
 
@@ -125,6 +130,10 @@ impl Turn {
         let sentences = self.prose.finish();
         self.waiting.extend(sentences);
         self.judge(true);
+        // A call that was the whole answer: the person is told where the answer is.
+        if self.prose.dropped_a_call() && !self.said_any && !self.screen_only {
+            self.name_the_screen();
+        }
         if self.screen_only && !self.unmarked && std::mem::take(&mut self.announce) {
             self.notice(PRIVATE_CHAT.to_string());
             return true;
@@ -151,6 +160,14 @@ impl Turn {
         if self.screen_only || (self.waiting.is_empty() && !ended) {
             return;
         }
+        // Six sentences have been let go, or the words are spent: nothing more is read, so the judge is not asked again (each ask reads
+        // the whole kept text, and a hundred thousand characters of short lines would be asked about for every line).
+        if !self.hidden && (self.seen >= SENTENCES || self.budget.spent()) {
+            if !std::mem::take(&mut self.waiting).is_empty() && self.budget.rest() == Admit::TellRest {
+                self.queue(THE_REST.to_string());
+            }
+            return;
+        }
         let kept = self.prose.kept();
         if !ended && kept.chars().rev().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_alphabetic()) {
             return;
@@ -165,6 +182,7 @@ impl Turn {
             }
             return;
         }
+        self.seen += self.waiting.len();
         for raw in std::mem::take(&mut self.waiting) {
             self.say(&raw);
         }
@@ -193,7 +211,10 @@ impl Turn {
 
     fn admit(&mut self, line: String) {
         match self.budget.admit(&line) {
-            Admit::Say => self.queue(line),
+            Admit::Say => {
+                self.said_any = true;
+                self.queue(line);
+            }
             Admit::TellRest => self.queue(THE_REST.to_string()),
             Admit::Nothing => {}
         }

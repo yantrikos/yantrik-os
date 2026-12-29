@@ -136,9 +136,8 @@ pub fn asking(words: &str) -> Asking {
 
 /// The id of the chat of the mind that answers and everything that chat has read, by name. An app entry of the safe list counts for any
 /// app that calls itself so: the shell does not check whether an app is ours, and a "calendar" that is not ours counts as one.
-fn chat(mind: &str) -> (String, Vec<String>) {
-    let scope = crate::taint_scope::current(mind);
-    (scope.id, scope.read)
+fn chat(mind: &str) -> crate::taint_scope::Scope {
+    crate::taint_scope::current(mind)
 }
 
 /// The chats that were told, once each, that they are private (`yantrik_aloud::PRIVATE_CHAT`), however the person goes back and forth:
@@ -180,6 +179,15 @@ pub fn begin(source: Source) -> Option<Listening> {
         Source::Program => Origin::Program,
     };
     let turn = speaker().begin_turn(origin);
+    // A mind that does not say it marks what it recalls answers in this chat, a typed turn too: the chat is noted, in its scope.
+    if origin != Origin::Program {
+        if let Some(host) = crate::wire::harness::host() {
+            let mind = host.active_id();
+            if !host.marks_recall(&mind) {
+                crate::taint_scope::note_unmarked(&mind);
+            }
+        }
+    }
     (origin == Origin::Spoken).then(|| {
         // Is there a sound output? Asked again at the start of every spoken answer.
         crate::aloud_voice::look_again();
@@ -223,16 +231,16 @@ impl Listening {
     /// What the chat of that mind has read, all of it: asked again with every piece, so that a read made while the answer is coming counts.
     fn marks(&mut self) {
         let Some(mind) = self.mind.as_deref().filter(|_| self.marks_recall) else { return };
-        let (id, reads) = chat(mind);
-        // A chat handed over from a mind that marks nothing stays on the screen, with no word about it, until New chat.
-        if crate::aloud_handover::is_unmarked(&id) {
+        let scope = chat(mind);
+        // A chat in which a mind that marks nothing answered stays on the screen, with no word about it, until New chat.
+        if scope.unmarked {
             self.turn.unmarked();
             return;
         }
-        let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&id);
+        let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&scope.id);
         self.turn.announce_private(!told);
-        self.turn.chat_reads(&reads, crate::taint_scope::READS_KEPT);
-        self.chat = id;
+        self.turn.chat_reads(&scope.read, crate::taint_scope::READS_KEPT);
+        self.chat = scope.id;
     }
 
     pub fn push(&mut self, piece: &str) {

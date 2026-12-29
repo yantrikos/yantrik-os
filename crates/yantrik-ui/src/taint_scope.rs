@@ -85,6 +85,10 @@ pub struct Scope {
     /// that cannot be read counts as having it ([`UNREADABLE`]).
     #[serde(default)]
     pub outside: Vec<String>,
+    /// A mind that does not say it marks what it recalls (`marks_recall`) answered in this conversation, typed turns too, or one that
+    /// did was handed over from (#2111): its answers are not read aloud. A New chat is a new scope, and ends it.
+    #[serde(default)]
+    pub unmarked: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -150,7 +154,7 @@ impl Scopes {
             return scope.clone();
         }
         let lost = |lost: bool| if lost { vec![UNREADABLE.to_string()] } else { Vec::new() };
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read: lost(self.record_lost), outside: lost(self.record_lost) };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read: lost(self.record_lost), outside: lost(self.record_lost), unmarked: false };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -159,7 +163,7 @@ impl Scopes {
     /// The person pressed + in the Lens while `harness` was answering: a scope that has read
     /// nothing. The only way any read is ever taken away.
     pub fn begin_by_person(&mut self, harness: &str) -> Scope {
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new(), outside: Vec::new() };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new(), outside: Vec::new(), unmarked: false };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -187,6 +191,16 @@ impl Scopes {
             self.save();
         }
         scope
+    }
+
+    /// A mind that marks nothing answers in `harness`'s conversation: its answers stay on the screen until a new one. Only ever adds.
+    pub fn note_unmarked(&mut self, harness: &str) {
+        let mut scope = self.current(harness);
+        if !scope.unmarked {
+            scope.unmarked = true;
+            self.scopes.insert(harness.to_string(), scope);
+            self.save();
+        }
     }
 
     fn save(&self) {
@@ -260,6 +274,11 @@ pub fn mark_outside(harness: &str, what: &str) -> Scope {
     scopes().mark_outside(harness, what)
 }
 
+/// See [`Scopes::note_unmarked`].
+pub fn note_unmarked(harness: &str) {
+    scopes().note_unmarked(harness);
+}
+
 /// See [`Scopes::begin_by_person`]. Called from the Lens's + and from nowhere else; a test reads
 /// the source to keep it that way.
 pub fn begin_by_person(harness: &str) -> Scope {
@@ -319,6 +338,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(FILE)
+    }
+
+    /// A chat in which a mind that marks nothing answered stays unmarked, across a restart, until the person's + (#2111).
+    #[test]
+    fn a_chat_noted_as_unmarked_stays_so_across_a_restart_until_a_new_conversation() {
+        let path = scratch("unmarked");
+        let mut s = Scopes::load(path.clone());
+        let id = s.current("mind").id;
+        assert!(!s.current("mind").unmarked);
+        s.note_unmarked("mind");
+        assert!(s.current("mind").unmarked && s.current("mind").id == id);
+        let mut again = Scopes::load(path);
+        assert!(again.current("mind").unmarked, "the note stands in the file that holds the scope");
+        let fresh = again.begin_by_person("mind");
+        assert!(!fresh.unmarked && fresh.id != id, "a new chat is a new id with no note");
     }
 
     /// Reads made in a conversation stay with it, however often it is asked.

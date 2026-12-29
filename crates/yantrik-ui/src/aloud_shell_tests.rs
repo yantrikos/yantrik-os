@@ -358,15 +358,21 @@ fn the_end_of_the_shell_closes_the_voice_under_the_lock_that_a_program_is_kept_u
 }
 
 #[test]
-fn a_chat_handed_over_from_a_mind_that_marks_nothing_stays_on_the_screen_until_new_chat() {
-    // The hand-over asks the host what the mind it comes from said when it attached, not its name, and keeps the chat it lands in by its id.
+fn a_chat_a_mind_that_marks_nothing_answered_in_stays_on_the_screen_until_new_chat() {
+    // `begin` notes the chat in its scope whenever the mind that answers does not say it marks what it recalls: typed turns too, and the
+    // old engine that has the same name as the front.
+    let begin = between(include_str!("aloud_shell.rs"), "pub fn begin(", "(origin == Origin::Spoken)");
+    assert!(begin.contains("origin != Origin::Program") && begin.contains("!host.marks_recall(&mind)") && begin.contains("taint_scope::note_unmarked(&mind)"), "{begin}");
+    // The hand-over lands in a chat that is unmarked when the one it comes from is (the way back too), by the scope and not by a list.
     let seat = include_str!("seat.rs").split("#[cfg(test)]").next().unwrap();
     let between_minds = between(seat, "pub fn between_minds(", "\n}\n");
-    assert!(between_minds.contains("host.marks_recall(from)") && between_minds.contains("aloud_handover::handed_over(marks, &taint_scope::current(to).id)"), "{between_minds}");
+    assert!(between_minds.contains("taint_scope::current(from).unmarked") && between_minds.contains("taint_scope::note_unmarked(to)"), "{between_minds}");
     assert!(include_str!("wire/chat.rs").contains("crate::seat::between_minds(&handover.from_harness, &active)"), "the hand-over of the chat goes through it");
-    // The speaker asks it with every piece and the end, and says nothing about it.
+    // The speaker asks the scope with every piece and the end, and says nothing about it.
     let marks = between(include_str!("aloud_shell.rs"), "fn marks(&mut self)", "\n    }\n");
-    assert!(marks.contains("aloud_handover::is_unmarked(&id)") && marks.contains("self.turn.unmarked()"), "{marks}");
-    // New chat is a new id, so it ends it: the scope the person's + begins has a fresh id.
-    assert!(between(include_str!("taint_scope.rs"), "pub fn begin_by_person(&mut self", "\n    }\n").contains("(self.fresh_id)()"));
+    assert!(marks.contains("scope.unmarked") && marks.contains("self.turn.unmarked()"), "{marks}");
+    // New chat is a new scope, with a fresh id and nothing noted.
+    let taint = include_str!("taint_scope.rs");
+    assert!(between(taint, "pub fn begin_by_person(&mut self", "\n    }\n").contains("unmarked: false"));
+    assert!(!include_str!("main.rs").contains("mod aloud_handover"));
 }

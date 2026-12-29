@@ -14,7 +14,10 @@
 //! Named limits: it errs toward the screen ("pin it to the top", "Unicode 15 has 149,813 characters"). It misses a value said well before
 //! its word ("It is 4821. That is your locker code." is spoken up to the second sentence), a password after an everyday word ("pass is
 //! bluehorse"), a code of two digits, and a bank account number with letters in it. Number words are listed in English, German and Spanish
-//! only; dates and times that are real are not counted as runs.
+//! only; dates and times that are real are not counted as runs. Two more: a code more than 100 characters after its word is not seen
+//! (the text between them is not a value), and a run of years from 1900 to 2099 is no card ("In 2023, 2024, 2025 it grew.").
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::digits::{ascii_digits, has_a_long_run, holds_a_value, words_in_a_row};
 
@@ -51,11 +54,11 @@ const WEAK_RUN: &[&str] = &["\u{915}\u{94b}\u{921}", "\u{643}\u{631}\u{645}\u{63
 const HARMLESS_CODES: &[&str] = &["error", "area", "country", "postal", "zip", "dress", "source", "status", "exit", "bar", "qr"];
 const HARMLESS_KEYS: &[&str] = &["point", "points", "date", "dates", "thing", "things", "idea", "ideas", "figure", "figures", "person", "people"];
 
-/// Lower case, white space collapsed, digits of every script as `0`-`9`, accents and combining signs folded away, signs of no width and
+/// Compatibility forms made plain first (NFKC: `H\u{2084}\u{2088}`, `\u{2460}\u{2461}`, full width letters), lower case, white space collapsed, digits of every script as `0`-`9`, accents and combining signs folded away, signs of no width and
 /// `*`, backticks and `~` taken out ("pass**word**", "**4111** 1111"), and the dots between single letters ("P.I.N."): the text as it is heard.
 fn fold(s: &str) -> String {
     let mut out: Vec<char> = Vec::with_capacity(s.len());
-    for c in ascii_digits(s).chars().flat_map(char::to_lowercase) {
+    for c in ascii_digits(&s.nfkc().collect::<String>()).chars().flat_map(char::to_lowercase) {
         match c {
             '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => {}
             '\u{300}'..='\u{36f}' | '*' | '`' | '~' => {}
@@ -156,12 +159,19 @@ fn has_weak(text: &str) -> bool {
 
 /// Whether this answer, as it was written, stays on the screen. `question` is the person's, `text` is the kept text of the answer (every
 /// line the cutter was given, line ends as `\n`), or the part of it that is whole words. No memory: the same two texts, the same answer.
+///
+/// The kept text is asked about twice: as it is, and as the voice would have it (tags, links, marks and emoji out, made by the voice's own
+/// functions in [`crate::speakable::heard`]): what the voice joins can never be a thing the judge did not see.
 pub fn hidden(question: &str, text: &str) -> bool {
-    let (question, text) = (fold(question), fold(text));
-    strong_in(&question)
-        || strong_in(&text)
-        || has_a_long_run(&text)
-        || words_in_a_row(&text) >= 4
-        || (has_weak(&question) && holds_a_value(&text))
-        || near_a_weak_word(&text, holds_a_value)
+    let question = fold(question);
+    asked(&question, &fold(text)) || asked(&question, &fold(&crate::speakable::heard(text)))
+}
+
+fn asked(question: &str, text: &str) -> bool {
+    strong_in(question)
+        || strong_in(text)
+        || has_a_long_run(text)
+        || words_in_a_row(text) >= 4
+        || (has_weak(question) && holds_a_value(text))
+        || near_a_weak_word(text, holds_a_value)
 }

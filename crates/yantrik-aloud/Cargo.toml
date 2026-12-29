@@ -7,3 +7,4 @@ description = "An answer to a spoken request, read aloud: what is said, sentence
 # No UI, no sound card and no model: words in, sentences out, and a queue that hands them to a voice
 # it is given. The shell (crates/yantrik-ui) gives it the voice, the lock and the marks of the turn.
 [dependencies]
+unicode-normalization = { workspace = true }

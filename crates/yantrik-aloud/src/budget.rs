@@ -22,6 +22,17 @@ pub enum Admit {
 }
 
 impl Budget {
+    /// Nothing more will be read: six sentences or the words are spent.
+    pub fn spent(&self) -> bool {
+        self.said >= SENTENCES || self.words >= WORDS
+    }
+
+    /// More arrived than is read: tell once that the rest is on the screen, and read nothing.
+    pub fn rest(&mut self) -> Admit {
+        self.said = self.said.max(SENTENCES);
+        self.admit("")
+    }
+
     /// A sentence arrived.
     pub fn admit(&mut self, sentence: &str) -> Admit {
         if self.said >= SENTENCES || self.words >= WORDS {
