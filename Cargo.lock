@@ -11162,6 +11162,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-aloud"
+version = "0.1.0"
+
+[[package]]
 name = "yantrik-app"
 version = "0.1.0"
 dependencies = [
