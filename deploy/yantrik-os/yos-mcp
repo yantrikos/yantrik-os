@@ -3899,14 +3899,7 @@ def _guard_act(args, wire=None):
             "args_json": bound,
             "requester": requester_name(state),
         }
-        note = ("Nobody was asked about this. The desktop is in `%s` mode%s, so it ran straight "
-                "away; in `ask` mode this would have put a card in front of the person. It has "
-                "been written into the machine's record of unasked actions, which they can read "
-                "from the mode chip in the status bar. Report it as something you did, not as "
-                "something you were permitted."
-                % (mode, " and they have allowed %s.%s for this session" % (app, action)
-                   if covered else " and this machine's administrator allows %s.%s without a "
-                   "card" % (app, action) if by_standing else ""))
+        note = unasked_note(mode, covered, by_standing, app, action)
         return None, join(unreadable, note), audit, None
 
     # Why there is a card at all, when the mode the person chose would otherwise have run this: asked of
@@ -4657,6 +4650,36 @@ def policy_answer(refusal):
     the text because minds, graders and the self-test already look for it.
     """
     return "REFUSED — nothing was run. refused: " + refusal
+
+
+# The notice before an unasked act's answer (#2153). It is four lines, and in Bypass every act of a turn carried it. The bridge
+# cannot see the person's turn from here, so a turn is what it can see: calls close together, in one scope (`_SCOPE`, which the
+# desktop moves with the conversation). The first call of one gets the whole notice; the rest, one short line. A pause longer
+# than the gap, or another scope, begins a turn again, so the mistake it can make is a whole notice too many and never a
+# first one missing.
+UNASKED_TURN_GAP = 90.0
+_UNASKED_TURN = {"at": None, "scope": None}
+_UNASKED_LOCK = threading.Lock()
+
+
+def unasked_note(mode, covered, by_standing, app, action, now=None, scope=None):
+    """What an act that ran without a card tells the mind: in full the first time in a turn, one line after."""
+    now = time.monotonic() if now is None else now
+    scope = _SCOPE["id"] if scope is None else scope
+    with _UNASKED_LOCK:
+        again = (_UNASKED_TURN["at"] is not None and _UNASKED_TURN["scope"] == scope
+                 and 0 <= now - _UNASKED_TURN["at"] <= UNASKED_TURN_GAP)
+        _UNASKED_TURN["at"], _UNASKED_TURN["scope"] = now, scope
+    allowed = (" and they have allowed %s.%s for this session" % (app, action) if covered
+               else " and this machine's administrator allows %s.%s without a card" % (app, action) if by_standing else "")
+    if again:
+        return ("Nobody was asked about this either: the desktop is in `%s` mode%s; it is in the machine's record of unasked "
+                "actions. Report it as something you did." % (mode, allowed))
+    return ("Nobody was asked about this. The desktop is in `%s` mode%s, so it ran straight "
+            "away; in `ask` mode this would have put a card in front of the person. It has "
+            "been written into the machine's record of unasked actions, which they can read "
+            "from the mode chip in the status bar. Report it as something you did, not as "
+            "something you were permitted." % (mode, allowed))
 
 
 def prefix(note, text):

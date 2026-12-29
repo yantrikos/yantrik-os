@@ -85,14 +85,17 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     let with_browser = yantrik_shell_core::show_browser::with_browser(catalogue, crate::wire::browser_launch::find_browser().is_some());
     let (attached, situation) = crate::show_turn::place(ui, &with_browser);
     let shown = decide(name, &situation)?;
-    check_launchable(&shown.app_id, catalogue)?;
+    // The name the person's words were found under launches as it always did; only the browser, which is a route
+    // and no entry, is launched by the id it was found as (#2153).
+    let target = if shown.app_id == "browser" { "browser" } else { name };
+    check_launchable(target, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown(attached.as_ref());
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
-    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(shown.app_id.as_str().into())));
+    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(target.into())));
     Ok(serde_json::json!({
         "shown": shown.app_id,
         "receipt": shown.receipt,
