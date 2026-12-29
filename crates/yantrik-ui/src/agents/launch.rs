@@ -118,6 +118,7 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
     meta.parent = parent.cloned();
     meta.role = how.role;
     meta.recipe = how.recipe;
+    tell_owed_new(host, &agent); // a mind that holds one conversation answers a new task in it
     let (answer, key) = match super::durable::send_visible(
         host, &meta, turn(prompt), proof.as_ref(), how.role_digest.as_deref(), prompt, false,
     ) {
@@ -194,15 +195,18 @@ pub fn tell_owed_new(host: &Host, agent: &AgentId) {
     if super::store().read(|s| s.new_owed(agent)).is_none() {
         return;
     }
-    let turn = Turn::new("/new".to_string());
-    let answer = if host.active_id() == agent.harness() { Ok(host.send(turn)) } else { host.send_to(agent, turn) };
-    let Ok(answer) = answer else { return };
+    let Ok(answer) = host.send_to(agent, Turn::new("/new".to_string())) else { return };
     let agent = agent.clone();
     std::thread::spawn(move || {
         if forgot(answer) {
             // Past the person's press, kept with the fence: only then does a scope that has read nothing begin.
             super::store().new_confirmed(&agent, || {
                 crate::taint_scope::begin_by_person(agent.harness());
+                // What the others read in the new chat goes with it when the chat is handed over, and that may have been done a moment ago,
+                // for the word this `/new` stands before: it is copied again, onto the clean list.
+                for other in super::store().read(|s| s.others_in_this_chat(&agent)) {
+                    crate::seat::between_minds(other.harness(), agent.harness());
+                }
             });
         }
     });
@@ -341,8 +345,9 @@ fn stop_one(host: &Host, agent: &AgentId) -> Stopped {
 fn halt(host: &Host, agent: &AgentId) -> Stopped {
     let killed = crate::control_agent_terminal::jobs().kill_agent(agent);
     let stopped = host.stop_agent(agent);
-    // Stopped, it acts no more; its token names nothing now either.
+    // Stopped, it acts no more; its token names nothing now either. And a mind that comes back does not go on with it.
     super::reaches::release(agent);
+    super::store().not_carried_on(agent);
     Stopped { stopped, commands: killed.len(), approvals: withdraw(agent), children: Vec::new() }
 }
 

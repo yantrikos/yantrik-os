@@ -242,7 +242,7 @@ fn a_file_without_a_fence_is_shown_and_not_handed_over() {
 
 /// New chat is new for every mind that has something of the old chat, whoever is answering at the press.
 #[test]
-fn every_mind_that_spoke_since_the_last_new_chat_is_owed_the_next_one() {
+fn every_mind_that_has_a_chat_is_owed_the_new_one() {
     let clock = clock_at(1_000);
     let mut store = store_at(clock.clone());
     let hermes = AgentId::new("hermes", AgentId::MAIN);
@@ -254,7 +254,12 @@ fn every_mind_that_spoke_since_the_last_new_chat_is_owed_the_next_one() {
     clock.store(1_010, Ordering::SeqCst);
     speak(&mut store, "mind", "hello", "hi", false);
     store.new_conversation(Some(&mind()), false);
-    assert_eq!((store.new_owed(&hermes), store.new_owed(&mind())), (None, Some(false)), "Hermes has said nothing since it was told");
+    assert_eq!((store.new_owed(&hermes), store.new_owed(&mind())), (Some(false), Some(false)), "a program's: nobody's reads go");
+    assert!(store.others_in_this_chat(&hermes).is_empty(), "nobody has spoken in the new chat");
+    clock.store(1_020, Ordering::SeqCst);
+    speak(&mut store, "mind", "what does the mail say", "It is from Ravi", false);
+    assert_eq!(store.others_in_this_chat(&hermes), [mind()], "what it has read goes to the next mind with the chat");
+    assert!(store.others_in_this_chat(&mind()).is_empty());
     store.new_conversation(None, true);
     assert_eq!(store.new_owed(&mind()), Some(true), "one that has not confirmed the last one is still owed, and the person pressed now");
 }

@@ -9,11 +9,23 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// The process that set the handler: a child has it too, with the same pipe, from its fork to its exec.
+static OURS: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn told(_: libc::c_int) {
     let byte = 1u8;
-    // SAFETY: `write` may be called in a signal handler; the pipe stays open for the life of the process.
-    unsafe { libc::write(WAKE.load(Ordering::SeqCst), std::ptr::addr_of!(byte).cast(), 1) };
+    // SAFETY: only what may be called in a signal handler, and `errno` is put back for the code it came in the middle of. The pipe stays open
+    // for the life of the process.
+    unsafe {
+        if libc::getpid() != OURS.load(Ordering::SeqCst) {
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::raise(libc::SIGTERM);
+            return;
+        }
+        let errno = *libc::__errno_location();
+        libc::write(WAKE.load(Ordering::SeqCst), std::ptr::addr_of!(byte).cast(), 1);
+        *libc::__errno_location() = errno;
+    }
 }
 
 /// Do `work` once when SIGTERM comes, then end by it. Called once, at the start; it says in the log when it could not be set up.
@@ -26,6 +38,8 @@ pub fn on_term(work: impl FnOnce() + Send + 'static) {
     // SAFETY: the reading end was just made and nobody else has it.
     let read = unsafe { OwnedFd::from_raw_fd(ends[0]) };
     WAKE.store(ends[1], Ordering::SeqCst);
+    // SAFETY: always succeeds.
+    OURS.store(unsafe { libc::getpid() }, Ordering::SeqCst);
     let waits = std::thread::Builder::new().name("last-words".into()).spawn(move || {
         let mut byte = 0u8;
         // SAFETY: one byte is read into `byte`.

@@ -8,14 +8,12 @@ use super::*;
 
 impl Store {
     /// The person started a new conversation: what every mind has said so far stays in its history, and none of it is handed over to the
-    /// next mind spoken to. `/new` is owed to `active`, the agent of the mind that is answering, and to every other mind whose chat has
-    /// said something since the last New chat: it may be away, or not the one that is chosen now, and would come back with the old chat.
-    /// `by_press`: the person pressed for it. Until a mind confirms it (`new_confirmed`) it is owed, after a start of the shell too, and it is
+    /// next mind spoken to. `/new` is owed to `active`, the agent of the mind that is answering, and to every other mind that has a chat: it
+    /// may be away, or not the one that is chosen now, and would come back with the old one. `by_press`: the person pressed for it. Until a mind confirms it (`new_confirmed`) it is owed, after a start of the shell too, and it is
     /// told before its next word (`launch::tell_owed_new`).
     pub fn new_conversation(&mut self, active: Option<&AgentId>, by_press: bool) {
-        let spoke = |a: &&Agent| a.meta.id.conversation() == AgentId::MAIN && a.turns.last().is_some_and(|t| t.n > self.fence(&a.meta.id) || self.unfenced.contains(&a.meta.id));
-        let told: BTreeSet<AgentId> = self.agents.iter().filter(spoke).map(|a| a.meta.id.clone()).chain(self.owed.keys().cloned()).chain(active.cloned()).collect();
-        for id in told {
+        let with_a_chat = self.agents.iter().filter(|a| a.meta.id.conversation() == AgentId::MAIN && !a.turns.is_empty()).map(|a| a.meta.id.clone());
+        for id in with_a_chat.chain(active.cloned()).collect::<Vec<_>>() {
             *self.owed.entry(id).or_insert(false) |= by_press;
         }
         self.fence = self.agents.iter().filter_map(|a| Some((a.meta.id.clone(), a.turns.last()?.n))).collect();
@@ -37,6 +35,12 @@ impl Store {
         self.dirty.insert(id.clone());
         self.revision += 1;
         Some(by_press)
+    }
+
+    /// The other minds that have spoken in the chat that stands on the screen: since the last New chat.
+    pub fn others_in_this_chat(&self, id: &AgentId) -> Vec<AgentId> {
+        let spoke = |a: &&Agent| a.meta.id.conversation() == AgentId::MAIN && a.turns.last().is_some_and(|t| t.n > self.fence(&a.meta.id));
+        self.agents.iter().filter(spoke).map(|a| a.meta.id.clone()).filter(|other| other != id).collect()
     }
 
     /// Whether the saved question `key` of `id` was asked at or before the last New chat. It is not picked up again after a start of the

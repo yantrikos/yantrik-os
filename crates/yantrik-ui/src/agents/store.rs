@@ -591,6 +591,14 @@ impl Store {
     }
 
     /// A line from the shell into the session: "Stop asked", "the turn failed: …".
+    /// `id` was stopped: a turn that the end of the desktop had cut off is not gone on with when its mind comes back (`Agent::may_carry_on`).
+    pub fn not_carried_on(&mut self, id: &AgentId) {
+        let Some(turn) = self.agents.iter_mut().find(|a| &a.meta.id == id).and_then(|a| a.turns.last_mut()).filter(|t| t.lost) else { return };
+        turn.lost = false;
+        self.dirty.insert(id.clone());
+        self.revision += 1;
+    }
+
     pub fn note(&mut self, id: &AgentId, text: &str) {
         let Some(i) = self.index(id) else { return };
         let now = self.now();
@@ -2438,6 +2446,9 @@ mod tests {
         let mut read_again = Store::load(&dir, Box::new(|| 1_800_000_000));
         let cut_off = &mut read_again.agents[0];
         assert!(cut_off.may_carry_on(), "cut off in an answer: a mind that comes back goes on with it");
+        let mut stopped = Store::load(&dir, Box::new(|| 1_800_000_000));
+        stopped.not_carried_on(&pi);
+        assert!(!stopped.agent(&pi).unwrap().may_carry_on(), "but not when the person stopped it meanwhile");
         cut_off.meta.role = Some(RoleMeta { id: "reviewer".into(), name: "Reviewer".into(), reach: "notes".into(), reach_words: String::new(), turns: 1, minutes: 1 });
         assert!(!cut_off.may_carry_on(), "its role's limits were in the memory of the desktop that is gone");
         cut_off.meta.role = None;

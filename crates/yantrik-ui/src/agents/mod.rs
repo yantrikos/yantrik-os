@@ -244,6 +244,11 @@ impl Agents {
         self.lock().trail_call(id, call)
     }
 
+    /// See [`Store::not_carried_on`].
+    pub fn not_carried_on(&self, id: &AgentId) {
+        self.lock().not_carried_on(id)
+    }
+
     pub fn note(&self, id: &AgentId, text: &str) {
         self.lock().note(id, text)
     }
