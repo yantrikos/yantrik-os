@@ -57,7 +57,7 @@ pub fn request_body(words: &str) -> Value {
 /// Words that may be asked: one line, 1 to [`MOST_WORDS`] characters, no control or hidden character.
 pub fn words_ok(words: &str) -> bool {
     let n = words.chars().count();
-    n >= 1 && n <= MOST_WORDS && words.trim() == words && !words.chars().any(char::is_control) && shown_text(words) == words
+    (1..=MOST_WORDS).contains(&n) && words.trim() == words && !words.chars().any(char::is_control) && shown_text(words) == words
 }
 
 /// The usable results of the account's reply, at most [`MOST_RESULTS`].

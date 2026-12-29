@@ -1809,7 +1809,7 @@ WAIT_MARGIN = 20
 MAIL_ASKED = "send_mail_asked"
 # The shell's web actions raise their own card as mail does (#2049): the whole of one is the card's life and the request.
 WEB_ASKED = ("web_search", "web_fetch")
-WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200, "send_mail_asked": 215, "web_search": 290, "web_fetch": 290}
+WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200, "send_mail_asked": 215, "web_search": 320, "web_fetch": 290}
 
 
 def act_timeout(action, args):

@@ -2651,9 +2651,10 @@ MAIL_ASKED = "send_mail_asked"
 MAIL_NAMES = ("send_mail", MAIL_ASKED)
 MAIL_ASKED_TIMEOUT = 250
 # The two web actions the shell asks for itself (#2049): sent as they are, with no card of this bridge's. The shell waits for the person
-# 125 s, the browser's start gets 75 s and the request 80 s (`WAITING_ACTIONS`: 290), and this is what `yos` is given.
+# 125 s, the account's own search 25 s (#2121), the browser's start 75 s and the request 80 s (`WAITING_ACTIONS`: 320 for a search, 290
+# for a page), and this is what `yos` is given.
 WEB_NAMES = ("web_search", "web_fetch")
-WEB_ASKED_TIMEOUT = 320
+WEB_ASKED_TIMEOUT = 345
 
 
 def mail_wire(mail):
@@ -4461,7 +4462,7 @@ def run_tool_once(tool, args, present=None):
     if mail_asked:
         timeout = MAIL_ASKED_TIMEOUT   # the person is waited for: the card's life, and the send
     if web_asked:
-        timeout = WEB_ASKED_TIMEOUT    # the card's life and the request, as the shell's `WAITING_ACTIONS` holds them (290 s)
+        timeout = WEB_ASKED_TIMEOUT    # the card's life and the request, as the shell's `WAITING_ACTIONS` holds them (320 s)
     if agent_call and args.get("action") in AGENT_WAITING:
         # The shell answers these when the command ends or its `wait` runs out, so the act is
         # given that long and a margin, not a flat minute: `yos` itself allows `wait + 20`.
