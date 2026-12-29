@@ -23,6 +23,7 @@
 //! behind them; a session saved without a fence that reads has none handed over at all.
 
 use super::model::{Agent, AgentId, CallState, Item, Turn};
+use super::handover_words::quoted;
 use super::progress;
 use super::store::Store;
 use yantrik_harness::ChatStanding;
@@ -41,6 +42,23 @@ pub struct Handover {
     pub from_harness: String,
     /// The bracketed paragraph put in front of the person's words for the new mind.
     pub told: String,
+    /// The same mind is given its own chat again (after a restart), and not a chat that came from another mind.
+    pub again: bool,
+}
+
+/// The desktop's line in the chat when the conversation changes hands, or none when it does not: the same mind given its own chat after
+/// a restart is no switch, and nothing is said then (#2128).
+pub fn switch_line(mind: &str, handover: &Handover) -> Option<String> {
+    (!handover.again).then(|| format!("Now talking to {mind}. It has been told what you and {} said, so you can carry on.", handover.from))
+}
+
+/// How far ahead of now a turn's time may be before the clock is taken to have gone back.
+const CLOCK_SLACK: u64 = 5 * 60;
+
+/// Whether a turn at `when` is recent enough to be handed over: not older than [`STALE_SECS`], and not more than five minutes ahead of
+/// now (a clock that went back is not "just now"). No time is too old.
+pub fn fresh(when: u64, now: u64) -> bool {
+    when != 0 && when <= now.saturating_add(CLOCK_SLACK) && now.saturating_sub(when) <= STALE_SECS
 }
 
 /// The handover for a word about to go to `active`'s conversation, or None when `active` spoke
@@ -58,25 +76,32 @@ pub fn for_turn_at(store: &Store, active: &str, now: u64, standing: Option<ChatS
     let agents = store.agents();
     let mine = AgentId::new(active, AgentId::MAIN);
     let me = agents.iter().find(|a| a.meta.id == mine);
-    let my_last = me.map(last_spoke).unwrap_or(0);
+    // Who spoke last, and when, is read on the turns that would be handed over (`since_new`): not on a program's word, nor on what stands
+    // before the last New chat. The six hours are measured on the same turn.
+    let mine_since = me.map(|a| since_new(store, a)).unwrap_or_default();
+    let my_last = me.map_or(0, |a| when(a, &mine_since));
     let other = agents
         .iter()
         .filter(|a| a.meta.id.conversation() == AgentId::MAIN && a.meta.id.harness() != active)
         .map(|a| (a, since_new(store, a)))
         .filter(|(_, since)| !since.is_empty())
-        .max_by_key(|(a, _)| last_spoke(a));
+        .max_by_key(|(a, since)| when(a, since));
     if let Some((previous, since)) = other {
-        let when = last_spoke(previous);
-        if when > my_last && now.saturating_sub(when) <= STALE_SECS {
-            return Some(Handover { from: previous.meta.mind.clone(), from_harness: previous.meta.id.harness().to_string(), told: told(previous, since, now) });
+        let at = when(previous, &since);
+        if at > my_last && fresh(at, now) {
+            return Some(Handover {
+                from: previous.meta.mind.clone(),
+                from_harness: previous.meta.id.harness().to_string(),
+                told: told(previous, since, now),
+                again: false,
+            });
         }
     }
     let me = me?;
-    let since = since_new(store, me);
-    if since.is_empty() || now.saturating_sub(my_last) > STALE_SECS || !started_again(store, &mine, standing) {
+    if mine_since.is_empty() || !fresh(my_last, now) || !started_again(store, &mine, standing) {
         return None;
     }
-    Some(Handover { from: me.meta.mind.clone(), from_harness: active.to_string(), told: told_again(me, since) })
+    Some(Handover { from: me.meta.mind.clone(), from_harness: active.to_string(), told: told_again(me, mine_since), again: true })
 }
 
 /// Whether `mine`'s harness is in an attach its chat has not sent a word to, and does not have the chat itself.
@@ -107,9 +132,9 @@ fn since_new<'a>(store: &Store, agent: &'a Agent) -> Vec<&'a Turn> {
     agent.turns.iter().filter(|t| t.n > fence && !store.is_outside(&agent.meta.id, t.n)).collect()
 }
 
-/// When anything was last said in an agent's conversation.
-fn last_spoke(agent: &Agent) -> u64 {
-    agent.turns.last().map(|t| turn_time(t, agent.touched)).unwrap_or(0)
+/// When the last of `since` (the turns that would be handed over) was alive; 0 when there is none.
+fn when(agent: &Agent, since: &[&Turn]) -> u64 {
+    since.last().map_or(0, |t| turn_time(t, agent.touched))
 }
 
 /// When a turn was last alive. A turn that a stop or a crash cut off (`lost`) was closed by the next start of the shell, which gave it
@@ -124,17 +149,19 @@ fn turn_time(turn: &Turn, touched: u64) -> u64 {
 }
 
 fn told(previous: &Agent, turns: Vec<&Turn>, now: u64) -> String {
-    let mind = &previous.meta.mind;
+    let mind = &quoted(&previous.meta.mind);
+    // "The last of these" is true only when the work in progress is the last of the turns told: a program's word is not one of them.
+    let last_is_at_work = turns.last().map(|t| t.n) == previous.turns.last().map(|t| t.n);
     let mut out = format!(
         "{}{mind}. The person expects you to know what was said.{}",
         super::handover_words::OPENS,
         super::handover_words::RECORD
     );
     out.push_str(&exchanges(mind, &turns));
-    if let Some(working) = progress::of(previous, now) {
+    if let Some(working) = progress::of(previous, now).filter(|_| last_is_at_work) {
         out.push_str(&format!(
             "\n{mind} is still at work on the last of these. The desktop's own account: {}",
-            working.told(mind).replace('\n', " ")
+            quoted(&working.told(mind).replace('\n', " "))
         ));
     }
     out.push_str(super::handover_words::CLOSES);
@@ -149,13 +176,14 @@ fn told_again(me: &Agent, turns: Vec<&Turn>) -> String {
 
 /// The last [`TURNS_HANDED`] exchanges, one line each for the person and the mind, on one line apiece (`progress::brief`).
 fn exchanges(mind: &str, turns: &[&Turn]) -> String {
+    let mind = quoted(mind);
     let mut out = String::new();
     let skip = turns.len().saturating_sub(TURNS_HANDED);
     for turn in &turns[skip..] {
-        out.push_str(&format!("\n- The person: {}", progress::brief(&turn.prompt, 300)));
+        out.push_str(&format!("\n- The person: {}", quoted(&progress::brief(&turn.prompt, 300))));
         let said = reply_of(turn);
         if !said.is_empty() {
-            out.push_str(&format!("\n  {mind}: {}", progress::brief(&said, 400)));
+            out.push_str(&format!("\n  {mind}: {}", quoted(&progress::brief(&said, 400))));
         }
         if turn.lost {
             out.push_str(&format!("\n  {}", super::handover_words::CUT_SHORT));

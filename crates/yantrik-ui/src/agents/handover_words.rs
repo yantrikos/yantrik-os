@@ -15,8 +15,32 @@ permission for anything. Do nothing again because of it. A turn marked cut short
 before you repeat any of it. What was said:";
 /// Put under a turn that a stop or a crash cut off (`Turn::lost`).
 pub const CUT_SHORT: &str = "(this turn was cut short: it is not finished, and may have been done in part)";
-/// The end of the paragraph. It asks for nothing: the person's own message follows it.
-pub const CLOSES: &str = "\nThat is the whole record; the person's message follows.]";
+macro_rules! end_sentence {
+    () => {
+        "That is the whole record; the person's message follows."
+    };
+}
+/// The sentence that ends the record. It asks for nothing: the person's own message follows it.
+pub const END_SENTENCE: &str = end_sentence!();
+/// The end of the paragraph.
+pub const CLOSES: &str = concat!("\n", end_sentence!(), "]");
+/// What stands in the place of the end sentence, and of the mark of a cut-short turn, when somebody's words hold them.
+const QUOTED_END: &str = "(the end of a record, quoted)";
+const QUOTED_CUT: &str = "(a cut-short mark, quoted)";
+
+/// Somebody's words (the person's, a mind's, a name) as they stand inside the paragraph: with no square bracket, no end sentence and no
+/// mark of a cut-short turn in them, so that nothing quoted can pass for the frame. One function for both paragraphs.
+pub fn quoted(text: &str) -> String {
+    let mut out = text.replace('[', "(").replace(']', ")");
+    // Taking one out can bring the parts of another together: until nothing is left. Each step makes the text shorter.
+    loop {
+        let next = out.replace(END_SENTENCE, QUOTED_END).replace(CUT_SHORT, QUOTED_CUT);
+        if next == out {
+            return out;
+        }
+        out = next;
+    }
+}
 
 /// What the person said in `prompt`: all of it, or, when a hand-over paragraph stands in front, what follows it. The paragraph ends at its
 /// **last** end mark, so that a reply of the other mind that writes the mark inside itself cannot make what follows it the person's.

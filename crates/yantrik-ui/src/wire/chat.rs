@@ -156,9 +156,9 @@ fn builtin_turn(
         super::onboarding::first_chat_ended(&weak, outcome);
     });
     let asked = (!shown).then_some(text);
-    match handover {
-        Some(h) => {
-            streaming::say(ui_weak, asked, "desktop", &switched_to("Yantrik Companion", h));
+    match handover.and_then(|h| crate::agents::handover::switch_line("Yantrik Companion", h)) {
+        Some(line) => {
+            streaming::say(ui_weak, asked, "desktop", &line);
             streaming::stream_answer(ui_weak.clone(), rx, streams);
         }
         None => stream_reply(ui_weak, rx, asked, streams),
@@ -172,11 +172,6 @@ fn stream_reply(ui_weak: &slint::Weak<App>, rx: crossbeam_channel::Receiver<Stri
         Some(text) => streaming::stream_into(ui_weak.clone(), rx, text, streams),
         None => streaming::stream_answer(ui_weak.clone(), rx, streams),
     }
-}
-
-/// The desktop's line when the conversation changes hands: who answers now, and that it knows.
-fn switched_to(mind: &str, handover: &crate::agents::handover::Handover) -> String {
-    format!("Now talking to {mind}. It has been told what you and {} said, so you can carry on.", handover.from)
 }
 
 /// Send what the person typed to whichever mind is actually driving.
@@ -387,6 +382,10 @@ fn hand_over(
     // This attach is spoken to once a chunk comes back that is not a failure (`Reached`): a word that never got there leaves the next
     // one to be handed the chat. A slash command is no word of the chat.
     let spoken_to = standing.filter(|_| !text.trim_start().starts_with('/')).map(|s| (run_of.clone(), s.attach));
+    // The desktop's line "Now talking to ..." is put in the chat once the mind has really been told (`reached`, below): not when the send
+    // failed, and not at all when the same mind is given its own chat after a restart (`switch_line`).
+    let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
+    let mut told_line = handover.as_ref().and_then(|h| crate::agents::handover::switch_line(&mind, h));
     let (answer, key) = if host.input_owner().is_some() {
         let meta = crate::agents::feed::meta_for(&run_of);
         crate::agents::durable::send_visible(host, &meta, turn, None, None, text, true)
@@ -420,6 +419,9 @@ fn hand_over(
             if reached.by(matches!(chunk, yantrik_harness::Chunk::Failed(_))) {
                 if let Some((run, attach)) = &spoken_to {
                     crate::agents::store().note_attach(run, *attach);
+                }
+                if let Some(line) = told_line.take() {
+                    let _ = weak.upgrade_in_event_loop(move |ui| streaming::say(&ui.as_weak(), None, "desktop", &line));
                 }
             }
             let sent = match chunk {
@@ -487,14 +489,7 @@ fn hand_over(
             if answered && said { Ok(()) } else { Err(super::onboarding::no_answer_sentence(&crate::answering::mind_name(&answering))) },
         );
     });
-    let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
-    match handover {
-        Some(h) => {
-            streaming::say(ui_weak, words, "desktop", &switched_to(&mind, &h));
-            streaming::stream_answer(ui_weak.clone(), rx, streams);
-        }
-        None => stream_reply(ui_weak, rx, words, streams),
-    }
+    stream_reply(ui_weak, rx, words, streams);
 }
 
 /// What the person sent from the Lens, done as the composer said it would be (`lens_queue`): sent
@@ -812,16 +807,21 @@ mod handover_context_tests {
         let handover = crate::agents::handover::Handover {
             from: "Hermes Agent".into(),
             from_harness: "hermes".into(),
-            told: "[From the desktop: you are taking this conversation over from Hermes Agent. The person \
-                   expects you to know what was said; it was:\n- The person: build the town model\nCarry on from here.]"
-                .into(),
+            told: format!(
+                "{}Hermes Agent. The person expects you to know what was said.{}\n- The person: build the town model{}",
+                crate::agents::handover_words::OPENS,
+                crate::agents::handover_words::RECORD,
+                crate::agents::handover_words::CLOSES
+            ),
+            again: false,
         };
         let context = r#"{"machine":{"timezone":"America/Chicago"}}"#;
         let with: serde_json::Value = serde_json::from_str(&context_with_handover(context, &handover)).unwrap();
         assert_eq!(with["machine"]["timezone"], "America/Chicago", "what was there stays");
         assert_eq!(with["handover"]["from"], "Hermes Agent");
         let text = with["handover"]["text"].as_str().unwrap();
-        assert!(text.starts_with("[From the desktop:") && text.ends_with("Carry on from here.]"), "{text}");
+        assert!(text.starts_with("[From the desktop:") && text.ends_with(crate::agents::handover_words::CLOSES), "{text}");
+        assert!(!text.contains("Carry on from here"), "the record asks for nothing: {text}");
 
         let broken: serde_json::Value = serde_json::from_str(&context_with_handover("not json", &handover)).unwrap();
         assert_eq!(broken["handover"]["from"], "Hermes Agent", "a context that did not parse still carries it");

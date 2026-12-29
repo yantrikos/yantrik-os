@@ -404,10 +404,33 @@ OTHER_READS = "other_reads"
 CHAT_LEFT_OUT = "(Earlier turns of this chat were left out.)"
 
 
+# The sentences of the frame that quoted words must not be able to write: the end of the desktop's own record (`handover_words.rs`), the
+# marks of a turn that was cut short, and the lines `render_turn` writes for one that was cut short or failed.
+FRAME_SENTENCES = (
+    ("That is the whole record; the person's message follows.", "(the end of a record, quoted)"),
+    ("(this turn was cut short: it is not finished, and may have been done in part)", "(a cut-short mark, quoted)"),
+    ("(This turn was cut short and is NOT finished.)", "(a cut-short mark, quoted)"),
+    ("(This turn failed and is NOT finished.)", "(a failed mark, quoted)"),
+)
+
+
+def quoted(text: str) -> str:
+    """Somebody's words as they stand inside a record: with no square bracket, none of the frame's own sentences and none of its marks
+    of a cut-short turn, so that nothing quoted can pass for the frame. The same rule as `quoted` in `handover_words.rs`."""
+    out = str(text).replace("[", "(").replace("]", ")")
+    while True:
+        before = out
+        for sentence, instead in FRAME_SENTENCES:
+            out = out.replace(sentence, instead)
+        if out == before:
+            return out
+
+
 def render_turn(person: str, answer: str, acts: Sequence[str], end: str) -> str:
     """One finished turn as a few lines of text: what was written, the acts and how each ended,
     what was answered as shown, and, when it did not end well, that it did not. `end` is
     `done`, `cut` or `failed`. Thinking is never part of it."""
+    person, answer, acts = quoted(person), quoted(answer), [quoted(act) for act in acts]
     lines = ["Person: " + person.strip()]
     if acts:
         lines.append("Acts in this turn (already done or tried; do not do them again):")

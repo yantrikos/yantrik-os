@@ -262,6 +262,10 @@ impl Store {
         let Some(i) = self.index(id) else { return false };
         self.agents.remove(i);
         self.dirty.remove(id);
+        // What was kept of the old one is not the next one's: not its marks, and not its fence, which would hide the turns of an agent of
+        // the same id from the hand-over.
+        self.outside.forget(id);
+        self.fence.remove(id);
         self.removed.insert(id.clone());
         self.revision += 1;
         true
@@ -278,9 +282,6 @@ impl Store {
                 if saved == key && turn.n == *n && (turn.lost || turn.open()) {
                     if turn.lost && matches!(turn.items.last(), Some(Item::Note(s)) if s == INTERRUPTED) {
                         turn.items.pop();
-                    }
-                    if lens {
-                        self.fence.insert(id.clone(), turn.n.saturating_sub(1));
                     }
                     turn.lost = false;
                     turn.ended = None;
@@ -1055,6 +1056,11 @@ impl Store {
         (writes, deletes)
     }
 
+    /// Whether anything waits to be written: an agent that changed, one that was removed, a file to delete.
+    pub fn has_unsaved(&self) -> bool {
+        !self.dirty.is_empty() || !self.removed.is_empty() || !self.pending_deletes.is_empty()
+    }
+
     /// One agent's file and what it should hold now, for a write that cannot wait for the timer.
     pub fn file_of(&self, dir: &Path, id: &AgentId) -> Option<(PathBuf, String)> {
         self.agent(id).map(|agent| (file_for(dir, id), serialize(agent, self.fence(id), self.outside.of(id))))
@@ -1520,11 +1526,9 @@ pub fn write_all(dir: &Path, writes: &[(PathBuf, String)], deletes: &[PathBuf]) 
         std::fs::create_dir_all(dir)?;
     }
     for (path, contents) in writes {
-        // Written beside and renamed over, so a crash mid-write leaves the old session, not half
-        // of a new one.
-        let partial = path.with_extension("jsonl.partial");
-        std::fs::write(&partial, contents)?;
-        std::fs::rename(&partial, path)?;
+        // Written beside, flushed and renamed over, and the folder flushed: a crash or a power cut leaves the old session or the new
+        // one, never half of one and never the old one after the new one was written.
+        write_durably(dir, path, contents)?;
     }
     for path in deletes {
         match std::fs::remove_file(path) {
@@ -1602,8 +1606,9 @@ struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fence: Option<serde_json::Value>,
     /// The numbers of the turns that were asked by a program or by phone and did not stand in the chat on the screen (`agents/outside.rs`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    outside: Vec<u64>,
+    /// Read as a bare value, as `fence` is: one that does not read costs the hand-over of that file, never the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outside: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1752,7 +1757,7 @@ fn serialize(agent: &Agent, fence: u64, outside: Vec<u64>) -> String {
         touched: agent.touched,
         next_turn: agent.next_turn,
         fence: Some(fence.into()),
-        outside,
+        outside: (!outside.is_empty()).then(|| serde_json::json!(outside)),
     });
     let mut lines = vec![serde_json::to_string(&head).unwrap_or_default()];
     let from = agent.turns.len().saturating_sub(PERSIST_TURNS);
@@ -1980,7 +1985,18 @@ fn parse(text: &str, now: u64) -> Option<(Agent, Option<u64>, Vec<u64>)> {
         agent.since = now;
         agent.status = "interrupted when the shell stopped".into();
     }
-    Some((agent, fence, record_outside))
+    // A value that cannot be read says nothing of which turns were not seen: every turn of the file counts as outside, and none is
+    // handed over, as with a fence that does not read.
+    let outside = match record_outside {
+        None => Vec::new(),
+        Some(value) => outside_numbers(&value).unwrap_or_else(|| agent.turns.iter().map(|t| t.n).collect()),
+    };
+    Some((agent, fence, outside))
+}
+
+/// The turn numbers a saved `outside` holds; `None` when it is anything but a list of whole numbers.
+fn outside_numbers(value: &serde_json::Value) -> Option<Vec<u64>> {
+    value.as_array()?.iter().map(serde_json::Value::as_u64).collect()
 }
 
 #[cfg(test)]

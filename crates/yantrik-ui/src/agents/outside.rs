@@ -1,13 +1,12 @@
 //! Turns that did not stand in the chat on the screen (#2128).
 //!
-//! A word a program sent through the shell's `send_message`, or one that came by phone, is answered by the mind and kept with the
-//! turns, but the person did not read it in their chat. What is handed to a mind as "what was said in this chat" is what the person
+//! A word a program sent through the shell's `send_message` (`typed` is false for it) is answered by the mind and kept with the
+//! turns, but the person did not read it in their chat. Speech from the talk key stands in the Lens chat and is not left out. What is handed to a mind as "what was said in this chat" is what the person
 //! sees there, so these turns are left out of it. The numbers are kept with the agent's file, so that a start of the shell leaves them out too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::model::AgentId;
-use crate::turn_source::Source;
 
 #[derive(Default)]
 pub struct Outside(BTreeMap<AgentId, BTreeSet<u64>>);
@@ -27,6 +26,11 @@ impl Outside {
         all[all.len().saturating_sub(KEPT)..].to_vec()
     }
 
+    /// The agent is gone: its numbers are no one else's.
+    pub fn forget(&mut self, id: &AgentId) {
+        self.0.remove(id);
+    }
+
     pub fn set(&mut self, id: &AgentId, numbers: Vec<u64>) {
         if !numbers.is_empty() {
             self.0.insert(id.clone(), numbers.into_iter().collect());
@@ -37,30 +41,9 @@ impl Outside {
 /// More than the turns a file keeps (`store::PERSIST_TURNS`) are never needed.
 const KEPT: usize = 200;
 
-/// Whether the words stood in the person's chat on the screen: typed there, or the whole utterance of one press of the talk key. A
-/// program on the socket is not that; neither is speech that no press made (a phone, follow mode, a wake word): the person did not
-/// read it as one of their words in the chat, so it is not handed to a mind as one.
-pub fn stands_on_screen(typed: bool, source: Source, pressed: bool) -> bool {
-    typed && match source {
-        Source::Typed => true,
-        Source::Spoken => pressed,
-        Source::Program => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_words_from_the_chat_stand_on_the_screen() {
-        assert!(stands_on_screen(true, Source::Typed, false));
-        assert!(stands_on_screen(true, Source::Spoken, true), "one press of the talk key");
-        assert!(!stands_on_screen(true, Source::Spoken, false), "a phone or follow mode");
-        assert!(!stands_on_screen(false, Source::Program, false), "a program on the socket");
-        assert!(!stands_on_screen(true, Source::Program, true), "a socket call always wins");
-        assert!(!stands_on_screen(false, Source::Typed, false));
-    }
 
     #[test]
     fn the_numbers_are_kept_per_agent() {
@@ -71,5 +54,7 @@ mod tests {
         let mut again = Outside::default();
         again.set(&a, outside.of(&a));
         assert!(again.has(&a, 3));
+        again.forget(&a);
+        assert!(!again.has(&a, 3));
     }
 }
