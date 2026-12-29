@@ -26,7 +26,7 @@ import re
 import subprocess
 import time
 import unicodedata
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import lean
 import own_word
