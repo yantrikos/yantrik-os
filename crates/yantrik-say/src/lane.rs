@@ -218,7 +218,7 @@ impl Running {
 /// `true` is only "worth reading the machine for".
 pub fn could_be(said: &str, now: chrono::NaiveDateTime) -> bool {
     let Some(words) = crate::words::split(said) else { return false };
-    // A question mark ends a question about the week (and a folder), and is looked past for those alone.
+    // A question mark ends a question (and a folder's), and `answer` looks past it for those alone.
     let plain = crate::words::without_question(&words);
     crate::remind::shape(&words)
         || crate::jot::shape(&words, now)

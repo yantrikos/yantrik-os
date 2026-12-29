@@ -316,7 +316,6 @@
 - what's on friday at 3
 - what's on friday and saturday
 - what's on friday for Ravi
-- what's on friday?
 - what's on my calendar?
 - what's on the 25th
 - what's on christmas
@@ -350,13 +349,11 @@
 - when is my flight
 - when is team
 - when is dentist and lunch
-- when is dentist?
 - when is dentist tomorrow
 - what time is it in tokyo
 - what time is it there
 - what time is it in five minutes
 - what time is it now
-- what time is it?
 - what's the date tomorrow
 - what's the date of easter
 - what's the date today
@@ -393,7 +390,8 @@
 - 12 usd * 7
 - 5 km * 3
 - 12 * 7 =
-- 12 * 7?
+- 12 * 7??
+- what time is it??
 - 1,200 / 4
 - 1e3 * 2
 - 0x10 * 2

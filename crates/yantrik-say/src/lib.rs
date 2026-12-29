@@ -362,6 +362,8 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
             return got;
         }
     }
+    // A question may end in a question mark; an order may not ("lock my computer?" is no order), so only the questions look past it.
+    let asked = words::without_question(&words).unwrap_or_else(|| words.clone());
     let now = world.now();
     let mut readings: Vec<(usize, Answer)> = Vec::new();
     let mut clashes: Option<bool> = None;
@@ -370,8 +372,9 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
             continue;
         }
         for (what, patterns) in table {
+            let heard = if *what == Do::Day { &asked } else { &words };
             for pattern in *patterns {
-                for fit in pattern::fits(pattern, &words, now) {
+                for fit in pattern::fits(pattern, heard, now) {
                     if guard && *clashes.get_or_insert_with(|| clash(&words, world)) {
                         return Answer::NotMine;
                     }
@@ -385,19 +388,15 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     }
     // What is asked and answered at once (#1987), from this computer.
     let asks: &[(ask::Ask, &[&str])] = if more { ask::ASKS } else { &[] };
-    // "What's on my calendar this week?": a question mark ends a question about the week, and about nothing else here.
-    let plain = words::without_question(&words);
+    let mut clashes: Option<bool> = None;
     let said_as_typed = words.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
     for (what, patterns) in asks {
-        let heard = match (what, &plain) {
-            (ask::Ask::Week, Some(plain)) => plain,
-            _ => &words,
-        };
         for pattern in *patterns {
-            for fit in pattern::fits(pattern, heard, now) {
+            // "What's next?" is as often said to a mind, about what it just told.
+            for fit in pattern::fits(pattern, if *what == ask::Ask::Next { &words } else { &asked }, now) {
                 // A note or an event of the same name as the sentence is asked about, not answered over (a title is looked up whole).
                 // A sum is not checked at all: "2 + 2" is not a title worth waiting for.
-                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world)) {
+                if *what != ask::Ask::When && !what.is_sum() && *clashes.get_or_insert_with(|| clash(&words, world) || clash(&asked, world)) {
                     return Answer::NotMine;
                 }
                 let got = ask::resolve(*what, &fit, &said_as_typed, world);
