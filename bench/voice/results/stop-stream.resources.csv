@@ -1,0 +1,5 @@
+phase,samples,elapsed_s,cpu_s,peak_bytes,load_ms
+idle,50,5.016,0.01,131018752,
+load,21,2.107,0.24,309792768,1849
+armed,50,5.02,0.01,309800960,
+speaking,17063,1721.537,2386.42,460578816,
