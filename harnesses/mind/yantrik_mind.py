@@ -40,6 +40,7 @@ from yantrik_harness import (  # noqa: E402
     AGENT_TOKEN_ENV, EVERYDAY_LINE, FILES_LINE, Harness, McpTools, PerConversation, Turn,
 )
 from plain_loop import GATEWAY_HOSTS, HiddenTool, PlainLoop, ProviderError, redact  # noqa: E402
+import chat_again  # noqa: E402
 import closing  # noqa: E402
 import handed_files  # noqa: E402
 import lean  # noqa: E402
@@ -287,6 +288,8 @@ class MindFront(PlainLoop):
         self._system_text = system_text()
         # An act may carry the sentence that ends the turn (#2066); `YANTRIK_MIND_CLOSING=0` for measuring without it.
         self.closes = closing.enabled()
+        # This turn's first request is given the record of the chat (`chat_again`).
+        self._with_record = False
 
     def __repr__(self) -> str:
         return "MindFront(%d messages)" % len(self.messages)
@@ -328,7 +331,8 @@ class MindFront(PlainLoop):
         return {"X-Yantrik-Beginning": "fixed"}
 
     def user_content(self, turn: Turn) -> str:
-        return now_before(turn)
+        text = now_before(turn)
+        return chat_again.before(turn, text) if self._with_record else text
 
     def pick(self, step: int, schemas: List[Dict[str, Any]]) -> Tuple[Optional[Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         shown = getattr(self.tools, "shown", None)
@@ -362,9 +366,14 @@ class MindFront(PlainLoop):
         heard = getattr(self.tools, "heard", None)
         if heard is not None:
             heard(turn.text)
+        self._with_record = chat_again.usable(turn, self.tools, self.messages)
         try:
             super().answer(turn)
         finally:
+            self._with_record = False
+            reads = getattr(self.tools, "reads_made", None)
+            if reads is not None:
+                turn.read_names = reads()
             end = getattr(self.tools, "end_turn", None)
             if end is not None:
                 end()

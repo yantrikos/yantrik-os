@@ -297,6 +297,10 @@ class MemoryDoor:
             "type": "object", "properties": {k: {"type": theirs[k].get("type", "string"), "description": v} for k, v in arguments.items()},
             "required": needed}}
 
+    def mark(self, name: str) -> bool:
+        """The desktop's `taint_mark` for what this conversation read, by the tool's name."""
+        return bool(self._mark(name))
+
     def owns(self, name: str) -> bool:
         return name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS
 
@@ -491,6 +495,7 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
+        self._reads: List[str] = []
         self._lean = lean.Lean()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
@@ -506,6 +511,7 @@ class MindTools:
         if dispatch is None:
             return "NOT RUN: command review unavailable.", True
         self._read = True
+        self._noted_read(name)
         if self._door is not None:
             self._door.read = True
         return dispatch(name, arguments)
@@ -527,6 +533,23 @@ class MindTools:
         """The group to ask for, when a provider refused a tool only because it was not on the list."""
         return self._lean.refused(words)
 
+    def reads_made(self) -> List[str]:
+        """The names of what this turn used that reads something private, for the record of the chat (#2128)."""
+        return list(self._reads)
+
+    def mark_earlier(self, names: Any) -> bool:
+        """The record of the chat holds a turn that read something private: mark this conversation as that one was, before anything is
+        sent. False, and nothing taken as read, when any mark cannot be made."""
+        door = self._make_door(self._credential, self._token)
+        if not all(door.mark(name) for name in names):
+            return False
+        self._read = True
+        return True
+
+    def _noted_read(self, name: str) -> None:
+        if name not in self._reads and len(self._reads) < 12:
+            self._reads.append(name)
+
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
                    read: bool = False) -> None:
         """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
@@ -534,6 +557,7 @@ class MindTools:
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
+        self._reads = []
         self._door = None
 
     def end_turn(self) -> None:
@@ -560,12 +584,15 @@ class MindTools:
         if name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
+            if name[len(PREFIX):] in READS:
+                self._noted_read(name)
             result = self._door.call(name, arguments)
             self._read = self._read or self._door.read
             return result
         if name not in self.NOT_READING:
             # From here on a remember in this turn may be of what was read, not of what was said.
             self._read = True
+            self._noted_read(name)
             if self._door is not None:
                 self._door.read = True
         text, wrong = self.desktop.call(name, arguments, timeout)
