@@ -36,6 +36,7 @@ import diligence
 import free_looks
 import handed_files
 import orders
+import turn_tally
 from yantrik_harness import Handler, Turn, summary_line, tool_target
 
 # Roughly 60k characters of history, ~15k tokens, before old turns start being dropped. A cheap
@@ -404,6 +405,8 @@ class PlainLoop(Handler):
     looks_free = False
     # Whether an act may carry the sentence that ends the turn (`closing`, #2066).
     closes = False
+    # Whether each turn ends with one line in the journal of what fired in it (`turn_tally`, #2128).
+    journals_turns = False
 
     def __init__(self, config: Any, tools: Any, log: Optional[Any] = None,
                  opener: Optional[Any] = None) -> None:
@@ -447,6 +450,7 @@ class PlainLoop(Handler):
         # `self.messages`, and an answer that ends afterwards must land in the list it began with,
         # not in the new chat's.
         self._local = threading.local()
+        self._tally = turn_tally.Tally()
         self._context: Optional[str] = None
         # What the person picked for this turn (#673): a model and an effort, used only when this
         # harness talks to the desktop's model gateway, where `<account>/<model>` means something.
@@ -511,9 +515,14 @@ class PlainLoop(Handler):
     def answer(self, turn: Turn) -> None:
         messages = self.messages
         self._local.messages = messages
+        self._tally = turn_tally.Tally()
         try:
             self._answer(turn, messages)
+        except BaseException:
+            self._tally.end = "failed"
+            raise
         finally:
+            self._journal(turn)
             # A word of the loop's that nobody answered (a stop, an error) is not left for the next request to answer.
             while messages and messages[-1].get("role") == "user" and self._is_ours(messages[-1].get("content")):
                 messages.pop()
@@ -523,6 +532,29 @@ class PlainLoop(Handler):
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)
             self._local.messages = None
+
+    def fired(self) -> Dict[str, str]:
+        """What this harness adds to the turn's line in the journal (`closing`, `memory`, `groups`): names, never words."""
+        return {}
+
+    def _journal(self, turn: Turn) -> None:
+        """The one line of this turn: what fired in it, as names and numbers (#2128)."""
+        if not self.journals_turns:
+            return
+        if turn.cancelled.is_set() and self._tally.end == "done":
+            self._tally.end = "stopped"
+        try:
+            extra = self.fired()
+        except Exception:
+            extra = {}
+        for key, word in extra.items():
+            if key == "groups":
+                for group in str(word).split(","):
+                    if group:
+                        self._tally.note("groups", group)
+            else:
+                self._tally.say(key, word)
+        self.log(self._tally.line())
 
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
@@ -556,6 +588,7 @@ class PlainLoop(Handler):
             if turn.cancelled.is_set():
                 turn.emit(("\n\n" if turn.said_anything else "") + "(stopped.)")
                 return
+            self._tally.add("steps")
             decision, step_schemas, tool_choice = self.pick(step, schemas)
             content, calls = self._stream_that_fits(turn, step_schemas, tool_choice)
             self.stepped(step, decision, calls)
@@ -578,6 +611,7 @@ class PlainLoop(Handler):
             if not calls and call_as_text.find(content, self._names, turn.text, self._seen):
                 # The model wrote its call as text: nothing of it is run or shown. Asked once more; then the person is told (#2097).
                 self.log(call_as_text.LOG)
+                self._tally.add("call_as_text")
                 self._written.mine.append(message)
                 self._written.shown = self._shown
                 if self._written.asked or self._refused or turn.cancelled.is_set():
@@ -619,6 +653,7 @@ class PlainLoop(Handler):
                 return
             if circle == "end" and not turn.cancelled.is_set():
                 self.log("going round in circles, ended at step %d" % (step + 1))
+                self._tally.note("circles", "end")
                 turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % rounds.steps)
                 return
             self._note_what_it_made(calls)
@@ -626,6 +661,7 @@ class PlainLoop(Handler):
             seconds = time.monotonic() - began
             if circle == "say" and not turn.cancelled.is_set():
                 self.log("going round in circles, told at step %d" % (step + 1))
+                self._tally.note("circles", "say")
                 messages.append({"role": "user", "content": rounds.word(any(no_of(a) for a in rounds.answers), self._refused)})
             elif (self._wanted and diligence.works_with_files(self._called) and not self._refused and not turn.cancelled.is_set()
                     and words < diligence.MOST_WORDS and (step + 1 >= due[0] or seconds >= due[1])):
@@ -649,6 +685,7 @@ class PlainLoop(Handler):
                  and not self._copies)
         outcome = closing.close(calls, told, finishing, ledger, words=turn.text, clear=clear, refused=self._refused)
         self.log(outcome.log())
+        self._tally.say("closing", outcome.word())
         if not outcome.text:
             return False
         text = redact(outcome.text, self.config.secrets)
@@ -673,6 +710,15 @@ class PlainLoop(Handler):
 
     def _push(self, content: str, step: int, pushes: int) -> str:
         """What to say to a model that ended its reply without a call, when it is not done; "" when it is."""
+        push = self._push_text(content, step, pushes)
+        if push:
+            named = [n for text, n in ((ANSWER_NOW, "answer_now"), (GO_ON, "go_on"), (THOUGHT_ENOUGH, "thought_enough"),
+                                       (THOUGHT_TOO_LONG, "thought_too_long"), (diligence.UNTRIED, "untried"),
+                                       (SAID_NOT_DONE, "said_not_done"), (diligence.NEVER_MADE, "never_made")) if push.startswith(text)]
+            self._tally.note("pushes", named[0] if named else "other")
+        return push
+
+    def _push_text(self, content: str, step: int, pushes: int) -> str:
         if pushes >= MAX_PUSHES:
             return ""
         if self._ran_out:
@@ -874,6 +920,7 @@ class PlainLoop(Handler):
                 found.append(command)
         self._look_steps += bool(found)
         self._handed_back += found
+        self._tally.add("free_looks", len(found))
         return found
 
     def _holds_a_note(self, args: Dict[str, Any], turn: Turn) -> bool:
@@ -954,6 +1001,7 @@ class PlainLoop(Handler):
                         return "", []
                     if not again or bad.said.strip():       # words that were shown are not shown twice
                         raise ProviderError(UNREADABLE_WORDS) from None
+                    self._tally.add("retries")
             raise AssertionError("unreachable")
         except ProviderError:
             if self._on_trial:
@@ -969,6 +1017,7 @@ class PlainLoop(Handler):
             except Busy as busy:
                 if not waits or turn.cancelled.wait(waits.pop(0)):
                     raise
+                self._tally.add("retries")
                 if not waits and busy.broke and not self._plain:
                     # The last try: a server can also break on the thinking it was sent back, or on a limit to it.
                     self._forget_thoughts(self.history)
@@ -985,6 +1034,7 @@ class PlainLoop(Handler):
                     self.budget, messages[:] = whole, before        # it was not the history: the chat keeps its memory
                     raise
                 self.log("the model holds less than it was sent; the history is kept under %d characters now" % self.budget)
+                self._tally.add("retries")
                 if turn.cancelled.is_set():
                     return "", []
         raise AssertionError("unreachable")
@@ -1019,6 +1069,7 @@ class PlainLoop(Handler):
                 # Not every provider takes its model's thinking back, or a limit to it. If that was it, this chat goes on
                 # without either.
                 self.log("asked again without a word about the model's thinking")
+                self._tally.add("retries")
                 self._plain = self._on_trial = True
                 return self._stream(turn, schemas, tool_choice)
             if exc.code in BUSY and not self._told_why:
@@ -1050,6 +1101,7 @@ class PlainLoop(Handler):
         finished = False
         by_length = False
         received = 0
+        span = turn_tally.Span()
         try:
             for raw in _lines(response):
                 if turn.cancelled.is_set():
@@ -1101,6 +1153,7 @@ class PlainLoop(Handler):
                     # DeepSeek's field name for it, and the one a model at home reads it back from.
                     thought = delta.get("reasoning_content")
                     if thought:
+                        span.tick("think")
                         turn.thinking(redact(thought, self.config.secrets))
                         thoughts.append(str(thought))
                         # A server that does not know the limit thinks on: this many characters are past it for certain, also
@@ -1110,6 +1163,7 @@ class PlainLoop(Handler):
                             and not order and sum(map(len, thoughts)) > 5 * self._may_think() + 3_000
                     piece = delta.get("content")
                     if piece:
+                        span.tick("write")
                         # Redacted before it is shown AND before it is stored: a model that
                         # echoes the Authorization header back would otherwise put the key in
                         # the history and send it on to every later request and any log of it.
@@ -1124,6 +1178,7 @@ class PlainLoop(Handler):
                             if piece:
                                 turn.emit(piece)
                     for call in (delta.get("tool_calls") or []):
+                        span.tick("write")
                         index = call.get("index", len(order))
                         if index not in pending:
                             pending[index] = {"id": "", "name": "", "arguments": ""}
@@ -1146,6 +1201,7 @@ class PlainLoop(Handler):
             cut = "cut off"
             self.log("the stream from %s ended early: %s" % (self.config.host, type(exc).__name__))
         finally:
+            self._tally.timed(span)
             try:
                 response.close()
             except Exception:
@@ -1282,6 +1338,7 @@ class PlainLoop(Handler):
                 break
             end = next((i for i in range(1, start + 1) if messages[i].get("role") == "user"), start)
             del messages[:end]
+            self._tally.add("trims")
 
         # The kept thinking, oldest first: it never takes the room of the results it was about. Over its share it goes down
         # to half of that, for the reason below.
@@ -1314,6 +1371,7 @@ class PlainLoop(Handler):
                     if m.get("role") == "tool" and len(m.get("content") or "") > (GIST_CHARS if self.leaves_gist else SHRUNK) and not no_of(m["content"]):
                         m["content"] = (_gist(m["content"]) if self.leaves_gist else
                                         "(cut to make room: %d characters of an earlier result)" % len(m["content"]))
+                        self._tally.add("gists" if self.leaves_gist else "trims")
                 if self.leaves_gist:
                     for call in messages[first].get("tool_calls") or []:
                         call["function"]["arguments"] = _shorter_call(call["function"]["arguments"])
@@ -1330,6 +1388,7 @@ class PlainLoop(Handler):
             first, last = exchanges[0]
             refusals = self._refusals(messages[first:last])
             del messages[first:last]
+            self._tally.add("trims")
             if refusals:
                 self._keep_refusals(messages, current(), refusals)
 

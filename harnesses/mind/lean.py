@@ -57,6 +57,10 @@ class Lean:
     def new_chat(self) -> None:
         self._open = set()
 
+    def opened(self) -> frozenset:
+        """The groups that are on the list now."""
+        return frozenset(self._open)
+
     def heard(self, words: str) -> None:
         """What was just asked: a group it names is there from the first step, so no step is spent on asking for it."""
         self._open.update(group for group, brings in _BRINGS.items() if brings.search(words))

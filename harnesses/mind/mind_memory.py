@@ -264,6 +264,8 @@ class MemoryDoor:
         self._session = ""
         self._id = 0
         self.down = not credential
+        # Why memory is not there this turn, as a name for the journal (#2128): never a word of what was said or of what memory holds.
+        self.why = "" if credential else "no_credential"
         self._tools: List[Dict[str, Any]] = []
 
     # ── what is offered ─────────────────────────────────────────────────
@@ -373,8 +375,20 @@ class MemoryDoor:
 
     # ── the wire ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _why(exc: Exception) -> str:
+        said = str(exc)
+        if said.startswith("HTTP 4"):
+            return "credential_refused"
+        if said.startswith("HTTP 5"):
+            return "server_error"
+        if said in ("an answer that is not JSON", "no answer to the request") or said.startswith("the server refused"):
+            return "broken_answer"
+        return "no_answer"
+
     def _fail(self, exc: Exception) -> None:
         self.down = True
+        self.why = self._why(exc)
         # `MemoryDown` is made only from a type name or a status; and the credential is taken out
         # of whatever is logged anyway.
         self._log(self._clean("memory is not answering this turn: %s" % exc))
@@ -497,6 +511,7 @@ class MindTools:
         self._read = False
         self._reads: List[str] = []
         self._lean = lean.Lean()
+        self._groups_before: Any = frozenset()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
         probe = getattr(self.desktop, "would_run", None)
@@ -533,6 +548,18 @@ class MindTools:
         """The group to ask for, when a provider refused a tool only because it was not on the list."""
         return self._lean.refused(words)
 
+    def fired(self) -> Dict[str, str]:
+        """What the turn's line in the journal says of the Mind's tools: memory, there or not and why, and the groups of tools that were
+        opened in this turn (#2128). Names only."""
+        door = self._door
+        if door is None:
+            memory = "none(not_started)"
+        elif door.down:
+            memory = "none(%s)" % (door.why or "no_answer")
+        else:
+            memory = "there"
+        return {"memory": memory, "groups": ",".join(sorted(self._lean.opened() - self._groups_before))}
+
     def reads_made(self) -> List[str]:
         """The names of what this turn used that reads something private, for the record of the chat (#2128)."""
         return list(self._reads)
@@ -558,6 +585,7 @@ class MindTools:
         self._conversation = conversation
         self._read = self._read or read
         self._reads = []
+        self._groups_before = self._lean.opened()
         self._door = None
 
     def end_turn(self) -> None:

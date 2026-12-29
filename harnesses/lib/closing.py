@@ -44,6 +44,10 @@ class Outcome(NamedTuple):
     def log(self) -> str:
         return "closing: ended (%s)" % self.act if self.text else "closing: goes on (%s)" % self.why
 
+    def word(self) -> str:
+        """The same for the turn's line in the journal (#2128): a name, never a word of the person's."""
+        return "ended(%s)" % self.act if self.text else "no(%s)" % self.why
+
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return (os.environ if env is None else env).get(SWITCH, "1").strip() != "0"

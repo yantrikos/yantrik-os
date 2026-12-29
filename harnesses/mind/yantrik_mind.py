@@ -278,6 +278,7 @@ class MindFront(PlainLoop):
     leaves_gist = True
     diligent = True
     looks_free = True
+    journals_turns = True
     # Not here yet: it runs commands of its own, and where each command raises a card that would be cards nobody expects.
     # On when the bridge can say that a call would run without one.
     looks_twice = False
@@ -324,6 +325,10 @@ class MindFront(PlainLoop):
                 turn.status("Desktop timed out")
             elif not failed and "REFUSED" not in reply and re.search(r"^ *act: open_app\(", reply, re.M):
                 turn.status("Desktop described open_app")
+
+    def fired(self) -> Dict[str, str]:
+        say = getattr(self.tools, "fired", None)
+        return say() if say is not None else {}
 
     def request_headers(self) -> Dict[str, str]:
         # The system text is the same bytes for everybody (`system_text`), so the gateway may have a model at home read
