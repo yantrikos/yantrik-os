@@ -4,6 +4,7 @@
 //! mark, an indent), so that the first sentence of a line can be spoken before the line ends.
 
 use crate::sentence::Sentencer;
+use crate::speakable::is_emoji;
 
 /// The mark a harness writes before a tool call (`trail.rs`), with and without its variation selector.
 const STEP_MARK: char = '\u{2699}';
@@ -22,15 +23,23 @@ pub struct Prose {
     kind: Kind,
     fence: bool,
     cut: Sentencer,
+    /// The step lines (`⚙ tool ...`) of the reply, not yet handed over.
+    tools: Vec<String>,
 }
 
 impl Default for Prose {
     fn default() -> Self {
-        Prose { think: Think::default(), line: String::new(), kind: Kind::Undecided, fence: false, cut: Sentencer::default() }
+        Prose { think: Think::default(), line: String::new(), kind: Kind::Undecided, fence: false, cut: Sentencer::default(), tools: Vec::new() }
     }
 }
 
 impl Prose {
+    /// The step lines the reply has written since this was last asked (`⚙️ os_act calendar.list {...}`): what a mind of this
+    /// desktop says it did. They are never speech, and which tool they name decides whether the answer may be said.
+    pub fn take_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools)
+    }
+
     /// More of the reply. Returns the sentences that are now complete.
     pub fn push(&mut self, chunk: &str) -> Vec<String> {
         let text = self.think.feed(chunk);
@@ -71,6 +80,9 @@ impl Prose {
     }
 
     fn end_line(&mut self, out: &mut Vec<String>) {
+        if self.line.trim_start().starts_with(STEP_MARK) {
+            self.tools.push(self.line.trim().to_string());
+        }
         if self.kind == Kind::Undecided {
             if let Some(Kind::Say) = self.decide(true) {
                 let body = strip_marker(&self.line).to_string();
@@ -97,7 +109,8 @@ impl Prose {
             return Some(Kind::Skip);
         }
         let first = first?;
-        if first == '|' || first == STEP_MARK {
+        // A table, a step, a call or a list of values (`{`, `[`), a tag (`<`), a status line (`⏳`, `⚠️`): not for a person.
+        if matches!(first, '|' | '{' | '[' | '<') || first == STEP_MARK || is_emoji(first) {
             return Some(Kind::Skip);
         }
         let count = t.chars().count();
@@ -153,34 +166,41 @@ fn strip_marker(line: &str) -> &str {
     &t[marker_len(t)..]
 }
 
-/// Takes `<think>...</think>` (and `<thinking>`) out of a stream, even when a tag arrives in two pieces.
+/// Takes what is not for a person out of a stream, even when a tag arrives in two pieces: thinking, and a tool call
+/// (`<tool_call>` to its end, and to the end of the reply when it is never ended).
 #[derive(Debug, Default)]
 struct Think {
-    inside: bool,
+    /// The tag that ends what we are inside, or none.
+    inside: Option<&'static str>,
     held: String,
 }
 
-const OPEN: &[&str] = &["<think>", "<thinking>"];
-const CLOSE: &[&str] = &["</think>", "</thinking>"];
+const PAIRS: &[(&str, &str)] = &[("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<tool_call>", "</tool_call>")];
 
 impl Think {
     fn feed(&mut self, chunk: &str) -> String {
         self.held.push_str(chunk);
         let mut out = String::new();
         loop {
-            let tags = if self.inside { CLOSE } else { OPEN };
-            let hit = tags.iter().filter_map(|t| self.held.find(t).map(|at| (at, t.len()))).min();
-            if let Some((at, len)) = hit {
-                if !self.inside {
+            let hit = match self.inside {
+                Some(close) => self.held.find(close).map(|at| (at, close.len(), None)),
+                None => PAIRS.iter().filter_map(|(open, close)| self.held.find(open).map(|at| (at, open.len(), Some(*close)))).min_by_key(|h| h.0),
+            };
+            if let Some((at, len, now_inside)) = hit {
+                if self.inside.is_none() {
                     out.push_str(&self.held[..at]);
                 }
                 self.held.drain(..at + len);
-                self.inside = !self.inside;
+                self.inside = now_inside;
                 continue;
             }
             // No whole tag: keep back a tail that could be the start of one.
-            let keep = self.held.rfind('<').filter(|at| tags.iter().any(|t| t.starts_with(&self.held[*at..]))).unwrap_or(self.held.len());
-            if !self.inside {
+            let could_start = |tail: &str| match self.inside {
+                Some(close) => close.starts_with(tail),
+                None => PAIRS.iter().any(|(open, _)| open.starts_with(tail)),
+            };
+            let keep = self.held.rfind('<').filter(|at| could_start(&self.held[*at..])).unwrap_or(self.held.len());
+            if self.inside.is_none() {
                 out.push_str(&self.held[..keep]);
             }
             self.held.drain(..keep);
@@ -190,6 +210,6 @@ impl Think {
 
     fn finish(&mut self) -> String {
         let rest = std::mem::take(&mut self.held);
-        if self.inside { String::new() } else { rest }
+        if self.inside.is_some() { String::new() } else { rest }
     }
 }

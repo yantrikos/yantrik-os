@@ -3,7 +3,7 @@
 
 /// The sentence as it is to be said, or `None` when nothing of it is for a person (a bare link, a hash, a mark).
 pub fn speakable(sentence: &str) -> Option<String> {
-    let without_code = drop_code_spans(sentence);
+    let without_code = drop_code_spans(&strip_tags(sentence));
     let without_links = markdown_links(&without_code);
     let words: Vec<String> = without_links.split_whitespace().filter_map(word).collect();
     let text = words.join(" ");
@@ -12,6 +12,28 @@ pub fn speakable(sentence: &str) -> Option<String> {
     // Nothing to hear without two letters, or only "a link" left over.
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     (letters >= 2 && text != "a link" && text != "a file").then_some(text)
+}
+
+/// HTML tags (`<b>`, `</a href="...">`, `<br/>`, `<!-- note -->`) are removed whole; a `<` that is only a sign is left alone.
+fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let starts_a_tag = after.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        match after.find('>').filter(|_| starts_a_tag) {
+            Some(close) if !after[..close].contains('<') => {
+                out.push_str(&rest[..open]);
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `code` is not read, unless it is only a plain word or two (`Settings`).
@@ -58,7 +80,7 @@ fn word(w: &str) -> Option<String> {
     let core = bare.trim_end_matches(['.', ',', ';', ':', '!', '?']);
     let tail = &bare[core.len()..];
     let lower = core.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") || lower.starts_with("ftp://") || lower.starts_with("file://") {
+    if is_a_link(&lower) {
         return Some(format!("a link{tail}"));
     }
     if core.contains('@') && core.contains('.') && !core.starts_with('@') {
@@ -82,6 +104,24 @@ fn word(w: &str) -> Option<String> {
         return Some("and".to_string());
     }
     Some(bare.to_string())
+}
+
+/// Endings of an address that are not file names (`docs.rs` is one, `notes.txt` is not).
+const DOMAINS: &[&str] = &["com", "org", "net", "io", "dev", "app", "ai", "co", "in", "uk", "de", "fr", "gov", "edu", "info", "me", "us", "rs", "xyz", "tv", "ly", "gl"];
+
+/// An address with or without `https`: a scheme, `www.`, `localhost`, four dotted numbers, or a name that ends as a domain does.
+fn is_a_link(lower: &str) -> bool {
+    if lower.contains("://") || lower.starts_with("www.") || lower.starts_with("localhost") {
+        return true;
+    }
+    let host = lower.split(['/', ':', '?', '#']).next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() == 4 && labels.iter().all(|l| !l.is_empty() && l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels.last().is_some_and(|tld| DOMAINS.contains(tld))
 }
 
 /// A hash, a uuid, a key: long, with digits among the letters (or only hex), and no space in it.
@@ -114,7 +154,7 @@ fn is_mark(c: char) -> bool {
     matches!(c, '*' | '_' | '#' | '`' | '~' | '|' | '<' | '>' | '\\' | '^')
 }
 
-fn is_emoji(c: char) -> bool {
+pub(crate) fn is_emoji(c: char) -> bool {
     matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x2190..=0x21FF | 0xFE00..=0xFE0F | 0x200D | 0x20E3 | 0x2300..=0x23FF)
 }
 

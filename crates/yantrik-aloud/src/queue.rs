@@ -157,6 +157,10 @@ impl Shared {
     }
 }
 
+fn says_allow(sentence: &str) -> bool {
+    sentence.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("allow"))
+}
+
 /// The desktop's one speaker. Clone it to hand it to another part of the shell.
 #[derive(Clone)]
 pub struct Aloud {
@@ -229,7 +233,7 @@ impl Aloud {
     /// button's name: a sentence with the word "Allow" in it is not spoken here, and the shell never queues one.
     pub fn instruction(&self, sentence: &str) -> bool {
         let sentence = sentence.trim();
-        if sentence.is_empty() || sentence.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("allow")) || !self.may_speak() {
+        if sentence.is_empty() || says_allow(sentence) || !self.may_speak() {
             return false;
         }
         let mut st = self.shared.lock();
@@ -243,6 +247,24 @@ impl Aloud {
             st.redo = true;
         }
         st.todo.push_front(sentence.to_string());
+        drop(st);
+        self.shared.wake.notify_all();
+        true
+    }
+
+    /// A short line of a plain command ("Volume is at 40 percent."), in the same queue as an answer: after what is queued, never
+    /// over it. It does not end what is said (it is not a new message), and it is refused where an instruction is: with
+    /// the word "Allow" in it, on a locked screen, in Private mode, with the setting off. True when it was queued.
+    pub fn line(&self, sentence: &str) -> bool {
+        let sentence = sentence.trim();
+        if sentence.is_empty() || says_allow(sentence) || !self.may_speak() {
+            return false;
+        }
+        let mut st = self.shared.lock();
+        if st.closed {
+            return false;
+        }
+        st.todo.push_back(sentence.to_string());
         drop(st);
         self.shared.wake.notify_all();
         true

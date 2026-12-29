@@ -5,11 +5,11 @@
 //! (but a new message is still a way to be quiet: [`Aloud::begin`] ends what was said).
 
 use crate::budget::{Admit, Budget};
-use crate::marks;
+use crate::{codes, marks};
 use crate::prose::Prose;
 use crate::queue::{Aloud, Quiet};
 use crate::speakable::speakable;
-use crate::{ON_THE_SCREEN, THE_REST};
+use crate::{CODE_ON_SCREEN, PRIVATE_CHAT, THE_REST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -25,8 +25,12 @@ pub struct Turn {
     epoch: u64,
     prose: Prose,
     budget: Budget,
-    /// A read of the turn keeps its answer on the screen.
+    /// The chat holds a read that is not on the safe list: its answers stay on the screen.
     screen_only: bool,
+    /// The chat is told that it is private, once; the shell says when that has been done.
+    announce: bool,
+    /// A sentence of this answer was left out for a code, and the screen was named for it.
+    code_named: bool,
 }
 
 impl Aloud {
@@ -34,7 +38,7 @@ impl Aloud {
     pub fn begin_turn(&self, origin: Origin) -> Turn {
         let epoch = self.begin();
         let aloud = (origin == Origin::Spoken).then(|| self.clone());
-        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false }
+        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false }
     }
 }
 
@@ -44,10 +48,29 @@ impl Turn {
         self.aloud.as_ref().is_some_and(|a| a.live(self.epoch))
     }
 
-    /// The turn read this (a mark of `taint_scope`): from here its answer stays on the screen.
+    /// Whether the chat has been told that it is private (false: say it at the end of this answer, once).
+    pub fn announce_private(&mut self, on: bool) {
+        self.announce = on;
+    }
+
+    /// Everything the chat has read so far, by name: one that is not on the safe list keeps this answer, and every later
+    /// answer of the chat, on the screen. Say it again before each turn: the chat counts, not the turn.
+    pub fn chat_reads<S: AsRef<str>>(&mut self, reads: &[S]) {
+        if marks::any_keeps_on_screen(reads) {
+            self.keep_on_screen();
+        }
+    }
+
+    /// The chat read this just now (a mark of `taint_scope`).
     pub fn note_read(&mut self, read: &str) {
+        if marks::keeps_on_screen(read) {
+            self.keep_on_screen();
+        }
+    }
+
+    fn keep_on_screen(&mut self) {
         let Some(aloud) = &self.aloud else { return };
-        if self.screen_only || !marks::keeps_on_screen(read) {
+        if self.screen_only {
             return;
         }
         self.screen_only = true;
@@ -62,18 +85,46 @@ impl Turn {
             return;
         }
         let sentences = self.prose.push(chunk);
+        self.steps();
         self.say(sentences);
     }
 
-    /// The answer ended.
-    pub fn finish(&mut self) {
-        if !self.open() {
+    /// A mind took back what it had streamed and wrote this instead: what was queued or said of the first is dropped, and
+    /// the correction is read, once, as if it were all there was.
+    pub fn replace(&mut self, whole: &str) {
+        let Some(aloud) = &self.aloud else { return };
+        if !aloud.live(self.epoch) {
             return;
         }
+        self.epoch = aloud.restart();
+        self.prose = Prose::default();
+        self.budget = Budget::default();
+        self.code_named = false;
+        self.push(whole);
+    }
+
+    /// The answer ended. True when the chat was told that it is private, which the shell then keeps from saying again.
+    pub fn finish(&mut self) -> bool {
+        if !self.open() {
+            return false;
+        }
         let sentences = self.prose.finish();
+        self.steps();
         self.say(sentences);
-        if self.screen_only {
-            self.queue(ON_THE_SCREEN.to_string());
+        if self.screen_only && std::mem::take(&mut self.announce) {
+            self.queue(PRIVATE_CHAT.to_string());
+            return true;
+        }
+        false
+    }
+
+    /// The steps a mind wrote (the built-in companion writes them in its answer): one that is not a safe read keeps the answer
+    /// on the screen, before any sentence of the same piece is said.
+    fn steps(&mut self) {
+        for line in self.prose.take_tools() {
+            if marks::tool_read(&line).is_none_or(|read| marks::keeps_on_screen(&read)) {
+                self.keep_on_screen();
+            }
         }
     }
 
@@ -95,7 +146,18 @@ impl Turn {
             return;
         }
         for raw in sentences {
-            let Some(text) = speakable(&raw) else { continue };
+            let text = if codes::hides_a_code(&raw) {
+                // However the answer came to be, a code is not said: the screen is named once, in its place.
+                if std::mem::replace(&mut self.code_named, true) {
+                    continue;
+                }
+                CODE_ON_SCREEN.to_string()
+            } else {
+                match speakable(&raw) {
+                    Some(text) => text,
+                    None => continue,
+                }
+            };
             match self.budget.admit(&text) {
                 Admit::Say => self.queue(text),
                 Admit::TellRest => self.queue(THE_REST.to_string()),

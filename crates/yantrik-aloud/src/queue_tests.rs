@@ -117,3 +117,52 @@ fn an_old_turn_cannot_queue_after_a_new_one_began() {
     std::thread::sleep(Duration::from_millis(30));
     assert!(voice.began.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_short_line_of_a_plain_command_waits_its_turn_behind_the_answer_and_never_overlaps_it() {
+    let (aloud, voice, _) = desk();
+    voice.play_ms.store(20, Ordering::SeqCst);
+    queue(&aloud, &["The answer, first.", "The answer, second."]);
+    assert!(until(|| !voice.began.lock().unwrap().is_empty()));
+    assert!(aloud.line("Volume is at 40 percent."));
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.said.lock().unwrap(), ["The answer, first.", "The answer, second.", "Volume is at 40 percent."]);
+    assert!(!voice.overlap.load(Ordering::SeqCst), "two voices never overlap");
+}
+
+#[test]
+fn a_line_is_refused_on_a_locked_screen_and_never_says_allow() {
+    let (aloud, voice, gate) = desk();
+    assert!(!aloud.line("Press Allow to go on."));
+    assert!(!aloud.line("  "));
+    gate.open.store(false, Ordering::SeqCst);
+    assert!(!aloud.line("Volume is at 40 percent."));
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(voice.made.lock().unwrap().is_empty());
+}
+
+#[test]
+fn quiet_ends_the_voices_program_while_the_sentence_is_still_being_made() {
+    let (aloud, voice, _) = desk();
+    voice.make_ms.store(120, Ordering::SeqCst);
+    queue(&aloud, &["A sentence that takes a while."]);
+    assert!(until(|| aloud.speaking()));
+    std::thread::sleep(Duration::from_millis(20));
+    let before = voice.stops.load(Ordering::SeqCst);
+    aloud.quiet(Quiet::Stop);
+    assert!(voice.stops.load(Ordering::SeqCst) > before, "the voice's program is told to stop at once, not when the sentence is made");
+    assert!(!aloud.speaking(), "and the microphone may listen at once");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(voice.began.lock().unwrap().is_empty(), "what was being made is never played");
+}
+
+#[test]
+fn the_sound_ends_with_the_speaker() {
+    let (aloud, voice, _) = desk();
+    voice.hold.store(true, Ordering::SeqCst);
+    queue(&aloud, &["Long one."]);
+    assert!(until(|| !voice.began.lock().unwrap().is_empty()));
+    let stops = voice.stops.load(Ordering::SeqCst);
+    drop(aloud);
+    assert!(until(|| voice.stops.load(Ordering::SeqCst) > stops), "dropping the speaker (the shell ends) stops the sound");
+}

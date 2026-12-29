@@ -23,3 +23,21 @@ fn the_table_of_cases() {
         assert_eq!(speakable(input).as_deref(), *want, "{input}");
     }
 }
+
+#[test]
+fn html_tags_are_removed_whole_and_a_bare_address_is_a_link() {
+    let cases: &[(&str, Option<&str>)] = &[
+        ("Hello <b>world</b> and <a href=\"https://x.com/a b\">this</a>.", Some("Hello world and this.")),
+        ("Line one<br/>line two<!-- note --> ends.", Some("Line oneline two ends.")),
+        ("Two < three and five > four.", Some("Two three and five four.")),
+        ("See example.com/page for more.", Some("See a link for more.")),
+        ("Go to www.example.org today.", Some("Go to a link today.")),
+        ("Try docs.rs or github.com now.", Some("Try a link or a link now.")),
+        ("Use ftp://host/file and localhost:8080 too.", Some("Use a link and a link too.")),
+        ("Open notes.txt and v1.2 now.", Some("Open notes.txt and v1.2 now.")),
+        ("Ping 192.168.1.20 please.", Some("Ping a link please.")),
+    ];
+    for (input, want) in cases {
+        assert_eq!(speakable(input).as_deref(), *want, "{input}");
+    }
+}
