@@ -1,0 +1,114 @@
+use super::*;
+use crate::show_app::{Caller, MAX_PER_TURN};
+
+fn entry(id: &str, name: &str, exec: &str) -> DesktopEntry {
+    DesktopEntry { app_id: id.into(), name: name.into(), exec: exec.into(), ..Default::default() }
+}
+
+fn apps() -> Vec<DesktopEntry> {
+    vec![
+        entry("yantrik-document-editor", "Documents", "yantrik-document-editor %f"),
+        entry("evince", "Document Viewer", "evince %f"),
+        entry("yantrik-libreoffice", "LibreOffice", "soffice %f"),
+    ]
+}
+
+const PLAIN: FileFacts = FileFacts { regular: true, executable: false };
+
+fn turn(installed: &[DesktopEntry]) -> Situation<'_> {
+    Situation { caller: Caller::AttachedMind, persons_turn: true, shown_this_turn: 0, locked: false, private: false, installed }
+}
+
+fn open(file: &str, facts: FileFacts, handler: Handler, installed: &[DesktopEntry]) -> Result<Opened, String> {
+    decide(file, facts, handler, &turn(installed))
+}
+
+#[test]
+fn a_made_web_page_opens_in_the_browser_and_the_answer_settles_it() {
+    let a = apps();
+    let o = open("new-year-countdown.html", PLAIN, Handler::Browser, &a).unwrap();
+    assert_eq!(o.receipt, "Opened new-year-countdown.html for you");
+    assert!(o.answer.starts_with("new-year-countdown.html is coming up in the browser now"), "{}", o.answer);
+    assert!(o.answer.contains("nothing more to do"), "{}", o.answer);
+    assert!(!o.answer.contains("is open"), "the window is not there yet: {}", o.answer);
+}
+
+#[test]
+fn files_of_our_own_apps_open_in_them() {
+    let a = apps();
+    assert!(open("shot.PNG", PLAIN, Handler::ImageViewer, &a).unwrap().answer.contains("in Images"));
+    assert!(open("notes.md", PLAIN, Handler::TextEditor, &a).unwrap().answer.contains("in the editor"));
+    let doc = open("letter.docx", PLAIN, Handler::Desktop("yantrik-document-editor.desktop"), &a).unwrap();
+    assert!(doc.answer.contains("in Documents"), "{}", doc.answer);
+}
+
+#[test]
+fn a_pdf_opens_where_the_person_has_an_app_for_it_and_never_in_libreoffice() {
+    let a = apps();
+    assert!(open("bill.pdf", PLAIN, Handler::Desktop("evince.desktop"), &a).is_ok());
+    assert!(open("bill.pdf", PLAIN, Handler::Browser, &a).is_ok());
+    assert!(open("bill.pdf", PLAIN, Handler::Desktop("yantrik-libreoffice.desktop"), &a).is_err());
+    assert!(open("bill.pdf", PLAIN, Handler::Desktop("gone.desktop"), &a).is_err(), "not installed: what it runs cannot be told");
+}
+
+#[test]
+fn nothing_that_runs_is_ever_opened() {
+    let a = apps();
+    for file in [
+        "x.desktop", "x.sh", "x.bash", "x.py", "x.pl", "x.rb", "x.php", "run.AppImage", "x.appimage", "x.exe", "x.bat", "x.jar",
+        "x.zip", "x.tar", "x.gz", "x.tgz", "x.7z", "x.deb", "x.service", "x.command", "x.run", "x.bin", "x.so",
+    ] {
+        for handler in [Handler::TextEditor, Handler::Browser, Handler::Desktop("evince.desktop"), Handler::Desktop("yantrik-document-editor.desktop")] {
+            assert!(open(file, PLAIN, handler, &a).is_err(), "{file} must not open");
+        }
+    }
+    // The last extension is the file's type, whatever came before it.
+    assert!(open("page.html.sh", PLAIN, Handler::Browser, &a).is_err());
+    // A file the person's own account would run, whatever its name.
+    let exec = FileFacts { regular: true, executable: true };
+    for file in ["page.html", "notes.txt", "a.png", "bill.pdf"] {
+        let err = open(file, exec, Handler::Browser, &a).unwrap_err();
+        assert!(err.contains("runs") || err.contains("run"), "{file}: {err}");
+    }
+}
+
+#[test]
+fn a_type_we_do_not_know_is_refused_in_one_sentence() {
+    let a = apps();
+    for file in ["README", "x.weird", "x.", ".html", "x.crdownload"] {
+        let err = open(file, PLAIN, Handler::TextEditor, &a).unwrap_err();
+        assert!(!err.contains('\n') && err.matches(". ").count() <= 1, "{file}: {err}");
+        assert!(err.contains("nothing was opened"), "{file}: {err}");
+    }
+}
+
+#[test]
+fn only_a_regular_file_is_shown() {
+    let a = apps();
+    let dir = FileFacts { regular: false, executable: false };
+    assert!(open("site.html", dir, Handler::Browser, &a).is_err());
+}
+
+#[test]
+fn the_media_player_and_apps_that_are_not_ours_are_not_started() {
+    let a = apps();
+    assert!(open("song.mp3", PLAIN, Handler::MediaPlayer, &a).is_err());
+    assert!(open("a.docx", PLAIN, Handler::Desktop("evince.desktop"), &a).is_err(), "a document is for our own apps");
+    assert!(open("a.docx", PLAIN, Handler::Desktop("yantrik-libreoffice.desktop"), &a).is_err());
+}
+
+#[test]
+fn the_same_gate_as_showing_an_app() {
+    let a = apps();
+    let s = |f: &dyn Fn(Situation) -> Situation| decide("p.html", PLAIN, Handler::Browser, &f(turn(&a)));
+    assert!(s(&|s| Situation { persons_turn: false, ..s }).unwrap_err().contains("Nobody asked"));
+    for caller in [Caller::Companion, Caller::AttachedMind, Caller::OtherMind] {
+        assert!(s(&|s| Situation { caller, persons_turn: false, ..s }).is_err());
+    }
+    assert!(s(&|s| Situation { caller: Caller::OtherMind, ..s }).is_err(), "a hand-off is not the person's ask");
+    assert!(s(&|s| Situation { locked: true, ..s }).unwrap_err().contains("locked"));
+    assert!(s(&|s| Situation { private: true, ..s }).unwrap_err().contains("Private mode"));
+    assert!(s(&|s| Situation { shown_this_turn: MAX_PER_TURN, ..s }).is_err());
+    assert!(s(&|s| Situation { shown_this_turn: MAX_PER_TURN - 1, ..s }).is_ok());
+    assert!(s(&|s| Situation { caller: Caller::Companion, ..s }).is_ok());
+}

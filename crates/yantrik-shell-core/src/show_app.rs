@@ -92,8 +92,9 @@ fn find<'a>(name: &str, installed: &'a [DesktopEntry]) -> Option<&'a DesktopEntr
     })
 }
 
-/// Whether `show_to_person` may open `name` now. `Err` is a sentence a Mind relays to the person.
-pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
+/// The checks every person-asked show shares, an app or a file: the lock, Private mode, a turn the
+/// person started, and the few a turn may show. `Err` is a sentence a Mind relays to the person.
+pub fn gate(s: &Situation) -> Result<(), String> {
     // The checks run from the one that needs no input of the caller's to the ones that do.
     if s.locked {
         return Err("The desktop is locked, so nothing was opened.".into());
@@ -111,6 +112,12 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
             "{MAX_PER_TURN} apps have already been opened in this turn, which is the most; nothing more was opened."
         ));
     }
+    Ok(())
+}
+
+/// Whether `show_to_person` may open `name` now. `Err` is a sentence a Mind relays to the person.
+pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
+    gate(s)?;
     let Some(entry) = find(name, s.installed) else {
         return Err(format!("`{}` is not installed on this machine, so nothing was opened.", name.trim()));
     };
