@@ -230,7 +230,6 @@ mod coverage {
                 if matches!(
                     action,
                     "accounts-shown"
-                        | "aloud-shown"
                         | "harness-state-color"
                         | "harness-state-tint"
                         | "retry-save"
