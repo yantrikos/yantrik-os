@@ -59,6 +59,8 @@ pub fn action_phrase(id: &str) -> String {
         ("shell.run_recipe", "start a recipe"),
         ("shell.pause_recipe", "pause a recipe"),
         ("shell.cancel_recipe", "stop a recipe"),
+        ("shell.web_search", "use web search"),
+        ("shell.web_fetch", "read a web page"),
     ];
     let id = id.trim().to_ascii_lowercase();
     if let Some((_, said)) = TABLE.iter().find(|(known, _)| *known == id) {
@@ -100,25 +102,28 @@ pub const FALLBACK_ACTION: &str = "do something on this computer";
 /// One sentence for why a step was refused, whatever words the refusal arrived in. `reason` is the
 /// raw text; `doing` is the action's phrase ("open a web page"), or "" when it is not known.
 pub fn refusal_sentence(reason: &str, doing: &str) -> String {
-    let r = reason.to_ascii_lowercase();
-    let doing = if doing.trim().is_empty() {
-        FALLBACK_ACTION
-    } else {
-        doing.trim()
-    };
-    let doing = &if doing.contains(": ") {
-        format!("do \u{201c}{doing}\u{201d}")
-    } else {
-        doing.to_string()
-    };
     // An act that was allowed and then failed (`yos-mcp` `app_said_no`: "the app answered with an error"): the app's own
     // sentence, before any word in it that means something else here. "It wasn't allowed" stays for a ceiling, a rule, Plan mode.
-    if let Some(said) = app_error(reason) {
-        return said;
-    }
-    // The bridge's own words (`yos-mcp`), by what happened, before any word in them that means something else: a card that
-    // was never shown is not a no, and "private state" in a refusal is a conversation that read some, not Private mode.
-    if r.contains("grant could not be spent") {
+    app_error(reason).or_else(|| bridge_sentence(reason, doing)).unwrap_or_else(|| not_allowed(doing))
+}
+
+/// "It wasn't allowed, so it didn't …": a refusal that none of the bridge's sentences names.
+fn not_allowed(doing: &str) -> String {
+    format!("It wasn\u{2019}t allowed, so it didn\u{2019}t {}.", doing_of(doing))
+}
+
+fn doing_of(doing: &str) -> String {
+    let doing = if doing.trim().is_empty() { FALLBACK_ACTION } else { doing.trim() };
+    if doing.contains(": ") { format!("do \u{201c}{doing}\u{201d}") } else { doing.to_string() }
+}
+
+/// What the bridge's own words (`yos-mcp`) and the shell's fixed sentences say happened, by what happened, before any word in them
+/// that means something else: a card that was never shown is not a no, and "private state" in a refusal is a conversation that read
+/// some, not Private mode. `None` when they say nothing of the kind.
+fn bridge_sentence(reason: &str, doing: &str) -> Option<String> {
+    let r = reason.to_ascii_lowercase();
+    let doing = &doing_of(doing);
+    Some(if r.contains("grant could not be spent") {
         format!("Your yes could not be used, so it didn\u{2019}t {doing}.")
     } else if r.contains("could not be asked") || r.contains("no card could be raised") || r.contains("no approval") {
         format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
@@ -131,6 +136,10 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     } else if r.contains("said no to a") && r.contains("a moment ago") && r.contains("more seconds") {
         // Held back with no card (`agent_asks::quiet_sentence`): the no was an earlier one, not an answer to a card of this turn.
         "Not asked again: you said no a moment ago.".to_string()
+    } else if r.contains("the screen is locked") {
+        format!("The screen is locked, so it didn\u{2019}t {doing}.")
+    } else if r.contains("the turn was stopped") {
+        format!("The turn was stopped, so it didn\u{2019}t {doing}.")
     } else if r.contains("denied") || r.contains("declined") || r.contains("said no") || r.contains("not allowed") {
         format!("You said no, so it didn\u{2019}t {doing}.")
     } else if r.contains("expired")
@@ -142,45 +151,109 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
         format!("Nobody answered in time, so it didn\u{2019}t {doing}.")
     } else if r.contains("private") {
         format!("Private mode is on, so it didn\u{2019}t {doing}.")
-    } else if r.contains("grant") && r.contains("spent") {
+    } else if (r.contains("grant") || r.contains("the allow for this")) && r.contains("spent") {
         format!("The permission had already been used, so it didn\u{2019}t {doing}.")
     } else {
-        format!("It wasn\u{2019}t allowed, so it didn\u{2019}t {doing}.")
+        return None;
+    })
+}
+
+/// The longest an app's words are said, in characters.
+const MOST: usize = 240;
+
+/// An app's text made safe to show as words: control, hidden and direction signs dropped (`invisible::is_invisible`, as
+/// `status_for_describe` does), quote signs turned into plain ones so that it cannot close a quotation, on one line, bounded.
+fn plain_words(text: &str) -> String {
+    let kept: String = text
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .filter(|c| !yantrik_invisible::is_invisible(*c))
+        .map(|c| if matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' | '\u{ab}' | '\u{bb}' | '\u{2033}' | '\u{3003}' | '\u{ff02}') { '\'' } else { c })
+        .collect();
+    let said = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if said.chars().count() > MOST {
+        said.chars().take(MOST - 1).collect::<String>().trim_end().to_string() + "\u{2026}"
+    } else {
+        said
     }
 }
 
-/// The app's own sentence of an act that ran and failed: what follows "refused:" in the bridge's "the app answered with an
-/// error" line, on one line, bounded, with its capital and full stop. `None` for any other refusal or an empty reason.
-fn app_error(reason: &str) -> Option<String> {
-    const MOST: usize = 240;
+/// What the app said when it was allowed and failed: what follows "refused:" in the bridge's "the app answered with an error"
+/// line, as [`plain_words`]. `None` for any other refusal or an empty reason.
+fn app_said(reason: &str) -> Option<String> {
     if !reason.to_ascii_lowercase().contains("the app answered with an error") {
         return None;
     }
     let (_, why) = reason.split_once("refused:")?;
-    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = plain_words(why);
     let why = why.strip_prefix("Error:").unwrap_or(&why).trim();
-    if why.is_empty() {
-        return None;
-    }
-    let mut chars = why.chars();
+    (!why.is_empty()).then(|| why.to_string())
+}
+
+/// The app's own sentence of an act that ran and failed, standing alone, with its capital and full stop.
+fn app_error(reason: &str) -> Option<String> {
+    let said = app_said(reason)?;
+    let mut chars = said.chars();
     let first: String = chars.next().into_iter().flat_map(char::to_uppercase).collect();
-    let mut said: String = first + chars.as_str();
-    if said.chars().count() > MOST {
-        said = said.chars().take(MOST - 1).collect::<String>().trim_end().to_string() + "\u{2026}";
-    } else if !said.ends_with(['.', '!', '?']) {
+    let mut said = first + chars.as_str();
+    if !said.ends_with(['.', '!', '?', '\u{2026}']) {
         said.push('.');
     }
     Some(said)
 }
 
+/// The desktop speaks first, naming who failed, and what the app said stands in quotation marks that it cannot close.
+fn speaks_first(who: &str, said: &str) -> String {
+    format!("{who} did not work. It said: \u{201c}{}\u{201d}", plain_words(said))
+}
+
+/// The text after "refused:", or all of it.
+fn after_refused(reason: &str) -> &str {
+    reason.split_once("refused:").map_or(reason, |(_, why)| why).trim()
+}
+
+/// Whether the bridge turned a call away unread because the mind wrote it wrong (`yos-mcp` `_NEVER_BEGAN`): an argument that is
+/// missing, unknown or of the wrong kind, or an action the app does not have.
+fn asked_wrong(reason: &str) -> bool {
+    let r = reason.to_ascii_lowercase();
+    r.contains("not done") && {
+        let why = after_refused(&r);
+        why.contains("needs argument ") || why.contains("has no argument ") || (why.contains("argument `") && why.contains("` must be ")) || why.contains("has no action ")
+    }
+}
+
+/// The shell's own sentences for a search or a page read that was not made (`control_web.rs`): the person's answer, and what
+/// stood in its way. Anything else the shell says of its web actions is an error and is said as one.
+fn web_sentence(why: &str) -> bool {
+    let w = why.to_ascii_lowercase();
+    [
+        "the person said no",
+        "the last card for a",
+        "nobody answered the card",
+        "the allow for this had already been spent",
+        "private mode is on",
+        "this desktop is in plan mode",
+        "the screen is locked",
+        "the turn was stopped",
+    ]
+    .iter()
+    .any(|start| w.trim_start_matches("error:").trim_start().starts_with(start))
+}
+
 /// A refused step as one sentence, from the action it carried: `target` is the step's tool or
-/// act id (`browser.go`), the same one the old "Couldn't use web go" was made from.
-pub fn refused_step(reason: &str, name: &str, target: &str) -> String {
+/// act id (`browser.go`), the same one the old "Couldn't use web go" was made from. `ended` is whether the step was the last
+/// thing the mind did in its turn.
+pub fn refused_step(reason: &str, name: &str, target: &str, ended: bool) -> String {
     let (target, name) = (target.trim(), name.trim());
-    let doing = if target.contains('.') {
-        action_phrase(target)
+    let act = if target.contains('.') {
+        target
     } else if name.contains('.') {
-        action_phrase(name)
+        name
+    } else {
+        ""
+    };
+    let doing = if !act.is_empty() {
+        action_phrase(act)
     } else {
         // A tool with no app in its id, said in its own words: "use image resize".
         let words: Vec<&str> = name
@@ -194,6 +267,35 @@ pub fn refused_step(reason: &str, name: &str, target: &str) -> String {
             format!("use {}", words.join(" ").to_lowercase())
         }
     };
+    let act = act.to_ascii_lowercase();
+    let why = after_refused(reason);
+    // The shell raises the card of its web actions itself: the person's answer comes back as an action error with the bridge's
+    // line in front. Only for these two, and only its fixed sentences: a note app that says "denied" is not "You said no".
+    if matches!(act.as_str(), "shell.web_search" | "shell.web_fetch") && web_sentence(why) {
+        return bridge_sentence(why, &doing).unwrap_or_else(|| not_allowed(&doing));
+    }
+    if asked_wrong(reason) {
+        let end = if ended { "did not do it" } else { "tries again" };
+        return format!("It asked in a way the app does not take, and {end}.");
+    }
+    if let Some(said) = app_said(reason) {
+        // Every app but the shell: the desktop says which app and which action, and the app's words stand in quotation marks.
+        return if act.starts_with("shell.") {
+            app_error(reason).unwrap_or(said)
+        } else {
+            let who = in_its_own_words(&act).unwrap_or_else(|| "It".to_string());
+            speaks_first(&who, &said)
+        };
+    }
+    let known = bridge_sentence(why, &doing);
+    // A page's own no (`PAGE:` in the app, a covered button) reaches the panel as the words after "refused:": none of the
+    // bridge's sentences, not the machine's ceiling, and not an act turned away unread.
+    let ceiling = why.contains(" is graded ") || why.contains("Refusing") || why.contains("was NOT asked");
+    if act.starts_with("browser.") && known.is_none() && !ceiling && !why.is_empty() && !reason.contains("not done") {
+        let action = in_its_own_words(&act).and_then(|w| w.split_once(": ").map(|(_, a)| a.to_string())).unwrap_or_default();
+        return speaks_first(&format!("Web page: {action}"), why);
+    }
+    // A refusal's words alone can be the app's, the bridge's or the shell's: the old chain, from the whole reason.
     refusal_sentence(reason, &doing)
 }
 
@@ -271,6 +373,10 @@ pub fn doing_tile(name: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "assistant_words_apps_tests.rs"]
+mod apps_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -339,37 +445,36 @@ mod tests {
     fn an_allowed_act_that_failed_says_what_the_app_said_and_not_that_it_was_not_allowed() {
         let lead = "REFUSED \u{2014} the app answered with an error. It may have begun: read its state before you repeat it. refused: ";
         let bot = format!("{lead}Error: The search could not run: DuckDuckGo asked for a bot check, and Google asked for a bot check.");
-        let said = refused_step(&bot, "act", "shell.web_search");
+        let said = refused_step(&bot, "act", "shell.web_search", false);
         assert_eq!(said, "The search could not run: DuckDuckGo asked for a bot check, and Google asked for a bot check.");
         assert!(!said.contains("allowed"), "{said}");
         // Any app, and a word in its error that means something else in a refusal ("denied", "private") stays its own.
-        let notes = refused_step(&format!("{lead}the note is private and its folder was denied by the disk"), "act", "notes.new_note");
-        assert_eq!(notes, "The note is private and its folder was denied by the disk.");
+        let notes = refused_step(&format!("{lead}the note is private and its folder was denied by the disk"), "act", "notes.new_note", false);
+        assert_eq!(notes, "Notes: new note did not work. It said: \u{201c}the note is private and its folder was denied by the disk\u{201d}");
         // A line of the app's, bounded and on one line.
-        let long = refused_step(&format!("{lead}{}", "x ".repeat(400)), "act", "notes.new_note");
-        assert!(long.chars().count() <= 260 && !long.contains('\n'), "{long}");
+        let long = refused_step(&format!("{lead}{}", "x ".repeat(400)), "act", "notes.new_note", false);
+        assert!(long.chars().count() <= 300 && !long.contains('\n'), "{long}");
         // Nothing said after "refused:": the old sentence. A ceiling, a rule, Plan mode keep their own words.
-        assert_eq!(refused_step(&format!("{lead}"), "act", "browser.go"), "It wasn\u{2019}t allowed, so it didn\u{2019}t open a web page.");
-        assert_eq!(refused_step("REFUSED \u{2014} not done. refused: something nobody planned for", "act", "browser.go"), "It wasn\u{2019}t allowed, so it didn\u{2019}t open a web page.");
-        assert_eq!(refused_step("REFUSED: denied", "act", "browser.go"), "You said no, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step(&format!("{lead}"), "act", "browser.go", false), "It wasn\u{2019}t allowed, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step("REFUSED: denied", "act", "browser.go", false), "You said no, so it didn\u{2019}t open a web page.");
     }
 
     #[test]
     fn a_refused_step_keeps_its_action() {
         assert_eq!(
-            refused_step("REFUSED: no card could be raised.", "act", "browser.go"),
+            refused_step("REFUSED: no card could be raised.", "act", "browser.go", false),
             "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
         );
         assert_eq!(
-            refused_step("REFUSED: denied", "browser.go", ""),
+            refused_step("REFUSED: denied", "browser.go", "", false),
             "You said no, so it didn\u{2019}t open a web page."
         );
         assert_eq!(
-            refused_step("REFUSED: denied", "image_resize", ""),
+            refused_step("REFUSED: denied", "image_resize", "", false),
             "You said no, so it didn\u{2019}t use image resize."
         );
-        assert!(refused_step("REFUSED: denied", "", "").contains(FALLBACK_ACTION));
-        let own = refused_step("REFUSED: denied", "act", "notes.delete_note");
+        assert!(refused_step("REFUSED: denied", "", "", false).contains(FALLBACK_ACTION));
+        let own = refused_step("REFUSED: denied", "act", "notes.delete_note", false);
         assert!(own.contains("Notes: delete note"), "{own}");
         assert!(!own.contains(FALLBACK_ACTION), "{own}");
     }
@@ -379,9 +484,9 @@ mod tests {
     fn the_persons_answer_is_said_and_not_the_reason_for_the_card() {
         let private = " This conversation has already read private state (notes).";
         let no = format!("REFUSED — nothing was run. refused: the person at the machine was asked to allow browser.go and said no.{private}");
-        assert_eq!(refused_step(&no, "act", "browser.go"), "You said no, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step(&no, "act", "browser.go", false), "You said no, so it didn\u{2019}t open a web page.");
         let silent = format!("REFUSED — nothing was run. refused: the person at the machine was asked to allow browser.go and did not answer within 120s.{private}");
-        assert_eq!(refused_step(&silent, "act", "browser.go"), "Nobody answered in time, so it didn\u{2019}t open a web page.");
+        assert_eq!(refused_step(&silent, "act", "browser.go", false), "Nobody answered in time, so it didn\u{2019}t open a web page.");
     }
 
     /// Every sentence the bridge (`deploy/yantrik-os/yos-mcp`: `ask_the_person`, `decide`, and `run_tool` for a grant that
