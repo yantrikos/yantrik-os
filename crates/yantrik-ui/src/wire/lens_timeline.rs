@@ -583,8 +583,9 @@ mod tests {
     fn a_new_chat_does_not_show_the_last_chats_steps_under_a_reply_at_the_same_row() {
         let a = agent(vec![card("c1", "os_act", serde_json::json!({}), CallState::Ok, "saved")], Some(110));
         let model = slint::VecModel::<crate::MessageData>::default();
-        let mut f = Following { row: Some(1), transcript: crate::streaming::transcript(), ..Default::default() };
-        f.look(&a, &a.turns[0], 120);
+        let mut f = Following::default();
+        f.look(&a, &a.turns[0], 120); // a new turn lets go of the old row; `live` binds the new one
+        (f.row, f.transcript) = (Some(1), crate::streaming::transcript());
         assert!(f.is_at(1) && !f.is_at(2));
         crate::streaming::clear(&model);
         assert!(!f.is_at(1), "the row is another reply's now");
