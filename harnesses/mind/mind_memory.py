@@ -26,9 +26,10 @@ import re
 import subprocess
 import time
 import unicodedata
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 import lean
+import own_word
 
 HOST = "127.0.0.1"
 PORT = 7440
@@ -146,7 +147,7 @@ RECALL_ROWS = 10
 UNSURE_BELOW = 0.6
 
 
-def _said(stamp: Any, now: float) -> str:
+def _said(stamp: Any, now: float, seconds: bool = False) -> str:
     """When it was said, as a person reads it, in this machine's time zone. A bare number is what the
     server keeps, and a model read one of them a year wrong (541, 23 December)."""
     at = float(stamp)
@@ -154,7 +155,7 @@ def _said(stamp: Any, now: float) -> str:
     then, today = time.localtime(at), time.localtime(now)
     days = (calendar.timegm(today[:3] + (0, 0, 0)) - calendar.timegm(then[:3] + (0, 0, 0))) // 86400
     ago = "today" if days == 0 else "yesterday" if days == 1 else "%d days ago" % days if days > 1 else ""
-    words = time.strftime("%A %d %B %Y, %H:%M", then)
+    words = time.strftime("%A %d %B %Y, %H:%M:%S" if seconds else "%A %d %B %Y, %H:%M", then)
     return "%s (%s)" % (words, ago) if ago else words
 
 
@@ -186,7 +187,7 @@ def _noted(row: Dict[str, Any]) -> str:
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
     source = row.get("source")
-    return {NOTED: PLAIN, AFTER_READING: "you noted it, after something was read,"}.get(
+    return {NOTED: PLAIN, AFTER_READING: "you noted it, in a chat where something had been read too,"}.get(
         source if isinstance(source, str) else "", "kept")
 
 
@@ -230,11 +231,18 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, "- %s [%s %s%s; %s]" % (_shown(words), _noted(row), when, unsure, key)))
+        found.append((order, when, stamp, "- %s [%s %%s%s; %s]" % (_percent(_shown(words)), _noted(row), unsure, _percent(key))))
         if len(found) == RECALL_ROWS:
             break       # the server's own order is by how well it fits: cut by that, then sort by date
     found.sort(key=lambda r: -r[0])
-    return "\n".join(line for _, line in found) or NOTHING
+    # Two of one minute: the seconds too, or nothing says which of them is the newer.
+    minutes = [when for _, when, _, _ in found]
+    return "\n".join(line % (_said(stamp, now, seconds=True) if order and minutes.count(when) > 1 else when)
+                     for order, when, stamp, line in found) or NOTHING
+
+
+def _percent(words: str) -> str:
+    return words.replace("%", "%%")
 
 
 def only_plain_notes(shown: str) -> bool:
@@ -259,6 +267,8 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
         self.reads = reads
         self.read = read
+        # The words of the agenda notes in this chat, and what the person typed in this turn (`own_word`).
+        self.agenda, self.typed = frozenset(), ""
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -327,7 +337,8 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            arguments["source"] = AFTER_READING if self.read else NOTED
+            read = self.read or own_word.from_the_agenda(str(arguments.get("text") or ""), self.agenda, self.typed)
+            arguments["source"] = AFTER_READING if read else NOTED
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -491,6 +502,7 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
+        self._agenda, self._typed = frozenset(), ""
         self._lean = lean.Lean()
 
     def would_run(self, name: str, arguments: Dict[str, Any]) -> bool:
@@ -512,8 +524,12 @@ class MindTools:
 
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
-        self._read = False
+        self._read, self._agenda = False, frozenset()
         self._lean.new_chat()
+
+    def beside(self, agenda: FrozenSet[str], typed: str) -> None:
+        """The agenda's words that came with this turn, kept for the chat, and what the person typed in it (`own_word`)."""
+        self._agenda, self._typed = self._agenda | agenda, typed
 
     def heard(self, words: str) -> None:
         """What the person just wrote, for which descriptions this chat needs (`lean`)."""
@@ -547,6 +563,7 @@ class MindTools:
         self._door = self._make_door(self._credential, self._token)
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
+        self._door.agenda, self._door.typed = self._agenda, self._typed
         return out + self._door.start()
 
     def list(self, refresh: bool = False) -> List[Dict[str, Any]]:
