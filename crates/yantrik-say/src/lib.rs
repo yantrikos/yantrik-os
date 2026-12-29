@@ -389,7 +389,7 @@ pub fn answer_with(said: &str, world: &dyn World, more: bool) -> Answer {
     // What is asked and answered at once (#1987), from this computer.
     let asks: &[(ask::Ask, &[&str])] = if more { ask::ASKS } else { &[] };
     let mut clashes: Option<bool> = None;
-    let said_as_typed = words.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
+    let said_as_typed = asked.iter().map(|w| w.raw.as_str()).collect::<Vec<_>>().join(" ");
     for (what, patterns) in asks {
         for pattern in *patterns {
             // "What's next?" is as often said to a mind, about what it just told.
