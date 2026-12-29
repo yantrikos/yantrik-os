@@ -81,7 +81,6 @@ EVENT = "harness.event"
 # conversations.
 MAIN = "main"
 # A long output is sent as several `tool_output` events, each below the desktop's 64 KiB JSON limit.
-MAX_EVENT_BYTES = 64 * 1024
 EVENT_PIECE_BYTES = 48 * 1024
 # What one `redact` may carry (crates/yantrik-harness/src/redact.rs): at most this many needles,
 # each from 1 to this many characters in canonical form (NFC, then lowercased).
