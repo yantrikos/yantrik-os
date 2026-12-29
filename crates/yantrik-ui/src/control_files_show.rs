@@ -114,6 +114,7 @@ mod tests {
         assert!(src.contains("note_shown("), "the three a turn count it");
         assert!(src.find("gate(situation)?").unwrap() < src.find("mind::here_verdict(").unwrap(), "the lock and the turn come before the path");
         let decide = &src[src.find("pub(crate) fn decide(").unwrap()..];
+        let decide = &decide[..decide.find("\n}\n").unwrap()];
         assert!(decide.contains("show_turn::place(") && decide.contains("in_persons_turn("));
         assert!(!decide.contains("as_persons_launch("), "deciding opens nothing");
     }
