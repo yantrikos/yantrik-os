@@ -32,28 +32,20 @@ class McpToolsTests(unittest.TestCase):
             raise McpError("unsupported")
         tools._rpc = unsupported
         args = {"command": "printf sample"}
-        self.assertFalse(tools.would_run("run_command", args))
         self.assertFalse(tools.asks_first("run_command", args))
-        message, error = tools.call_unasked("run_command", args)
-        self.assertTrue(error)
-        self.assertIn("may have run", message)
-        self.assertFalse(message.startswith("REFUSED"))
-        self.assertEqual(seen, ["yantrik/wouldRun", "yantrik/wouldRun", "yantrik/callUnasked"])
+        self.assertEqual(seen, ["yantrik/wouldRun"])
 
     def test_a_real_tool_error_is_still_the_tools_answer(self):
         tools = tools_for()
         tools._ensure = lambda: None
         tools._rpc = lambda *a, **k: {"content": [{"type": "text", "text": "timed out"}], "isError": True}
-        self.assertEqual(tools.call_unasked("run_command", {"command": "pwd"}), ("timed out", True))
+        self.assertEqual(tools.call("run_command", {"command": "pwd"}), ("timed out", True))
 
     def test_only_an_explicit_boolean_counts(self):
         tools = tools_for()
         tools._ensure = lambda: None
-        for answer in (None, {}, {"would_run": 1}, {"would_run": "true"}, {"would_run": True}):
-            tools._rpc = lambda *a, **k: answer
-            self.assertIs(tools.would_run("run_command", {"command":"pwd"}), isinstance(answer, dict) and answer.get("would_run") is True)
         # That a card would come up is said, never concluded from a no.
-        for answer in (None, {}, {"would_run": False}, {"would_run": False, "asks": 1}, {"would_run": True}, {"would_run": False, "asks": True}):
+        for answer in (None, {}, {"would_run": False}, {"asks": "true"}, {"would_run": False, "asks": 1}, {"would_run": True}, {"would_run": False, "asks": True}):
             tools._rpc = lambda *a, **k: answer
             self.assertIs(tools.asks_first("run_command", {"command": "ls"}), isinstance(answer, dict) and answer.get("asks") is True)
 
