@@ -6502,6 +6502,7 @@ cmd_selftest() {
     mapfile -t shipped <<< "$out"
     is "the shipped package list parses" "" "$(printf '%s' "$out" | grep -E '^REFUSED' || true)"
     t "and names mpv, which only the ISO had (#854)" "mpv" "$(printf '%s\n' "${shipped[@]}" | grep -x mpv)"
+    is "and the sound firmware of Intel laptops (#2139)" "2" "$(printf '%s\n' "${shipped[@]}" | grep -cxE 'firmware-(sof-signed|intel-sound)')"
     # Every package the updater's own list named before #854: the shared list drops none of them.
     local old_list="iproute2 iputils-ping grim curl python3 nano htop vim-tiny swaybg xdg-desktop-portal-gtk flatpak git bash-completion podman uidmap passt fuse-overlayfs nftables upower power-profiles-daemon slurp wl-clipboard wf-recorder vainfo" p lost=""
     for p in $old_list; do printf '%s\n' "${shipped[@]}" | grep -qx -- "$p" || lost="$lost $p"; done
