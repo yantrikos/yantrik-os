@@ -236,7 +236,7 @@ fn when_the_shell_ends_so_does_the_sound() {
     assert!(end.contains("aloud_shell::shutdown()"), "{end}");
     let voice = include_str!("aloud_voice.rs");
     let play = between(voice, "fn play(", "fn stop(");
-    assert!(play.find("if !live()").unwrap() < play.find(".spawn()").unwrap(), "a stop before the program starts is heard");
+    assert!(play.find("if !live()").unwrap() < play.find("self.start(").unwrap(), "a stop before the program starts is heard");
 }
 
 #[test]
