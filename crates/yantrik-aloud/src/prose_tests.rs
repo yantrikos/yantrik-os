@@ -78,3 +78,13 @@ fn forty_thousand_letters_in_pieces_of_one_do_not_freeze_a_reply() {
     let took = start.elapsed();
     assert!(took < std::time::Duration::from_millis(50), "{took:?}");
 }
+
+#[test]
+fn a_tool_call_in_the_text_is_handed_over_as_the_step_it_stands_for() {
+    let mut p = Prose::default();
+    p.push("Ok. <tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Pune\"}}</tool_call> ");
+    p.push("<tool_call>{\"name\": \"os_act\", \"arguments\": {\"app\": \"email\", \"action\": \"search\"}}</tool_call>");
+    p.push("<tool_call>{\"name\":\"read_file\",\"arg");
+    p.finish();
+    assert_eq!(p.take_tools(), ["\u{2699} get_weather", "\u{2699} os_act email.search", "\u{2699} read_file"]);
+}

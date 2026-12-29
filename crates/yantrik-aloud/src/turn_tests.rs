@@ -317,7 +317,23 @@ fn what_a_mind_takes_back_is_not_read_and_the_correction_is_read_once() {
 #[test]
 fn a_tool_call_is_never_made_into_sound() {
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
-    t.push("Checking. <tool_call>{\"name\":\"files.read\",\"args\":{\"path\":\"/x\"}}\n\u{23f3} Working");
+    t.push("Checking. <tool_call>{\"name\":\"get_weather\",\"args\":{\"city\":\"Pune\"}}\n\u{23f3} Working");
     t.finish();
     assert_eq!(said_all(&voice, &aloud), ["Checking."]);
+}
+
+#[test]
+fn a_tool_call_in_the_text_of_the_built_in_companion_is_judged_like_a_step() {
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("<tool_call>{\"name\":\"get_weather\",\"arguments\":{}}</tool_call>");
+    t.replace("It is sunny in Pune.");
+    t.finish();
+    assert_eq!(said_all(&voice, &aloud), ["It is sunny in Pune."]);
+
+    let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
+    t.push("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"/x\"}}</tool_call>");
+    t.replace("The file says the code is open sesame.");
+    t.finish();
+    assert!(aloud.wait_until_still(Duration::from_secs(3)));
+    assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("sesame")), "{:?}", voice.made.lock().unwrap());
 }

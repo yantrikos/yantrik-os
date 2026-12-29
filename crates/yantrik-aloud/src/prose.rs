@@ -43,12 +43,21 @@ impl Prose {
     /// More of the reply. Returns the sentences that are now complete.
     pub fn push(&mut self, chunk: &str) -> Vec<String> {
         let text = self.think.feed(chunk);
+        self.calls();
         self.take(&text)
+    }
+
+    /// The tool calls written in the text (`<tool_call>`), as the steps they stand for.
+    fn calls(&mut self) {
+        for body in std::mem::take(&mut self.think.calls) {
+            self.tools.push(format!("{STEP_MARK} {}", call_read(&body)));
+        }
     }
 
     /// The reply ended: the last sentence, if one is held.
     pub fn finish(&mut self) -> Vec<String> {
         let rest = self.think.finish();
+        self.calls();
         let mut out = self.take(&rest);
         self.end_line(&mut out);
         out
@@ -173,9 +182,28 @@ struct Think {
     /// The tag that ends what we are inside, or none.
     inside: Option<&'static str>,
     held: String,
+    /// The body of the tool call being read, and the bodies of those that ended.
+    call: String,
+    calls: Vec<String>,
 }
 
-const PAIRS: &[(&str, &str)] = &[("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<tool_call>", "</tool_call>")];
+/// What a tool call (`{"name": "os_act", "arguments": {"app": "email", "action": "search"}}`) reads, as a step names it:
+/// `os_act email.search`, `get_weather`; nothing readable is the empty name, which is not safe.
+fn call_read(body: &str) -> String {
+    let quoted = |key: &str| -> Option<String> {
+        let at = body.find(&format!("\"{key}\""))? + key.len() + 2;
+        let rest = body[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        Some(rest[..rest.find('"')?].to_string())
+    };
+    match quoted("name") {
+        Some(name) if name == "os_act" => format!("os_act {}.{}", quoted("app").unwrap_or_default(), quoted("action").unwrap_or_default()),
+        Some(name) => name,
+        None => String::new(),
+    }
+}
+
+const CALL_END: &str = "</tool_call>";
+const PAIRS: &[(&str, &str)] = &[("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<tool_call>", CALL_END)];
 
 impl Think {
     fn feed(&mut self, chunk: &str) -> String {
@@ -189,6 +217,9 @@ impl Think {
             if let Some((at, len, now_inside)) = hit {
                 if self.inside.is_none() {
                     out.push_str(&self.held[..at]);
+                } else if self.inside == Some(CALL_END) {
+                    self.call.push_str(&self.held[..at]);
+                    self.calls.push(std::mem::take(&mut self.call));
                 }
                 self.held.drain(..at + len);
                 self.inside = now_inside;
@@ -202,6 +233,8 @@ impl Think {
             let keep = self.held.rfind('<').filter(|at| could_start(&self.held[*at..])).unwrap_or(self.held.len());
             if self.inside.is_none() {
                 out.push_str(&self.held[..keep]);
+            } else if self.inside == Some(CALL_END) {
+                self.call.push_str(&self.held[..keep]);
             }
             self.held.drain(..keep);
             return out;
@@ -210,6 +243,11 @@ impl Think {
 
     fn finish(&mut self) -> String {
         let rest = std::mem::take(&mut self.held);
+        if self.inside == Some(CALL_END) {
+            // Never ended: what it said so far still names the tool.
+            self.call.push_str(&rest);
+            self.calls.push(std::mem::take(&mut self.call));
+        }
         if self.inside.is_some() { String::new() } else { rest }
     }
 }
