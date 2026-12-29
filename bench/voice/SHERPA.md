@@ -2,6 +2,10 @@
 
 [All measurements](SHERPA_RESULTS.md) · [Numeric inputs](sherpa_results/) · [Original setup](README.md)
 
+The native rows pool 5,298 word observations per noise level from three passes
+over the same 1,766 words. All three configurations repeated their error counts exactly.
+Emulation used one pass. The synthetic desktop check is separate.
+
 | CPU configuration | Word error % clean / +20 / +10 | Exact clean commands | Clean p95 final | Desktop matches / 120 clean / +20 / +10 |
 |---|---|---|---|---|
 | Parakeet, 2 threads | 7.7 / 8.5 / 10.7 | 83.3% | 1,272 ms | 110 / 105 / 94 |
@@ -9,7 +13,27 @@
 | Nemotron 160 ms, 2 threads | 12.6 / 14.2 / 16.9 | 33.3% | 924 ms | 14 / 14 / 7 |
 | Parakeet, emulated Ivy Bridge | 7.7 / 8.4 / 10.5 | 82.5% | unpaced | public clips only |
 
-**Try Parakeet locally for the final text of a deliberate turn.** It clears the WSL word-error and final-time targets. It has no live words and falls short of 95% exact commands. Keep push-to-talk. A final transcript at 1,272 ms leaves just 228 ms for the Mind and first audible reply under the 1.5 s goal. Measure that whole path before promising response time.
+**Try Parakeet for spoken sentences with push-to-talk.** On the 180 clean sentences
+(1,646 reference words), Parakeet had 7.0% word error against 15.2% for Whisper base.
+The two-thread run added 977 MiB against a 1,024 MiB budget, with a whole-process
+peak of 1,112 MiB. Base added 520 MiB. These are two deployment options measured
+in different sessions with different runtimes and precision. We used int8 Parakeet
+in sherpa-onnx and [full-precision Whisper base](../../crates/yantrik-ml/src/stt/candle_whisper.rs#L102) in Candle.
+
+**Short commands are too close to call.** Clean command word error was 17.5% for
+Parakeet and 14.2% for base. Both fell short of 95% exact commands.
+
+| Exact matches per 120 one-word commands | Clean | +20 dB | +10 dB |
+|---|---|---|---|
+| Parakeet, either thread count | 100 | 91 | 84 |
+| Whisper base | 105 | 93 | 85 |
+
+Parakeet returns only final text. Its warm two-thread p95 of 1,272 ms leaves
+228 ms for the Mind and first audible reply under the 1.5 s goal. Measure the
+whole path before promising response time.
+
+Whisper base did not run on the 40 synthetic desktop phrases, so there is no
+base comparison for Parakeet's 110/120 clean matches.
 
 The desktop column measures preserved request content on synthetic speech. It cannot establish what a Mind would do. With no added leading silence, Nemotron lost “not” on all six clean negative requests. Adding 300 ms of **zeros before** speech raised clean request matches to 87/120 and preserved all six negatives. Zeros after speech left 14/120 with six missing negatives. Test that sensitivity with real speech before making any streaming choice. No candidate qualifies for automatic actions.
 
@@ -21,7 +45,8 @@ The desktop column measures preserved request content on synthetic speech. It ca
   count, noise condition, pass and speech endpoints. As in the original report,
   a correct word's time is measured only if it appeared. The shared scorer accepts
   letters and internal apostrophes. Numerals in recognized text are omitted by that
-  scorer, so number-sensitive requests have a separate check.
+  scorer, so number-sensitive requests have a separate check. See the
+  [scoring limits](README.md#what-the-columns-measure) for short forms and digits.
 * Parakeet TDT v3 int8 is final only. One CPU decode starts at the endpoint, on two or
   four threads. First and stable are times of the final paint relative to individual
   word ends. For a native streaming comparison we chose the English Nemotron 160 ms
@@ -30,8 +55,12 @@ The desktop column measures preserved request content on synthetic speech. It ca
   streaming candidate. No other checkpoint ranking or echo cancellation test is implied.
 * The separate request check feeds 40 fixed desktop phrases to three eSpeak NG 1.51
   voices (en-us, en-gb+f3, en-gb-scotland), clean and at +20 and +10 dB. One unpaced
-  pass each. The 120 observations per condition are synthetic, with 40 distinct
-  requests. No recordings or transcript strings are stored in the CSVs. Request and
+  pass per configuration. The two Parakeet runs used separate invocations of
+  `requests_test.py` with two and four threads. They produced identical files
+  because the order is fixed and all 360 match and negation outcomes agreed.
+  The report reads one file per configuration. Each condition covers the same
+  40 requests in three voices. No recordings or transcript strings are stored
+  in the CSVs. Request and
   voice are one-based indices into requests_test.py. The separate content check
   normalizes punctuation, two contractions, common numeric spellings and percent signs.
   It drops a, the and please, then compares all other tokens in order. It penalizes
@@ -65,12 +94,11 @@ The desktop column measures preserved request content on synthetic speech. It ca
 
 * [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
   NVIDIA, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-  [Converted int8 checkpoint](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8),
-  671,607,391 bytes including tokens.
+  [Converted int8 checkpoint](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8).
 * [Nemotron Speech Streaming 0.6B](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b),
   NVIDIA, [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
-  [Converted int8 checkpoint](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25),
-  661,919,416 bytes including tokens. This experiment makes no distribution decision.
+  The [converted int8 checkpoint](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25)
+  lists no licence of its own. Verify the terms for the converted files before shipping.
 
 ## Reproduce
 

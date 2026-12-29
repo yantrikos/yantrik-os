@@ -2,6 +2,11 @@
 
 [Parakeet and Nemotron follow-up](SHERPA.md) · [Original tables](RESULTS.md) · [Trial data](results/) · [Decision criteria agreed before testing](https://github.com/yantrikos/yantrik-os/issues/1786#issuecomment-8156328597)
 
+At each noise level the 5,298 word observations in the detailed tables come
+from three passes over the same 1,766 reference words.
+Six of the seven native configurations across both sessions had identical error
+counts on every pass. Only Vosk varied. The repeats measure timing variability.
+
 | WSL CPU | WER % clean / +20 / +10 | Exact commands % clean / +20 / +10 | Clean p95 first / stable / final (ms) | Clean edits/100 |
 |---|---|---|---|---|
 | Vosk | 23.5 / 26.4 / 36.5 | 75.0 / 66.7 / 48.3 | 750 / 784 / 854 | 31.6 |
@@ -9,15 +14,15 @@
 | Tiny final | 19.1 / 20.7 / 27.8 | 81.7 / 79.2 / 68.3 | 5390 / 5386 / 2374 | 8.6 |
 | Base final | 15.1 / 16.6 / 35.7 | 87.5 / 77.5 / 70.8 | 6234 / 6234 / 3646 | 8.2 |
 
-| Virtual mixer | Hits / 100 | Before onset | False / 300 | p95 after end, hits only (ms) |
-|---|---|---|---|---|
-| Vosk grammar | 29 | 57 | 259 | 1540 |
-| Vosk full | 3 | 0 | 100 | 830 |
-| Tiny sliding | 1 | 0 | 89 | 2270 |
+| Virtual mixer | Hits / 100 | Before onset | False / 300 | False when echo says “stop” / 100 | False on other echo / 200 | p95 after end, hits only (ms) |
+|---|---|---|---|---|---|---|
+| Vosk grammar | 29 | 57 | 259 | 100 | 159 | 1540 |
+| Vosk full | 3 | 0 | 100 | 100 | 0 | 830 |
+| Tiny sliding | 1 | 0 | 89 | 89 | 0 | 2270 |
 
 **Keep push-to-talk.** In this first comparison, no candidate reached 95% exact commands or ≤12% WER in clean speech. Vosk alone met the 1.5 s final deadline, but missed the 500 ms first-word target and revised too many words. Tiny sliding skipped 27,909 windows including discarded pending results. No interrupt path reached 99 hits with zero false stops. All configurations stayed within the measured CPU and RSS limits.
 
-Base produced 218 insertions on six-word clip 263 at +10 dB on each pass, with finals of 46,196, 49,532 and 44,544 ms. Those rows remain in the totals. No one-core winner to rerun. No hybrid measured. Neither final Whisper path met the deadline on its own.
+Base produced 218 insertions on six-word clip 263 at +10 dB on each pass, with finals of 46,196, 49,532 and 44,544 ms. The reported 35.7% WER includes this loop. Excluding that clip alone gives 23.1% (407 errors in 1,760 words per pass). No one-core winner to rerun. No hybrid measured. Neither final Whisper path met the deadline on its own.
 
 This is a standalone experiment. No desktop changes, microphone, sound device, user speech,
 network inference or permission actions. The only network operations are setup downloads.
@@ -52,7 +57,12 @@ gate, spoken Allow rejection, physical speakers, acoustic cancellation or compos
   aligns the clean reference by CTC Viterbi at 20 ms resolution. Last-letter emission
   can differ from acoustic offset, especially for unfamiliar accents and misread words.
   This extra model is used only for scoring. No candidate reads its output.
-* Lowercase English words retain internal apostrophes. S/I/D are substitutions, insertions
+* The [scorer](run.py) retains English letters and internal apostrophes. It drops
+  digits like “20” and treats “Mr.” and “I am” differently from “mister” and “I'm”.
+  These formatting differences can count as errors even when the meaning is clear.
+  This can penalize Whisper and Parakeet more than Vosk. The separate synthetic
+  [request check](requests_test.py) normalizes some of these forms.
+  S/I/D are substitutions, insertions
   and deletions against the supplied reference. WER is their sum divided by reference
   words. Exact command means the entire final word list matches. Edits count substitutions
   and removals between consecutive displayed lists, including final correction. P95 is
@@ -66,8 +76,7 @@ gate, spoken Allow rejection, physical speakers, acoustic cancellation or compos
   `[unk]`. A hit needs a trigger at or after estimated onset. Times run to the next
   20 ms output cut and exclude the subsequent 100 ms verification interval. The mixer
   zeros that interval and checks RMS below −50 dBFS. This is an ideal software mute,
-  so these numbers exclude device buffering. Thirteen stop clips crossed the energy
-  threshold in both the first and last bins. Negative end-relative times may reflect
+  so these numbers exclude device buffering. Negative end-relative times may reflect
   background noise or a premature trigger. A miss gets no invented latency.
 * CPU seconds divided by elapsed seconds gives cores. RSS sums the Python runner and
   its Candle worker when present, sampled every 100 ms. Idle is the runner before model
@@ -78,17 +87,19 @@ gate, spoken Allow rejection, physical speakers, acoustic cancellation or compos
 ## Public inputs and attribution
 
 No source audio, derived audio, word strings, speaker IDs or models are in these results.
-The preparation code pins the actual archives or Parquet revisions. Only local RAM-backed
+The [preparation code](prepare.py) pins the Parquet revisions. Speech Commands and the
+Vosk archive use versioned URLs whose contents could change. The download commands
+do not verify file hashes. Only local RAM-backed
 scratch holds the source and selected clips during the experiment. Resampling, downmixing,
 DC removal, selection, tail padding, synthetic echo and seeded pink noise are local changes.
 Clean is encoded as 0 in the CSV. At +20 and +10 dB, pink noise power is scaled over
 the speech interval. Any peak gain adjustment applies equally to speech and noise.
 
 * Pete Warden, Google, [Speech Commands v0.02](https://huggingface.co/datasets/google/speech_commands),
-  CC BY 4.0. Twenty each of up, down, left, right, go, stop, 35 distinct speaker IDs
-  across commands. Eighty more stop clips complete the interruption set. No accent labels.
+  CC BY 4.0. Twenty each of up, down, left, right, go, stop. Eighty more stop clips
+  complete the interruption set. No accent labels.
 * V. Panayotov et al., [LibriSpeech test-clean](https://www.openslr.org/12/), CC BY 4.0.
-  28 excerpts, 14 readers. No accent inferred.
+  28 excerpts. No accent inferred.
 * Google, [OpenSLR 83](https://openslr.org/83/), CC BY-SA 4.0, via
   [english_dialects](https://huggingface.co/datasets/ylacombe/english_dialects).
   Eight sentences per self-reported dialect, from female splits only. The small groups
@@ -96,7 +107,7 @@ the speech interval. Any peak gain adjustment applies equally to speech and nois
 * [Speechocean762](https://www.openslr.org/101/) by Speechocean and Northwestern
   Polytechnical University, CC BY 4.0 at source, via
   [mispeech](https://huggingface.co/datasets/mispeech/speechocean762). 60 sentences
-  read by 15 adult Mandarin-first-language learners of English.
+  read by adult Mandarin-first-language learners of English.
 * Carnegie Mellon University, [CMU ARCTIC](https://huggingface.co/datasets/MikhailT/cmu-arctic),
   © 2003 Carnegie Mellon University. [Original recording terms](https://huggingface.co/datasets/realnetworks-kontxt/arctic-hs/blob/main/data/cmu_non-us/LICENSE_human).
   Twelve different sentences per [Indian English speaker](https://huggingface.co/datasets/realnetworks-kontxt/arctic-hs/blob/main/data/cmu_non-us/speaker-metadata.csv)
@@ -116,13 +127,14 @@ caches, other host work and scheduling can affect times. For an isolated repeat,
 run sequentially on two available CPUs. Use a private tmpfs, disable swapping if
 physical memory residency must be guaranteed, and discard scratch when done.
 
-Models are [Vosk small-en-us-0.15](https://alphacephei.com/vosk/models) (41,205,931-byte zip,
-about 68 MiB extracted) and [Vosk 0.3.45](https://pypi.org/project/vosk/0.3.45/)
-(about 7.2 MB Linux wheel), Apache-2.0. [Candle 0.9.2](https://github.com/huggingface/candle)
+The Vosk run used [small-en-us-0.15](https://alphacephei.com/vosk/models)
+and [Vosk 0.3.45](https://pypi.org/project/vosk/0.3.45/), Apache-2.0.
+[Candle 0.9.2](https://github.com/huggingface/candle)
 (MIT or Apache-2.0) uses OpenAI's Apache-2.0 multilingual
-[tiny](https://huggingface.co/openai/whisper-tiny) (39M, 151,061,672 bytes of weights)
-and [base](https://huggingface.co/openai/whisper-base) (74M, 290,403,936 bytes).
-Each adds 2,482,449 bytes for tokenizer and configuration.
+[tiny](https://huggingface.co/openai/whisper-tiny)
+and [base](https://huggingface.co/openai/whisper-base) checkpoints.
+For a fresh run, `prepare.py` prints distinct speaker counts by group.
+Use `wc -c` on the downloaded files to record their sizes.
 
 From the repository root, with curl, unzip, espeak-ng and the standard workspace
 build dependencies available, use a new private scratch directory. The measuring run
