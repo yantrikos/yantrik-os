@@ -95,6 +95,16 @@ class Upstream:
         """One scripted reply, streamed as the API does."""
         if isinstance(reply, tuple):
             reply = {"call": reply}
+        if isinstance(reply, dict) and "status" in reply:
+            # An error of the provider, as the API sends one: {"status": 503}.
+            out = json.dumps({"error": {"message": reply.get("message", "busy"), "code": "server_error"}}).encode()
+            self.log.append({"status": reply["status"], "scripted": True})
+            h.send_response(reply["status"])
+            h.send_header("content-type", "application/json")
+            h.send_header("content-length", str(len(out)))
+            h.end_headers()
+            h.wfile.write(out)
+            return
         if isinstance(reply, dict) and "pieces" in reply:
             return self.stream(h, reply)
         calls = [] if isinstance(reply, str) else reply.get("calls") or [reply["call"]]
