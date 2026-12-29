@@ -32,14 +32,13 @@ impl Agents {
     /// Apply what `plan` found (see `store/erase.rs` for what is erased and what is only shown
     /// erased). The pane changes at once, and the session's file is rewritten before this returns:
     /// written beside, flushed to the disk, renamed over the old one, and the directory flushed. A
-    /// save the timer took before the erasure is never written after it.
+    /// save takes its copy under the same lock (`save_now`), so it never writes one from before the erasure after it.
     pub fn apply_erasure(&self, plan: &ErasurePlan, erasure: &ShellErasure<'_>) -> Result<ShellErased, String> {
         // `disk`, then `store`: the lock order (on `Agents::disk`).
         let disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
         let (done, file) = {
             let mut s = self.lock();
             let done = s.apply_erasure(&plan.id, erasure, plan);
-            self.erased.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (done, s.file_of(&self.dir, &plan.id))
         };
         if let Some((path, contents)) = file {
@@ -114,7 +113,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mut saves = 0u64;
                     while saving.load(Ordering::Relaxed) {
-                        store().save_now();
+                        store().save_now(false);
                         saves += 1;
                     }
                     saves

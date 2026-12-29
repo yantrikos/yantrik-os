@@ -273,6 +273,8 @@ class YantrikAdapter(LeaseMixin, StopMixin, QuestionsMixin, OutputMixin, BasePla
                     "memory": True,
                     # A conversation per agent, each its own chat (chats.py).
                     "conversations": True,
+                    # Hermes keeps the person's chat in its own session store, so the desktop does not tell it again after a restart (#2128).
+                    "keeps_chat": True,
                     # The gateway's own agent (`hermes:gateway`) and its token, for the tools bridge.
                     "gateway": self._tokens is not None,
                     "turn_leases": 1,

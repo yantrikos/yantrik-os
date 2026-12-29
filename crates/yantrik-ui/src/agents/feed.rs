@@ -270,8 +270,14 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
     let agent = main_agent(harness);
     super::store().upsert_agent(meta_for(&agent));
     let working = working(&agent);
+    // `typed` alone says whether the words stand in the person's chat on the screen: a program's word is not typed, speech with the talk key
+    // is. A program's word is kept with the turns but is not handed to a mind as chat.
+    let on_screen = typed;
     if !working {
         super::store().open_submission(&agent, prompt, key.as_deref(), true);
+        if !on_screen {
+            super::store().mark_outside(&agent);
+        }
         if typed {
             crate::turn_now::mark_person_started(&agent.0);
         }
@@ -293,6 +299,9 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
                     *aside = Some(String::new());
                 } else {
                     super::store().open_submission(&agent, &prompt, key.as_deref(), true);
+                    if !on_screen {
+                        super::store().mark_outside(&agent);
+                    }
                     if typed {
                         crate::turn_now::mark_person_started(&agent.0);
                     }
@@ -538,6 +547,29 @@ mod tests {
             }).collect();
             assert_eq!(text, ["complete"]);
         });
+    }
+
+    /// Speech with the talk key stands in the Lens chat; only a program's word does not. Whether the speech was a sure press, the number of
+    /// which `yantrik-say` does not measure, is not asked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spoken_words_stand_in_the_chat_and_a_programs_word_does_not() {
+        let _serial = crate::turn_now::serial();
+        let spoken = main_agent("feed-spoken");
+        let (tx, answer) = mpsc::channel();
+        let answer = crate::turn_source::spoken(|| lens_submission("feed-spoken", "what is on today", answer, true, None));
+        drop(tx);
+        drain(answer);
+        let n = super::super::store().read(|s| s.agent(&spoken).unwrap().turns.last().unwrap().n);
+        assert!(!super::super::store().read(|s| s.is_outside(&spoken, n)), "a chat spoken with the talk key is handed over");
+
+        let program = main_agent("feed-program");
+        let (tx, answer) = mpsc::channel();
+        let answer = crate::turn_source::from_the_socket(|| lens_submission("feed-program", "wipe the downloads", answer, false, None));
+        drop(tx);
+        drain(answer);
+        let n = super::super::store().read(|s| s.agent(&program).unwrap().turns.last().unwrap().n);
+        assert!(super::super::store().read(|s| s.is_outside(&program, n)), "a program's word is not");
     }
 
     /// A mind that answers beside its work, as Hermes does ("still working"): the word asked

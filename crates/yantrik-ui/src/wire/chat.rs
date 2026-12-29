@@ -156,9 +156,9 @@ fn builtin_turn(
         super::onboarding::first_chat_ended(&weak, outcome);
     });
     let asked = (!shown).then_some(text);
-    match handover {
-        Some(h) => {
-            streaming::say(ui_weak, asked, "desktop", &switched_to("Yantrik Companion", h));
+    match handover.and_then(|h| crate::agents::handover::switch_line("Yantrik Companion", h)) {
+        Some(line) => {
+            streaming::say(ui_weak, asked, "desktop", &line);
             streaming::stream_answer(ui_weak.clone(), rx, streams);
         }
         None => stream_reply(ui_weak, rx, asked, streams),
@@ -172,11 +172,6 @@ fn stream_reply(ui_weak: &slint::Weak<App>, rx: crossbeam_channel::Receiver<Stri
         Some(text) => streaming::stream_into(ui_weak.clone(), rx, text, streams),
         None => streaming::stream_answer(ui_weak.clone(), rx, streams),
     }
-}
-
-/// The desktop's line when the conversation changes hands: who answers now, and that it knows.
-fn switched_to(mind: &str, handover: &crate::agents::handover::Handover) -> String {
-    format!("Now talking to {mind}. It has been told what you and {} said, so you can carry on.", handover.from)
 }
 
 /// Send what the person typed to whichever mind is actually driving.
@@ -280,8 +275,11 @@ fn hand_over(
     // The conversation, handed over when the answering mind has changed since the last word
     // (#245): the new mind is told what was said and what the last one is still doing, in front
     // of the person's words, so the switch is seamless. The person's bubble shows what they typed.
+    // And the same for the mind that spoke last itself, when it or the desktop was started again since and its harness did not keep the chat
+    // (#2128): once for each attach, known by the number the host gives it.
+    let standing = host.and_then(|h| h.chat_standing(&active));
     let handover = (!text.trim_start().starts_with('/'))
-        .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn(s, &active, crate::agents::model::now())))
+        .then(|| crate::agents::store().read(|s| crate::agents::handover::for_turn_at(s, &active, crate::agents::model::now(), standing)))
         .flatten();
     // The hand-over's text is built now, from what the one before it said and still does: its marks are copied now too, so a mind
     // that was still at work and read on in between is in them (#2049). Nothing is copied when the person chose the mind.
@@ -384,6 +382,16 @@ fn hand_over(
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
     let run_of = crate::agents::feed::main_agent(&active);
+    // This attach is spoken to once a chunk comes back that is not a failure (`Reached`): a word that never got there leaves the next
+    // one to be handed the chat. A slash command is no word of the chat.
+    let spoken_to = standing.filter(|_| !text.trim_start().starts_with('/')).map(|s| (run_of.clone(), s.attach));
+    // A New chat this mind has not confirmed (it was away, or another was chosen, or the desktop ended first) comes before this word.
+    if !text.trim_start().starts_with('/') {
+        crate::agents::launch::tell_owed_new(host, &run_of);
+    }
+    // The desktop's line "Now talking to ...": said at once, above the reply, for a real switch only (`switch_line`).
+    let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
+    let told_line = handover.as_ref().and_then(|h| crate::agents::handover::switch_line(&mind, h));
     let (answer, key) = if host.input_owner().is_some() {
         let meta = crate::agents::feed::meta_for(&run_of);
         crate::agents::durable::send_visible(host, &meta, turn, None, None, text, true)
@@ -410,9 +418,15 @@ fn hand_over(
         // first call is on record, not when the answer ends, so the reply names its run (in
         // `describe shell`, and for the Agents screen) while the work it did is still going.
         let mut marked = false;
+        let mut reached = crate::agents::handover::Reached::default();
         // A closed channel is the end of the turn — that is the protocol, and it is why this
         // loop ends on recv() failing rather than on a sentinel.
         while let Ok(chunk) = answer.recv() {
+            if reached.by(matches!(chunk, yantrik_harness::Chunk::Failed(_))) {
+                if let Some((run, attach)) = &spoken_to {
+                    crate::agents::store().note_attach(run, *attach);
+                }
+            }
             let sent = match chunk {
                 yantrik_harness::Chunk::ReplyRestarted => {
                     said = false;
@@ -478,11 +492,10 @@ fn hand_over(
             if answered && said { Ok(()) } else { Err(super::onboarding::no_answer_sentence(&crate::answering::mind_name(&answering))) },
         );
     });
-    let mind = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
-    match handover {
-        Some(h) => {
-            streaming::say(ui_weak, words, "desktop", &switched_to(&mind, &h));
-            streaming::stream_answer(ui_weak.clone(), rx, streams);
+    match told_line {
+        Some(line) => {
+            streaming::say(ui_weak, words, "desktop", &line);
+            stream_reply(ui_weak, rx, None, streams);
         }
         None => stream_reply(ui_weak, rx, words, streams),
     }
@@ -493,6 +506,14 @@ fn hand_over(
 /// A command is always sent at once; one that ends the run closes its waiting question with the
 /// person's reason, before the run's end would close it as merely "stopped asking".
 fn submit(ui_weak: &slint::Weak<App>, bridge: &Arc<CompanionBridge>, text: &str, streams: &streaming::Streams) {
+    match super::lens_queue::new_chat(text) {
+        Some(true) => {
+            if let Some(ui) = ui_weak.upgrade() { crate::control_chat::start_new_chat(&ui, crate::turn_source::lane_origin() == yantrik_say::lane::Origin::Typed); }
+            return;
+        }
+        Some(false) => return streaming::say(ui_weak, Some(text), "desktop", "Nothing was sent. Type /new on its own for a new chat, then write the rest."),
+        None => {}
+    }
     // A queued turn and a reply to an agent question also supersede a held message.
     if crate::turn_source::typed() { supersede(ui_weak); }
     let composer = super::lens_queue::Composer::active();
@@ -718,31 +739,29 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
         // Stay in the conversation: an empty one says what a desk is and offers three ways to
         // begin, which the search row it used to fall back to did not.
         ui.set_lens_chat_mode(true);
-        // From here the conversation is new: the next word to any mind goes without a handover
-        // of what was said before (agents/handover.rs). Set only now, past the refusal above.
-        crate::agents::store().new_conversation();
-        crate::control_approvals::new_chat(&ui);
+        // From here the conversation is new: the next word to any mind goes without a handover of what was said before
+        // (agents/handover.rs). Set only now, past the refusal above. Every mind that has something of the old chat is owed `/new` until it
+        // has confirmed it: that is kept with the fence, so it is told also when it was away or the desktop ended first (#2128).
         let active = super::harness::host().map(|h| h.active_id());
-        // And, when this is the person's own press of +, a taint scope that has read nothing for
-        // the mind that is sent /new (`taint_scope`). Not for `new_chat` on the control surface,
-        // which invokes this same callback: a caller there may be a mind that passes for the
-        // person, and only the person may untaint a conversation.
-        if crate::taint_scope::is_press() {
-            crate::taint_scope::begin_by_person(active.as_deref().unwrap_or(super::harness::BUILTIN_ID));
+        let harness = active.as_deref().filter(|id| *id != super::harness::BUILTIN_ID);
+        let answering = harness.map(crate::agents::feed::main_agent);
+        let press = crate::taint_scope::is_press();
+        crate::agents::store().new_conversation(answering.as_ref(), press);
+        crate::control_approvals::new_chat(&ui);
+        // The mind that is answering at once; any other before its next word (`launch::tell_owed_new`).
+        if let (Some(agent), Some(host)) = (answering.as_ref(), super::harness::host()) {
+            crate::agents::launch::tell_owed_new(host, agent);
         }
-        match active.as_deref() {
-            None | Some(super::harness::BUILTIN_ID) => {
-                if let Err(e) = bridge.handle().new_conversation() {
-                    tracing::warn!(error = %e, "New chat: the companion was not told");
+        // The built-in companion keeps no agent file, so it is told each time, also when another mind is answering. Only the person's own press
+        // of + begins a taint scope that has read nothing (`taint_scope`); not `new_chat` on the control surface, which invokes this same
+        // callback: a caller there may be a mind that passes for the person, and only the person may untaint a conversation.
+        match bridge.handle().new_conversation() {
+            Ok(()) => {
+                if press {
+                    crate::taint_scope::begin_by_person(super::harness::BUILTIN_ID);
                 }
             }
-            Some(_) => {
-                if let Some(host) = super::harness::host() {
-                    // The harness answers `/new` itself; its one-line reply is not news.
-                    let answer = host.send(yantrik_harness::Turn::new("/new".to_string()));
-                    std::thread::spawn(move || while answer.recv().is_ok() {});
-                }
-            }
+            Err(e) => tracing::warn!(error = %e, "New chat: the companion was not told"),
         }
         tracing::info!(mind = ?active, "New chat");
     });
@@ -810,16 +829,21 @@ mod handover_context_tests {
         let handover = crate::agents::handover::Handover {
             from: "Hermes Agent".into(),
             from_harness: "hermes".into(),
-            told: "[From the desktop: you are taking this conversation over from Hermes Agent. The person \
-                   expects you to know what was said; it was:\n- The person: build the town model\nCarry on from here.]"
-                .into(),
+            told: format!(
+                "{}Hermes Agent. The person expects you to know what was said.{}\n- The person: build the town model{}",
+                crate::agents::handover_words::OPENS,
+                crate::agents::handover_words::RECORD,
+                crate::agents::handover_words::CLOSES
+            ),
+            again: false,
         };
         let context = r#"{"machine":{"timezone":"America/Chicago"}}"#;
         let with: serde_json::Value = serde_json::from_str(&context_with_handover(context, &handover)).unwrap();
         assert_eq!(with["machine"]["timezone"], "America/Chicago", "what was there stays");
         assert_eq!(with["handover"]["from"], "Hermes Agent");
         let text = with["handover"]["text"].as_str().unwrap();
-        assert!(text.starts_with("[From the desktop:") && text.ends_with("Carry on from here.]"), "{text}");
+        assert!(text.starts_with("[From the desktop:") && text.ends_with(crate::agents::handover_words::CLOSES), "{text}");
+        assert!(!text.contains("Carry on from here"), "the record asks for nothing: {text}");
 
         let broken: serde_json::Value = serde_json::from_str(&context_with_handover("not json", &handover)).unwrap();
         assert_eq!(broken["handover"]["from"], "Hermes Agent", "a context that did not parse still carries it");
