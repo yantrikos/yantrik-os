@@ -173,7 +173,7 @@ class TheTurnEndsOnlyWhen(unittest.TestCase):
 
     def test_a_look_before_it_does_not_stop_it(self):
         ledger = closing.Ledger()
-        ledger.record([{"id": "c1", "name": "os_list", "arguments": "{}"}])
+        ledger.record([{"id": "c1", "name": "os_apps", "arguments": "{}"}])
         for app in ("shell", "notes", "calendar"):
             ledger.record([{"id": "c1", "name": "os_describe", "arguments": json.dumps({"app": app})}])
         self.assertEqual(run("notes", "new_note", {"title": "Clouds"}, NOTE, ledger=ledger).why, "")
