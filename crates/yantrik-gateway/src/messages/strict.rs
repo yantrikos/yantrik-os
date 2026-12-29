@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::binding::BETA;
 
 /// Models that refuse a forced tool (`any`, `tool`) while thinking is on (Anthropic's thinking-with-tool-use page, as the spec names them).
-const NO_FORCED: [&str; 6] = ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-fable-5-2"];
+const NO_FORCED: [&str; 8] = ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2"];
 
 #[derive(Default)]
 pub(crate) struct Rules {
@@ -19,6 +19,26 @@ pub(crate) struct Rules {
     /// The account refuses the beta header (a model that does not know it).
     pub refuses_binding: bool,
 }
+
+/// The words of the API's 400 for a block bound to another conversation (documentation: preserved-thinking/fix-bound-to-a-different-conversation).
+pub(crate) const DIFFERENT_CONVERSATION: &str = "Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
+
+/// What the pages say each model takes as `thinking.type`: `(adaptive, enabled, disabled)`, from the table "Thinking types by model".
+pub(crate) fn thinking_types(model: &str) -> (bool, bool, bool) {
+    let has = |s: &str| model.contains(s);
+    if has("fable") || has("mythos") || has("opus-5-5") || has("opus-5-6") || has("sonnet-5-5") || has("sonnet-5-6") {
+        return (true, false, false);
+    }
+    if has("haiku-5-5") || has("opus-5") || has("sonnet-5") || has("opus-4-8") || has("opus-4-7") {
+        return (true, false, true);
+    }
+    if has("opus-4-6") || has("sonnet-4-6") {
+        return (true, true, true);
+    }
+    (false, true, true)
+}
+
+const DIFFERENT_CONVERSATION_NO_HEADER: &str = "Extra inputs are not permitted. That setting requires the `thinking-binding-controls-2026-08-01` value in the `anthropic-beta` header.";
 
 pub(crate) struct Verdict {
     /// The messages as the API reads them: blocks it dropped are gone.
@@ -67,7 +87,7 @@ impl Rules {
         let beta = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("anthropic-beta") && v.split(',').any(|b| b.trim() == BETA));
         let any_beta = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("anthropic-beta"));
         if any_beta && !beta || (beta && self.refuses_binding) {
-            return Err(bad("anthropic-beta: unexpected value; this beta is not available"));
+            return Err(bad("thinking.block_binding: Extra inputs are not permitted"));
         }
         for k in ["temperature", "top_p", "top_k"] {
             if body.get(k).is_some() {
@@ -76,10 +96,24 @@ impl Rules {
         }
         let thinking = &body["thinking"];
         if thinking.get("block_binding").is_some() && !beta {
-            return Err(bad("thinking.block_binding: Extra inputs are not permitted (needs the beta header)"));
+            return Err(bad(format!("thinking.block_binding: {DIFFERENT_CONVERSATION_NO_HEADER}")));
         }
-        if thinking["type"] == "disabled" {
-            return Err(bad("thinking.type: disabled is not accepted by this model"));
+        let (adaptive, enabled, disabled) = thinking_types(model);
+        match thinking["type"].as_str() {
+            Some("adaptive") if !adaptive => return Err(bad(format!("thinking.type: adaptive is not accepted by {model}"))),
+            Some("enabled") if !enabled => return Err(bad(format!("thinking.type: enabled is not accepted by {model}"))),
+            Some("disabled") if !disabled => return Err(bad(format!("thinking.type: disabled is not accepted by {model}"))),
+            Some("enabled") => {
+                let budget = thinking["budget_tokens"].as_u64().unwrap_or(0);
+                if budget < 1024 || budget >= body["max_tokens"].as_u64().unwrap_or(0) {
+                    return Err(bad("thinking.enabled.budget_tokens: must be at least 1024 and less than max_tokens"));
+                }
+            }
+            Some(other) if other != "adaptive" && other != "disabled" => return Err(bad(format!("thinking.type: {other} is not accepted"))),
+            _ => {}
+        }
+        if thinking["type"] != "disabled" && thinking.get("display").is_some_and(|d| !matches!(d.as_str(), Some("summarized" | "omitted"))) {
+            return Err(bad("thinking.display: needs a beta header"));
         }
         let messages = body["messages"].as_array().cloned().unwrap_or_default();
         if messages.first().is_none_or(|m| m["role"] != "user") {
@@ -89,8 +123,53 @@ impl Rules {
             return Err(bad("This model does not support assistant message prefill. The conversation must end with a user message."));
         }
         let forced = matches!(body["tool_choice"]["type"].as_str(), Some("any" | "tool"));
-        if forced && NO_FORCED.iter().any(|m| model.starts_with(m)) {
+        if forced && (thinking["type"] == "enabled" || NO_FORCED.iter().any(|m| model.starts_with(m))) {
             return Err(bad("Thinking may not be enabled when tool_choice forces tool use."));
+        }
+        // Results first in a message; thinking in one unbroken run at the start of an assistant message; cache points: at most four, the longer lifetime first.
+        for (i, m) in messages.iter().enumerate() {
+            let kinds: Vec<String> = blocks(m).iter().map(|b| b["type"].as_str().unwrap_or("").to_string()).collect();
+            if m["role"] == "user" {
+                if let Some(other) = kinds.iter().position(|k| k != "tool_result") {
+                    if kinds[other..].iter().any(|k| k == "tool_result") {
+                        return Err(bad(format!("messages.{i}: `tool_result` blocks must come first in the user message, before any other content")));
+                    }
+                }
+            } else {
+                let is_thinking = |k: &String| k == "thinking" || k == "redacted_thinking";
+                if let Some(first_other) = kinds.iter().position(|k| !is_thinking(k)) {
+                    if kinds[first_other..].iter().any(is_thinking) {
+                        return Err(bad(format!("messages.{i}.content: `thinking` blocks must be one unbroken run at the start of the message")));
+                    }
+                }
+            }
+        }
+        let mut lifetimes: Vec<u64> = Vec::new();
+        let mut count = 0;
+        let mut walk = |v: &Value| {
+            fn go(v: &Value, count: &mut usize, lifetimes: &mut Vec<u64>) {
+                match v {
+                    Value::Object(m) => {
+                        if let Some(c) = m.get("cache_control") {
+                            *count += 1;
+                            lifetimes.push(if c["ttl"] == "1h" { 3600 } else { 300 });
+                        }
+                        m.values().for_each(|v| go(v, count, lifetimes));
+                    }
+                    Value::Array(a) => a.iter().for_each(|v| go(v, count, lifetimes)),
+                    _ => {}
+                }
+            }
+            go(v, &mut count, &mut lifetimes);
+        };
+        walk(&body["tools"]);
+        walk(&body["system"]);
+        walk(&body["messages"]);
+        if count > 4 {
+            return Err(bad("A maximum of 4 blocks with cache_control may be provided. Found more."));
+        }
+        if lifetimes.windows(2).any(|w| w[0] < w[1]) {
+            return Err(bad("a ttl of 1h must not come after a ttl of 5m: cache_control entries with the longer lifetime come first"));
         }
         // Tool ids, and calls with their results.
         let id_ok = |id: &str| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
@@ -126,7 +205,7 @@ impl Rules {
                             drops += 1;
                             continue;
                         }
-                        return Err(bad(format!("messages.{i}.content.0: thinking block is bound to a different conversation")));
+                        return Err(bad(format!("messages.{i}.content.0: {DIFFERENT_CONVERSATION}")));
                     }
                 }
                 keep.push(b);

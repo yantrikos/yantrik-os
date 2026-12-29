@@ -128,6 +128,8 @@ mod pace_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod claude_gateway_tests;
+#[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
 mod refused_param_tests;

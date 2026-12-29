@@ -628,7 +628,7 @@ impl Gateway {
         let quiet = self.watch_send(&grant.harness, &target);
         let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
             Some(fall) => Err(fall),
-            None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
+            None => Ok(self.send_to(&target, &bytes)),
         };
         let mut reply = match sent {
             Err(fall) => return self.finish_fall(fall, &target, out, call, &body),
@@ -660,9 +660,7 @@ impl Gateway {
             body::drop_template_switch(&mut body);
             let bytes = serde_json::to_vec(&body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
             let fresh = self.resolve_again(grant, &named, &target)?;
-            reply = self
-                .upstream
-                .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)
+            reply = self.send_to(&fresh, &bytes)
                 .map_err(|u| Refusal::new(502, u.code, u.message))?;
             self.check_context(&target, &mut reply);
             // Remembered only when the switch was the difference: a 400 for another reason (a context

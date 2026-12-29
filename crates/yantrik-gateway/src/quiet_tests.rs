@@ -631,3 +631,26 @@ fn a_mark_without_a_user_message_is_kept_when_a_label_names_the_run() {
     cuts.mark("hermes", &serde_json::json!({"messages":[]}), Some((7, 1)), None);
     assert!(!cuts.has_run("hermes", 7), "nothing to know it by");
 }
+
+#[test]
+fn a_sign_of_life_from_the_translation_counts_as_part_of_the_answer_and_the_gateways_own_keep_alive_does_not() {
+    assert!(Scan::default().feed(b": working\n\n"), "the translation's comment is a sign of life");
+    assert!(!Scan::default().feed(b": keep-alive\n\n"));
+    assert!(!Scan::default().feed(b": ping\n\n"));
+    let (mut w, _note, tx, spy) = watch(5_000, 150, true);
+    tx.send(Some(delta("1").into_bytes())).unwrap();
+    read_some(&mut w);
+    let feeder = tx.clone();
+    std::thread::spawn(move || {
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(50));
+            if feeder.send(Some(b": working\n\n".to_vec())).is_err() {
+                return;
+            }
+        }
+        let _ = feeder.send(Some(b"data: [DONE]\n\n".to_vec()));
+    });
+    let text = rest(&mut w);
+    assert!(text.contains("[DONE]"));
+    assert!(spy.lines.lock().unwrap().is_empty(), "400 ms of signs of life every 50 ms is not 150 ms of quiet");
+}

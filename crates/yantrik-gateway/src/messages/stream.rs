@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 
 use super::{answer, fail, Ctx};
 
+/// The least time between two comment lines that say the answer is under way.
+pub(crate) const BEAT_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
 enum Open {
     Text,
     Thinking { thought: String, signature: String },

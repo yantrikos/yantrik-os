@@ -94,6 +94,6 @@ impl Gateway {
         first.outcome = "tool_use_failed".into();
         self.log.record(first);
         call.resent_why = Some(MODEL_TOOL_CALL.into());
-        self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))
+        self.send_to(&fresh, &bytes).map_err(|u| Refusal::new(502, u.code, u.message))
     }
 }

@@ -32,17 +32,21 @@ pub(crate) enum Say {
     Events(Vec<Vec<u8>>),
     /// An event stream in pieces, then the connection breaks.
     Cut(Vec<Vec<u8>>),
+    /// An event stream whose pieces come this far apart (a model that works long between two events).
+    Slow(Vec<Vec<u8>>, std::time::Duration),
 }
 
 struct Pieces {
     pieces: VecDeque<Vec<u8>>,
     then_break: bool,
+    delay: std::time::Duration,
 }
 
 impl Read for Pieces {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self.pieces.pop_front() {
             Some(p) => {
+                std::thread::sleep(self.delay);
                 assert!(p.len() <= buf.len());
                 buf[..p.len()].copy_from_slice(&p);
                 Ok(p.len())
@@ -76,6 +80,11 @@ impl StandIn {
     /// A strict one whose account does not know the thinking-binding beta.
     pub(crate) fn strict_without_binding(script: Vec<Say>) -> StandIn {
         StandIn { script: Mutex::new(script.into()), rules: Some(super::strict::Rules { refuses_binding: true, ..Default::default() }), ..Default::default() }
+    }
+    /// The status the stand-in gives a body sent to it as it is (the translation is not run).
+    pub(crate) fn post_for_tests(&self, body: &Value) -> u16 {
+        let headers = [("anthropic-version", "2023-06-01".to_string())];
+        self.post(BASE, &headers, body.to_string().as_bytes()).map(|r| r.status).unwrap_or(0)
     }
     pub(crate) fn sent(&self) -> std::sync::MutexGuard<'_, Vec<Sent>> {
         self.seen.lock().unwrap()
@@ -118,7 +127,8 @@ impl Wire for StandIn {
                 headers: headers.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).chain([("content-type".to_string(), "application/json".to_string())]).collect(),
                 body: Box::new(std::io::Cursor::new(v.to_string().into_bytes())),
             },
-            Say::Events(p) => Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: p.into(), then_break: false }) },
+            Say::Events(p) => Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: p.into(), then_break: false, delay: Default::default() }) },
+            Say::Slow(p, delay) => Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: p.into(), then_break: false, delay }) },
             Say::Cut(p) => cut(p),
         })
     }
@@ -128,7 +138,7 @@ impl Wire for StandIn {
 fn signatures_in(say: &Say) -> Vec<String> {
     let text = match say {
         Say::Json(_, _, v) => v.to_string(),
-        Say::Events(p) | Say::Cut(p) => p.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect(),
+        Say::Events(p) | Say::Cut(p) | Say::Slow(p, _) => p.iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect(),
     };
     let mut out = Vec::new();
     for key in ["\"signature\":\"", "\"signature_delta\",\"signature\":\""] {
@@ -152,7 +162,7 @@ fn with_transformations(say: Say, n: usize) -> Say {
             v["input_transformations"] = json!(list);
             Say::Json(s, h, v)
         }
-        Say::Events(mut p) | Say::Cut(mut p) => {
+        Say::Events(mut p) | Say::Cut(mut p) | Say::Slow(mut p, _) => {
             let first = String::from_utf8_lossy(&p[0]).replacen("\"message\":{", &format!("\"message\":{{\"input_transformations\":{},", json!(list)), 1);
             p[0] = first.into_bytes();
             Say::Events(p)
@@ -161,16 +171,16 @@ fn with_transformations(say: Say, n: usize) -> Say {
 }
 
 fn cut(pieces: Vec<Vec<u8>>) -> Raw {
-    Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: pieces.into(), then_break: true }) }
+    Raw { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: Box::new(Pieces { pieces: pieces.into(), then_break: true, delay: Default::default() }) }
 }
 
 /// A context whose memory of what the account refused is the caller's own, so that two calls can share it.
 pub(crate) fn ctx_sharing<'a>(kept: &'a Kept, refused: &'a super::binding::Refused) -> Ctx<'a> {
-    Ctx { old_way: false, kept, grant: "pi", refused, drops: Default::default() }
+    Ctx { old_way: false, kept, grant: "pi", refused, drops: Default::default(), beat: super::stream::BEAT_GAP }
 }
 
 pub(crate) fn ctx<'a>(kept: &'a Kept) -> Ctx<'a> {
-    Ctx { old_way: false, kept, grant: "pi", refused: super::binding::shared_refused_for_tests(), drops: Default::default() }
+    Ctx { old_way: false, kept, grant: "pi", refused: super::binding::shared_refused_for_tests(), drops: Default::default(), beat: super::stream::BEAT_GAP }
 }
 
 /// One call through the translation, as the gateway makes it.
@@ -186,6 +196,10 @@ pub(crate) fn text_of(mut reply: Reply) -> String {
 
 pub(crate) fn event(name: &str, data: Value) -> Vec<u8> {
     format!("event: {name}\ndata: {data}\n\n").into_bytes()
+}
+
+pub(crate) fn ping() -> Vec<u8> {
+    event("ping", json!({"type":"ping"}))
 }
 
 pub(crate) fn start(input: u64, cache_read: u64, cache_write: u64) -> Vec<u8> {

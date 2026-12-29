@@ -60,7 +60,7 @@ impl Gateway {
             // Asked again: the person may have switched the account Off since the last send.
             let fresh = self.resolve_again(grant, asked, target)?;
             call.resent_why = Some(PARAM_REFUSED.into());
-            reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+            reply = self.send_to(&fresh, &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
             if reply.status == 400 {
                 continue;
             }

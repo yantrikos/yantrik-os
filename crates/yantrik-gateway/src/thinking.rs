@@ -126,7 +126,7 @@ impl Gateway {
         self.log.record(first);
         call.resent_why = Some(EMPTY_ANSWER.into());
         call.effort = Some(Effort::Easy.as_str().into());
-        self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))
+        self.send_to(&fresh, &bytes).map_err(|u| Refusal::new(502, u.code, u.message))
     }
 }
 

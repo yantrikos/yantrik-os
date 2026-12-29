@@ -25,14 +25,8 @@ fn chat_with_call(id: &str) -> Vec<Value> {
 }
 
 #[test]
-fn the_models_that_do_not_think_unasked_are_sent_thinking_and_the_others_what_they_took_before() {
-    for m in ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6", "claude-opus-4-8-20260101"] {
-        for effort in ["easy", "medium", "high"] {
-            let n = native(json!({"model": m, "effort": effort, "messages": [user("hi")]}));
-            assert_eq!(n["thinking"]["type"], "adaptive", "{m} at {effort} does not think without the field");
-        }
-        assert_eq!(native(json!({"model": m, "messages": [user("hi")]}))["thinking"]["type"], "adaptive", "{m} with no pick at all");
-    }
+fn the_models_since_five_are_sent_thinking_and_the_others_what_they_took_before() {
+    // Round 3 (item 5): Opus 4.6 to 4.8 and Sonnet 4.6 are sent none (see `tests_round3`).
     for m in ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2"] {
         assert_eq!(native(json!({"model": m, "messages": [user("hi")]}))["thinking"]["type"], "adaptive", "{m}");
     }

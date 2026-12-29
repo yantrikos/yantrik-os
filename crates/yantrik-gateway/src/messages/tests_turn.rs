@@ -130,7 +130,7 @@ fn thinking_kept_for_one_grant_is_not_given_to_another() {
     let kept = Kept::default();
     kept.put("pi", &["toolu_x".to_string()], vec![json!({"type": "thinking", "thinking": "mine", "signature": "S"})]);
     let ask = |grant: &'static str| {
-        let ctx = super::Ctx { old_way: false, kept: &kept, grant, refused: super::binding::shared_refused_for_tests(), drops: Default::default() };
+        let ctx = super::Ctx { old_way: false, kept: &kept, grant, refused: super::binding::shared_refused_for_tests(), drops: Default::default(), beat: super::stream::BEAT_GAP };
         super::request::translate(&json!({"model": "claude-sonnet-5-6", "messages": [{"role": "user", "content": "q"},
             {"role": "assistant", "tool_calls": [{"id": "toolu_x", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "toolu_x", "content": "r"}]}), &ctx).body
     };

@@ -21,9 +21,11 @@ mod way;
 mod wire;
 
 #[cfg(test)]
+mod log_catch;
+#[cfg(test)]
 mod replay;
 #[cfg(test)]
-mod stand_in;
+pub(crate) mod stand_in;
 #[cfg(test)]
 mod strict;
 #[cfg(test)]
@@ -33,15 +35,21 @@ mod tests_body;
 #[cfg(test)]
 mod tests_errors;
 #[cfg(test)]
+mod tests_fallback;
+#[cfg(test)]
 mod tests_real_loop;
 #[cfg(test)]
 mod tests_request;
 #[cfg(test)]
 mod tests_round2;
 #[cfg(test)]
+mod tests_round3;
+#[cfg(test)]
 mod tests_round2_answers;
 #[cfg(test)]
 mod tests_route;
+#[cfg(test)]
+mod tests_silence;
 #[cfg(test)]
 mod tests_stream;
 #[cfg(test)]
@@ -56,6 +64,7 @@ pub(crate) use binding::shared_refused;
 pub(crate) use kept::{shared, Kept};
 pub use way::Way;
 pub(crate) use way::old_way_for;
+pub(crate) use stream::BEAT_GAP;
 pub(crate) use wire::Ureq;
 
 use crate::upstream::{Reply, Unreachable};
@@ -83,6 +92,8 @@ pub(crate) struct Ctx<'a> {
     pub refused: &'a binding::Refused,
     /// How many kept thinking blocks the API left out of this call (`input_transformations`), for the call's log line.
     pub drops: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// The least time between two signs of life written into a stream while the answer is silent.
+    pub beat: std::time::Duration,
 }
 
 /// The switch back: the account's entry says which way, and `YANTRIK_CLAUDE_OLD_WAY` (1 or 0) is above it.
