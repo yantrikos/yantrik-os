@@ -251,7 +251,8 @@ fn read(what: Ask, fit: &Fit, said: &str, world: &dyn World) -> Option<Answer> {
             let on_now = |e: &Event| e.date < today && e.until >= today && e.end.map_or(true, |end| end > now);
             let mut hits: Vec<&Event> = events
                 .iter()
-                .filter(|e| (e.date >= today || on_now(e)) && crate::words::exact(&e.title) == said)
+                // A title can end in the mark itself ("Dentist?"): it is the same name, and all that have it are told.
+                .filter(|e| (e.date >= today || on_now(e)) && crate::words::exact(&e.title).trim_end_matches('?').trim_end() == said)
                 .collect();
             if hits.is_empty() {
                 return None;

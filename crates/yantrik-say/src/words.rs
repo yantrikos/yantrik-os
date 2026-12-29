@@ -54,10 +54,13 @@ pub fn split(text: &str) -> Option<Vec<Word>> {
 }
 
 /// The same words without one question mark at the very end (`this week?` is `this week`), or `None` when there is none.
-/// A second mark, or one anywhere else, stays: `week??` and `why? and` match nothing.
+/// A second mark, or one anywhere else, stays: `week??` and `why? and` match nothing. A mark after a space goes too (`is it ?`).
 pub fn without_question(words: &[Word]) -> Option<Vec<Word>> {
     let last = words.last()?;
     let (low, raw) = (last.low.strip_suffix('?')?, last.raw.strip_suffix('?')?);
+    if low.is_empty() && words.len() > 1 && !words[words.len() - 2].low.contains('?') {
+        return Some(words[..words.len() - 1].to_vec());
+    }
     if low.is_empty() || low.contains('?') {
         return None;
     }
