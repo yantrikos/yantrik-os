@@ -30,10 +30,11 @@ pub(crate) const SAFE: [&str; 35] = [
 ];
 /// The fields that are left out and named in the log: the ones a mind or an SDK is known to send. A mind chooses the names of its fields and a
 /// name can carry text, so any other is only counted ("and 3 unknown"). `n` and `store` are here for the values that are left out.
-const KNOWN_LEFT_OUT: [&str; 31] = [
+const KNOWN_LEFT_OUT: [&str; 38] = [
     "models", "preset", "plugins", "web_search_options", "extra_body", "search_parameters", "enable_search", "service_tier", "prediction", "provider", "route", "transforms", "n",
     "store", "web_search", "search", "citations", "modalities", "audio", "verbosity", "safety_identifier", "repetition_penalty", "min_p", "top_a", "best_of", "suffix", "echo",
-    "max_output_tokens", "previous_response_id", "stop_sequences", "tool_config",
+    "max_output_tokens", "previous_response_id", "stop_sequences", "tool_config", "options", "keep_alive", "cache_prompt", "repeat_penalty", "prompt_cache_retention",
+    "functions", "function_call",
 ];
 
 /// What a mind that still writes the old way is told.
@@ -57,7 +58,8 @@ fn bare(tool: &Value) -> Value {
 /// out, once each, without their values.
 pub(crate) fn admit(body: &mut Value) -> Result<Vec<String>, Refusal> {
     let Some(map) = body.as_object_mut() else { return Ok(Vec::new()) };
-    if ["functions", "function_call"].iter().any(|old| map.get(*old).is_some_and(|v| !v.is_null())) {
+    let empty = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+    if ["functions", "function_call"].iter().any(|old| map.get(*old).is_some_and(|v| !empty(v))) {
         return Err(Refusal::new(400, "use_tools", OLD_STYLE));
     }
     match map.get("tools") {

@@ -33,7 +33,11 @@ fn an_account_is_known_by_its_parsed_host_however_it_is_written() {
 }
 
 /// (address, model) pairs that search by themselves, and some that do not.
-const YES: [(&str, &str); 36] = [
+const YES: [(&str, &str); 46] = [
+    ("https://openrouter.ai/api/v1", "openai/o3-deep-research:nitro"), ("https://openrouter.ai/api/v1", "openai/gpt-5-search-api:free"),
+    ("https://openrouter.ai/api/v1", "openai/o3-deep-research-2025-06-26:free"), ("https://openrouter.ai/api/v1", "@preset/web"), ("https://openrouter.ai/api/v1", "openai/gpt-4o@preset/web"),
+    ("https://api.nano-gpt.com/v1", "perplexity/sonar"), ("https://api.nano-gpt.com/v1", "hyperresearch/ousia-1"), ("https://api.nano-gpt.com/v1", "gpt-4o-search-preview"),
+    ("https://api.nano-gpt.com/v1", "openai/o3-deep-research:reasoning-exclude"), ("https://api.nano-gpt.com/v1", "openai/gpt-6.1-sol:redaction:online"),
     ("https://api.nano-gpt.com/v1", "gpt-5:online"), ("https://api.nano-gpt.com/v1", "GPT-5:ONLINE"), ("https://api.nano-gpt.com/v1", "claude-x:online/linkup-deep"),
     ("https://api.nano-gpt.com/v1", "x:online/exa-fast"), ("https://api.nano-gpt.com/v1", "x:thinking:online"), ("https://nano-gpt.com/api/v1", "x:online/linkup"),
     ("https://api.nano-gpt.com/v1", "sonar"), ("https://api.nano-gpt.com/v1", "sonar-pro"), ("https://api.nano-gpt.com/v1", "Sonar-Deep-Research"),
@@ -52,7 +56,7 @@ const YES: [(&str, &str); 36] = [
 
 const NO: [(&str, &str); 24] = [
     ("https://api.nano-gpt.com/v1", "gpt-5"), ("https://api.nano-gpt.com/v1", "x:online-not"), ("https://api.nano-gpt.com/v1", "online:x"), ("https://api.nano-gpt.com/v1", "x:thinking"),
-    ("https://api.nano-gpt.com/v1", "x:onlinefoo"), ("https://api.nano-gpt.com/v1", "perplexity/sonar"), ("https://api.nano-gpt.com/v1", "deep-research-lite"),
+    ("https://api.nano-gpt.com/v1", "x:onlinefoo"), ("https://api.nano-gpt.com/v1", "perplexity/hydra-1-flash"), ("https://api.nano-gpt.com/v1", "deep-research-lite"),
     ("https://openrouter.ai/api/v1", "openai/gpt-oss-120b"), ("https://openrouter.ai/api/v1", "x:search"), ("https://openrouter.ai/api/v1", "sonar"),
     ("https://openrouter.ai/api/v1", "anthropic/perplexity/x"), ("https://openrouter.ai/api/v1", "openai/gpt-4o"), ("https://openrouter.ai/api/v1", "openai/gpt-4o-search-previewer"),
     ("https://openrouter.ai/api/v1", "other/o3-deep-research"),

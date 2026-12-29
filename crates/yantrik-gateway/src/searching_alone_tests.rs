@@ -45,7 +45,7 @@ impl Accounts for Kinds {
             .map(|id| {
                 let (account, name) = id.split_once('/').unwrap();
                 let local = base_of(account).unwrap().1;
-                ModelInfo { id: id.to_string(), account: account.into(), name: name.into(), caps: caps_for("groq", "gpt-oss-120b", None, None), local, forwards: false, sharing: Sharing::Share, unasked: false }
+                ModelInfo { id: id.to_string(), account: account.into(), name: format!("Shown as {name}"), caps: caps_for("groq", "gpt-oss-120b", None, None), local, forwards: false, sharing: Sharing::Share, unasked: false }
             })
             .collect()
     }

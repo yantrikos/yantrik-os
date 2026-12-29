@@ -42,8 +42,9 @@ fn online(model: &str) -> bool {
     model.split(':').skip(1).any(|part| part == "online" || part.starts_with("online/"))
 }
 
-/// `name` exactly, or `name-YYYY-MM-DD`.
+/// `name` exactly, or `name-YYYY-MM-DD`; what stands after a colon (`:nitro`, `:free`) is a way to send it and not another model.
 fn named(model: &str, name: &str) -> bool {
+    let model = model.split(':').next().unwrap_or(model);
     model.strip_prefix(name).is_some_and(|rest| {
         rest.is_empty() || rest.strip_prefix('-').is_some_and(|d| d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7) { b == b'-' } else { b.is_ascii_digit() }))
     })
@@ -58,10 +59,17 @@ pub fn searches_alone_at(address: &str, model: &str) -> bool {
     let Some(kind) = kind_at(address) else { return false };
     let model = model.trim().to_ascii_lowercase();
     match kind {
-        // Groq's compound systems search and run code on their own.
+        // Groq's compound systems searched and ran code on their own. Groq ended them on 21 September 2026; the name stays held back.
         Kind::Groq => model.strip_prefix("groq/").unwrap_or(&model).starts_with("compound"),
-        Kind::OpenRouter => online(&model) || model.starts_with("perplexity/") || model.strip_prefix("openai/").is_some_and(openai),
-        Kind::NanoGpt => online(&model) || model.starts_with("sonar"),
+        // A preset is the person's own set of model and fields, kept in their account: it can hold a search, and we cannot see into it.
+        Kind::OpenRouter => online(&model) || model.starts_with("perplexity/") || model.contains("@preset/") || model.strip_prefix("openai/").is_some_and(openai),
+        // `hyperresearch/ousia…`: "searches the web for you" in NanoGPT's public list (29 December 2026).
+        Kind::NanoGpt => {
+            online(&model)
+                || model.strip_prefix("perplexity/").unwrap_or(&model).starts_with("sonar")
+                || model.starts_with("hyperresearch/ousia")
+                || openai(model.strip_prefix("openai/").unwrap_or(&model))
+        }
         Kind::OpenAi => openai(&model),
         // Every Perplexity model answers from a search.
         Kind::Perplexity => true,

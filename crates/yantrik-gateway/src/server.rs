@@ -373,7 +373,7 @@ impl Gateway {
             .accounts
             .models()
             .into_iter()
-            .filter(|m| self.offers(&m.account, &m.name, &picks))
+            .filter(|m| crate::route::parse(&m.id).is_some_and(|r| self.offers(&r.account, &r.model, &picks)))
             // An account set to Off would refuse this harness's every call; Private lane answers
             // them on this computer, so it stays listed.
             .filter(|m| !grant.private_context || m.at_home() || m.unasked || m.sharing != Sharing::Off)

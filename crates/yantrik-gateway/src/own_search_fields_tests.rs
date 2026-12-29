@@ -224,4 +224,5 @@ fn the_old_functions_and_function_call_are_a_clear_400_that_says_to_use_tools() 
     // Absent or null is no old style at all.
     let r = rig(None, &[]);
     assert_eq!(r.chat("cloud/gpt-oss-120b", json!({ "functions": null, "function_call": null })).0, 200);
+    assert_eq!(r.chat("cloud/gpt-oss-120b", json!({ "functions": [] })).0, 200, "none of the old kind is none");
 }

@@ -24,9 +24,14 @@ fn where_words(provider: &str, local: bool) -> String {
     format!("{provider}, where they {}", if local { "stay on this computer" } else { "leave this computer" })
 }
 
+/// What the card says of a model that searches the web by itself (#2121): the person's Allow makes it their own pick, and then it may.
+fn searches_words(address: &str, model: &str) -> &'static str {
+    if yantrik_gateway::searches_alone_at(address, model) { " This model searches the web by itself, without asking." } else { "" }
+}
+
 /// The mind's name and the card's "where": checked with the picker's rule (private mode, Don't share,
 /// its own models), so the action and the picker refuse the same models in the same words.
-fn plan(harness: &str, model: &str) -> Result<(String, String), String> {
+fn plan(harness: &str, model: &str) -> Result<(String, String, &'static str), String> {
     let name = crate::provider_handoff::adapter_for(harness).map(|a| a.name().to_string()).ok_or_else(|| format!("`{harness}` is not a harness that can be given a model"))?;
     let catalogue = crate::ai_accounts::catalogue();
     let found = catalogue.find(model);
@@ -43,7 +48,8 @@ fn plan(harness: &str, model: &str) -> Result<(String, String), String> {
         return Err(why);
     }
     let a = account.ok_or_else(|| format!("No account offers `{model}`."))?;
-    Ok((name, where_words(&a.name, crate::gateway::forwards::at_home(&a, &found.unwrap().model))))
+    let model = &found.unwrap().model;
+    Ok((name, where_words(&a.name, crate::gateway::forwards::at_home(&a, model)), searches_words(&a.base_url, model)))
 }
 
 pub(crate) fn choose_model() -> (Action, impl Fn(&Value) -> Result<Value, String> + 'static) {
@@ -52,7 +58,7 @@ pub(crate) fn choose_model() -> (Action, impl Fn(&Value) -> Result<Value, String
         .explain(|args| {
             let (h, m) = (args["harness"].as_str().unwrap_or_default().trim(), args["model"].as_str().unwrap_or_default().trim());
             match plan(h, m) {
-                Ok((name, to)) => format!("Send {name}'s words to the model `{m}` on {to}, from now on, until another is chosen for it."),
+                Ok((name, to, searches)) => format!("Send {name}'s words to the model `{m}` on {to}, from now on, until another is chosen for it.{searches}"),
                 Err(why) => format!("Would change a harness's model, but cannot now: {why}"),
             }
         })
@@ -63,7 +69,7 @@ pub(crate) fn choose_model() -> (Action, impl Fn(&Value) -> Result<Value, String
         if harness.is_empty() || model.is_empty() {
             return Err("`harness` and `model` are both needed".into());
         }
-        let (name, _) = plan(harness, model)?;
+        let (name, ..) = plan(harness, model)?;
         crate::picker::pick_for_mind(harness, model)?;
         Ok(serde_json::json!({ "chosen": harness, "model": model, "did": format!("{name} now answers with {model}.") }))
     };
@@ -112,5 +118,7 @@ mod tests {
     fn the_card_says_whether_the_words_leave_this_computer() {
         assert_eq!(where_words("Groq", false), "Groq, where they leave this computer");
         assert_eq!(where_words("Home server", true), "Home server, where they stay on this computer");
+        assert!(searches_words("https://openrouter.ai/api/v1", "perplexity/sonar").contains("searches the web by itself"));
+        assert_eq!(searches_words("https://openrouter.ai/api/v1", "openai/gpt-oss-120b"), "");
     }
 }

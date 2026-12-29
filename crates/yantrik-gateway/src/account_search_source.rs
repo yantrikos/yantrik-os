@@ -57,19 +57,25 @@ impl Known {
             }
             f.reading = true;
         }
-        let _reading = Reading(self);
-        for _ in 0..READS {
+        let reading = Reading(self);
+        let mut left = READS;
+        loop {
             let began = self.found().forgotten;
             let name = read();
+            left -= 1;
             let mut f = self.found();
-            if f.forgotten == began {
+            let stands = f.forgotten == began;
+            if stands {
                 f.at = Some(Instant::now());
                 f.name = name;
-                break;
+            }
+            if stands || left == 0 {
+                // Kept and ended under one lock: a change that comes now finds nobody reading, and its own look-up is not refused.
+                f.reading = false;
+                std::mem::forget(reading);
+                return Some(f.name.clone());
             }
         }
-        let name = self.found().name.clone();
-        Some(name)
     }
 
     /// Forget what was found: a rest, a Private mode or a changed account makes it wrong at once.
