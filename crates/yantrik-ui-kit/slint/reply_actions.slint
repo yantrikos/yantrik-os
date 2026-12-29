@@ -13,4 +13,10 @@ export global ReplyActions {
     in-out property <int> next-id: 1;
     in-out property <int> done-id: 0;
     in-out property <bool> done-ok: false;
+    // The desktop is reading an answer aloud (the shell sets it while it speaks). The speaker sign beside the answer shows
+    // then, and a press on it ends the reading.
+    in-out property <bool> aloud-speaking: false;
+    callback stop-aloud();
+    // Esc, before it closes the chat: true when it only ended what was being said, so the chat stays open.
+    callback aloud-escape() -> bool;
 }

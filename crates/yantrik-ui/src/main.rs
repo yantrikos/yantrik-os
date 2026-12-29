@@ -572,6 +572,8 @@ fn main() {
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
+    // Whatever is being read aloud ends with the shell.
+    aloud_shell::shutdown();
     // A harness's held poll must not keep the shell waiting out its 25 seconds (#1615).
     if let Some(host) = wire::harness::host() {
         host.release_held_polls();

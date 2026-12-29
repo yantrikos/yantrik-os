@@ -208,7 +208,10 @@ impl Reply {
         }
         if let Some(mut bubble) = model.row_data(self.bubble.row) {
             if std::mem::take(&mut self.replace_next) {
-                // What was streamed was already said, if it was said; the replacement is not read.
+                // What the mind took back is not said any more: the replacement is read in its place, once.
+                if let Some(aloud) = self.aloud.as_mut() {
+                    aloud.replace(&token);
+                }
                 self.whole = token;
             } else {
                 if let Some(aloud) = self.aloud.as_mut() {
@@ -297,6 +300,9 @@ pub fn stream_into(
 ) {
     // The turn begins here, on the thread that sent it: how it began is read now, and a new message ends what was said.
     let aloud = crate::aloud_shell::begin(crate::turn_source::source());
+    if aloud.is_some() {
+        crate::aloud_shell::watch(&ui_weak);
+    }
     let Some(bubble) = open_bubbles(&ui_weak, Some(text), &Speaker::now()) else {
         return;
     };
@@ -428,6 +434,9 @@ pub fn offer(ui_weak: &slint::Weak<App>, asked: Option<&str>, said: &str, link: 
 /// Stream an answer into a bubble of its own, under a question already in the conversation.
 pub fn stream_answer(ui_weak: slint::Weak<App>, token_rx: crossbeam_channel::Receiver<String>, streams: &Streams) {
     let aloud = crate::aloud_shell::begin(crate::turn_source::source());
+    if aloud.is_some() {
+        crate::aloud_shell::watch(&ui_weak);
+    }
     let Some(bubble) = open_bubbles(&ui_weak, None, &Speaker::now()) else {
         return;
     };

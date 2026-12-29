@@ -749,6 +749,20 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         tracing::info!(plain_commands = new_val, "Plain commands without AI toggled");
     });
 
+    // Answer aloud when I ask aloud (#2111): off, and nothing the person asks by voice is answered by voice. The reason it cannot
+    // be (no voice, no sound output) is in the row.
+    let ui_weak = ui.as_weak();
+    ui.on_toggle_answer_aloud(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        let new_val = !ui.get_answer_aloud();
+        if let Err(e) = crate::aloud_shell::set_enabled(new_val) {
+            tracing::warn!(error = %e, "Answer aloud: the setting was not saved");
+            return;
+        }
+        ui.set_answer_aloud(new_val);
+        tracing::info!(answer_aloud = new_val, "Answer aloud toggled");
+    });
+
     // Resident (experimental, #1946): off, and it is not listed, not started and nothing of it runs.
     let ui_weak = ui.as_weak();
     ui.on_toggle_resident(move || {

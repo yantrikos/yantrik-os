@@ -46,6 +46,10 @@ impl Voice for PiperVoice {
     }
 
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool) {
+        // A stop that came before the program began (while this sentence was made, or waited) is heard here.
+        if !live() {
+            return;
+        }
         let spawned = Command::new("aplay") // fixed-program: aplay
             .args(["-r", &sound.rate.to_string(), "-f", "S16_LE", "-t", "raw", "-q", "-"])
             .stdin(Stdio::piped())

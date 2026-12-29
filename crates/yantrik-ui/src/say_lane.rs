@@ -360,7 +360,7 @@ fn aloud(said: &heard::Said<'_>) {
         return;
     }
     if let Some(words) = heard::aloud(said, screen) {
-        crate::wire::onboarding::speak(words);
+        crate::aloud_shell::say_line(words);
     }
 }
 

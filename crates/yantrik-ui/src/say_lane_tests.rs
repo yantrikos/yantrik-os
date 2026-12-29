@@ -287,7 +287,7 @@ fn speech_is_read_in_the_typed_shape_and_answered_aloud_only_by_the_crates_rules
     assert!(take.find("lane::may_ask(&source, text)").unwrap() < reads && reads < could);
     assert!(take.contains("streaming::person_said(ui_weak, text)"), "the person's own words are shown as they were said");
     // Said aloud: one door, the crate's rules, never in Private mode, never on a locked screen.
-    assert_eq!(code.matches("crate::wire::onboarding::speak(").count(), 1);
+    assert_eq!(code.matches("crate::aloud_shell::say_line(").count(), 1);
     let aloud = code.split_once("fn aloud(").unwrap().1.split_once("\n}\n").unwrap().0;
     assert!(aloud.contains("heard::aloud(said, screen)"));
     assert!(aloud.contains("private_mode::is_on()") && aloud.contains("session_lock::is_locked()"));
