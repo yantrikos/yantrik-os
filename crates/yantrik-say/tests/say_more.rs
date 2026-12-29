@@ -213,6 +213,16 @@ fn run(file: &str) -> (usize, usize, Vec<String>) {
             if got != expand(code) {
                 wrong.push(format!("{said}\n    wanted {}\n    got    {got}", expand(code)));
             }
+            // A question may end in a question mark, an order may not. "What's next?" is as often said to a mind.
+            let marked = plan(&format!("{said}?"), &desk);
+            let same = code.starts_with("tell ") && !said.ends_with(['.', '!']) && !said.ends_with("next");
+            let spaced = plan(&format!("{said} ?"), &desk);
+            if spaced != marked {
+                wrong.push(format!("{said} ?\n    got    {spaced}"));
+            }
+            if marked != if same { expand(code) } else { "NotMine".to_string() } {
+                wrong.push(format!("{said}?\n    got    {marked}"));
+            }
         } else if let Some(said) = line.strip_prefix("- ") {
             missed += 1;
             let got = plan(said, &desk);
