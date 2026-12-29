@@ -32,7 +32,6 @@ _DONE = re.compile(r"^accepted: True, settled: True$", re.M)
 _ASKED = "asked and allowed this once"
 _BAD_START = ("failed:", "refused:", "refused ", "refused\u2014", "not run", "the arguments were not valid", "stopped")
 # What the Mind may have done in the turn before an act that ends it: look at the list and at the desktop's own apps.
-_LISTS = ("os_list", "os_apps")
 _OWN_APPS = ("shell", "notes", "calendar")
 
 
@@ -160,7 +159,7 @@ class Ledger:
 
     @staticmethod
     def _a_look(call: Dict[str, str]) -> bool:
-        return call["name"] in _LISTS or (call["name"] == "os_describe" and _json(call["arguments"]).get("app") in _OWN_APPS)
+        return call["name"] == "os_apps" or (call["name"] == "os_describe" and _json(call["arguments"]).get("app") in _OWN_APPS)
 
 
 def close(calls: List[Dict[str, str]], told: Mapping[str, str], finishing: Set[str], ledger: Ledger, words: str = "",
