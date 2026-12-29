@@ -1,0 +1,53 @@
+//! The shell's side of `POST /v1/search` (#2121): words in, results out, to the gateway on this machine and nowhere else.
+//!
+//! The shell asks with the token it holds as [`crate::SHELL`]. Whatever goes wrong comes back as a sentence the shell can say; a
+//! sentence the gateway wrote, never the account's.
+
+use std::io::Read as _;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::account_search::Hit;
+
+/// The gateway's reply is small (ten results at most); more than this is not read.
+const MOST_BYTES: u64 = 64 * 1024;
+/// The gateway has the account 20 seconds; a little more is the gateway's own time.
+pub const WITHIN: Duration = Duration::from_secs(25);
+
+/// Ask the gateway at its own address.
+pub fn ask(token: &str, words: &str) -> Result<Vec<Hit>, String> {
+    ask_at(crate::ADDR, token, words, WITHIN)
+}
+
+/// [`ask`] at `addr` (a test serves a gateway on a port of its own).
+pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration) -> Result<Vec<Hit>, String> {
+    let config = ureq::config::Config::builder()
+        .timeout_global(Some(within))
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_idle_connections(0)
+        // Loopback: never through a proxy.
+        .proxy(None)
+        .build();
+    let agent: ureq::Agent = config.into();
+    let response = agent
+        .post(&format!("http://{addr}/v1/search"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(json!({ "words": words }).to_string().as_bytes())
+        .map_err(|_| "the desktop's own gateway did not answer".to_string())?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    response.into_body().into_reader().take(MOST_BYTES + 1).read_to_end(&mut body).map_err(|_| "the desktop's own gateway did not answer".to_string())?;
+    let said: Value = serde_json::from_slice(&body[..body.len().min(MOST_BYTES as usize)]).unwrap_or(Value::Null);
+    if status != 200 {
+        return Err(said["error"]["message"].as_str().filter(|_| body.len() as u64 <= MOST_BYTES).map(str::to_string).unwrap_or_else(|| "the desktop's own gateway could not run the search".to_string()));
+    }
+    let results = said["results"].as_array().ok_or("the desktop's own gateway gave no search results")?;
+    Ok(results
+        .iter()
+        .filter_map(|r| Some(Hit { title: r["title"].as_str()?.to_string(), address: r["address"].as_str()?.to_string(), extract: r["extract"].as_str().unwrap_or_default().to_string() }))
+        .collect())
+}

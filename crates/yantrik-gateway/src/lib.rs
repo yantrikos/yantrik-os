@@ -31,6 +31,7 @@
 //!   tokens and time, for the honest status and the audit view.
 
 pub mod account_search;
+pub mod account_search_client;
 pub mod account_search_http;
 mod account_search_serve;
 pub use account_search_serve::SHELL;

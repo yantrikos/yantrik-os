@@ -460,3 +460,27 @@ fn a_search_is_in_the_calls_log_without_its_words() {
     assert!(log.contains(SHELL) && log.contains("groq"), "{log}");
     assert!(!log.contains("SECRET-WORDS") && !log.contains(KEY));
 }
+
+/// The shell's client, over a gateway served on a port of its own, with the stand-in behind it.
+fn served(d: &Desk) -> String {
+    let listener = crate::server::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let gateway = d.gateway.clone();
+    std::thread::spawn(move || gateway.serve(listener));
+    addr
+}
+
+#[test]
+fn the_shells_client_gets_results_through_the_real_listener_and_a_mind_gets_the_refusal() {
+    let groq = Groq::with_results(json!([result("Moon", "https://moon.example/", "A full moon")]));
+    let d = desk(Shop::at(&groq));
+    let addr = served(&d);
+    let hits = crate::account_search_client::ask_at(&addr, &d.shell, "next full moon", Duration::from_secs(10)).unwrap();
+    assert_eq!(hits, [crate::account_search::Hit { title: "Moon".into(), address: "https://moon.example/".into(), extract: "A full moon".into() }]);
+    assert_eq!(groq.seen().len(), 1);
+    let refused = crate::account_search_client::ask_at(&addr, &d.mind, "next full moon", Duration::from_secs(10)).unwrap_err();
+    assert!(refused.contains("Only the desktop's own shell"), "{refused}");
+    let nobody = crate::account_search_client::ask_at(&addr, "ygw-nothing", "x", Duration::from_secs(10)).unwrap_err();
+    assert!(nobody.contains("token"), "{nobody}");
+    assert_eq!(groq.seen().len(), 1, "the mind's ask reached nobody");
+}
