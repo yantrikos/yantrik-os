@@ -16,7 +16,8 @@ Description=Yantrik Mind, attached to the desktop as its own account
 # code reaches it; the kernel rule is the enforcement. Required, not wanted: no mind runs
 # unguarded. If the table cannot be made (no nft), there is no mind; if nftables is stopped or
 # restarted, the mind is too.
-# Not after network-online.target (see yantrik-egress.service).
+# Not after network-online.target (see yantrik-egress.service). A Mind with a line of its own that is
+# opened once at start waits in yantrik-mind-launch.
 After=yantrik-egress.service yantrik-mind-egress.service
 Wants=yantrik-egress.service
 Requires=yantrik-mind-egress.service

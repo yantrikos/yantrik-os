@@ -220,6 +220,33 @@ def needs_the_engine(env):
     return ""
 
 
+# The unit does not wait for the network (#2152). What the engine opens once, at its start, does: its own
+# Telegram line, which ends the engine when it cannot be reached, and tools of its own that live elsewhere.
+NETWORK_WAIT = 30.0
+
+
+def way_out(ipv4="/proc/self/net/route", ipv6="/proc/self/net/ipv6_route"):
+    """Whether this machine has a default route, by either protocol. Read under /proc/self: the unit's own /proc has
+    nothing but processes (ProcSubset=pid)."""
+    def lines(path):
+        try:
+            with open(path, encoding="ascii", errors="replace") as f:
+                return [line.split() for line in f]
+        except OSError:
+            return []
+    return (any(len(r) > 7 and r[1] == r[7] == "00000000" for r in lines(ipv4))
+            or any(len(r) > 9 and set(r[0]) == {"0"} and r[1] == "00" and r[9] != "lo" for r in lines(ipv6)))
+
+
+def wait_for_the_network(env, up=way_out, wait=NETWORK_WAIT, clock=time.monotonic, pause=time.sleep):
+    """Wait for a way out, `wait` seconds at most, if this Mind opens a line of its own at start. Says for how long."""
+    lines = env.get("YM_TELEGRAM_TOKEN", "").strip() or (env.get("YM_MCP_CONFIG") and added_servers(env["YM_MCP_CONFIG"]))
+    began = clock()
+    while lines and not up() and clock() - began < wait:
+        pause(0.25)
+    return clock() - began
+
+
 def front_choice(env):
     """`plain` or `engine`: the person's word, and without one `plain`, unless that would take something away.
     A value that is neither is said and counts as no word."""
@@ -404,6 +431,7 @@ def main():
                 apply_settings(os.environ, parse(f.read(1 << 20)))
     fill_defaults(os.environ)
     close_abstract_sockets()
+    wait_for_the_network(os.environ)
     if front_choice(os.environ) == "plain":
         sys.exit(run_plain(dict(os.environ), sys.argv[1:]))
     os.execv(MIND, [MIND] + sys.argv[1:])
