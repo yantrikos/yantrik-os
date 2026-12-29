@@ -108,6 +108,11 @@ const STOPPED: &str = "the turn was stopped, or the person's turn is not open an
 const PRIVATE: &str = "Private mode is on, so nothing goes to the web. Nothing was sent.";
 const PLAN: &str = "this desktop is in plan mode: nothing is sent to the web. Nothing was sent.";
 const LOCKED: &str = "the screen is locked, so nothing was sent.";
+/// The same four once the request was out: it may have been sent, and what came of it is not shown.
+const STOPPED_LATE: &str = "the turn was stopped, or the person's turn ended, while this was under way. It may already have been sent. Nothing is shown.";
+const PRIVATE_LATE: &str = "Private mode was turned on while this was under way. It may already have been sent. Nothing is shown.";
+const PLAN_LATE: &str = "this desktop is in plan mode since this was under way. It may already have been sent. Nothing is shown.";
+const LOCKED_LATE: &str = "the screen was locked while this was under way. It may already have been sent. Nothing is shown.";
 const NO_TURN: &str = "no turn of the person's is open for you, so nothing was asked and nothing was sent. You cannot search the web from here; the person can ask for it in the chat.";
 const PHONE: &str = "this turn was asked from a phone, and the web is not put to a phone: nothing was asked and nothing was sent. You can ask for this at the computer.";
 const NOT_AN_AGENT: &str = "this action is for a Mind or another agent. The companion searches with its own tools. Nothing was asked and nothing was sent.";
@@ -166,6 +171,20 @@ fn may_go_now(agent: &str, turn: u64) -> Option<&'static str> {
         crate::session_lock::is_locked(),
         crate::turn_now::persons_turn_number_for(agent) == Some(turn),
     )
+}
+
+/// `may_go_now` after the request has ended, in words that are true then.
+fn may_show_now(agent: &str, turn: u64) -> Option<&'static str> {
+    may_go_now(agent, turn).map(late)
+}
+
+fn late(why: &'static str) -> &'static str {
+    match why {
+        PRIVATE => PRIVATE_LATE,
+        PLAN => PLAN_LATE,
+        LOCKED => LOCKED_LATE,
+        _ => STOPPED_LATE,
+    }
 }
 
 /// "Still wanted?" for the request's own thread, read before each engine and each redirect: no after a Stop, Private mode, Plan mode,
@@ -378,6 +397,7 @@ fn warm_first(c: &Caller, place: &Place) -> Warm {
 fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
+        may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| &Place::now() != place,
         setting_said: SETTING_CHANGED,
         failed: crate::assistant_words_web::SEARCH_FAILED,
@@ -529,6 +549,7 @@ fn read_page(c: &Caller, address: &str, slice: Slice, carded: bool, request: imp
     }
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
+        may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
         setting_changed: &|| false,
         setting_said: "",
         failed: crate::assistant_words_web::PAGE_FAILED,

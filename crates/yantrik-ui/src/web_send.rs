@@ -20,6 +20,8 @@ pub const START_MOST: Duration = yantrik_companion::tools::browser::START_MOST;
 pub struct Gates<'a> {
     /// Why the request must not leave now (Private, Plan, a lock, a Stop), or `None`.
     pub may_go: &'a dyn Fn() -> Option<String>,
+    /// The same look once the request has ended, in words that are true then: it may have been sent, and nothing of it is shown.
+    pub may_show: &'a dyn Fn() -> Option<String>,
     /// The setting the card showed is not the setting now.
     pub setting_changed: &'a dyn Fn() -> bool,
     /// What is said of that.
@@ -62,8 +64,8 @@ pub fn send<T: Send + 'static>(
         let_go.store(true, Ordering::SeqCst);
     }
     // A Stop, a lock, Private or Plan mode while it ran: that is what is said, however the request ended.
-    if let Some(why) = (gates.may_go)() {
-        return Err(format!("{why} Nothing is shown."));
+    if let Some(why) = (gates.may_show)() {
+        return Err(why);
     }
     let answered = match ended {
         Within::Done(answered) => answered,

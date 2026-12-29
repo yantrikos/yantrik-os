@@ -119,7 +119,12 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
     assert_eq!(may_go(false, false, false, false), Some(STOPPED), "a Stop, or a turn that is not open any more");
     for said in [PRIVATE, PLAN, LOCKED, STOPPED] {
         assert!(said.to_lowercase().contains("nothing was sent"), "{said}");
+        // The same once the request was out: never that nothing was sent, and read by the person as the same thing.
+        assert!(late(said).contains("may already have been sent") && !late(said).contains("nothing was sent"), "{}", late(said));
+        let read = |words: &str| crate::assistant_words::refusal_sentence(words, "use web search");
+        assert_eq!(read(late(said)), read(said));
     }
+    assert_eq!([late(PRIVATE), late(PLAN), late(LOCKED), late(STOPPED)], [PRIVATE_LATE, PLAN_LATE, LOCKED_LATE, STOPPED_LATE]);
 }
 
 /// An Allow, and then a Stop at once: both the send and the answer look again, in `web_send::send` (its order is tested there with
@@ -131,6 +136,7 @@ fn an_allow_and_then_a_stop_sends_nothing() {
     for (what, code) in [("send_search", send), ("read_page", read)] {
         assert!(code.contains("web_send::send(&gates, REQUEST_MOST, request)"), "{what}: the one way a request leaves");
         assert!(code.contains("may_go: &|| may_go_now(&c.agent, c.turn)"), "{what}: Private, Plan, a lock and a Stop are read as the gate's");
+        assert!(code.contains("may_show: &|| may_show_now(&c.agent, c.turn)"), "{what}: and once more when the request has ended");
         assert!(code.contains("receipt: &||") && code.contains("mark_outside: &||"), "{what}");
     }
     assert!(send.find("web_send::send(").unwrap() < send.find(".searched(").unwrap(), "what is remembered comes out of the send");

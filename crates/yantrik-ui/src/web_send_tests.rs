@@ -38,6 +38,11 @@ impl Stand {
             // `stop_after`: the n-th look finds the turn stopped.
             (*self.stop_after.borrow() == Some(*looked.borrow())).then(|| "the turn was stopped.".to_string())
         };
+        let may_show = || {
+            note(&log, "may_show");
+            *looked.borrow_mut() += 1;
+            (*self.stop_after.borrow() == Some(*looked.borrow())).then(|| "the turn was stopped. It may have been sent. Nothing is shown.".to_string())
+        };
         let (l2, l3, l4) = (self.log.clone(), self.log.clone(), self.log.clone());
         let changed = || {
             note(&l2, "setting");
@@ -48,7 +53,7 @@ impl Stand {
             if self.receipt_fails { Err("the receipt could not be written.".to_string()) } else { Ok(()) }
         };
         let mark = || note(&l4, "outside");
-        let gates = Gates { may_go: &may_go, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", failed: "The search could not run", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
+        let gates = Gates { may_go: &may_go, may_show: &may_show, setting_changed: &changed, setting_said: "the setting changed, so nothing was sent.", failed: "The search could not run", receipt: &receipt, mark_outside: &mark, wanted: self.wanted.clone() };
         let log = self.log.clone();
         send(&gates, limit, move |wanted| {
             note(&log, "request");
@@ -65,7 +70,7 @@ impl Stand {
 fn the_steps_go_in_their_order_and_the_outside_text_is_marked_before_the_request_leaves() {
     let stand = Stand::new();
     assert_eq!(stand.run(Duration::from_secs(5), || Ok("answer")), Ok("answer"));
-    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_go"]);
+    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_show"]);
 }
 
 #[test]
@@ -112,7 +117,7 @@ fn a_stop_while_the_request_runs_is_said_however_it_ended() {
     for end in ends {
         let stand = Stand::new();
         *stand.stop_after.borrow_mut() = Some(2);
-        assert_eq!(stand.run(Duration::from_millis(100), end).unwrap_err(), "the turn was stopped. Nothing is shown.");
+        assert_eq!(stand.run(Duration::from_millis(100), end).unwrap_err(), "the turn was stopped. It may have been sent. Nothing is shown.");
     }
 }
 
@@ -128,7 +133,7 @@ fn a_request_that_takes_longer_than_its_time_ends_with_the_true_end() {
         .unwrap_err();
     assert!(began.elapsed() < Duration::from_millis(400), "not waited for: {:?}", began.elapsed());
     assert!(said.contains("took longer than") && said.contains("Nothing is shown"), "{said}");
-    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_go"]);
+    assert_eq!(stand.seen(), ["may_go", "setting", "receipt", "outside", "request", "may_show"]);
 }
 
 /// Whatever ended a request that was sent, its answer begins with the one fixed sentence, said once; what stopped it before does not.
