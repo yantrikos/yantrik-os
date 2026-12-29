@@ -119,6 +119,7 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
     let small = |m: &str| room_of(m).filter(|r| crate::harness_request::too_small(need, r)).map(|r| crate::harness_request::too_small_words(&name, need, &r));
     // The first model that may hear the harness's words (on this computer only, in private mode) and takes its first request. Err: every model
     // it may use is too small (the sentence says so), or none may be used at all (`None`).
+    let searching = std::cell::Cell::new(false);
     let first_usable = || {
         let cpath = crate::ai_accounts::consent::path();
         let allowed = if consent_fresh { crate::ai_accounts::consent::load(&cpath) } else { crate::ai_accounts::consent::load_shown(&cpath) };
@@ -129,8 +130,12 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
             accounts.iter().any(|a| {
                 if a.id != m.account { return false; }
                 let j = crate::gateway::forwards::listed(a, m, &answers);
-                let usable = (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
+                // A model that searches by itself is never the one chosen for the person: only their own pick sends it (#2121).
+                let alone = yantrik_gateway::searches_alone_at(&a.base_url, &m.model);
+                let may_hear = (j.unasked || j.sharing.unwrap_or_else(|| crate::gateway::sharing(a, &allowed)) != crate::ai_accounts::consent::Sharing::Off)
                     && (!private || (a.local && !j.forwards));
+                searching.set(searching.get() || (alone && may_hear));
+                let usable = !alone && may_hear;
                 let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
                 skipped |= usable && !fits;
                 usable && fits
@@ -138,7 +143,15 @@ fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Resul
         });
         found.map(|m| m.id.clone()).ok_or_else(|| skipped.then(|| crate::harness_request::nothing_fits_words(&name, need)))
     };
-    choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), small, first_usable)
+    match choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), small, first_usable) {
+        Err(Unpicked::Nothing(_)) if searching.get() => Err(Unpicked::Nothing(only_searching_words(&name))),
+        start => start,
+    }
+}
+
+/// Said when the only models a mind could use search the web by themselves: one of those answers only when the person picks it.
+fn only_searching_words(name: &str) -> String {
+    format!("The only models here for {name} search the web by themselves, so one is used only when you pick it: pick it for {name} in the ask bar, or add another account in AI & Intelligence → AI accounts.")
 }
 
 /// [`starting_model`] over what it reads: the mind's pick, the default pick, which models some

@@ -30,6 +30,12 @@
 //! - **Every call logged without its content** ([`log`]): harness, account, model, effort, status,
 //!   tokens and time, for the honest status and the audit view.
 
+pub mod account_search;
+pub mod account_search_client;
+pub mod account_search_http;
+mod account_search_serve;
+pub mod account_search_source;
+pub use account_search_serve::SHELL;
 pub mod ahead;
 pub mod asked;
 pub mod body;
@@ -71,10 +77,29 @@ pub mod refused_store;
 mod resend;
 mod thinking;
 mod tool_names;
+mod own_search;
+mod own_search_models;
+pub use own_search_models::searches_alone_at;
 mod wait;
 pub mod learned;
 pub mod waiting;
 
+#[cfg(test)]
+mod account_search_tests;
+#[cfg(test)]
+mod account_search_source_tests;
+#[cfg(test)]
+mod account_search_rest_tests;
+#[cfg(test)]
+mod own_search_tests;
+#[cfg(test)]
+mod own_search_models_tests;
+#[cfg(test)]
+mod searching_alone_tests;
+#[cfg(test)]
+mod account_search_vault_tests;
+#[cfg(test)]
+mod own_search_fields_tests;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
