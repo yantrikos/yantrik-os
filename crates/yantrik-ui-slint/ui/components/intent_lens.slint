@@ -338,7 +338,7 @@ export component ApprovalCard inherits Rectangle {
     property <string> toggled-id: "";
     property <bool> toggled-open: false;
     property <bool> details-open: root.toggled-id == root.data.id ? root.toggled-open
-        : root.data.show-source || root.data.grade == "dangerous";
+        : root.data.show-source || (root.data.grade == "dangerous" && !root.data.compact-source);
     // The type size under Details: 13px, secondary (the sign-off's floor is 12px).
     property <length> details-type: 13px;
 
@@ -373,7 +373,8 @@ export component ApprovalCard inherits Rectangle {
         accessible-description: root.data.record;
 
         Text {
-            text: root.data.decision == "allowed" ? "Approved by you"
+            text: root.data.decision == "allowed" && root.data.session ? "Allowed this session"
+                : root.data.decision == "allowed" ? "Approved by you"
                 : root.data.decision == "denied" ? "Declined by you"
                 : root.data.record;
             color: Theme.chat-text-2;
@@ -390,13 +391,11 @@ export component ApprovalCard inherits Rectangle {
             vertical-alignment: center;
             wrap: no-wrap;
         }
-        // Which action, and for how long. A standing "for this session" rule and a one-off both
-        // read "Approved by you · 10:42" before, so a person scrolling back could not tell that
-        // a rule still stood or what it covered (review of #580). The end of the line is what
-        // gets elided in a narrow panel, never these facts: they are the line's own stretch.
+        // A standing rule names the exact app.action. Its duration is on the left,
+        // even on a panel where the end of a long action has to be elided.
         if root.data.decision != "expired" && root.data.app != "" : Text {
             text: "\u{00b7} " + (root.data.action-label != "" ? root.data.action-label : root.data.app + "." + root.data.action)
-                + (root.data.decision == "allowed" ? (root.data.session ? " (this session)" : " (once)") : "");
+                + (root.data.decision == "allowed" && !root.data.session ? " (once)" : "");
             color: Theme.chat-text-2;
             font-size: Theme.fs-caption;
             vertical-alignment: center;
@@ -425,7 +424,7 @@ export component ApprovalCard inherits Rectangle {
                 wrap: no-wrap;
             }
         }
-        Rectangle { horizontal-stretch: 1; }
+        if root.data.app == "" : Rectangle { horizontal-stretch: 1; }
     }
 
     if root.waiting : card := Rectangle {

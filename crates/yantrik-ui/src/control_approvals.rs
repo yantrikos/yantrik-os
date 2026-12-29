@@ -1453,6 +1453,11 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
         // What the card names: by pid, or by a word of the program's name that is the mind's own.
         attached_mind: identity.shown_mind.clone().unwrap_or_default(),
         mind_by_pid: identity.attached_by_pid,
+        catalogue_identity: identity.pid_mind.as_ref().and_then(|mind| {
+            let catalogue = crate::harness_catalogue::manifests();
+            let entry = catalogue.get(&mind.id)?;
+            Some((mind.id.clone(), entry.name.clone()))
+        }),
         discrepancies: {
             let said = crate::caller_identity::mismatch(claimed, &identity, &minds);
             if said.is_empty() { Vec::new() } else { vec![said] }
@@ -1906,6 +1911,16 @@ fn sync_if_changed(ui: &App) {
     }
 }
 
+thread_local! {
+    static CHAT_START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Called only once the Lens has accepted the new chat, after its busy check.
+pub(crate) fn new_chat(ui: &App) {
+    CHAT_START.set(Some(std::time::Instant::now()));
+    sync(ui);
+}
+
 fn sync(ui: &App) {
     let cards = approvals::cards();
     let pane = pane_now(ui, &cards);
@@ -1957,7 +1972,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         confirm_label: if display.web { approval_wording::ALLOW_ONCE.into() } else { confirm.into() },
         decline_label: approval_wording::visible(&card.wording.decline).into(),
         destructive: destructive && !display.web,
-        what: if display.web { Default::default() } else { changes.what.into() },
+        what: if display.compact || display.web { Default::default() } else { changes.what.into() },
         exactly: changes.exactly.into(),
         undo: if display.web { Default::default() } else { changes.undo.into() },
         id: card.id.clone().into(),
@@ -2122,7 +2137,7 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
         ui.set_pending_approvals(model);
     }
     let start = crate::turn_now::turn_snapshot(lens).map(|t| t.1);
-    crate::approval_display::group_earlier(&mut shown, start, approvals::raised_at);
+    crate::approval_display::group_earlier(&mut shown, start, CHAT_START.get(), approvals::raised_at);
     if let Some(model) = crate::models::update(ui.get_approvals(), shown, |r| r.id.clone()) {
         ui.set_approvals(model);
     }
@@ -3087,6 +3102,7 @@ mod control_approvals_tests {
             ],
             agent: String::new(),
             from_terminal: false,
+            catalogue_identity: None,
             raised_by_desktop: false,
         }));
         assert!(known.verified.contains("pid 696"), "{}", known.verified);

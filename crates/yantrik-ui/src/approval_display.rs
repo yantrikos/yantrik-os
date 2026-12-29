@@ -19,7 +19,19 @@ fn field(row: &str, name: &str) -> Option<String> {
     if text.trim().is_empty() || serde_json::to_string(&text).ok()? != raw {
         return None;
     }
-    Some(visible(&text).replace('“', "\\u201c").replace('”', "\\u201d"))
+    Some(if name == "words" { quoted_words(&text) } else { visible(&text) })
+}
+
+fn quoted_words(text: &str) -> String {
+    let mut out = String::new();
+    for c in visible(text).chars() {
+        if crate::approval_wording::is_quote(c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn web_question(card: &Card) -> Option<(String, String)> {
@@ -61,23 +73,63 @@ fn web_question(card: &Card) -> Option<(String, String)> {
     }
 }
 
+// Use only canonical surface ids compiled into the desktop. Aliases and the
+// installed catalogue may include entries supplied by third-party applications.
+fn shipped_name(app: &str) -> Option<&'static str> {
+    static APPS: std::sync::OnceLock<Vec<crate::surfaces::Declared>> = std::sync::OnceLock::new();
+    APPS.get_or_init(|| crate::surfaces::declared(&crate::surfaces::shipped()))
+        .iter()
+        .find(|entry| entry.id == app && !entry.title.trim().is_empty())
+        .map(|entry| entry.title.as_str())
+}
+
+fn asker(card: &Card, confirmed: bool) -> Option<String> {
+    let v = &card.verified;
+    let (id, name) = v.catalogue_identity.as_ref()?;
+    let agent = crate::agents::AgentId(v.agent.clone());
+    if !confirmed || !v.mind_by_pid || v.from_terminal || !v.discrepancies.is_empty()
+        || id.is_empty() || id != agent.harness() || name.trim().is_empty()
+        || name != &v.attached_mind || (card.requester != v.agent && card.requester != *name)
+    {
+        return None;
+    }
+    Some(format!("{} asks.", visible(name)))
+}
+
+// Calendar accepts an id OR a title and date. Only the latter can be shown
+// completely as a short event question. Never guess a title from an opaque id.
+fn deletion(card: &Card, app: &str) -> Option<String> {
+    if card.app != "calendar" || card.action != "delete_event"
+        || !matches!(card.grade.as_str(), "sensitive" | "dangerous")
+        || !crate::approvals::unrecoverable(&card.purpose)
+        || card.can_session || !card.target.is_empty() || !card.explained.is_empty()
+    {
+        return None;
+    }
+    let [date, title] = card.args.as_slice() else { return None };
+    let date = date.strip_prefix("date: ")?;
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    if day.to_string() != date {
+        return None;
+    }
+    let title = title.strip_prefix("title: ")?;
+    if title.trim().is_empty() || title.contains('…') {
+        return None;
+    }
+    let question = format!("Delete “{}”, {}, from {app}?", quoted_words(title), day.format("%b %-d, %Y"));
+    (question.chars().count() <= 120).then_some(question)
+}
+
 pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly: &str) -> Display {
-    let verified = &card.verified;
-    let who = verified.who();
-    let matches = !card.requester.is_empty() && (card.requester == verified.agent || card.requester == who);
-    let trusted = confirmed
-        && matches
-        && verified.discrepancies.is_empty()
-        && !verified.from_terminal
-        && ((verified.mind_by_pid && !verified.attached_mind.is_empty())
-            || yantrik_ipc_transport::owner::is_installed_desktop_binary(&verified.exe));
-    let asker = if trusted {
-        format!("{} asks.", visible(&who))
-    } else {
-        String::new()
-    };
+    let asker = asker(card, confirmed);
+    let trusted = asker.is_some();
+    let asker = asker.unwrap_or_default();
     let summary = visible(&card.summary);
-    let action = summary.trim_end_matches(['.', '?']).to_string();
+    let action = if card.session {
+        format!("{}.{}", card.app, card.action)
+    } else {
+        summary.trim_end_matches(['.', '?']).to_string()
+    };
     if let Some((title, facts)) = web_question(card) {
         let context = if !trusted {
             facts
@@ -101,13 +153,23 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
         && !card.open_ended
         && card.wording.asker.is_empty()
         && card.wording.confirm.is_empty();
+    let app = shipped_name(&card.app);
+    if trusted && complete && destructive {
+        if let Some(title) = app.and_then(|name| deletion(card, name)) {
+            return Display { title, context: asker, action, compact: true, web: false };
+        }
+    }
     let title = if complete && !action.ends_with('!') {
-        format!("{action}?")
+        match app {
+            Some(name) => format!("{action} in {name}?"),
+            None => format!("{action}?"),
+        }
     } else {
         summary
     };
     let no_args = card.args.is_empty() || card.args == ["(no arguments)"];
     let compact = trusted
+        && (card.app == "shell" || app.is_some())
         && complete
         && !destructive
         && no_args
@@ -121,7 +183,7 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
         asker
     } else if trusted
         && complete
-        && card.app != "shell"
+        && app.is_some()
         && !card.app.starts_with("terminal")
         && !exactly.is_empty()
         && exactly.chars().count() <= 120
@@ -139,19 +201,25 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
     }
 }
 
-/// The store already orders its short tail by creation time with the live card last.
-/// Keep every record and link. Only resolved rows before the current turn fold away.
+/// This only affects the Lens transcript. A pending card must always remain reachable,
+/// even when a new chat began after it was raised. The approval store is never cleared.
 pub(super) fn group_earlier(
-    rows: &mut [crate::ApprovalRequest],
+    rows: &mut Vec<crate::ApprovalRequest>,
     start: Option<std::time::Instant>,
+    chat: Option<std::time::Instant>,
     raised: impl Fn(&str) -> Option<std::time::Instant>,
 ) {
-    let n = rows
-        .iter()
-        .take_while(|r| !r.decision.is_empty() && start.is_none_or(|t| raised(&r.id).is_some_and(|at| at < t)))
-        .count();
-    for row in &mut rows[..n] {
-        row.earlier_count = n as i32;
+    if let Some(boundary) = chat {
+        rows.retain(|r| r.decision.is_empty() || raised(&r.id).is_some_and(|at| at >= boundary));
+    }
+    let decisions = rows.iter().take_while(|r| !r.decision.is_empty()).count();
+    let n = match start {
+        Some(turn) => rows[..decisions].iter().take_while(|r| raised(&r.id).is_some_and(|at| at < turn)).count(),
+        // A finished turn keeps its last decision in view until the next one starts.
+        None => decisions.saturating_sub(1),
+    };
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.earlier_count = if i < n { n as i32 } else { 0 };
     }
 }
 

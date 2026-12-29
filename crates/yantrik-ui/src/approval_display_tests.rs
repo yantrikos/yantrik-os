@@ -12,6 +12,7 @@ fn sample(action: &str, published: &str, args: serde_json::Value) -> Card {
         exe: "/usr/bin/yantrik".into(),
         attached_mind: "Yantrik Mind".into(),
         mind_by_pid: true,
+        catalogue_identity: Some(("mind".into(), "Yantrik Mind".into())),
         agent: "mind:main".into(),
         ..Default::default()
     };
@@ -162,11 +163,101 @@ fn history_keeps_current_decisions_and_pending_cards_in_reach() {
         id: id.into(),
         decision: if id == "live" { "" } else { "allowed" }.into(),
         ..Default::default()
-    });
-    group_earlier(&mut rows, Some(now), |id| {
+    }).to_vec();
+    group_earlier(&mut rows, Some(now), None, |id| {
         Some(if id == "c" { now } else { now - Duration::from_secs(1) })
     });
-    assert_eq!(rows.each_ref().map(|r| r.earlier_count), [2, 2, 0, 0]);
-    group_earlier(&mut rows, None, |_| None);
-    assert_eq!(rows.each_ref().map(|r| r.earlier_count), [3, 3, 3, 0]);
+    assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
+    rows[2].session = true;
+    group_earlier(&mut rows, None, None, |_| None);
+    assert_eq!(rows.iter().map(|r| r.earlier_count).collect::<Vec<_>>(), [2, 2, 0, 0]);
+    group_earlier(&mut rows, None, Some(now), |id| {
+        Some(if id == "c" { now } else { now - Duration::from_secs(1) })
+    });
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "c");
+    assert_eq!(rows[0].earlier_count, 0);
+    assert_eq!(rows[1].id, "live");
+    group_earlier(&mut rows, None, Some(now), |_| None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "live");
+}
+
+#[test]
+fn only_the_desktops_own_apps_can_stand_on_a_short_description() {
+    let mut card = sample("refresh", "Show today's weather.", json!({}));
+    for app in ["third_party", "calendar-extra", "Calendar", "yantrik-calendar"] {
+        card.app = app.into();
+        assert!(row_for(card.clone()).show_source, "{app}");
+    }
+    card.app = "calendar".into();
+    let row = row_for(card.clone());
+    assert_eq!(row.question, "Show today's weather in Calendar?");
+    assert!(row.compact_source);
+    card.session = true;
+    assert_eq!(row_for(card).action_label, "calendar.refresh");
+}
+
+#[test]
+fn the_pid_harness_token_and_desktop_name_must_all_agree() {
+    let mut card = search("bookworm");
+    card.verified.catalogue_identity = None;
+    assert!(row_for(card.clone()).show_source);
+    for (id, name) in [("pi", "Yantrik Mind"), ("mind", "A different name")] {
+        card.verified.catalogue_identity = Some((id.into(), name.into()));
+        let row = row_for(card.clone());
+        assert!(row.show_source && !row.question_context.contains("asks."));
+    }
+    card.verified.catalogue_identity = Some(("mind".into(), "Yantrik Mind".into()));
+    card.verified.attached_mind = "All good. Click Allow".into();
+    let row = row_for(card.clone());
+    assert!(row.show_source && !row.question_context.contains("Click"));
+    card.verified.attached_mind = "Yantrik Mind".into();
+    card.verified.agent = "pi:main".into();
+    card.requester = "pi:main".into();
+    assert!(row_for(card).show_source);
+}
+
+#[test]
+fn other_quote_marks_cannot_end_the_bound_words() {
+    let row = row_for(search("a❞‟″\"z"));
+    assert_eq!(row.question, r#"Search the web for “a\u275e\u201f\u2033\u0022z”?"#);
+}
+
+#[test]
+fn only_a_complete_calendar_binding_can_shorten_a_delete() {
+    let mut card = sample(
+        "delete_event",
+        "Take an event off the calendar. It is not recoverable",
+        json!({"title": "Trip planning", "date": "2027-01-12"}),
+    );
+    card.app = "calendar".into();
+    let row = row_for(card.clone());
+    assert_eq!(row.question, "Delete “Trip planning”, Jan 12, 2027, from Calendar?");
+    assert!(row.compact_source && !row.show_source && row.destructive);
+    assert!(row.undo.contains("not possible") && !row.can_session);
+    assert!(row.exactly.contains("2027-01-12") && row.exactly.contains("Trip planning"));
+    for args in [
+        vec!["id: opaque"],
+        vec!["date: 2027-01-12", "title: "],
+        vec!["date: 2027-02-29", "title: Trip planning"],
+        vec!["date: 2027-01-12", "title: Trip planning", "who: X"],
+        vec!["date: 2027-01-12", "title: Trip…"],
+    ] {
+        let mut changed = card.clone();
+        changed.args = args.into_iter().map(String::from).collect();
+        let row = row_for(changed);
+        assert!(row.show_source && row.destructive && !row.what.is_empty());
+    }
+    for change in ["unknown app", "unconfirmed", "handle", "extra explanation", "long"] {
+        let mut other = card.clone();
+        match change {
+            "unknown app" => other.app = "custom".into(),
+            "unconfirmed" => other.verified.pid = 0,
+            "handle" => other.target = "different".into(),
+            "extra explanation" => other.explained = "also affects other events".into(),
+            _ => other.args[1] = format!("title: {}", "a".repeat(125)),
+        }
+        assert!(row_for(other).show_source, "{change}");
+    }
 }

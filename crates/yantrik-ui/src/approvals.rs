@@ -250,6 +250,9 @@ pub struct Verified {
     /// the program's own name is only a name that matches: the card says "name matches X · not
     /// verified" and nothing calls the caller the mind (security review of #648, M2).
     pub mind_by_pid: bool,
+    /// PID-matched harness id and the desktop catalogue's own name at request time.
+    /// Used only to decide whether a short display can name this caller.
+    pub catalogue_identity: Option<(String, String)>,
     /// What does not add up about this request, one bounded sentence each.
     ///
     /// Two can arrive today: the claimed name names an attached mind that the ancestry
@@ -1543,6 +1546,7 @@ mod approvals_tests {
             discrepancies: Vec::new(),
             agent: String::new(),
             from_terminal: false,
+            catalogue_identity: None,
             raised_by_desktop: false,
         }
     }
