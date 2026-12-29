@@ -34,7 +34,7 @@ pub trait Upstream: Send + Sync {
     fn search(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
         let _ = within;
         let reply = self.chat(base_url, key, body)?;
-        Ok(crate::account_search_http::Answered { status: reply.status, body: crate::account_search_http::read_capped(reply.body, most)? })
+        Ok(crate::account_search_http::Answered { status: reply.status, retry_after: reply.retry_after, body: crate::account_search_http::read_capped(reply.body, most)? })
     }
 
     /// Sit out a wait the provider named. A fake overrides it to record the wait instead.

@@ -109,3 +109,20 @@ fn one_line(text: &str, most: usize) -> String {
 pub fn tokens_used(reply: &[u8]) -> Option<u64> {
     serde_json::from_slice::<Value>(reply).ok()?["usage"]["total_tokens"].as_u64()
 }
+
+/// The name the card and the receipt give the place of every search of this kind.
+pub const NAME: &str = "Groq";
+
+/// The one place a search is made: Groq's own address, over https, at its usual port, with no sign-in details. A key goes nowhere else, and
+/// the card says "Groq" whatever the person called the account (a name the person typed could say anything).
+pub fn as_groq(mut target: crate::policy::Target) -> Result<crate::policy::Target, crate::policy::Refusal> {
+    let own = yantrik_public_fetch::parse(target.base_url.trim(), &Options::page(0)).ok().is_some_and(|u| {
+        u.scheme() == "https" && u.host_str() == Some("api.groq.com") && u.port().is_none() && u.username().is_empty() && u.password().is_none()
+            && u.query().is_none() && u.fragment().is_none()
+    });
+    if !own {
+        return Err(crate::policy::Refusal::new(404, "no_search_account", "No account of yours is at Groq's own address, so none does a search for this desktop."));
+    }
+    target.provider = NAME.to_string();
+    Ok(target)
+}

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::account_search::{self as search, Failure};
-use crate::account_search_http::{Answered, WITHIN};
+use crate::account_search_http::{watched, Answered, WITHIN};
 use crate::http::{write_json, Request};
 use crate::log::Call;
 use crate::policy::{self, Decision, Refusal, Target};
@@ -20,6 +20,8 @@ use crate::tokens::Grant;
 /// The harness the desktop's shell holds a gateway token as. No mind is wired under this name: a mind's token names its own harness.
 pub const SHELL: &str = "yantrik-shell";
 /// What one search weighs in the day, until its real count replaces it (4,400 to 4,700 tokens on the small model, measured).
+/// One search at a time takes its room.
+static ROOM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const NEED_TOKENS: u64 = 5_000;
 
 impl Gateway {
@@ -97,16 +99,24 @@ impl Gateway {
         let Some(words) = words.filter(|w| search::words_ok(w)) else {
             return Err(Refusal::new(400, "bad_words", "The words to search for must be one line of 1 to 300 characters."));
         };
-        let (target, daily, _) = self.search_room(grant)?;
-        call.account = target.account.clone();
-        if !daily.is_none() {
-            self.holds.day.reserve(call.rid, &daily.key(&target.account, &target.model), daily.end, NEED_TOKENS, false);
-        }
-        self.holds.sent(&format!("{}/{}", target.account, target.model), call.rid);
+        // Room and setting it aside are one step: two searches at once cannot both be given the last of the day.
+        let (target, daily) = {
+            let _one_at_a_time = ROOM.lock().unwrap_or_else(|e| e.into_inner());
+            let (target, daily, _) = self.search_room(grant)?;
+            call.account = target.account.clone();
+            if !daily.is_none() {
+                self.holds.day.reserve(call.rid, &daily.key(&target.account, &target.model), daily.end, NEED_TOKENS, false);
+            }
+            self.holds.sent(&format!("{}/{}", target.account, target.model), call.rid);
+            (target, daily)
+        };
+        let _ = daily;
         let body = search::request_body(&words).to_string();
-        let answered = self.upstream.search(&target.base_url, target.key.as_deref(), body.as_bytes(), within, search::MOST_BYTES);
+        // Private mode, or a shell that has stopped waiting, ends the request at the account (as a chat's is ended).
+        let answered = watched(&|| self.accounts.private_mode(), || self.upstream.search(&target.base_url, target.key.as_deref(), body.as_bytes(), within, search::MOST_BYTES));
         let who = target.provider;
-        let Answered { status, body } = answered.map_err(|u| match u.code {
+        let Answered { status, body, retry_after } = answered.map_err(|u| match u.code {
+            "cancelled" => Refusal::new(503, "search_stopped", format!("The search was stopped; the words may already have reached {who}.")),
             "timed_out" => Refusal::new(504, "search_timed_out", format!("{who} did not answer the search in time.")),
             "too_big" => Refusal::new(502, "search_too_big", format!("{who}'s answer to the search was larger than is read.")),
             _ => Refusal::new(502, "search_unreachable", format!("{who} could not be reached for the search.")),
@@ -114,7 +124,11 @@ impl Gateway {
         match status {
             200..=299 => {}
             401 | 403 => return Err(Refusal::new(502, "search_key_refused", format!("{who} did not accept its key for the search."))),
-            429 => return Err(Refusal::new(429, "search_busy", format!("{who} says its limit is reached for now."))),
+            429 => {
+                // The account rests for the time Groq names (or a short while): the next search goes to the engines at once.
+                self.holds.refuse(&target.account, retry_after);
+                return Err(Refusal::new(429, "search_busy", format!("{who} says its limit is reached for now.")));
+            }
             _ => return Err(Refusal::new(502, "search_failed", format!("{who} could not run the search."))),
         }
         if let Some(tokens) = search::tokens_used(&body) {

@@ -16,12 +16,14 @@ const MOST_BYTES: u64 = 64 * 1024;
 pub const WITHIN: Duration = Duration::from_secs(25);
 
 /// Ask the gateway at its own address.
-pub fn ask(token: &str, words: &str) -> Result<Vec<Hit>, String> {
-    ask_at(crate::ADDR, token, words, WITHIN)
+pub fn ask(token: &str, words: &str, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+    ask_at(crate::ADDR, token, words, WITHIN, stop)
 }
 
 /// [`ask`] at `addr` (a test serves a gateway on a port of its own).
-pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration) -> Result<Vec<Hit>, String> {
+pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+    let cut = std::sync::Arc::new(yantrik_ml::CutFlag::default());
+    let cut = std::sync::Arc::new(yantrik_ml::CutFlag::default());
     let config = ureq::config::Config::builder()
         .timeout_global(Some(within))
         .timeout_connect(Some(Duration::from_secs(3)))
@@ -31,16 +33,37 @@ pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration) -> Result<
         // Loopback: never through a proxy.
         .proxy(None)
         .build();
-    let agent: ureq::Agent = config.into();
-    let response = agent
-        .post(&format!("http://{addr}/v1/search"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "application/json")
-        .send(json!({ "words": words }).to_string().as_bytes())
-        .map_err(|_| "the desktop's own gateway did not answer".to_string())?;
-    let status = response.status().as_u16();
-    let mut body = Vec::new();
-    response.into_body().into_reader().take(MOST_BYTES + 1).read_to_end(&mut body).map_err(|_| "the desktop's own gateway did not answer".to_string())?;
+    // This request's own sockets: when the shell no longer wants the answer (a Stop, Private mode, Plan mode, a lock) they are closed at once,
+    // and the gateway, seeing its client gone, closes its request at the account.
+    let agent = yantrik_ml::interruptible_http(config, &cut);
+    // The request runs on a thread of its own, and this one looks, every 50 ms, whether it is still wanted.
+    let sent = std::thread::scope(|scope| {
+        let request = scope.spawn(|| {
+            agent
+                .post(&format!("http://{addr}/v1/search"))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .send(json!({ "words": words }).to_string().as_bytes())
+                .map(|response| {
+                    let status = response.status().as_u16();
+                    let mut body = Vec::new();
+                    let read = response.into_body().into_reader().take(MOST_BYTES + 1).read_to_end(&mut body);
+                    (status, body, read)
+                })
+        });
+        while !request.is_finished() {
+            if stop() {
+                cut.cut();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        request.join().unwrap_or_else(|_| Err(ureq::Error::ConnectionFailed))
+    });
+    if cut.is_cut() {
+        return Err("the search was stopped".to_string());
+    }
+    let (status, body, read) = sent.map_err(|_| "the desktop's own gateway did not answer".to_string())?;
+    read.map_err(|_| "the desktop's own gateway did not answer".to_string())?;
     let said: Value = serde_json::from_slice(&body[..body.len().min(MOST_BYTES as usize)]).unwrap_or(Value::Null);
     if status != 200 {
         let message = said["error"]["message"].as_str().filter(|_| body.len() as u64 <= MOST_BYTES).map(one_line).filter(|m| !m.is_empty());

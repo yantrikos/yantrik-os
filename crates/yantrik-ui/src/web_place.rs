@@ -35,7 +35,7 @@ pub fn limit_of(place: &Place) -> Duration {
 
 /// The search in the account's place: [`search_account_first`], the engines being the shell's browser's own.
 pub fn search_in_account(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result<Found, String> {
-    let ask = |q: &str| crate::gateway::search::ask(q).map(|hits| hits.into_iter().map(|h| Offer { title: h.title, address: h.address, extract: h.extract }).collect());
+    let ask = |q: &str| crate::gateway::search::ask(q, wanted).map(|hits| hits.into_iter().map(|h| Offer { title: h.title, address: h.address, extract: h.extract }).collect());
     search_account_first(words, place, &now(), wanted, ask, || search(words, &Place::Browser, wanted))
 }
 

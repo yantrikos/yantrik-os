@@ -84,6 +84,8 @@ pub mod waiting;
 #[cfg(test)]
 mod account_search_tests;
 #[cfg(test)]
+mod account_search_rest_tests;
+#[cfg(test)]
 mod own_search_tests;
 #[cfg(test)]
 mod asked_tests;

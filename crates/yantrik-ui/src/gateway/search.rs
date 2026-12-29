@@ -31,11 +31,11 @@ fn token() -> Result<String, String> {
 }
 
 /// Ask the account's search for `words`. `Err` is a sentence of ours or the gateway's, never the account's text.
-pub(crate) fn ask(words: &str) -> Result<Vec<Hit>, String> {
+pub(crate) fn ask(words: &str, wanted: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
     if super::GATEWAY.get().is_none() {
         return Err("the desktop's own gateway is not running".to_string());
     }
-    yantrik_gateway::account_search_client::ask(&token()?, words)
+    yantrik_gateway::account_search_client::ask(&token()?, words, &|| !wanted())
 }
 
 #[cfg(test)]

@@ -19,24 +19,29 @@ use crate::server::{Accounts, Gateway, ModelInfo};
 use crate::tokens::{mint, Grant, Tokens};
 use crate::upstream::Http;
 
-const KEY: &str = "gsk-stand-in-key-canary";
+pub(crate) const KEY: &str = "gsk-stand-in-key-canary";
 const THEIR_WORDS: &str = "CANARY-THEIR-OWN-TEXT";
 
 /// What the stand-in saw of one request.
 #[derive(Clone, Debug)]
-struct Seen {
+pub(crate) struct Seen {
     head: String,
     body: Value,
 }
 
 /// A stand-in for the account's server: answers every request with `reply` (status, body bytes), after `delay`.
-struct Groq {
+pub(crate) struct Groq {
     port: u16,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Groq {
-    fn answering(status: u16, body: Vec<u8>, delay: Duration) -> Groq {
+    pub(crate) fn answering(status: u16, body: Vec<u8>, delay: Duration) -> Groq {
+        Groq::answering_with(status, body, delay, "")
+    }
+
+    /// [`Groq::answering`], with `headers` (each ending in CRLF) added to the answer.
+    pub(crate) fn answering_with(status: u16, body: Vec<u8>, delay: Duration, headers: &'static str) -> Groq {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -69,7 +74,7 @@ impl Groq {
                     }
                     log.lock().unwrap().push(Seen { head, body: serde_json::from_slice(&sent).unwrap_or(Value::Null) });
                     std::thread::sleep(delay);
-                    let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len());
                     let _ = stream.write_all(&body);
                 });
             }
@@ -77,47 +82,47 @@ impl Groq {
         Groq { port, seen }
     }
 
-    fn json(status: u16, body: Value) -> Groq {
+    pub(crate) fn json(status: u16, body: Value) -> Groq {
         Groq::answering(status, body.to_string().into_bytes(), Duration::ZERO)
     }
 
-    fn with_results(results: Value) -> Groq {
+    pub(crate) fn with_results(results: Value) -> Groq {
         Groq::json(200, reply(results))
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 
-    fn base(&self) -> String {
+    pub(crate) fn base(&self) -> String {
         format!("http://127.0.0.1:{}/openai/v1", self.port)
     }
 }
 
 /// Groq's reply with `results` where they stand, and the model's own words beside them.
-fn reply(results: Value) -> Value {
+pub(crate) fn reply(results: Value) -> Value {
     json!({
         "choices": [{ "message": { "content": THEIR_WORDS, "executed_tools": [{ "type": "search", "search_results": { "results": results } }] } }],
         "usage": { "total_tokens": 4500 },
     })
 }
 
-fn result(title: &str, url: &str, content: &str) -> Value {
+pub(crate) fn result(title: &str, url: &str, content: &str) -> Value {
     json!({ "title": title, "url": url, "content": content, "score": 0.5 })
 }
 
 /// The person's accounts as the gateway asks them: one Groq account at the stand-in's address.
-struct Shop {
-    base: String,
-    private: bool,
-    shared: Sharing,
-    key: Option<&'static str>,
-    day: Option<u64>,
-    has_account: bool,
+pub(crate) struct Shop {
+    pub(crate) base: String,
+    pub(crate) private: bool,
+    pub(crate) shared: Sharing,
+    pub(crate) key: Option<&'static str>,
+    pub(crate) day: Option<u64>,
+    pub(crate) has_account: bool,
 }
 
 impl Shop {
-    fn at(groq: &Groq) -> Shop {
+    pub(crate) fn at(groq: &Groq) -> Shop {
         Shop { base: groq.base(), private: false, shared: Sharing::Share, key: Some(KEY), day: None, has_account: true }
     }
 }
@@ -146,13 +151,13 @@ impl Accounts for Shop {
     }
 }
 
-struct Desk {
-    gateway: Arc<Gateway>,
-    shell: String,
-    mind: String,
+pub(crate) struct Desk {
+    pub(crate) gateway: Arc<Gateway>,
+    pub(crate) shell: String,
+    pub(crate) mind: String,
 }
 
-fn desk(shop: Shop) -> Desk {
+pub(crate) fn desk(shop: Shop) -> Desk {
     let tokens = Arc::new(Tokens::in_memory());
     let (shell, mind, pi, companion) = (mint().unwrap(), mint().unwrap(), mint().unwrap(), mint().unwrap());
     tokens.register(&shell, Grant { harness: SHELL.into(), private_context: true }).unwrap();
@@ -197,11 +202,11 @@ fn ask_within(d: &Desk, token: Option<&str>, body: Value, secs: u64) -> (u16, Va
     (status, serde_json::from_str(text.split_once("\r\n\r\n").map_or("null", |(_, b)| b)).unwrap_or(Value::Null))
 }
 
-fn the_shell_asks(d: &Desk, words: &str) -> (u16, Value) {
+pub(crate) fn the_shell_asks(d: &Desk, words: &str) -> (u16, Value) {
     ask(d, Some(&d.shell.clone()), json!({ "words": words }))
 }
 
-fn said(answer: &(u16, Value)) -> String {
+pub(crate) fn said(answer: &(u16, Value)) -> String {
     answer.1.to_string()
 }
 
@@ -462,7 +467,7 @@ fn a_search_is_in_the_calls_log_without_its_words() {
 }
 
 /// The shell's client, over a gateway served on a port of its own, with the stand-in behind it.
-fn served(d: &Desk) -> String {
+pub(crate) fn served(d: &Desk) -> String {
     let listener = crate::server::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let gateway = d.gateway.clone();
@@ -475,12 +480,12 @@ fn the_shells_client_gets_results_through_the_real_listener_and_a_mind_gets_the_
     let groq = Groq::with_results(json!([result("Moon", "https://moon.example/", "A full moon")]));
     let d = desk(Shop::at(&groq));
     let addr = served(&d);
-    let hits = crate::account_search_client::ask_at(&addr, &d.shell, "next full moon", Duration::from_secs(10)).unwrap();
+    let hits = crate::account_search_client::ask_at(&addr, &d.shell, "next full moon", Duration::from_secs(10), &|| false).unwrap();
     assert_eq!(hits, [crate::account_search::Hit { title: "Moon".into(), address: "https://moon.example/".into(), extract: "A full moon".into() }]);
     assert_eq!(groq.seen().len(), 1);
-    let refused = crate::account_search_client::ask_at(&addr, &d.mind, "next full moon", Duration::from_secs(10)).unwrap_err();
+    let refused = crate::account_search_client::ask_at(&addr, &d.mind, "next full moon", Duration::from_secs(10), &|| false).unwrap_err();
     assert!(refused.contains("Only the desktop's own shell"), "{refused}");
-    let nobody = crate::account_search_client::ask_at(&addr, "ygw-nothing", "x", Duration::from_secs(10)).unwrap_err();
+    let nobody = crate::account_search_client::ask_at(&addr, "ygw-nothing", "x", Duration::from_secs(10), &|| false).unwrap_err();
     assert!(nobody.contains("token"), "{nobody}");
     assert_eq!(groq.seen().len(), 1, "the mind's ask reached nobody");
 }
@@ -493,6 +498,6 @@ fn a_sentence_with_a_name_the_person_typed_reaches_the_shell_as_one_clean_line()
     let d = desk(shop);
     let addr = served(&d);
     // The refusal names no account here; what matters is that whatever the gateway says is one visible line.
-    let said = crate::account_search_client::ask_at(&addr, &d.shell, "hello", Duration::from_secs(10)).unwrap_err();
+    let said = crate::account_search_client::ask_at(&addr, &d.shell, "hello", Duration::from_secs(10), &|| false).unwrap_err();
     assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}') && said.chars().count() <= 300, "{said}");
 }
