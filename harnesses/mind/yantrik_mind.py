@@ -41,6 +41,7 @@ from yantrik_harness import (  # noqa: E402
 )
 from plain_loop import GATEWAY_HOSTS, HiddenTool, PlainLoop, ProviderError, redact  # noqa: E402
 import closing  # noqa: E402
+import handed_files  # noqa: E402
 import lean  # noqa: E402
 import mind_memory  # noqa: E402
 
@@ -152,7 +153,7 @@ def now_before(turn: Turn) -> str:
 
     Pi's `notes_before` is the model for it: what changes goes with the message, never into the
     system text."""
-    text = turn.notes_before(turn.text)
+    text = handed_files.before(turn, turn.notes_before(turn.text))
     told = handed_over(turn)
     if told:
         text = "%s\n\n%s" % (told, text)

@@ -34,6 +34,7 @@ import circles
 import closing
 import diligence
 import free_looks
+import handed_files
 import orders
 from yantrik_harness import Handler, Turn, summary_line, tool_target
 
@@ -476,7 +477,7 @@ class PlainLoop(Handler):
 
     def user_content(self, turn: Turn) -> str:
         """What the model is sent as this turn's user message."""
-        return turn.text
+        return handed_files.before(turn, turn.text)
 
     def gateway_hosts(self) -> Tuple[str, ...]:
         """Where a turn's picked `<account>/<model>` means something."""
@@ -518,6 +519,7 @@ class PlainLoop(Handler):
                 messages.pop()
             # Thinking belongs to the turn it was for: the next one, perhaps by another model, never sees it.
             self._forget_thoughts(messages)
+            handed_files.settle(messages)
             # Whatever ended the turn, no call is left without its result, or the reverse.
             self._pair(messages)
             self._local.messages = None
