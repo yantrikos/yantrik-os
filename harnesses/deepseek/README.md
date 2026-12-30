@@ -175,7 +175,8 @@ step as it always did:
 
 And the limits worth knowing before you point it at a real desktop:
 
-- **A pin means the model must call that action.** `tool_choice` forces it. If the decider was
+- **A pin means the model must call that action.** `tool_choice` forces it, except that a Claude model which thinks (through the
+  gateway) may answer in words instead: its words are then the answer, and nothing was done. If the decider was
   wrong above the gate, the step is wrong — the confidence gate is the whole of the protection,
   and it is a probability from the model rather than a measured accuracy rate. Start at `0.9`,
   read the log, and move it on your own numbers.

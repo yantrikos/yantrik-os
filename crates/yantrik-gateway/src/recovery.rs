@@ -219,9 +219,7 @@ impl Gateway {
         }
         // Go straight to the transport. Never recurse through wait, fall,
         // refit, or a second question after the person's one press.
-        let mut next = self
-            .upstream
-            .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)
+        let mut next = self.send_to(&fresh, &bytes)
             .map_err(|_| stopped("The provider could not be reached on the second try."))?;
         self.learn_from_reply(&fresh, &mut next, call.rid);
         if !(200..300).contains(&next.status) {

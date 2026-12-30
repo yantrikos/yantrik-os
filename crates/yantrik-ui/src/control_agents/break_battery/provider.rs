@@ -173,6 +173,7 @@ impl Accounts for Provider {
             efforts: vec![],
             provider: "script".into(),
             tight: false,
+            way: Default::default(),
         })
     }
     fn private_mode(&self) -> bool {

@@ -417,7 +417,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -466,6 +466,7 @@ impl Gateway {
             tracing::info!(fields = ?left_out, "fields that are not on the safe list were left out of the request");
             crate::server::note_left_out(call, left_out);
         }
+        crate::interrupt::note_harness(&grant.harness);
         // Tool names every provider takes on the way out, the mind's own on the way back.
         let out = &mut crate::tool_names::Own::new(out, crate::tool_names::Names::fit(&mut body));
         let user = body.get("messages").and_then(Value::as_array)
@@ -626,7 +627,7 @@ impl Gateway {
         let quiet = self.watch_send(&grant.harness, &target);
         let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
             Some(fall) => Err(fall),
-            None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
+            None => Ok(self.send_to(&target, &bytes)),
         };
         let mut reply = match sent {
             Err(fall) => return self.finish_fall(fall, &target, out, call, &body),
@@ -658,9 +659,7 @@ impl Gateway {
             body::drop_template_switch(&mut body);
             let bytes = serde_json::to_vec(&body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
             let fresh = self.resolve_again(grant, &named, &target)?;
-            reply = self
-                .upstream
-                .chat(&fresh.base_url, fresh.key.as_deref(), &bytes)
+            reply = self.send_to(&fresh, &bytes)
                 .map_err(|u| Refusal::new(502, u.code, u.message))?;
             self.check_context(&target, &mut reply);
             // Remembered only when the switch was the difference: a 400 for another reason (a context
@@ -857,6 +856,7 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
         call.completion_tokens = c;
         call.cached_tokens = crate::usage::cached(&tail);
     }
+    call.dropped_thinking = crate::interrupt::thinking_dropped();
 }
 
 pub(crate) fn now() -> i64 {

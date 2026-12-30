@@ -75,7 +75,7 @@ impl Gateway {
             // its tokens.
             let key = format!("{}/{}", target.account, target.model);
             self.holds.resent(&key, call.rid, crate::fit::estimate(body));
-            reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+            reply = self.send_to(&fresh, &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
             if reply.status == 429 && !self.had_the_tokens(&key, call, &reply.observed) {
                 // It waited as long as it was told to and was refused again: what it says is not to be reckoned with.
                 self.holds.doubt(&key);

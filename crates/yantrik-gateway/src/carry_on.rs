@@ -106,6 +106,7 @@ fn pump_events(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut 
     if let Some((p, c)) = crate::usage::usage(&tail) {
         (call.prompt_tokens, call.completion_tokens, call.cached_tokens) = (p, c, crate::usage::cached(&tail));
     }
+    call.dropped_thinking = crate::interrupt::thinking_dropped();
     seen
 }
 

@@ -311,7 +311,7 @@ impl Gateway {
         }
         self.day_fit(grant, &fresh, body, prompt, call);
         let bytes = Self::encode(body)?;
-        let mut again = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
+        let mut again = self.send_to(&fresh, &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
         self.check_context(&fresh, &mut again);
         if again.status == 413 {
             return self.moved_or_said(grant, asked, target, pristine, call, tokens);

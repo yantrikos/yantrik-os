@@ -65,7 +65,7 @@ impl Gateway {
             at: crate::server::now(), rid: crate::log::new_rid(), harness: grant.harness.clone(), account: String::new(), model: search::MODEL.into(),
             effort: None, status: 0, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 0, lane_for: None, dropped: Vec::new(),
             waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None,
-            class: None, paced: None, cached_tokens: 0,
+            class: None, paced: None, cached_tokens: 0, dropped_thinking: 0,
         }
     }
 

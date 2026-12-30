@@ -53,7 +53,7 @@ impl Accounts for Kinds {
         let Some((base, local)) = base_of(account) else { return Err(Refusal::new(404, "account_not_found", "There is no such account.")) };
         Ok(Target {
             account: account.into(), model: model.into(), base_url: base.into(), key: (!local).then(|| "sk-key".to_string()), reasoning: Reasoning::None, efforts: vec![],
-            local, forwards: false, unasked: false, sharing: Sharing::Share, provider: format!("{account} provider"), tight: false,
+            local, forwards: false, unasked: false, sharing: Sharing::Share, provider: format!("{account} provider"), tight: false, way: Default::default(),
         })
     }
     fn private_mode(&self) -> bool {
