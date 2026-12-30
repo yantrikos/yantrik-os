@@ -82,6 +82,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Config, "accounts.json", "shell"),
     other(Config, "ai-accounts.json", "shell, installer"),
     other(Config, "ai-forwarded.json", "shell, installer"),
+    other(Config, "ai-search-paid.json", "shell"),
     other(Config, "picker.json", "shell"),
     other(Config, "first-run.json", "shell, installer"),
     other(Config, "companion-models.json", "shell"),
