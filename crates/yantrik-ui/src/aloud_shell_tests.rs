@@ -84,7 +84,7 @@ fn the_chat_counts_not_the_turn_and_it_is_the_chat_of_the_mind_that_answers_kept
     // Told once per chat, by the chat's own id; a new chat is a new id.
     assert!(shell.contains("announce_private(") && shell.contains("TOLD"));
     // A list of marks that is full counts as private: the limit is the one the scopes keep.
-    assert!(shell.contains("chat_reads(&reads, crate::taint_scope::READS_KEPT)"));
+    assert!(shell.contains("chat_reads(&scope.read, crate::taint_scope::READS_KEPT)"));
     assert!(include_str!("taint_scope.rs").contains("pub(crate) const READS_KEPT: usize = 64;"));
 }
 
@@ -134,7 +134,7 @@ fn a_spoken_word_to_a_recipe_is_answered_by_the_companion_and_so_stays_on_the_sc
 #[test]
 fn the_private_sentence_is_once_per_chat_and_not_once_per_change_of_chat() {
     let shell = include_str!("aloud_shell.rs");
-    assert!(shell.contains("static TOLD: Mutex<Told>") && shell.contains("struct Told") && shell.contains(".has(&id)") && shell.contains(".add(&self.chat)"), "a set of chats, not one");
+    assert!(shell.contains("static TOLD: Mutex<Told>") && shell.contains("struct Told") && shell.contains(".has(&scope.id)") && shell.contains(".add(&self.chat)"), "a set of chats, not one");
 }
 
 #[test]

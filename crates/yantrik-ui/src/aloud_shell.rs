@@ -179,11 +179,13 @@ pub fn begin(source: Source) -> Option<Listening> {
         Source::Program => Origin::Program,
     };
     let turn = speaker().begin_turn(origin);
+    // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn).
+    let host = crate::wire::harness::host();
+    let mind = host.as_ref().map(|host| host.active_id());
     // A mind that does not say it marks what it recalls answers in this chat, a typed turn too: the chat is noted, in its scope. Not for a
     // mind that is away for a moment (the start of the desktop, an update): the chat would be silent for good.
     if origin != Origin::Program {
-        if let Some(host) = crate::wire::harness::host() {
-            let mind = host.active_id();
+        if let (Some(host), Some(mind)) = (host.as_ref(), mind.clone()) {
             if host.recalls_without_a_mark(&mind) {
                 crate::taint_scope::note_unmarked(&mind);
             }
@@ -193,12 +195,10 @@ pub fn begin(source: Source) -> Option<Listening> {
         // Is there a sound output? Asked again at the start of every spoken answer.
         crate::aloud_voice::look_again();
         LISTENING.fetch_add(1, Ordering::SeqCst);
-        // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn). It is trusted to
-        // mark what it recalls by what it said when it attached (`Attach::marks_recall`), not by its name: the old engine attaches as `mind`
-        // too, and says nothing. A mind that does not say so is treated as the built-in companion is: on the screen, with no sentence about
-        // it. So is the companion's own word to a recipe (`by_companion`).
-        let mind = crate::wire::harness::host().map(|host| host.active_id());
-        let marks_recall = crate::wire::harness::host().is_some_and(|host| mind.as_deref().is_some_and(|id| host.marks_recall(id)));
+        // The mind is trusted to mark what it recalls by what it said when it attached (`Attach::marks_recall`), not by its name: the old
+        // engine attaches as `mind` too, and says nothing. A mind that does not say so is treated as the built-in companion is: on the
+        // screen, with no sentence about it. So is the companion's own word to a recipe (`by_companion`).
+        let marks_recall = host.is_some_and(|host| mind.as_deref().is_some_and(|id| host.marks_recall(id)));
         let mut listening = Listening { turn, mind, chat: String::new(), marks_recall };
         if COMPANION.with(Cell::get) || !marks_recall {
             listening.turn.unmarked();
