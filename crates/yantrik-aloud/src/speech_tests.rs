@@ -93,6 +93,7 @@ fn the_first_time_of_a_span_is_a_time() {
         ("Lunch with Asha: 12:00 to 13:00.", "Lunch with Asha: noon to one o'clock in the afternoon."),
         ("Lunch with Asha 12:00 \u{2013} 13:00.", "Lunch with Asha noon \u{2013} one o'clock in the afternoon."),
         ("The gym, 10:00 to 11:30.", "The gym, ten o'clock to eleven thirty."),
+        ("Open 9:00 - 5:00 here.", "Open nine o'clock - five o'clock here."),
     ] {
         assert_eq!(heard(written), [said], "{written}");
     }
@@ -115,6 +116,7 @@ fn a_slash_is_an_or_only_between_the_words_of_a_choice() {
         ("Air scatters short light (blue/violet) much more.", "Air scatters short light blue or violet much more."),
         ("Ask him and/or her, he/she knows.", "Ask him and or her, he or she knows."),
         ("Answer yes/no, please.", "Answer yes or no, please."),
+        ("Yes/no, he said, and turned it On/Off.", "Yes or no, he said, and turned it On or Off."),
     ] {
         assert_eq!(heard(written), [said], "{written}");
     }
@@ -125,6 +127,7 @@ fn a_slash_is_an_or_only_between_the_words_of_a_choice() {
         "Look in the src/aloud folder.",
         "It is on the origin/main branch.",
         "The type is text/html here.",
+        "It is a black/white photo of a red/black tree.",
         "It goes over TCP/IP and it is on 24/7.",
     ] {
         assert_eq!(heard(as_it_is), [as_it_is]);

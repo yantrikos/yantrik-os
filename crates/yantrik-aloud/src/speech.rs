@@ -255,16 +255,18 @@ const CHOICES: &[&[&str]] = &[
     &["on", "off"],
     &["true", "false"],
     &["left", "right"],
-    &["black", "white", "grey", "gray", "red", "orange", "yellow", "green", "blue", "violet", "purple", "pink", "brown", "indigo", "cyan"],
+    // Not black and white: a black/white photo, a red/black tree.
+    &["grey", "gray", "red", "orange", "yellow", "green", "blue", "violet", "purple", "pink", "brown", "indigo", "cyan"],
 ];
 
 /// `blue/violet`, `he/she` as "blue or violet"; `and/or` as "and or".
 fn either(core: &str) -> Option<String> {
     let (one, other) = core.split_once('/')?;
-    if (one, other) == ("and", "or") {
-        return Some("and or".into());
+    let (first, second) = (one.to_ascii_lowercase(), other.to_ascii_lowercase());
+    if (first.as_str(), second.as_str()) == ("and", "or") {
+        return Some(format!("{one} {other}"));
     }
-    CHOICES.iter().any(|kind| kind.contains(&one) && kind.contains(&other)).then(|| format!("{one} or {other}"))
+    CHOICES.iter().any(|kind| kind.contains(&first.as_str()) && kind.contains(&second.as_str())).then(|| format!("{one} or {other}"))
 }
 
 /// A number said in words when it is small (`5` is "five"), as it is after "minus".
@@ -297,8 +299,12 @@ pub fn say(sentence: &str) -> (String, bool) {
         let word = |t: Option<&&str>| t.map(|t| split_tail(t).0.to_lowercase()).unwrap_or_default();
         let near = |t: String| BEFORE_TIME.contains(&t.as_str()) || NEAR_TIME.contains(&t.as_str()) || weekday(&t, true).is_some() || month(&t, true).is_some();
         let beside = near(word(i.checked_sub(1).and_then(|p| tokens.get(p)))) || NEAR_TIME.contains(&word(next.as_ref()).as_str()) || weekday(&word(next.as_ref()), true).is_some();
-        // The first of a span: `12:00 to 13:00`, with or without the word.
-        let span = matches!(word(next.as_ref()).as_str(), "to" | "until" | "till" | "-" | "\u{2013}") && tokens.get(i + 2).is_some_and(|t| time(split_tail(t).0, None, true).is_some());
+        // The first of a span, `12:00 to 13:00`, with a word or a dash between, and the second behind a dash.
+        let clock = |t: Option<&&str>| t.is_some_and(|t| time(split_tail(t).0, None, true).is_some());
+        let dash = |t: String| matches!(t.as_str(), "-" | "\u{2013}");
+        let first = (dash(word(next.as_ref())) || matches!(word(next.as_ref()).as_str(), "to" | "until" | "till")) && clock(tokens.get(i + 2));
+        let second = i >= 2 && dash(word(tokens.get(i - 1))) && clock(tokens.get(i - 2));
+        let span = first || second;
         if let Some((words, used)) = time(core, next, beside || span) {
             out.push(format!("{words}{}", if used { split_tail(next.unwrap_or("")).1 } else { tail }));
             i += 1 + usize::from(used);
