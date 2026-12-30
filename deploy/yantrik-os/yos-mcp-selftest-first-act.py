@@ -100,6 +100,21 @@ check("browser.go says to show the person a page with files_open", "files_open" 
 check("the Editor's open of a page says it is its source text, for editing",
       "its source text, for editing" in editor_open(), editor_open())
 
+def first_sentence(text):
+    return re.split(r"(?<=[.?!])\s", text)[0]
+
+
+# Acts with a card that a person meets in Mail and Files, whose first sentence was over 90 characters (a card
+# reads it as its summary). Their own questions are not written yet; the first sentence is what a card quotes.
+source = read("apps", "email", "src", "intents.rs")
+compose = rust_string(source, source.index('"compose",') + len('"compose",') + source[source.index('"compose",') + len('"compose",'):].index('"') + 1)
+source = read("crates", "yantrik-ui", "src", "control_files.rs")
+folder = rust_string(source, source.index('"files_new_folder",') + source[source.index('"files_new_folder",'):].index('"', 20) + 1)
+for name, text in (("mail compose", compose), ("files_new_folder", folder)):
+    check("%s has a first sentence of at most 90 characters" % name, len(first_sentence(text)) <= 90, first_sentence(text))
+check("compose still sends a mail to send_mail", "send_mail" in compose, compose)
+check("files_new_folder still says what it answers", "`created` or `existed`" in folder and "`made_parents`" in folder, folder)
+
 now = {"web": sum(size(t["description"]) for t in tools), "files_open": size(opened),
        "browser_go": size(browser_go()), "editor_open": size(editor_open())}
 for key in BEFORE:

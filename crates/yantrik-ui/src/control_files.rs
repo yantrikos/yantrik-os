@@ -310,7 +310,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
         .action(
             Action::new(
                 "files_new_folder",
-                "Create a folder here, or a nested path (a/b, ~/a/b) making missing parents; answers \
+                "Create a folder here, or a nested path (a/b, ~/a/b). Missing parents are made; answers \
                  `created` or `existed`, plus `made_parents`",
             )
             .arg(Param::text("name").describe("A name, or a/b, or ~/a/b; in the folder you are in, or in `parent`").optional())
