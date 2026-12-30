@@ -29,6 +29,8 @@ yantrik-ml = { workspace = true, features = ["api-llm", "claude-cli"] }
 yantrikdb-core = { workspace = true }
 yantrik-os = { workspace = true }
 yantrik-say = { workspace = true }
+zeroize = "1"
+yantrik-hearing = { workspace = true }
 yantrik-aloud = { workspace = true }
 # The natural voice's client alone (#2111, 1b): its program and the model runtime are not linked.
 yantrik-speaking = { path = "../yantrik-speaking", default-features = false }

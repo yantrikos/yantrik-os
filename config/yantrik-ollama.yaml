@@ -115,7 +115,7 @@ system:
 
 voice:
   enabled: true
-  whisper_model: "openai/whisper-tiny"
+  whisper_model: "openai/whisper-base"
   whisper_model_dir: "/opt/yantrik/models/whisper"
   piper_voice: "en_US-lessac-medium"
   silence_threshold: 0.01

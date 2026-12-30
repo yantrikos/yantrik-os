@@ -723,7 +723,7 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
             });
             crate::control_files_cursor::home_again(&busy);
         }
-        // A message queued for the old conversation goes with it, unsent, and so does one that waits for the vault.
+        crate::voice::cancel(&ui); // Only after the busy-chat refusal. No late words in a new chat.
         super::lens_queue::cancel(&ui);
         crate::forward_question::clear(&ui);
         let unsent = crate::held_question::let_go();

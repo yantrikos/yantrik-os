@@ -1,4 +1,5 @@
 //! Energy detection for a single push-to-talk press. Nothing survives the turn.
+use zeroize::Zeroizing;
 use super::{compute_rms, SimpleVAD, VADEvent};
 use yantrik_say::capture::{Capture, Judged, Keep};
 
@@ -20,7 +21,7 @@ pub struct Utterance {
     floor: f32,
     quietest: f32,
     clear_peak: f32,
-    calibration: Option<Vec<(f32, Vec<f32>)>>,
+    calibration: Option<Vec<(f32, Zeroizing<Vec<f32>>)>>,
     // What reaches the engine, and the quiet before the first word (#1945, round 3). The detector only judges.
     capture: Capture,
 }
@@ -43,6 +44,10 @@ impl Utterance {
             calibration: Some(Vec::with_capacity(LOOKBACK)),
             capture: Capture::new(keep),
         }
+    }
+
+    pub fn reserve_turn(&mut self, rate: u32) {
+        self.capture.reserve_turn(super::mic_gate::turn_samples(rate as usize));
     }
 
     pub fn noise_floor(&self) -> f32 {
@@ -102,7 +107,7 @@ impl Utterance {
         };
 
         self.set_floor(self.quietest);
-        pending.push((rms, chunk.to_vec()));
+        pending.push((rms, Zeroizing::new(chunk.to_vec())));
         if pending.len() < START_FRAMES
             || (pending.len() < LOOKBACK
                 && (self.quietest >= LOUD_START

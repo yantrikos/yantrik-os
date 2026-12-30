@@ -155,8 +155,8 @@ chat:
 
 voice:
   enabled: true
-  # Whisper STT — in-process via Candle
-  whisper_model: "openai/whisper-tiny"
+  # Local Candle fallback for desktop speech recognition
+  whisper_model: "openai/whisper-base"
   whisper_model_dir: "/opt/yantrik/models/whisper"
   # Piper TTS
   piper_voice: "en_US-lessac-medium"

@@ -121,6 +121,25 @@ export component ChatHeader inherits Rectangle {
 
 // What a conversation with nothing in it says, and three ways to begin. A starter puts its words
 // in the composer and stops: nothing is sent until the person sends it.
+// The voice strip takes a row from the empty transcript. Keep every
+// starter reachable above it, including at large text sizes.
+component StarterPane inherits Flickable {
+    in property <bool> compact: false;
+    viewport-width: self.width;
+    viewport-height: max(self.height, items.preferred-height);
+    items := VerticalLayout {
+        width: root.width;
+        height: root.viewport-height;
+        alignment: center;
+        padding-left: Theme.sp-6;
+        padding-right: Theme.sp-6;
+        padding-top: root.compact ? 0px : Theme.sp-6;
+        padding-bottom: root.compact ? 0px : Theme.sp-6;
+        spacing: root.compact ? Theme.sp-1 : Theme.sp-3;
+        @children
+    }
+}
+
 export component ChatEmpty inherits Rectangle {
     in property <string> mind-name;
     // The first run's first success: three first tasks that do something real and visible on this
@@ -136,10 +155,7 @@ export component ChatEmpty inherits Rectangle {
 
     background: transparent;
 
-    if root.first-run : VerticalLayout {
-        alignment: center;
-        padding: Theme.sp-6;
-        spacing: Theme.sp-3;
+    if root.first-run : StarterPane {
         Text {
             text: "What would you like help with?";
             color: Theme.chat-text;
@@ -220,10 +236,8 @@ export component ChatEmpty inherits Rectangle {
         }
     }
 
-    if !root.first-run : VerticalLayout {
-        alignment: center;
-        padding: Theme.sp-6;
-        spacing: Theme.sp-3;
+    if !root.first-run : StarterPane {
+        compact: root.height < 260px;
 
         Text {
             text: "Your desk stays yours.";
@@ -240,8 +254,8 @@ export component ChatEmpty inherits Rectangle {
             wrap: word-wrap;
         }
         VerticalLayout {
-            spacing: Theme.sp-2;
-            padding-top: Theme.sp-2;
+            spacing: root.height < 260px ? Theme.sp-1 : Theme.sp-2;
+            padding-top: root.height < 260px ? Theme.sp-1 : Theme.sp-2;
             alignment: start;
             for prompt[i] in [
                 { label: "Plan something", fill: "Help me plan " },

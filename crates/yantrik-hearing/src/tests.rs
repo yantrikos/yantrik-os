@@ -54,7 +54,7 @@ fn startup_has_a_deadline() {
 fn crash_is_terminal() {
     let mut w = worker("exit 1");
     assert_eq!(w.transcribe(&[0.5], || true), Err(Error::Stopped));
-    assert!(w.child.is_none());
+    assert!(w.is_stopped());
 }
 
 #[test]
@@ -134,6 +134,7 @@ fn reject_bad_audio_before_sending() {
         assert_eq!(w.transcribe(pcm, || true), Err(Error::Invalid));
     }
     assert_eq!(w.transcribe(&[0.5], || false), Err(Error::Cancelled));
+    assert!(!w.is_stopped());
     // Cancel between preflight and the first write.
     let checked = std::cell::Cell::new(false);
     assert_eq!(

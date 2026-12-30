@@ -1,7 +1,11 @@
 //! One press, one local transcription, one ordinary Lens turn (#1786).
-//! Only the model is cached. The worker and input stream have no idle lifetime.
+//! Capture and recognition start together. Only the background owner can retain a model.
 
+mod hearing;
 mod input;
+mod memory;
+pub(crate) use hearing::{begin_shutdown, wait_until};
+pub(crate) use memory::on_snapshot;
 pub mod shortcut;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,6 +15,7 @@ use std::time::{Duration, Instant};
 use yantrik_companion::config::VoiceConfig;
 use yantrik_companion::voice::mic_gate::MicRead;
 use yantrik_companion::voice::{Utterance, VADEvent};
+#[cfg(test)]
 use yantrik_ml::WhisperEngine;
 
 use crate::wire::shell_overlays::{Overlay, OverlayCoordinator};
@@ -23,6 +28,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn disarm() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
+    hearing::retire();
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +40,8 @@ impl Ticket {
     }
 
     fn valid(self) -> bool {
-        !crate::session_lock::is_locked()
+        !hearing::ending()
+            && !crate::session_lock::is_locked()
             && !crate::private_mode::is_on()
             && self.0 == GENERATION.load(Ordering::SeqCst)
     }
@@ -48,7 +55,7 @@ pub fn mic_used_since(start: u64) -> bool {
     at != 0 && at >= start
 }
 
-/// The microphone is open (Listening, or Transcribing): no answer begins to speak while it is, and it begins when the microphone closes.
+/// Suppress read-aloud for the entire voice turn, including preparation and waiting after the microphone closes.
 static MIC_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub fn mic_open() -> bool {
@@ -59,11 +66,8 @@ const PREPARING: i32 = 2;
 const LISTENING: i32 = 0;
 const TRANSCRIBING: i32 = 1;
 
-type Model = Arc<Mutex<Option<WhisperEngine>>>;
-
 #[derive(Default, Clone)]
 pub struct Voice {
-    model: Model,
     // A late completion after Cancel must not clear the next recording's UI.
     latest: Arc<AtomicU64>,
 }
@@ -93,12 +97,13 @@ fn come_forward() {
 }
 
 pub fn cancel(ui: &App) {
-    disarm();
+    // Ordinary Cancel may keep a ready model if no audio was sent.
+    GENERATION.fetch_add(1, Ordering::SeqCst);
     hide(ui);
 }
 
 impl Voice {
-    pub fn press(&self, ui: &App, config: &VoiceConfig) {
+    pub fn press(&self, ui: &App, config: &VoiceConfig, locale: String) {
         use slint::ComponentHandle;
         // The voice key ends what is being read aloud, at once and before the microphone opens: it never listens while the
         // desktop speaks, and speaking again starts listening (#2111).
@@ -130,7 +135,7 @@ impl Voice {
             return;
         }
 
-        disarm();
+        GENERATION.fetch_add(1, Ordering::SeqCst);
         let ticket = Ticket::current();
         self.latest.store(ticket.0, Ordering::SeqCst);
         let latest = self.latest.clone();
@@ -142,10 +147,9 @@ impl Voice {
         MIC_OPEN.store(true, Ordering::SeqCst);
         ui.set_voice_active(true);
         let config = config.clone();
-        let model = self.model.clone();
         let worker = weak.clone();
         let started = std::thread::Builder::new().name("voice-turn".into()).spawn(move || {
-            let result = recognize(&model, &config, &worker, ticket, via);
+            let result = recognize(&locale, &config, &worker, ticket, via);
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = worker.upgrade() else { return };
                 if latest.load(Ordering::SeqCst) != ticket.0 {
@@ -258,7 +262,7 @@ fn progress(ui: &slint::Weak<App>, ticket: Ticket, phase: i32, prefix: &str) {
 }
 
 const CANCELLED: &str = "Voice was cancelled.";
-const MODEL_MISSING: &str = "I couldn’t load the local speech model.";
+const MODEL_MISSING: &str = "Offline speech is unavailable. You can type instead.";
 const NO_SPEECH: &str = yantrik_say::heard::NO_SPEECH_30S;
 
 enum Stop {
@@ -268,6 +272,7 @@ enum Stop {
     Cap,
     Cancel,
     InputClosed,
+    Overflow,
 }
 
 /// Until speech ends, as a press that is not held does.
@@ -292,7 +297,8 @@ fn listen_keyed(
             MicRead::Pending => std::thread::sleep(Duration::from_millis(20)),
             MicRead::Expired => return Stop::Cap,
             MicRead::Closed => return Stop::InputClosed,
-            MicRead::Audio(chunk) => match utterance.push(&chunk) {
+            MicRead::Overflow => return Stop::Overflow,
+            MicRead::Audio(chunk) => match utterance.push(&zeroize::Zeroizing::new(chunk)) {
                 VADEvent::Speech => *last_voice = Instant::now(),
                 VADEvent::EndOfSpeech => quiet_ended = true,
                 VADEvent::Silence => {}
@@ -320,12 +326,13 @@ fn take_tail(utterance: &mut Utterance, read: &mut impl FnMut() -> MicRead) -> S
     for _ in 0..1000 {
         match read() {
             MicRead::Audio(chunk) => {
-                utterance.push(&chunk);
+                utterance.push(&zeroize::Zeroizing::new(chunk));
             }
             MicRead::Pending if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
             MicRead::Pending => return Stop::Released,
             MicRead::Expired => return Stop::Cap,
             MicRead::Closed => return Stop::InputClosed,
+            MicRead::Overflow => return Stop::Overflow,
         }
     }
     // A device that never runs dry: nobody knows where the sentence ended.
@@ -341,10 +348,12 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
         Stop::Cap => "cap",
         Stop::Cancel => "cancel",
         Stop::InputClosed => "input closed",
+        Stop::Overflow => "input overflow",
     };
     tracing::info!(floor = utterance.noise_floor(), threshold = utterance.threshold(), reason, "Voice listening stopped");
     match stop {
         Stop::Cancel => Err(CANCELLED),
+        Stop::Overflow => Err(hearing::INCOMPLETE),
         Stop::InputClosed => Err("The microphone stopped before I heard a complete request."),
         Stop::Cap if !utterance.has_clear_speech() => Err(NO_SPEECH),
         // A held press keeps every frame, so "something was kept" no longer means someone spoke: the detector says.
@@ -357,32 +366,24 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
 }
 
 fn recognize(
-    model: &Model,
+    locale: &str,
     config: &VoiceConfig,
     ui: &slint::Weak<App>,
     ticket: Ticket,
     via: yantrik_say::heard::Via,
 ) -> Result<Heard, &'static str> {
-    let mut cached = model.lock().map_err(|_| MODEL_MISSING)?;
+    // A quick cancel and re-press must not leave two input streams open.
+    static CAPTURE: Mutex<()> = Mutex::new(());
+    let capture = CAPTURE.lock().map_err(|_| CANCELLED)?;
     if !ticket.valid() {
         return Err(CANCELLED);
     }
-    if cached.is_none() {
-        let dir = config.whisper_model_dir.as_deref().unwrap_or("/opt/yantrik/models/whisper");
-        let start = Instant::now();
-        let engine = WhisperEngine::from_dir(std::path::Path::new(dir)).map_err(|err| {
-            tracing::warn!(%err, "Local voice model unavailable");
-            MODEL_MISSING
-        })?;
-        tracing::info!(load_ms = start.elapsed().as_millis() as u64, "Voice model ready");
-        *cached = Some(engine);
-    }
-    let stt = cached.as_ref().ok_or(MODEL_MISSING)?;
-    // Asked before the microphone opens and once it is open: the model, and the device, take their time.
     let too_late = || yantrik_say::heard::let_go_before_open(key_now());
     if too_late() {
         return Err(yantrik_say::heard::NOT_READY);
     }
+    let turn = hearing::begin(ticket, locale, config, ui)?;
+    turn.check_load()?;
     let input = Input::open(ticket).map_err(|err| {
         tracing::warn!(%err, "Voice input unavailable");
         "Check that a microphone is connected and available."
@@ -391,12 +392,14 @@ fn recognize(
     if too_late() {
         return Err(yantrik_say::heard::NOT_READY);
     }
+    turn.check_load()?;
     progress(ui, ticket, LISTENING, "");
     // A held press gives the engine every frame from the microphone's opening; a tap, or a key the shell cannot
     // see, keeps its speech with at least 300 ms before it (#1945, round 3).
     let held_key = matches!(key_now(), yantrik_say::heard::Key::Down);
     let keep = if held_key { yantrik_say::capture::Keep::All } else { yantrik_say::capture::Keep::Speech };
     let mut utterance = Utterance::keeping(config.silence_threshold, config.silence_duration_ms, keep);
+    utterance.reserve_turn(input.rate);
     let mut last_voice = Instant::now();
     // Looks at this machine's sound from the moment the microphone is open, from a thread of its own and only when
     // the key was seen held (a tap never looks): a video, or our own speech, makes the utterance not sure; a look
@@ -407,6 +410,7 @@ fn recognize(
         held_key,
     );
     let mut held_ms = None;
+    let mut loading = Ok(());
     let stop = listen_keyed(
         &mut utterance,
         &mut last_voice,
@@ -419,12 +423,15 @@ fn recognize(
         },
         || {
             lookout.poll(Instant::now());
-            if ticket.valid() { input.read() } else { MicRead::Closed }
+            loading = turn.check_load();
+            if ticket.valid() && loading.is_ok() { input.read() } else { MicRead::Closed }
         },
     );
     let looks = lookout.finish();
     let rate = input.rate;
     drop(input);
+    drop(capture);
+    loading?;
     // Quiet before the first word is counted in the detector's own frames, not digital zeros.
     let quiet_before_ms = utterance.quiet_before_ms();
     let speech_at_end = utterance.speech_at_end();
@@ -447,41 +454,23 @@ fn recognize(
         *at = Some(Instant::now());
     }
     let speech = finish_listening(utterance, stop, ticket.valid())?;
-    progress(ui, ticket, TRANSCRIBING, "");
-    let pcm = if rate == stt.sample_rate() {
+    let pcm = if rate == 16_000 {
         speech
     } else {
-        let samples = resample(&speech, rate, stt.sample_rate())
-            .map_err(|_| "I couldn’t convert the microphone audio.")?;
-        drop(speech);
-        samples
+        let speech = zeroize::Zeroizing::new(speech);
+        resample(&speech, rate, 16_000).map_err(|_| "I couldn’t convert the microphone audio.")?
     };
-    if !ticket.valid() {
-        return Err(CANCELLED);
-    }
-    let started = Instant::now();
-    let result = stt.transcribe_with_progress(&pcm, |prefix| {
-        if !ticket.valid() {
-            return false;
-        }
-        progress(ui, ticket, TRANSCRIBING, prefix);
-        true
-    }).map_err(|_| "I couldn’t transcribe that request.")?;
+    let audio_ms = pcm.len() / 16;
+    let (text, confidence) = turn.finish(pcm, ticket, ui)?;
     tracing::info!(
-        audio_ms = (pcm.len() as u64 * 1000) / stt.sample_rate() as u64,
-        stt_ms = started.elapsed().as_millis() as u64,
+        audio_ms,
         since_last_voiced_chunk_ms = last_voice.elapsed().as_millis() as u64,
         "Voice transcription timing"
     );
-    if result.text.trim().is_empty() {
+    if text.trim().is_empty() {
         return Err("I didn’t catch that.");
     }
-    let confidence = Some(yantrik_say::heard::Confidence {
-        avg_logprob: result.avg_logprob,
-        no_speech_prob: result.no_speech_prob,
-        min_token_logprob: result.min_token_logprob,
-    });
-    Ok(Heard { text: result.text, confidence, listened })
+    Ok(Heard { text, confidence, listened })
 }
 
 fn resample(samples: &[f32], source_rate: u32, target_rate: u32) -> anyhow::Result<Vec<f32>> {
@@ -491,16 +480,18 @@ fn resample(samples: &[f32], source_rate: u32, target_rate: u32) -> anyhow::Resu
     )?;
     let frames = samples.len() * target_rate as usize / source_rate as usize;
     let delay = converter.output_delay();
-    let mut pcm = Vec::with_capacity(frames + delay);
-    for block in samples.chunks(converter.input_frames_next()) {
-        let output = converter.process_partial(Some(&[block]), None)?;
-        pcm.extend_from_slice(&output[0]);
-    }
-    // Flush the filter tail. A single FFT as long as the recording used to
-    // leave up to half the words in the resampler when it was dropped.
-    if pcm.len() < frames + delay {
-        let output = converter.process_partial::<&[f32]>(None, None)?;
-        pcm.extend_from_slice(&output[0]);
+    let size = converter.input_frames_next();
+    let out = converter.output_frames_max();
+    let mut pcm = zeroize::Zeroizing::new(Vec::with_capacity(frames + delay + 2 * out));
+    let mut padded = zeroize::Zeroizing::new(vec![0.0f32; size]);
+    let mut output = zeroize::Zeroizing::new(vec![0.0f32; out]);
+    // Own and wipe the conversion buffers, including the zero-padded tail.
+    for block in samples.chunks(size).chain(std::iter::once(&[][..])) {
+        if pcm.len() >= frames + delay { break; }
+        padded.fill(0.0);
+        padded[..block.len()].copy_from_slice(block);
+        let (_, n) = converter.process_into_buffer(&[&padded[..]], &mut [&mut output[..]], None)?;
+        pcm.extend_from_slice(&output[..n]);
     }
     Ok(pcm[delay..delay + frames].to_vec())
 }
@@ -746,17 +737,19 @@ mod tests {").next().unwrap();
     }
 
     #[test]
-    fn a_hold_that_ended_while_the_model_loaded_opens_no_microphone() {
+    fn capture_starts_without_waiting_for_the_model_and_checks_release() {
         let src = include_str!("voice.rs").split("
 mod tests {").next().unwrap();
         let body = &src[src.find("
 fn recognize(").unwrap()..];
-        let loaded = body.find("WhisperEngine::from_dir").unwrap();
+        let load = body.find("hearing::begin(").unwrap();
         let first = body.find("if too_late() {").unwrap();
         let open = body.find("Input::open(ticket)").unwrap();
         let second = body.rfind("if too_late() {").unwrap();
         let sign = body.find("LISTENING, \"\"").unwrap();
-        assert!(loaded < first && first < open && open < second && second < sign);
+        assert!(first < load && load < open && open < second && second < sign);
+        assert!(sign < body.find("drop(input)").unwrap());
+        assert!(body.find("drop(input)").unwrap() < body.find("turn.finish(").unwrap());
     }
 
     /// Only the shortcut's path says the key was pressed; the Lens's microphone button never does.

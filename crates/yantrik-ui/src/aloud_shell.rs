@@ -110,9 +110,12 @@ pub fn say_line(words: String) {
 
 /// The shell ends: so does the sound, and the programs that make and play it are ended and waited for (off the thread that draws).
 pub fn shutdown() {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    crate::voice::begin_shutdown();
     quiet();
-    // Both voices and both workers together, a second at most.
-    crate::aloud_voice::voice().end_all(std::time::Duration::from_secs(1));
+    // Both voices and both workers together, within the one common deadline.
+    crate::aloud_voice::voice().end_all(until.saturating_duration_since(std::time::Instant::now()));
+    crate::voice::wait_until(until);
 }
 
 thread_local! {

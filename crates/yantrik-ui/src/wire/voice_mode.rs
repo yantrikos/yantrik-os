@@ -11,9 +11,10 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let voice = Voice::default();
     let weak = ui.as_weak();
     let config = ctx.voice_config.clone();
+    let language = ctx.i18n.clone();
     let press = move || {
         if let Some(ui) = weak.upgrade() {
-            voice.press(&ui, &config);
+            voice.press(&ui, &config, language.locale());
         }
     };
     ui.on_mic_pressed(press.clone());
