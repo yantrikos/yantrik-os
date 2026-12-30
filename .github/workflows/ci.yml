@@ -439,6 +439,9 @@ jobs:
       - name: The updater verifies the signed manifest
         run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh && bash deploy/yantrik-os/yantrik-lockdown-selftest.sh
 
+      - name: Offline voice updates use signed files and can stop and resume
+        run: python3 -I deploy/yantrik-os/voice-models-test.py
+
       - name: The update server's publish path
         run: python3 deploy/yantrik-os/server/publish_selftest.py && python3 deploy/yantrik-os/server/report_selftest.py
 

@@ -371,7 +371,7 @@ print("status=ok")
 print("key=" + one_line(e["YANTRIK_V_KEY"]))
 print("serial=%d" % serial)
 print("expires=" + m["expires"])
-for f in ("version", "git", "artifact", "sha256", "date", "binaries"):
+for f in ("version", "git", "artifact", "sha256", "date", "binaries", "voice_sha256"):
     v = m.get(f, "")
     if v != "":
         print("%s=%s" % (f, one_line(v)))

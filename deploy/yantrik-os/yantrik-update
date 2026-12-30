@@ -740,7 +740,7 @@ cmd_migrate_ownership() {
   [ -n "$owner" ] || fail "cannot tell whose desktop this is (no owner on $LOG_DIR or $PREFIX); nothing changed"
   say "Making $PREFIX root's; $owner keeps logs/ and data/"
   chown root:root "$PREFIX" && chmod 0755 "$PREFIX"
-  for d in "$BIN_DIR" "$SHARE_DIR" "$UPDATES_DIR" "$BACKUP_DIR" "$PREFIX/models" "$PREFIX/skills" \
+  for d in "$BIN_DIR" "$SHARE_DIR" "$UPDATES_DIR" "$BACKUP_DIR" "$PREFIX/models" "$PREFIX/lib" "$PREFIX/skills" \
            "$PREFIX/i18n" "$PREFIX/ui-deployments" "$PREFIX/memory" "$UPDATE_STATE_DIR"; do
     [ -e "$d" ] || continue
     chown -R root:root "$d"
@@ -1344,6 +1344,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_subids || true
     reconcile_polkit || true
     reconcile_helpers || true
+    reconcile_voice || true
     reconcile_sysctl || true
     reconcile_chromium_policy || true
     reconcile_chromium_flags || true
@@ -2354,6 +2355,26 @@ cmd_rollback() {
   end_stale_switcher
   restart_old_mind
   hi_note_rollback || true
+}
+
+# The desktop offers these separately. An ordinary apply, a boot and a
+# microphone press must all work with no voice download or network probe.
+cmd_voice() {
+  local helper="$BIN_DIR/voice-models.py" probe
+  case "$1" in
+    status) python3 -I "$helper" status "$PREFIX" ;;
+    probe)
+      probe="$(channel_probe "$CHANNEL")" || return 1
+      probe_field "$probe" voice_sha256 ;;
+    install)
+      elevate "$@"
+      declare -F fetch_whole >/dev/null || fail "update the system before downloading voice files"
+      python3 -I "$helper" install "$PREFIX" "$SCHEME://$HOST/$CHANNEL" "$SELF_PATH" "$(declare -f fetch_whole)" ;;
+    stop|remove)
+      elevate "$@"
+      python3 -I "$helper" "$1" "$PREFIX" ;;
+    *) fail "unknown voice action" ;;
+  esac
 }
 
 # ── status ──────────────────────────────────────────────────────────────────────────────
@@ -6068,6 +6089,12 @@ cmd_migrate_minds() {
   else warn "harness-isolation.sh is not beside the updater: the Mind's unit was left as it is"; fi
 }
 
+reconcile_voice() {
+  [ "$PREFIX" = /opt/yantrik ] && tree_is_roots && [ "$(id -u)" = 0 ] || return 0
+  [ -f "$BIN_DIR/voice-runtime.sh" ] || return 0
+  bash "$BIN_DIR/voice-runtime.sh" "$PREFIX" "$HELPERS_DEST" || warn "Could not install the offline voice workers"
+}
+
 cmd_reconcile() {
   migrate_if_needed
   elevate
@@ -6083,6 +6110,7 @@ cmd_reconcile() {
   reconcile_subids
   reconcile_polkit
   reconcile_helpers
+  reconcile_voice
   reconcile_sysctl
   reconcile_chromium_policy
   reconcile_chromium_flags
@@ -9881,6 +9909,7 @@ fi
 CMD="${1:-check}"; shift || true
 args_check "$CMD" "$@"
 case "$CMD" in
+  voice) cmd_voice "$@" ;;
   check)    cmd_check "$@" ;;
   apply)    cmd_apply "$@" ;;
   rollback) cmd_rollback "$@" ;;

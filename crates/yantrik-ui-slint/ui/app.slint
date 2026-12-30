@@ -1183,6 +1183,9 @@ export component App inherits Window {
     in property <string> about-update-state: "idle";
     in property <bool> about-update-busy: false;
     in property <bool> about-update-can-set-channel: true;
+    in property <string> about-voice-state;
+    in property <string> about-voice-text;
+    callback about-voice-action(string);
     callback about-check-updates();
     callback about-install-update();
     callback about-set-channel(string);
@@ -2764,6 +2767,9 @@ export component App inherits Window {
                 update-host: root.about-update-host;
                 update-installed: root.about-update-installed;
                 update-latest: root.about-update-latest;
+                voice-state: root.about-voice-state;
+                voice-text: root.about-voice-text;
+                voice-action(action) => { root.about-voice-action(action); }
                 update-status: root.about-update-status;
                 update-state: root.about-update-state;
                 update-busy: root.about-update-busy;

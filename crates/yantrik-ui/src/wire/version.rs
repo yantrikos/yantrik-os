@@ -137,8 +137,58 @@ fn check_off_thread(weak: slint::Weak<App>) {
     });
 }
 
+/// The size and disk check are local and only run when About is opened.
+/// Keep the active transfer in App across closing and reopening this screen.
+fn wire_voice(ui: &App) {
+    let weak = ui.as_weak();
+    ui.on_about_voice_action(move |action| {
+        let Some(ui) = weak.upgrade() else { return };
+        let current = ui.get_about_voice_state();
+        let command = match (action.as_str(), current.as_str()) {
+            ("status", "running" | "stopping" | "checking") => return,
+            ("status", _) => "status",
+            ("install", "offer" | "retry") => "install",
+            ("stop", "running") => "stop",
+            _ => return,
+        };
+        match command {
+            "install" => {
+                ui.set_about_voice_state("running".into());
+                ui.set_about_voice_text("Downloading and checking offline voice files…".into());
+            }
+            "stop" => ui.set_about_voice_state("stopping".into()),
+            _ => ui.set_about_voice_state("checking".into()),
+        }
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let result = control_update::run_updater(&["voice", command]);
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
+                if command == "stop" {
+                    // The original install reports completion, even if it won the race.
+                    if ui.get_about_voice_state() == "stopping"
+                        && !matches!(result, Ok(ref run) if run.code == 0)
+                    {
+                        ui.set_about_voice_state("running".into());
+                        ui.set_about_voice_text("Could not stop the download. Try again.".into());
+                    }
+                    return;
+                }
+                let output = result.as_ref().map(|r| r.stdout.trim()).unwrap_or("");
+                let (state, text) = match output.split_once('=') {
+                    Some((state @ ("offer" | "ready" | "skip" | "retry"), text)) => (state, text),
+                    _ if command == "status" => ("", ""),
+                    _ => ("retry", "Could not install offline voice. Check for system updates."),
+                };
+                ui.set_about_voice_state(state.into());
+                ui.set_about_voice_text(text.into());
+            });
+        });
+    });
+}
+
 /// Wire the About screen's version and update panel.
 pub fn wire(ui: &App, _ctx: &AppContext) {
+    wire_voice(ui);
     // The installed component table, immediately and from nothing but this binary.
     let items: Vec<ComponentVersionData> = embedded_components()
         .iter()

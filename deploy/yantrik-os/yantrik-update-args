@@ -22,6 +22,7 @@ rollback||
 verify-pending||
 restart-verify||
 status|--porcelain|
+voice||status/install/stop/remove/probe
 set-channel||nightly/beta/stable
 reconcile||
 package-list||FILE

@@ -161,6 +161,18 @@ with tempfile.TemporaryDirectory() as d:
         return ("yantrik-manifest v1 ed25519 %s\n" % sig).encode() + body + b"\n"
 
     stored = rel_root / "nightly" / "release.signed"
+    voice = b"pinned model"
+    digest = sha(voice)
+    (tmp / "voice-models.list").write_text(f"{digest} 12 whisper/model source\n")
+    cmd = f"voice nightly voice-{digest} {digest}"
+    check("voice accepts a listed object", run(script, cmd, voice).returncode == 0)
+    check("wrong voice bytes refused", run(script, cmd, b"other").returncode != 0)
+    check("the checked object survived", (stored.parent / ("voice-" + digest)).read_bytes() == voice)
+    other = sha(b"extra")
+    check("unlisted voice object refused",
+          run(script, f"voice nightly voice-{other} {other}", b"extra").returncode != 0)
+    check("voice objects leave the release pointer alone", not stored.exists())
+
     first = envelope("nightly", 100)
     r = run(script, "manifest nightly release.signed %s" % sha(first), first)
     check("a signed manifest is accepted", r.returncode == 0, r.stderr.decode())
