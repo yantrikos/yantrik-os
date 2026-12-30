@@ -5,7 +5,8 @@
 //! A turn is known to be spoken by `turn_source::source() == Spoken`, set by the voice key or the microphone in the chat
 //! around the send (`voice.rs`, `send_spoken`), never from the words. What the chat has read comes from `taint_scope`, the
 //! marks the shell wrote where the read happened: the chat counts, not the turn, so every answer of a chat that holds a
-//! read that is not on the safe list (`yantrik_aloud::marks`) stays on the screen until New chat. A mind is read aloud only if it said
+//! read of mail, the vault or a name nobody has named (`yantrik_aloud::marks`) stays on the screen until New chat; the ordinary reads keep
+//! the answer of their own turn there and no more (#2179). A mind is read aloud only if it said
 //! when it attached that it marks what it recalls (`Attach::marks_recall`).
 //!
 //! The desktop's own note in front of a spoken turn (it names promises and notes) is no part of this: if an answer uses it, it may be
@@ -163,7 +164,7 @@ fn chat(mind: &str) -> crate::taint_scope::Scope {
     crate::taint_scope::current(mind)
 }
 
-/// The chats that were told, once each, that they are private (`yantrik_aloud::PRIVATE_CHAT`), however the person goes back and forth:
+/// The chats that were told, once each, why they are on the screen (`yantrik_aloud::Why::notice`), however the person goes back and forth:
 /// kept by their ids, 256 at most (past it the oldest is forgotten, and may be told once more).
 #[derive(Debug, Default)]
 struct Told(Vec<String>);
@@ -202,6 +203,7 @@ pub fn begin(source: Source) -> Option<Listening> {
         Source::Program => Origin::Program,
     };
     let turn = speaker().begin_turn(origin);
+    clear_note();
     // The mind that answers, from the start of the turn and for all of it (a new choice of mind is for the next turn).
     let host = crate::wire::harness::host();
     let mind = host.as_ref().map(|host| host.active_id());
@@ -214,7 +216,12 @@ pub fn begin(source: Source) -> Option<Listening> {
             }
         }
     }
+    // The turn is counted for the chat, whoever began it: a read is stamped with the turn it was made in (`voice_turns`, #2179).
+    let number = mind.as_deref().map_or(0, crate::voice_turns::begin);
     (origin == Origin::Spoken).then(|| {
+        if let Some(mind) = mind.as_deref() {
+            crate::voice_turns::spoken(mind);
+        }
         // Is there a sound output? Asked again at the start of every spoken answer.
         crate::aloud_voice::look_again();
         LISTENING.fetch_add(1, Ordering::SeqCst);
@@ -222,7 +229,7 @@ pub fn begin(source: Source) -> Option<Listening> {
         // engine attaches as `mind` too, and says nothing. A mind that does not say so is treated as the built-in companion is: on the
         // screen, with no sentence about it. So is the companion's own word to a recipe (`by_companion`).
         let marks_recall = host.is_some_and(|host| mind.as_deref().is_some_and(|id| host.marks_recall(id)));
-        let mut listening = Listening { turn, mind, chat: String::new(), marks_recall };
+        let mut listening = Listening { turn, mind, number, chat: String::new(), marks_recall };
         if COMPANION.with(Cell::get) || !marks_recall {
             listening.turn.unmarked();
         }
@@ -234,11 +241,35 @@ pub fn begin(source: Source) -> Option<Listening> {
     })
 }
 
+/// The quiet line under an answer that was asked for aloud and not read, and whether a New chat press stands beside it.
+fn set_note(line: &str, new_chat: bool) {
+    let (line, weak) = (line.to_string(), NOTE_UI.lock().unwrap_or_else(|e| e.into_inner()).clone());
+    let Some(weak) = weak else { return };
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
+        use slint::ComponentHandle;
+        if let Some(ui) = weak.upgrade() {
+            let actions = ui.global::<crate::ReplyActions>();
+            actions.set_aloud_note(line.into());
+            actions.set_aloud_note_new_chat(new_chat);
+        }
+    });
+}
+
+/// A new turn begins: the line of the one before goes.
+fn clear_note() {
+    set_note("", false);
+}
+
+/// The window the note is put in, kept when the speaker sign is first watched (on the UI thread).
+static NOTE_UI: Mutex<Option<slint::Weak<crate::App>>> = Mutex::new(None);
+
 /// A spoken turn as the answer arrives.
 pub struct Listening {
     turn: Turn,
     /// The mind that answers, as it was when the turn began (`None`: no mind can be told).
     mind: Option<String>,
+    /// The number of this turn in that chat (`voice_turns`).
+    number: u64,
     /// The chat it answers in, by the id of its taint scope.
     chat: String,
     /// The mind said when it attached that it marks what it recalls.
@@ -247,6 +278,9 @@ pub struct Listening {
 
 impl Drop for Listening {
     fn drop(&mut self) {
+        if let Some(mind) = self.mind.as_deref() {
+            crate::voice_turns::end(mind, self.number);
+        }
         LISTENING.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -263,7 +297,9 @@ impl Listening {
         }
         let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).has(&scope.id);
         self.turn.announce_private(!told);
-        self.turn.chat_reads(&scope.read, crate::taint_scope::READS_KEPT);
+        // What the chat read, with the kind of each read and the turn it was made in: what this turn read keeps this answer on the screen, and
+        // mail, passwords and what nobody has named keep every answer of the chat there (#2179).
+        self.turn.chat_heard(&crate::voice_marks::records(&scope), self.number, scope.read.len() >= crate::taint_scope::READS_KEPT);
         self.chat = scope.id;
     }
 
@@ -283,6 +319,10 @@ impl Listening {
         if self.turn.finish() {
             TOLD.lock().unwrap_or_else(|e| e.into_inner()).add(&self.chat);
         }
+        // A question asked aloud and not read: one quiet line under the answer with the reason (not for a typed question: it has no listening).
+        if let Some(note) = self.turn.screen_note() {
+            set_note(&note.line, note.whole_chat);
+        }
     }
 }
 
@@ -294,6 +334,7 @@ thread_local! {
 /// speaker speaks, and not otherwise. On the UI thread.
 pub fn watch(ui: &slint::Weak<crate::App>) {
     use slint::ComponentHandle;
+    NOTE_UI.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| ui.clone());
     SIGN.with(|sign| {
         let ticker = sign
             .borrow_mut()

@@ -42,6 +42,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::voice_marks;
+
+/// A scope born from a record that could not be read holds [`UNREADABLE`] for the voice too: the third kind.
+fn lost_voice(lost: bool) -> Vec<String> {
+    if lost { vec![yantrik_aloud::Heard::new(UNREADABLE, yantrik_aloud::Kind::WholeChat, 0, false).encode()] } else { Vec::new() }
+}
+
 /// The read a scope is born with when the record it should have come from could not be read.
 pub const UNREADABLE: &str = "an unreadable record of this conversation";
 
@@ -89,6 +96,13 @@ pub struct Scope {
     /// did was handed over from (#2111): its answers are not read aloud. A New chat is a new scope, and ends it.
     #[serde(default)]
     pub unmarked: bool,
+    /// The voice's own account of what was read, one record per read with its kind and turn (`yantrik_aloud::Heard`, encoded). Beside `read`,
+    /// never instead of it: what `read` decides for cards, commands, sending and helpers is not touched (#2179).
+    #[serde(default)]
+    pub voice: Vec<String>,
+    /// `voice` is the account of this chat. A chat from before it was written has only names in `read` and is told so by this being false.
+    #[serde(default)]
+    pub voiced: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -129,7 +143,8 @@ impl Scopes {
                     disk.scopes
                         .into_iter()
                         .filter(|(_, s)| valid_id(&s.id))
-                        .map(|(harness, s)| (harness, Scope { begun: Begun::Start, ..s }))
+                        // The turn count of the voice begins again with the desktop: what a read of this answer holds is of no turn that can be told.
+                        .map(|(harness, s)| (harness, Scope { begun: Begun::Start, voice: voice_marks::after_restart(&s.voice), ..s }))
                         .collect(),
                     false,
                 ),
@@ -150,11 +165,18 @@ impl Scopes {
 
     /// `harness`'s scope as it stands, made (and kept) if it has none.
     pub fn current(&mut self, harness: &str) -> Scope {
-        if let Some(scope) = self.scopes.get(harness) {
+        if let Some(scope) = self.scopes.get_mut(harness) {
+            if !scope.voiced {
+                // A chat from before the voice kept its own account: its names say no more than a name (#2179).
+                voice_marks::migrate(scope, harness);
+                let scope = scope.clone();
+                self.save();
+                return scope;
+            }
             return scope.clone();
         }
         let lost = |lost: bool| if lost { vec![UNREADABLE.to_string()] } else { Vec::new() };
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read: lost(self.record_lost), outside: lost(self.record_lost), unmarked: false };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Start, read: lost(self.record_lost), outside: lost(self.record_lost), unmarked: false, voice: lost_voice(self.record_lost), voiced: true };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -163,7 +185,7 @@ impl Scopes {
     /// The person pressed + in the Lens while `harness` was answering: a scope that has read
     /// nothing. The only way any read is ever taken away.
     pub fn begin_by_person(&mut self, harness: &str) -> Scope {
-        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new(), outside: Vec::new(), unmarked: false };
+        let scope = Scope { id: (self.fresh_id)(), begun: Begun::Person, read: Vec::new(), outside: Vec::new(), unmarked: false, voice: Vec::new(), voiced: true };
         self.scopes.insert(harness.to_string(), scope.clone());
         self.save();
         scope
@@ -171,10 +193,24 @@ impl Scopes {
 
     /// `harness`'s conversation has read `what`. Only ever adds.
     pub fn mark(&mut self, harness: &str, what: &str) -> Scope {
+        self.mark_as(harness, what, None)
+    }
+
+    /// The same, with the kind the voice decided where the read happened (`voice_kind`); without one, the name decides.
+    pub fn mark_as(&mut self, harness: &str, what: &str, kind: Option<yantrik_aloud::Kind>) -> Scope {
         let what: String = what.trim().chars().take(READ_CHARS).collect();
         let mut scope = self.current(harness);
-        if !what.is_empty() && !scope.read.contains(&what) && scope.read.len() < READS_KEPT {
-            scope.read.push(what);
+        let mut changed = false;
+        // A second mark refines memory_recall for speech. It is not another tool read.
+        let voice_only = what == yantrik_aloud::marks::MEMORY_NOT_PLAIN;
+        if !voice_only && !what.is_empty() && !scope.read.contains(&what) && scope.read.len() < READS_KEPT {
+            scope.read.push(what.clone());
+            changed = true;
+        }
+        if !what.is_empty() {
+            changed |= voice_marks::hear(&mut scope, harness, &what, kind);
+        }
+        if changed {
             self.scopes.insert(harness.to_string(), scope.clone());
             self.save();
         }
@@ -267,6 +303,11 @@ pub fn current(harness: &str) -> Scope {
 /// See [`Scopes::mark`].
 pub fn mark(harness: &str, what: &str) -> Scope {
     scopes().mark(harness, what)
+}
+
+/// See [`Scopes::mark_as`].
+pub fn mark_as(harness: &str, what: &str, kind: yantrik_aloud::Kind) -> Scope {
+    scopes().mark_as(harness, what, Some(kind))
 }
 
 /// See [`Scopes::mark_outside`].
@@ -508,7 +549,7 @@ mod tests {
                 }
                 if name != "src/control_chat.rs" && code.contains("start_new_chat(") {
                     let bare: String = code.split("start_new_chat(").nth(1).unwrap().chars().take(90).collect();
-                    assert!(bare.contains("Origin::Typed)") || bare.contains("false)"), "{name}: only the person's own keys are a press: {bare}");
+                    assert!(bare.contains("Origin::Typed)") || bare.contains("false)") || bare.contains("true); // the person's press under an answer"), "{name}: only the person's own keys are a press: {bare}");
                 }
                 if code.contains("invoke_lens_new_chat(") {
                     invokes.push((name, code.to_string()));

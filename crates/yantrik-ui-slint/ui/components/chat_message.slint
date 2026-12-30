@@ -220,6 +220,37 @@ export component ChatMessage inherits Rectangle {
                     }
                 }
 
+                // Why the answer was not read aloud (#2179), under the last answer, and for a whole chat a New chat press beside it.
+                if root.is-last && !root.is-desktop && ReplyActions.aloud-note != "" : HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    // The parent sizes this message from preferred-height. Give the
+                    // wrapped explanation room even before the row has its final width.
+                    min-height: max(2.8 * Theme.fs-caption, explanation.preferred-height);
+                    explanation := Text {
+                        text: ReplyActions.aloud-note;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if ReplyActions.aloud-note-new-chat : Text {
+                        text: "New chat";
+                        min-width: self.preferred-width;
+                        horizontal-stretch: 0;
+                        color: Theme.role-y;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: "New chat";
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { ReplyActions.aloud-new-chat(); }
+                        }
+                    }
+                }
+
                 // The timeline while the reply arrives, above the words still coming in: what the
                 // mind has done. What it is doing now goes under the words (below).
                 if root.data.is-streaming && root.live.length > 0 : VerticalLayout {

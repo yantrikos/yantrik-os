@@ -2319,8 +2319,10 @@ def sync_scope():
     _CALL.allowed = isinstance(result, dict) and result.get("conversation_allowed") is True
 
 
-def saw_private(what):
-    """This conversation has read something private: held here first, then kept by the desktop."""
+def saw_private(what, app=None, command=None):
+    """This conversation has read something private: held here first, then kept by the desktop. `app` is the app a describe was about, and
+    `command` which kind of command a command's output came from (`plain`: `run_command`; `other`: with reach, sealed, in a job or in the person's
+    own Terminal): only the desktop's voice reads them, `app` only after the desktop has resolved it to an app it knows (#2179)."""
     with _SCOPE_LOCK:
         _SAW_PRIVATE.append(what)
         if outside_mark(what) and what not in _OUTSIDE:
@@ -2329,7 +2331,8 @@ def saw_private(what):
             _UNMARKED.append(what)
     if TAINT_OFF:
         return
-    result, err = shell_call("taint_mark", mark_payload(what), timeout=SCOPE_CALL_TIMEOUT)
+    extra = {key: value for key, value in (("app", app), ("command", command)) if value}
+    result, err = shell_call("taint_mark", dict(mark_payload(what), **extra), timeout=SCOPE_CALL_TIMEOUT)
     if result is None or (err is not None and not NO_SCOPE_FOR_CALLER.search(err)):
         # Not written, as far as can be told: it may or may not be held. The conversation counts as having read outside text.
         with _SCOPE_LOCK:
@@ -4600,13 +4603,15 @@ def run_tool_once(tool, args, present=None):
             and not (tool["name"] == "os_describe" and not describe_is_private(args, p.stdout))):
         # Recorded after the call, not before: a read that failed saw nothing. A describe whose
         # answer holds no state, or of an app that holds none of the person's, is not a read of it.
-        saw_private(tool["name"])
+        saw_private(tool["name"], surface_name(args.get("app")) if tool["name"] == "os_describe" else None)
     if tool["name"] == "os_act" and p.returncode == 0:
         surface, action = surface_name(app), args.get("action")
         mark_act(surface, action)
         out = answer_of(surface, action, out)
     if agent_call and args.get("action") in AGENT_COMMANDS:
-        saw_private("a command's output")   # defence in depth, NOT the guard: the shell's cards are (#164)
+        # Defence in depth, NOT the guard: the shell's cards are (#164). The kind of command goes beside, for the voice only: a plain `run_command`
+        # sees the visible folders and no mail, settings or keys; every other, and a job whose start is not known here, is `other`.
+        saw_private("a command's output", command="plain" if args.get("action") == "agent_run" else "other")
     if (tool["name"] == "os_act" and p.returncode == 0 and surface_name(app) == "shell"
             and args.get("action") == "hand_off" and (args.get("args") or {}).get("wait_seconds")):
         # A hand-off that waited hands back what the role said — whatever it read on the way —
