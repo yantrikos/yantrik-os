@@ -28,7 +28,7 @@ fn the_table_of_cases() {
 fn html_tags_are_removed_whole_and_a_bare_address_is_a_link() {
     let cases: &[(&str, Option<&str>)] = &[
         ("Hello <b>world</b> and <a href=\"https://x.com/a b\">this</a>.", Some("Hello world and this.")),
-        ("Line one<br/>line two<!-- note --> ends.", Some("Line oneline two ends.")),
+        ("Line one<br/>line two<!-- note --> ends.", Some("Line one line two ends.")),
         ("Two < three and five > four.", Some("Two three and five four.")),
         ("See example.com/page for more.", Some("See a link for more.")),
         ("Go to www.example.org today.", Some("Go to a link today.")),

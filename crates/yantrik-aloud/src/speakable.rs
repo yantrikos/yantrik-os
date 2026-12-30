@@ -23,22 +23,33 @@ pub fn speak(sentence: &str) -> (Option<String>, bool) {
     // Nothing to hear without two letters, or only "a link" left over.
     // A time, a number or a price alone is read as it is.
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    if (letters >= 2 || letters == 0 && text.chars().any(|c| c.is_ascii_digit())) && text != "a link" && text != "a file" {
+    if (letters >= 2 || letters == 0 && is_a_short_figure(&text)) && text != "a link" && text != "a file" {
         return (Some(text), left);
     }
     (None, left || sentence.chars().any(|c| c.is_alphanumeric()) && !is_only_code(sentence))
 }
 
-/// A text as the voice would have it, before its words are changed: tags and links taken out, no marks, no emoji. The judge of
+/// A figure that stands alone and is read: a time, a price, a year, up to three digits. Four digits or more in one piece with no word
+/// beside them could be anybody's code: they stay on the screen.
+fn is_a_short_figure(text: &str) -> bool {
+    let mut runs = text.split(|c: char| !c.is_ascii_digit()).filter(|r| !r.is_empty()).peekable();
+    runs.peek().is_some() && runs.all(|r| r.len() <= 3 || r.len() == 4 && matches!(r.get(..2), Some("19" | "20")))
+}
+
+/// A text as the voice would have it, before its words are changed: tags, code and links taken out, no marks, no emoji. The judge of
 /// [`crate::codes`] reads it too, so that what the voice joins is never a thing the judge did not see.
 pub fn heard(text: &str) -> String {
-    markdown_links(&strip_tags(text)).chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect()
+    let line = |l: &str| markdown_links(&drop_code_spans(&strip_tags(l)));
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n").chars().filter(|c| !is_mark(*c) && !is_emoji(*c)).collect()
 }
 
 /// A sentence that is only a code span or a tag is no loss to a person: it was never for the ear.
 fn is_only_code(sentence: &str) -> bool {
     drop_code_spans(&strip_tags(sentence)).chars().all(|c| !c.is_alphanumeric())
 }
+
+/// Tags that end a line or a part of it: a space stands for them (`Tea<br>Milk`).
+const BREAKS: &[&str] = &["br", "p", "div", "li", "ul", "ol", "tr", "td", "th", "hr", "h1", "h2", "h3", "h4", "h5", "h6"];
 
 /// HTML tags (`<b>`, `</a href="...">`, `<br/>`, `<!-- note -->`) are removed whole; a `<` that is only a sign is left alone.
 fn strip_tags(s: &str) -> String {
@@ -50,6 +61,10 @@ fn strip_tags(s: &str) -> String {
         match after.find('>').filter(|_| starts_a_tag) {
             Some(close) if !after[..close].contains('<') => {
                 out.push_str(&rest[..open]);
+                let name: String = after.trim_start_matches('/').chars().take_while(char::is_ascii_alphanumeric).collect();
+                if BREAKS.contains(&name.to_ascii_lowercase().as_str()) {
+                    out.push(' ');
+                }
                 rest = &after[close + 1..];
             }
             _ => {

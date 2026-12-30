@@ -362,7 +362,7 @@ fn a_chat_a_mind_that_marks_nothing_answered_in_stays_on_the_screen_until_new_ch
     // `begin` notes the chat in its scope whenever the mind that answers does not say it marks what it recalls: typed turns too, and the
     // old engine that has the same name as the front.
     let begin = between(include_str!("aloud_shell.rs"), "pub fn begin(", "(origin == Origin::Spoken)");
-    assert!(begin.contains("origin != Origin::Program") && begin.contains("!host.marks_recall(&mind)") && begin.contains("taint_scope::note_unmarked(&mind)"), "{begin}");
+    assert!(begin.contains("origin != Origin::Program") && begin.contains("host.recalls_without_a_mark(&mind)") && begin.contains("taint_scope::note_unmarked(&mind)"), "{begin}");
     // The hand-over lands in a chat that is unmarked when the one it comes from is (the way back too), by the scope and not by a list.
     let seat = include_str!("seat.rs").split("#[cfg(test)]").next().unwrap();
     let between_minds = between(seat, "pub fn between_minds(", "\n}\n");

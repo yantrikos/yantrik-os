@@ -179,11 +179,12 @@ pub fn begin(source: Source) -> Option<Listening> {
         Source::Program => Origin::Program,
     };
     let turn = speaker().begin_turn(origin);
-    // A mind that does not say it marks what it recalls answers in this chat, a typed turn too: the chat is noted, in its scope.
+    // A mind that does not say it marks what it recalls answers in this chat, a typed turn too: the chat is noted, in its scope. Not for a
+    // mind that is away for a moment (the start of the desktop, an update): the chat would be silent for good.
     if origin != Origin::Program {
         if let Some(host) = crate::wire::harness::host() {
             let mind = host.active_id();
-            if !host.marks_recall(&mind) {
+            if host.recalls_without_a_mark(&mind) {
                 crate::taint_scope::note_unmarked(&mind);
             }
         }

@@ -1123,6 +1123,12 @@ impl Host {
         self.lock().attached.get(key).is_some_and(|a| a.announced.marks_recall)
     }
 
+    /// Whether this mind can answer now and what it recalls carries no mark: the built-in companion, and an attached mind that did not say
+    /// that it marks it. A mind that is away for a moment has answered nothing, and nothing is known of it.
+    pub fn recalls_without_a_mark(&self, key: &str) -> bool {
+        self.builtin(key).is_some() || self.lock().attached.get(key).is_some_and(|a| !a.announced.marks_recall)
+    }
+
     /// Choose which mind answers.
     pub fn set_active(&self, id: &str) -> Result<(), String> {
         let known: Vec<String> = self.list().into_iter().map(|e| e.id).collect();
@@ -3279,6 +3285,19 @@ mod tests {
         // The old engine attaches as `mind` too, and says nothing: it takes the place, and with it the mark.
         host.handle(protocol::ATTACH, &serde_json::json!({ "id": "mind", "name": "Mind" })).unwrap();
         assert!(!host.marks_recall("mind"));
+    }
+
+    /// A chat is noted as holding what nothing marked only when such a mind can answer in it: not for one that is away for a moment.
+    #[test]
+    fn a_mind_that_is_away_is_not_one_that_recalls_without_a_mark() {
+        let host = host();
+        let builtin = host.active_id();
+        assert!(host.recalls_without_a_mark(&builtin), "the built-in companion marks nothing");
+        assert!(!host.recalls_without_a_mark("mind"), "not attached yet: nothing is known of it");
+        host.handle(protocol::ATTACH, &serde_json::json!({ "id": "mind", "name": "Mind" })).unwrap();
+        assert!(host.recalls_without_a_mark("mind"), "the old engine");
+        host.handle(protocol::ATTACH, &serde_json::json!({ "id": "mind", "name": "Mind", "marks_recall": true })).unwrap();
+        assert!(!host.recalls_without_a_mark("mind"));
     }
 
     /// Review of #856, finding 3: a mind's own line is drawn on every face that lists minds, so

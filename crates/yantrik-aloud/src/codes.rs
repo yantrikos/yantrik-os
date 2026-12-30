@@ -24,7 +24,7 @@ use crate::digits::{ascii_digits, has_a_long_run, holds_a_value, words_in_a_row}
 /// Whole words and phrases (accents folded, any case) that introduce a secret, in the languages that ship with the desktop: English,
 /// German, Spanish, French and Portuguese for the words; digit words in English, German and Spanish only (the others are not checked).
 const SECRET_SPACED: &[&str] = &[
-    "password", "passwords", "passcode", "passcodes", "passphrase", "passphrases", "pass phrase", "pwd", "passwd", "pin", "pins", "otp", "cvv", "cvc",
+    "password", "passwords", "passcode", "passcodes", "passphrase", "passphrases", "pass phrase", "pass word", "pwd", "passwd", "pin", "pins", "otp", "cvv", "cvc",
     "ssn", "one-time", "security code", "security codes", "recovery phrase", "seed phrase", "secret word", "passkey", "passkeys", "api key", "api keys",
     "wifi key", "wi-fi key", "access token", "account number", "social security number",
     "kennwort", "geheimzahl", "contrasena", "contrasenas", "mot de passe", "mots de passe", "code secret", "senha", "senhas",
@@ -160,11 +160,12 @@ fn has_weak(text: &str) -> bool {
 /// Whether this answer, as it was written, stays on the screen. `question` is the person's, `text` is the kept text of the answer (every
 /// line the cutter was given, line ends as `\n`), or the part of it that is whole words. No memory: the same two texts, the same answer.
 ///
-/// The kept text is asked about twice: as it is, and as the voice would have it (tags, links, marks and emoji out, made by the voice's own
-/// functions in [`crate::speakable::heard`]): what the voice joins can never be a thing the judge did not see.
-pub fn hidden(question: &str, text: &str) -> bool {
+/// The kept text is asked about as it is, and as the voice would have it (tags, links, code, marks and emoji out, made by the voice's own
+/// functions in [`crate::speakable::heard`]): what the voice joins can never be a thing the judge did not see. `spoken` is the kept text
+/// without the lines that are skipped: a run of digits that goes on after such a line is heard as one.
+pub fn hidden(question: &str, text: &str, spoken: &str) -> bool {
     let question = fold(question);
-    asked(&question, &fold(text)) || asked(&question, &fold(&crate::speakable::heard(text)))
+    asked(&question, &fold(text)) || [text, spoken].iter().any(|t| asked(&question, &fold(&crate::speakable::heard(t))))
 }
 
 fn asked(question: &str, text: &str) -> bool {

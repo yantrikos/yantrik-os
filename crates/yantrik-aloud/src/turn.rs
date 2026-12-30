@@ -155,7 +155,7 @@ impl Turn {
     }
 
     /// Asks the judge about the whole kept text, up to its last complete word (at the end: all of it), before anything that waits is said.
-    /// Not while the last letter or digit of the kept text is a digit: a run of digits is never half spoken.
+    /// Not while the last letter or digit of what is spoken is a digit: a run of digits is never half spoken, also not over a skipped line.
     fn judge(&mut self, ended: bool) {
         if self.screen_only || (self.waiting.is_empty() && !ended) {
             return;
@@ -169,11 +169,11 @@ impl Turn {
             return;
         }
         let kept = self.prose.kept();
-        if !ended && kept.chars().rev().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_alphabetic()) {
+        if !ended && self.prose.spoken().chars().rev().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_alphabetic()) {
             return;
         }
         let whole = if ended || !kept.ends_with(char::is_alphanumeric) { kept } else { kept.trim_end_matches(char::is_alphanumeric) };
-        if self.hidden || codes::hidden(&self.question, whole) {
+        if self.hidden || codes::hidden(&self.question, whole, self.prose.spoken()) {
             let anything = self.hidden || !self.waiting.is_empty() || !kept.trim().is_empty();
             self.hidden = true;
             self.waiting.clear();
