@@ -24,6 +24,15 @@ fn the_sound_that_comes_back_is_the_sound_of_this_turn() {
 }
 
 #[test]
+fn a_sentence_the_worker_says_it_cannot_make_costs_that_sentence_only() {
+    // Turn 1: one byte of answer (the word for "cannot"); turn 2: 4 bytes of sound.
+    let mut w = worker(r"/bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\001\0\0\0\0\0\0\0\001\0\0\0\0'; /bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\002\0\0\0\0\0\0\0\004\0\0\0\001\002\003\004'");
+    assert_eq!(w.speak("Hello", || true), Err(Error::Cannot));
+    assert!(w.is_alive(), "the worker is well");
+    assert_eq!(w.speak("Hello", || true).unwrap(), [1, 2, 3, 4]);
+}
+
+#[test]
 fn a_worker_that_is_slow_to_start_is_given_up_at_its_deadline_and_a_stop_during_start_is_heard() {
     let start = Instant::now();
     assert_eq!(Worker::spawn(fixture("exec /bin/sleep 30"), || true, Duration::from_millis(100)).err(), Some(Error::Timeout));
@@ -63,7 +72,7 @@ fn an_answer_for_the_wrong_turn_is_refused_and_the_worker_retired() {
 #[test]
 fn too_much_sound_or_half_a_sample_is_refused() {
     let too_much = format!(r"/bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\001\0\0\0\0\0\0\0\\{:03o}\\{:03o}\\{:03o}\0'", (MAX_SOUND + 2) & 255, ((MAX_SOUND + 2) >> 8) & 255, ((MAX_SOUND + 2) >> 16) & 255);
-    for body in [too_much.as_str(), r"/bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\001\0\0\0\0\0\0\0\003\0\0\0\001\002\003'"] {
+    for body in [too_much.as_str(), r"/bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\001\0\0\0\0\0\0\0\003\0\0\0\001\002\003'", r"/bin/dd bs=1 count=17 >/dev/null 2>&1; printf '\001\0\0\0\0\0\0\0\001\0\0\0\005'"] {
         let mut w = worker(body);
         assert_eq!(w.speak("Hello", || true), Err(Error::Invalid), "{body}");
         assert!(!w.is_alive());

@@ -26,6 +26,9 @@ pub enum Error {
     Invalid,
     #[error("unexpected speech turn")]
     Stale,
+    /// The worker answered that it could not make this one sentence; it is well and answers the next.
+    #[error("speech worker could not make this")]
+    Cannot,
 }
 
 #[cfg(test)]

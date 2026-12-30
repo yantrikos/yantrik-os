@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::wire::{askable, Header, MAX_SOUND, RATE, READY};
+use crate::wire::{askable, Header, CANNOT, MAX_SOUND, RATE, READY};
 use crate::Pcm;
 use yantrik_sandbox::{base_args, find_tool, sealing_descriptors, seccomp};
 use yantrik_sealed_pipe::{Error, Pipe};
@@ -51,11 +51,17 @@ impl Worker {
 
     /// One sentence as sound. Empty when there was nothing to say. A stop (`valid` turning false) before a byte is sent leaves the
     /// worker usable; after that, and on any failure, it is retired and a new one must be started.
+    /// A sentence the worker says it cannot make is `Err(Cannot)`: the worker is well and answers the next one.
     pub fn speak(&mut self, text: &str, valid: impl Fn() -> bool) -> Result<Pcm, Error> {
         self.request(text, valid, deadline_for(text))
     }
 
     pub(crate) fn request(&mut self, text: &str, valid: impl Fn() -> bool, limit: Duration) -> Result<Pcm, Error> {
+        self.exchange(text, valid, limit)?.ok_or(Error::Cannot)
+    }
+
+    /// `None`: the worker said it cannot make this sentence (the turn is done, the worker stays).
+    fn exchange(&mut self, text: &str, valid: impl Fn() -> bool, limit: Duration) -> Result<Option<Pcm>, Error> {
         self.pipe.request(
             valid,
             limit,
@@ -66,13 +72,16 @@ impl Worker {
                 let mut header = [0; Header::SIZE];
                 io.read(&mut header)?;
                 let len = Header::decode(header, turn, 0..=MAX_SOUND)?;
-                if len % 2 != 0 {
+                if len % 2 != 0 && len != CANNOT.len() {
                     return Err(Error::Invalid);
                 }
                 let mut sound = vec![0; len];
                 io.read(&mut sound)?;
                 io.check()?;
-                Ok(sound)
+                if len == CANNOT.len() && sound != CANNOT {
+                    return Err(Error::Invalid);
+                }
+                Ok((sound != CANNOT).then_some(sound))
             },
         )
     }

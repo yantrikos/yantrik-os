@@ -52,8 +52,8 @@ fn a_frame_that_is_not_a_clean_sentence_never_reaches_the_voice() {
 }
 
 #[test]
-fn a_voice_that_fails_or_says_too_much_publishes_nothing() {
-    for result in [Err(Failed::Model), Ok(vec![0; MAX_SOUND + 2]), Ok(vec![0; 3])] {
+fn a_voice_that_says_too_much_publishes_nothing() {
+    for result in [Ok(vec![0; MAX_SOUND + 2]), Ok(vec![0; 3])] {
         let mut out = Vec::new();
         assert!(serve(&frame(1, b"Hello")[..], &mut out, |_| result.clone()).is_err());
         assert_eq!(out, READY);
@@ -83,4 +83,19 @@ fn the_end_of_the_pipe_between_turns_ends_the_worker_quietly() {
     let mut out = Vec::new();
     assert!(serve(&b""[..], &mut out, |_| panic!()).is_ok());
     assert_eq!(out, READY);
+}
+
+#[test]
+fn a_sentence_that_cannot_be_made_is_an_answer_and_the_next_sentence_is_served() {
+    let mut input = frame(1, b"Hello there.");
+    input.extend(frame(2, b"Fine."));
+    let mut out = Vec::new();
+    let served = serve(&input[..], &mut out, |text| if text.starts_with("Hello") { Err(Failed::Model) } else { Ok(vec![7, 7]) });
+    assert_eq!(served, Ok(()), "a sentence that failed does not end the worker");
+    let mut expected = READY.to_vec();
+    expected.extend(Header::encode(1, 1));
+    expected.push(0);
+    expected.extend(Header::encode(2, 2));
+    expected.extend([7, 7]);
+    assert_eq!(out, expected);
 }
