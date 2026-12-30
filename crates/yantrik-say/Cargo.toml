@@ -7,6 +7,7 @@ description = "Everyday commands with no AI: the person's sentence as the exact 
 # No UI, no service and no model: words in, steps out. The shell (crates/yantrik-ui) reads the machine
 # for it and does the steps.
 [dependencies]
+zeroize = "1"
 serde_json = { workspace = true }
 chrono = { workspace = true }
 # Pure too: what a trip is called, found in events that are handed in (#1985).

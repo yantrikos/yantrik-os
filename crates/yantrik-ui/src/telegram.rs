@@ -390,7 +390,7 @@ fn handle_voice_message(
                     let _ = yantrik_companion::telegram::clear_reaction(config, update.message_id);
                     return;
                 }
-                tracing::info!(text = %t, "Voice transcribed");
+                tracing::info!("Voice transcribed");
                 t
             }
             Err(e) => {
@@ -405,7 +405,7 @@ fn handle_voice_message(
         None => {
             tracing::warn!("Whisper engine not available");
             let _ = yantrik_companion::telegram::send_message(
-                config, "(speech recognition not configured)",
+                config, "(offline speech recognition is unavailable)",
             );
             let _ = yantrik_companion::telegram::clear_reaction(config, update.message_id);
             return;
@@ -549,29 +549,27 @@ fn voice_workdir() -> Result<(yantrik_ml::private_dir::FreshDir, String, String)
     Ok((work, voice, reply))
 }
 
-/// Lazily load Whisper STT engine (loaded once on first voice message).
+/// Use only installed weights. A missing model can become available after an update.
 fn load_whisper(voice_config: &VoiceConfig) -> Option<&'static yantrik_ml::WhisperEngine> {
     use std::sync::OnceLock;
-    static WHISPER: OnceLock<Option<yantrik_ml::WhisperEngine>> = OnceLock::new();
+    static WHISPER: OnceLock<yantrik_ml::WhisperEngine> = OnceLock::new();
+    static LOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _loading = LOAD.lock().ok()?;
+    if let Some(stt) = WHISPER.get() {
+        return Some(stt);
+    }
+    let start = std::time::Instant::now();
+    let engine = yantrik_ml::WhisperEngine::from_dir(voice_config.whisper_dir()).map_err(|e| {
+        let kind = e.downcast_ref::<std::io::Error>().map(|e| e.kind()).unwrap_or(std::io::ErrorKind::InvalidData);
+        tracing::warn!(model = "whisper", load_ms = start.elapsed().as_millis() as u64, ?kind, "Telegram speech model load failed");
+    }).ok()?;
+    Some(WHISPER.get_or_init(|| engine))
+}
 
-    WHISPER.get_or_init(|| {
-        tracing::info!("Loading Whisper for Telegram voice...");
-        let result = if let Some(ref dir) = voice_config.whisper_model_dir {
-            yantrik_ml::WhisperEngine::from_dir(std::path::Path::new(dir))
-        } else {
-            yantrik_ml::WhisperEngine::from_hub(&voice_config.whisper_model)
-        };
-        match result {
-            Ok(engine) => {
-                tracing::info!("Whisper loaded for Telegram voice");
-                Some(engine)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "Failed to load Whisper for Telegram");
-                None
-            }
-        }
-    }).as_ref()
+#[test]
+fn a_missing_telegram_model_is_unavailable() {
+    let config = VoiceConfig { whisper_model_dir: Some("/dev/null/no-weights".into()), ..Default::default() };
+    assert!(load_whisper(&config).is_none());
 }
 
 /// Get espeak-ng TTS parameters (rate, pitch) adapted to companion's bond level.

@@ -9,6 +9,7 @@ description = "Yantrik companion agent — instincts, urges, context, learning, 
 test-seams = []
 
 [dependencies]
+zeroize = "1"
 yantrik-foundation = { workspace = true }
 yantrik-companion-core = { workspace = true }
 yantrik-companion-instincts = { workspace = true }
