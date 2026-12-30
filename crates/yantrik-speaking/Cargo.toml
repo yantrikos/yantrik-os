@@ -1,0 +1,27 @@
+[package]
+name = "yantrik-speaking"
+version = "0.1.0"
+edition = "2021"
+description = "Isolated text-to-speech worker (Kokoro 82M) and its private pipe"
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+yantrik-sandbox.workspace = true
+yantrik-sealed-pipe.workspace = true
+# The runtime is found at run time (the library the hearing worker brings), so a build needs none.
+# `api-18` is the lowest that `ort` compiles with: it asks the library for API version 18 (ONNX Runtime 1.18 or newer).
+ort = { version = "2.0.0-rc.12", optional = true, default-features = false, features = ["std", "load-dynamic", "api-18"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+# The program (the model and the runtime). The shell uses the client alone, with `default-features = false`.
+default = ["worker"]
+worker = ["dep:ort"]
+
+[[bin]]
+name = "yantrik-speaking"
+path = "src/main.rs"
+required-features = ["worker"]

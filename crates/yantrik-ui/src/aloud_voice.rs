@@ -1,6 +1,7 @@
 //! The voice that is installed, behind `yantrik_aloud::Voice` (#2111, 1a): the Piper voice of `wire/onboarding.rs`'s
 //! `speak`, made one sentence at a time into sound and played through `aplay`, so that the sound can be cut at once.
-//! All of it stays on the machine. Parts 1b (Kokoro) and 1c (a server of one's own) add another maker beside this one.
+//! All of it stays on the machine. Part 1b's natural voice (Kokoro, in a sealed worker) is another maker beside this one, and
+//! `aloud_natural` chooses between them once per answer; part 1c (a server of one's own) adds another.
 //!
 //! Both programs are kept: Piper's process while it makes a sentence, `aplay`'s while it plays one. A stop (Esc, a new question, the
 //! lock, the end of the shell) ends both, so that the next answer never waits for an old sentence. The ending (`kill` and `wait`)
@@ -13,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::aloud_kokoro::{Keeper, Outside, Speaker, Timing};
+use crate::aloud_natural::{Ending, NaturalVoice};
 use yantrik_aloud::ending::{end_in_background, wait_for_endings};
 use yantrik_aloud::{Sound, Voice};
 
@@ -120,10 +123,76 @@ pub fn unavailable() -> Option<&'static str> {
     }
 }
 
-/// The one voice of the shell: the speaker and the end of the shell hold the same.
-pub fn voice() -> Arc<PiperVoice> {
-    static VOICE: OnceLock<Arc<PiperVoice>> = OnceLock::new();
-    VOICE.get_or_init(Default::default).clone()
+/// The files that the natural voice needs, all read-only on the machine: the model and its voice, the runtime that the hearing worker
+/// brings, the worker's own program and `espeak-ng`. Where one is missing nothing changes for anybody.
+const NATURAL_FILES: [&str; 5] = [
+    "/opt/yantrik/models/kokoro/model_uint8.onnx",
+    "/opt/yantrik/models/kokoro/voices/af_heart.bin",
+    "/opt/yantrik/lib/hearing/libonnxruntime.so",
+    "/usr/lib/yantrik/yantrik-speaking",
+    "/usr/bin/espeak-ng",
+];
+
+fn keeper() -> Arc<Keeper> {
+    Keeper::new(
+        Outside {
+            start: Box::new(|ticket| yantrik_speaking::Worker::start(ticket).map(|w| Box::new(w) as Box<dyn Speaker>)),
+            files: Box::new(|| NATURAL_FILES.iter().all(|f| Path::new(f).is_file())),
+            memory: Box::new(crate::aloud_memory::now),
+            // A lock that is asked for and not yet up counts, and so does Private mode: a load or a sentence ends then.
+            allowed: Box::new(|| !crate::session_lock::lock_asked_or_up() && !crate::private_mode::is_on()),
+            // The number, and no word: how many seconds of sound for each second of work.
+            measured: Box::new(|speed| tracing::info!(speed, "natural voice: seconds of sound for each second of work")),
+        },
+        Timing::default(),
+    )
+}
+
+fn piper_voice() -> Arc<PiperVoice> {
+    static PIPER: OnceLock<Arc<PiperVoice>> = OnceLock::new();
+    PIPER.get_or_init(Default::default).clone()
+}
+
+/// The one voice of the shell: the speaker and the end of the shell hold the same. Two makers, chosen once per answer.
+pub fn voice() -> Arc<NaturalVoice<PiperVoice>> {
+    static VOICE: OnceLock<Arc<NaturalVoice<PiperVoice>>> = OnceLock::new();
+    VOICE.get_or_init(|| Arc::new(NaturalVoice::new(piper_voice(), keeper()))).clone()
+}
+
+/// The person presses to speak: the natural voice is loaded now, beside the ears, so that it is ready when the answer comes.
+/// Nothing is loaded at sign-in, and nothing where it cannot be used.
+pub fn prepare() {
+    voice().keeper().prepare();
+}
+
+/// The name of the voice that speaks, as Settings says it: "Heart" (Kokoro) where it could be loaded now, else "Lessac" (Piper).
+pub fn voice_name() -> &'static str {
+    if voice().keeper().eligible() {
+        "Heart"
+    } else {
+        "Lessac"
+    }
+}
+
+/// Why Lessac reads where the natural voice could be used, in words for Settings: this computer makes too little sound for each second
+/// of work. Empty otherwise.
+pub fn voice_note() -> &'static str {
+    if voice().keeper().too_slow() {
+        crate::aloud_pick::TOO_SLOW
+    } else {
+        ""
+    }
+}
+
+/// "Try it": the next sentence is said by the voice that Settings names, which is given time to load.
+pub fn try_it() {
+    voice().trying();
+}
+
+impl Ending for PiperVoice {
+    fn end_all(&self, limit: Duration) {
+        PiperVoice::end_all(self, limit)
+    }
 }
 
 #[derive(Default)]
@@ -139,6 +208,8 @@ struct Programs {
 #[derive(Default)]
 pub struct PiperVoice {
     programs: Mutex<Programs>,
+    /// Held while a sentence is made: Piper has one place for its program.
+    making: Mutex<()>,
 }
 
 impl PiperVoice {
@@ -173,18 +244,14 @@ impl PiperVoice {
         end_in_background(self.take());
         wait_for_endings(limit);
     }
-}
 
-impl Voice for PiperVoice {
-    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
-        let piper = piper().ok_or("no voice is installed")?;
+    /// One sentence through one program of Piper's, one at a time: a second start would overwrite the first's place, and its sound would
+    /// be lost.
+    fn run(&self, mut command: Command, sentence: &str, rate: u32, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        let _one = self.making.lock().unwrap_or_else(|e| e.into_inner());
         if !live() {
             return Err("stopped".into());
         }
-        if !wait_for_output(live) {
-            return Err("no sound output".into());
-        }
-        let mut command = piper.raw_command();
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let (stdin, stdout) = self.start(&mut command, true)?;
         // A stop that came before the program was kept here is heard now: it is ended at once, not when the sentence is made.
@@ -203,7 +270,20 @@ impl Voice for PiperVoice {
         if read.is_err() || !status.success() {
             return Err("the voice failed".into());
         }
-        Ok(Sound { data, rate: piper.sample_rate() })
+        Ok(Sound { data, rate })
+    }
+}
+
+impl Voice for PiperVoice {
+    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        let piper = piper().ok_or("no voice is installed")?;
+        if !live() {
+            return Err("stopped".into());
+        }
+        if !wait_for_output(live) {
+            return Err("no sound output".into());
+        }
+        self.run(piper.raw_command(), sentence, piper.sample_rate(), live)
     }
 
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool) {
@@ -303,6 +383,24 @@ mod tests {
             wait_for_endings(Duration::from_secs(2));
             assert_eq!(alive(&marker), 0, "run {n}: left over (started: {started})");
         }
+    }
+
+    /// Two sentences made at once by one Piper: each is made whole (a second start used to overwrite the first's place, and the first's
+    /// sound was lost: in 12 of 12 runs with a worker that died at the second sentence something of the answer was missing).
+    #[test]
+    fn two_sentences_made_at_once_are_both_made_whole() {
+        let voice = Arc::new(PiperVoice::default());
+        let make = |text: &'static str| {
+            let voice = voice.clone();
+            std::thread::spawn(move || {
+                let mut command = Command::new("sh"); // fixed-program: sh
+                command.args(["-c", "sleep 0.15; cat"]); // a stand-in for Piper: the sentence comes back as its sound
+                voice.run(command, text, 22_050, &|| true)
+            })
+        };
+        let (one, two) = (make("One."), make("Two."));
+        assert_eq!(one.join().unwrap().map(|s| s.data), Ok(b"One.".to_vec()));
+        assert_eq!(two.join().unwrap().map(|s| s.data), Ok(b"Two.".to_vec()));
     }
 
     #[test]

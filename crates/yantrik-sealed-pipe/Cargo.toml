@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-sealed-pipe"
+version = "0.1.0"
+edition = "2021"
+description = "The private pipe to a sealed worker: its child, its numbered turns and its one deadline"
+
+[dependencies]
+thiserror.workspace = true

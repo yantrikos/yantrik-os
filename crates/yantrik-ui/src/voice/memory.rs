@@ -14,7 +14,7 @@ const TINY: u64 = 640 * MIB;
 const DECODE: u64 = 512 * MIB;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Room {
+pub(crate) struct Room {
     total: u64,
     available: u64,
 }
@@ -37,6 +37,13 @@ impl Room {
             total: bytes("MemTotal:"),
             available: bytes("MemAvailable:"),
         }
+    }
+
+    pub fn total(self) -> u64 {
+        self.total
+    }
+    pub fn available(self) -> u64 {
+        self.available
     }
 
     pub fn start_large(self) -> bool {
