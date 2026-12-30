@@ -12454,6 +12454,7 @@ dependencies = [
  "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
+ "yantrik-log-catch",
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-ocr-client",
