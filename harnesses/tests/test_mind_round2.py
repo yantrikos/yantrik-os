@@ -1152,7 +1152,8 @@ class Marking(Rig):
         door = self.door()
         text, error = door.call("memory_recall", {"query": "x"})
         self.assertEqual((text, error), (SECRET_MEMORY, True))
-        self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()], ["memory_recall"])
+        # A tool error can include the same private text as a successful recall.
+        self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()], ["memory_recall", "memory_recall_not_plain"])
 
     def test_an_error_result_that_cannot_be_marked_is_withheld(self):
         self.memory.is_error = True
@@ -1439,8 +1440,8 @@ class Wiring(Rig):
                 mock.patch.dict(os.environ, {"YOS_BIN": self.yos.path}):
             self.ask(mind, "main", AGENT_TOKEN, CREDENTIAL, "what did I say")
         asked = self.yos.asked()
-        self.assertEqual(len(asked), 1, "the recall was marked")
-        self.assertEqual(asked[0]["token"], AGENT_TOKEN, "with this chat's agent token, never an empty one")
+        self.assertEqual(len(asked), 2, "the recall was marked, and the voice's second mark of a line that is no plain note")
+        self.assertEqual({a["token"] for a in asked}, {AGENT_TOKEN}, "with this chat's agent token, never an empty one")
         self.assertIn(SECRET_MEMORY, self.sent_to_the_model(1))
         mind.close()
 

@@ -133,3 +133,11 @@ fn a_slash_is_an_or_only_between_the_words_of_a_choice() {
         assert_eq!(heard(as_it_is), [as_it_is]);
     }
 }
+
+#[test]
+fn an_agenda_line_starts_with_a_time_but_a_ratio_does_not() {
+    for line in ["- **12:00** — Lunch", "12:00 - Lunch", "12:00: Lunch", "• 12:00 – Lunch", "Morning\n12:00 — Lunch"] {
+        assert!(crate::speech::say(line).0.contains("noon"), "{line}");
+    }
+    assert!(crate::speech::say("a ratio of 3:00").0.contains("3:00"));
+}

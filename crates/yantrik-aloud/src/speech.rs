@@ -284,8 +284,14 @@ pub fn say(sentence: &str) -> (String, bool) {
     for arrow in ["->", "=>", "\u{2192}", "\u{21d2}", "\u{27f6}", "\u{27f9}", "\u{2190}", "\u{21d0}"] {
         text = text.replace(&format!(" {arrow} "), ", ").replace(arrow, ", ");
     }
-    let bared: Vec<String> = text.split_whitespace().map(bare).collect();
-    let tokens: Vec<&str> = bared.iter().map(String::as_str).filter(|t| !t.is_empty()).collect();
+    // Preserve line boundaries until agenda times have been classified.
+    let mut starts = Vec::new();
+    let mut bared = Vec::new();
+    for line in text.lines() {
+        starts.push(bared.len());
+        bared.extend(line.split_whitespace().map(bare).filter(|t| !t.is_empty()));
+    }
+    let tokens: Vec<&str> = bared.iter().map(String::as_str).collect();
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -304,7 +310,10 @@ pub fn say(sentence: &str) -> (String, bool) {
         let dash = |t: String| matches!(t.as_str(), "-" | "\u{2013}");
         let first = (dash(word(next.as_ref())) || matches!(word(next.as_ref()).as_str(), "to" | "until" | "till")) && clock(tokens.get(i + 2));
         let second = i >= 2 && dash(word(tokens.get(i - 1))) && clock(tokens.get(i - 2));
-        let span = first || second;
+        let at_start = starts.binary_search(&i).is_ok()
+            || (i > 0 && starts.binary_search(&(i - 1)).is_ok() && matches!(tokens[i - 1], "-" | "•" | "–"));
+        let agenda = at_start && (tail.starts_with(':') || matches!(next, Some("-" | "–" | "—" | ":")));
+        let span = first || second || agenda;
         if let Some((words, used)) = time(core, next, beside || span) {
             out.push(format!("{words}{}", if used { split_tail(next.unwrap_or("")).1 } else { tail }));
             i += 1 + usize::from(used);

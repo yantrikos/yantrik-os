@@ -56,7 +56,7 @@ fn every_way_to_be_quiet_reaches_the_speaker() {
 #[test]
 fn what_the_turn_read_decides_and_never_the_words() {
     let shell = include_str!("aloud_shell.rs");
-    assert!(shell.contains("chat_reads(&"), "what the chat read decides");
+    assert!(shell.contains("chat_heard(&"), "what the chat read decides");
     assert!(!shell.contains("contains(\"mail\")"), "the words of an answer never decide");
 }
 
@@ -84,7 +84,7 @@ fn the_chat_counts_not_the_turn_and_it_is_the_chat_of_the_mind_that_answers_kept
     // Told once per chat, by the chat's own id; a new chat is a new id.
     assert!(shell.contains("announce_private(") && shell.contains("TOLD"));
     // A list of marks that is full counts as private: the limit is the one the scopes keep.
-    assert!(shell.contains("chat_reads(&scope.read, crate::taint_scope::READS_KEPT)"));
+    assert!(shell.contains("chat_heard(&crate::voice_marks::records(&scope), self.number, scope.read.len() >= crate::taint_scope::READS_KEPT)"));
     assert!(include_str!("taint_scope.rs").contains("pub(crate) const READS_KEPT: usize = 64;"));
 }
 
