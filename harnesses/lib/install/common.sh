@@ -112,6 +112,15 @@ wire_model() {
     say "model: its own (no desktop here to point it at your model; Settings → Minds does it later)"
 }
 
+# fetch URL FILE — a download that does not hang on a connection that crawls. Seen from GitHub's file servers:
+# about one connection in six runs at 20 to 40 KB/s to its end, and the next one is fast (#2161). So one
+# that stays under 50 KB/s for 20 seconds is given up for a new one, up to four times; then once more
+# with no such limit, because the line itself may be slow.
+fetch() {
+    curl -fsSL --connect-timeout 15 --speed-limit 50000 --speed-time "${YANTRIK_FETCH_PATIENCE:-20}" --retry 3 -o "$2" "$1" \
+        || curl -fsSL --connect-timeout 15 --retry 3 -o "$2" "$1"
+}
+
 # Node, pinned. Updated by hand with the checksums nodejs.org publishes in SHASUMS256.txt for
 # this release: a download that does not match is refused, not unpacked. The .tar.gz, not the
 # smaller .tar.xz, because the image has no xz.
@@ -246,7 +255,7 @@ ensure_node() {
         # /tmp; removed however this ends, a killed job included.
         tmp=$(mktemp -d "$HOME/.local/.node-XXXXXX") || fail "no temporary directory in ~/.local"
         trap 'rm -rf "$tmp"' EXIT; trap 'exit 143' INT TERM
-        curl -fsSL --retry 3 -o "$tmp/node.tar.gz" "https://nodejs.org/dist/v$NODE_VERSION/$name.tar.gz" \
+        fetch "https://nodejs.org/dist/v$NODE_VERSION/$name.tar.gz" "$tmp/node.tar.gz" \
             || fail "could not download Node $NODE_VERSION"
         got=$(sha256sum "$tmp/node.tar.gz" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || fail "the Node download did not match its checksum"

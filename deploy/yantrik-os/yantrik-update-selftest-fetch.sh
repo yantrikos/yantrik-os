@@ -1,0 +1,101 @@
+# The updater's download (`fetch_whole`) and the harness setup's (`fetch` in common.sh) against a server on
+# loopback that crawls, breaks off, refuses or cannot go on in the middle (#2161). Sourced by `yantrik-update
+# selftest`; not shipped.
+# shellcheck shell=bash
+
+# The server: 3 MB of known bytes under the name of what it does. It counts requests in <dir>/<name>.count and
+# notes where each began. `crawl` sends 1 MB, then 1000 bytes every 100 ms, on the first two connections;
+# `breaks` hangs up after 1 MB each time; `slow` is always 40 KB/s, over 200 KB; `norange` crawls once and
+# answers a range with 416; `gone` is 404.
+selftest_fetch_server() { # <dir>
+  cat > "$1/server.py" <<'PY'
+import http.server, os, sys, time
+d = sys.argv[1]
+whole = bytes(i * 7 % 251 for i in range(3_000_000))
+open(d + "/whole", "wb").write(whole)
+open(d + "/little", "wb").write(whole[:200_000])
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        name = self.path.strip("/")
+        body = whole[:200_000] if name == "slow" else whole
+        rng = self.headers.get("Range", "")
+        at = int(rng[6:].split("-")[0]) if rng.startswith("bytes=") else 0
+        with open(f"{d}/{name}.count", "a") as f:
+            f.write(f"{at}\n")
+        nth = len(open(f"{d}/{name}.count").readlines())
+        if name == "gone" or (name == "norange" and at):
+            self.send_response(404 if name == "gone" else 416)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(206 if at else 200)
+        if at:
+            self.send_header("Content-Range", f"bytes {at}-{len(body) - 1}/{len(body)}")
+        self.send_header("Content-Length", str(len(body) - at))
+        self.end_headers()
+        rest = body[at:]
+        try:
+            if name == "slow":
+                while rest:
+                    self.wfile.write(rest[:4000]); rest = rest[4000:]; time.sleep(0.1)
+            elif name == "breaks" and len(rest) > 1_000_000:
+                self.wfile.write(rest[:1_000_000]); self.wfile.flush(); self.connection.close()
+            elif (name == "crawl" and nth <= 2) or (name == "norange" and nth == 1):
+                self.wfile.write(rest[:1_000_000]); rest = rest[1_000_000:]
+                while rest:
+                    self.wfile.write(rest[:1000]); rest = rest[1000:]; time.sleep(0.1)
+            else:
+                self.wfile.write(rest)
+        except OSError:
+            pass
+
+
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(d + "/port.new", "w").write(str(s.server_port)); os.rename(d + "/port.new", d + "/port")
+s.serve_forever()
+PY
+}
+
+selftest_fetch() {
+  local d srv port n common
+  d="$(mktemp -d)" || return 1
+  selftest_fetch_server "$d"
+  python3 "$d/server.py" "$d" & srv=$!
+  for n in $(seq 1 100); do [ -s "$d/port" ] && break; sleep 0.1; done
+  port="$(cat "$d/port" 2>/dev/null)"
+  # get <name> <patience>: the status, and whether the file is the whole one
+  get() {
+    ( info() { :; }; FETCH_PATIENCE="$2" fetch_whole "http://127.0.0.1:$port/$1" "$d/$1.out" >/dev/null 2>&1; echo "$?" ) | tr '\n' ' '
+    cmp -s "$d/$1.out" "${3:-$d/whole}" && echo whole || echo not
+  }
+  echo old > "$d/crawl.out"
+  is "a download that crawls twice: given up twice, and whole" "0 whole" "$(get crawl 1)"
+  is "... on the third connection" "3" "$(wc -l < "$d/crawl.count" | tr -d ' ')"
+  is "... which went on where it stopped, and the first began at zero" "yes" \
+    "$(awk 'NR==1 && $1==0 {a=1} NR==2 && $1>=1000000 {b=1} NR==3 && $1>=2000000 {c=1} END {print (a&&b&&c)?"yes":"no"}' "$d/crawl.count")"
+  is "a download that breaks off each time goes on" "0 whole" "$(get breaks 20)"
+  is "a line that is slow for everything still brings it" "0 whole" "$(get slow 1 "$d/little")"
+  is "a server that cannot go on in the middle: from zero" "0 whole" "$(get norange 1)"
+  is "a file that is not there: refused as before (22)" "22 not" "$(get gone 20)"
+  is "... asked twice, not five times" "2" "$(wc -l < "$d/gone.count" | tr -d ' ')"
+  # The harness setup's own.
+  common="$(dirname "$SELF_PATH")/../../harnesses/lib/install/common.sh"
+  if [ -f "$common" ]; then
+    rm -f "$d"/*.count
+    mkdir -p "$d/home"
+    is "the setup's fetch leaves a crawl too" "0 whole" "$(
+      HOME="$d/home" YANTRIK_FETCH_PATIENCE=1 sh -c '. "$1"; fetch "$2" "$3"' "$common" "$common" "http://127.0.0.1:$port/crawl" "$d/setup.out" >/dev/null 2>&1
+      printf '%s ' "$?"; cmp -s "$d/setup.out" "$d/whole" && echo whole || echo not )"
+    is "... and brings a file over a slow line" "0 whole" "$(
+      HOME="$d/home" YANTRIK_FETCH_PATIENCE=1 sh -c '. "$1"; fetch "$2" "$3"' "$common" "$common" "http://127.0.0.1:$port/slow" "$d/setup2.out" >/dev/null 2>&1
+      printf '%s ' "$?"; cmp -s "$d/setup2.out" "$d/little" && echo whole || echo not )"
+  fi
+  kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
+  rm -rf "$d"
+  unset -f get
+}

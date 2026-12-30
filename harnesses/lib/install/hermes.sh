@@ -58,7 +58,7 @@ if ! command -v hermes >/dev/null 2>&1; then
     say "fetching Hermes"
     tmp=$(mktemp -d) || fail "no temporary directory"
     trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL --retry 3 -o "$tmp/install.sh" "$INSTALLER" \
+    fetch "$INSTALLER" "$tmp/install.sh" \
         || fail "could not download Hermes's installer"
     [ "$(sha256sum "$tmp/install.sh" | cut -d' ' -f1)" = "$INSTALLER_SHA256" ] \
         || fail "Hermes's installer did not match its checksum"

@@ -497,6 +497,11 @@ has "... and says another is running" "another harness move is running" "$(cat "
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 printf '\xc2\x9b31m\xc2\x85x\n' | hi_relay
 lacks "output relayed to the person has the UTF-8 C1 controls stripped too" "$(printf '\xc2\x9b')" "$(tail -n 1 "$work/said")"
+# A line is there when it is said, not when the program ends (#2161).
+( printf 'said at once\n'; sleep 6 ) | hi_relay & relay=$!
+sleep 3
+has "a line is relayed while the program still runs" "said at once" "$(tail -n 1 "$work/said")"
+wait "$relay" 2>/dev/null
 : > "$work/log/systemctl"
 ( hi_abort hermes active yk411p "late" ) >/dev/null 2>&1
 no "an abort after the commit does not start the person's gateway beside the moved one (L1)" grep -q -e '--user -M yk411p@ start' "$work/log/systemctl"

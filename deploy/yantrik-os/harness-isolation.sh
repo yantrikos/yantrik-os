@@ -120,8 +120,9 @@ hi_as_owner() { # <command...>
 }
 
 # What a script says, one line each, for a person's row or a terminal: control characters dropped
-# (the text is a program's, written to a terminal root owns).
-hi_relay() { tr -d '\000-\010\013-\037\177' | LC_ALL=C sed ':a;s/\xc2[\x80-\x9f]//;ta' | while IFS= read -r line; do info "$line"; done; }
+# (the text is a program's, written to a terminal root owns). Line by line as it is said, not when a
+# buffer is full: a setup of minutes looked as if it did nothing, and its log had the time of its end (#2161).
+hi_relay() { stdbuf -oL tr -d '\000-\010\013-\037\177' | LC_ALL=C sed -u ':a;s/\xc2[\x80-\x9f]//;ta' | while IFS= read -r line; do info "$line"; done; }
 
 # <seconds> <user> <home> <command...>: a fixed tool, output relayed, exit status returned, ended
 # by KILL at the limit.
@@ -317,7 +318,8 @@ hi_install() { # <name>
   fi
   HI_NOW="$name $owner $was"
   trap hi_interrupted TERM INT HUP
-  hi_run_installer "$name" setup 1500 || hi_abort "$name" "$was" "$owner" "its installer stopped (the lines above say why)"
+  # An hour: it fetches about 400 MB, which a line of 1 Mbit/s and more brings in that time.
+  hi_run_installer "$name" setup 3600 || hi_abort "$name" "$was" "$owner" "its installer stopped (the lines above say why)"
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl restart "$unit" || hi_abort "$name" "$was" "$owner" "$unit would not start (journalctl -u $unit)"
   hi_unit_wait "$unit" 60 || hi_abort "$name" "$was" "$owner" "$unit did not stay up (journalctl -u $unit)"
