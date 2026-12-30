@@ -88,24 +88,45 @@ fn only_an_answer_in_english_is_rewritten() {
 
 /// Heard on a test machine: "Lunch with Asha twelve, zero, zero to one o'clock".
 #[test]
-fn a_full_hour_is_a_time_wherever_it_stands() {
+fn the_first_time_of_a_span_is_a_time() {
     for (written, said) in [
         ("Lunch with Asha: 12:00 to 13:00.", "Lunch with Asha: noon to one o'clock in the afternoon."),
         ("Lunch with Asha 12:00 \u{2013} 13:00.", "Lunch with Asha noon \u{2013} one o'clock in the afternoon."),
         ("The gym, 10:00 to 11:30.", "The gym, ten o'clock to eleven thirty."),
-        ("Read John 3:16 and mix it 1:10.", "Read John 3:16 and mix it 1:10."),
     ] {
         assert_eq!(heard(written), [said], "{written}");
+    }
+    for as_it_is in [
+        "Read John 3:16 and mix it 1:10.",
+        "The video is 2:00 long.",
+        "Set a timer for 5:00 minutes.",
+        "The score was 3:00 for us.",
+        "It is a ratio of 3:00 here.",
+        "Use version 12:00 of it.",
+        "Mix it 1:10 to be safe.",
+    ] {
+        assert_eq!(heard(as_it_is), [as_it_is]);
     }
 }
 
 #[test]
-fn a_slash_between_two_plain_words_is_an_or() {
+fn a_slash_is_an_or_only_between_the_words_of_a_choice() {
     for (written, said) in [
         ("Air scatters short light (blue/violet) much more.", "Air scatters short light blue or violet much more."),
         ("Ask him and/or her, he/she knows.", "Ask him and or her, he or she knows."),
-        ("It runs at 90 km/h over TCP/IP and it is on 24/7.", "It runs at 90 kilometres per hour over TCP/IP and it is on 24/7."),
+        ("Answer yes/no, please.", "Answer yes or no, please."),
     ] {
         assert_eq!(heard(written), [said], "{written}");
+    }
+    for as_it_is in [
+        "Give 5 mg/kg of it.",
+        "It costs 20 dollars/month here.",
+        "That is 70 beats/minute at rest.",
+        "Look in the src/aloud folder.",
+        "It is on the origin/main branch.",
+        "The type is text/html here.",
+        "It goes over TCP/IP and it is on 24/7.",
+    ] {
+        assert_eq!(heard(as_it_is), [as_it_is]);
     }
 }

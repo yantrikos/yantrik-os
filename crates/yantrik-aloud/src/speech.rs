@@ -162,8 +162,8 @@ const BEFORE_TIME: &[&str] = &["at", "from", "until", "till", "by", "before", "a
 const NEAR_TIME: &[&str] = &["today", "tomorrow", "tonight", "yesterday", "morning", "evening", "noon", "midnight", "daily", "sharp"];
 
 /// A time `9:30`, `21:15`, `10:00-11:30`, with an `am`/`pm` that follows (`next`, or attached): its words, and whether `next` was used up.
-/// `near`: a word of a time or a day is beside it. Without a sign of a time (`near`, am/pm, a leading zero, an hour from 13 up, a range, the
-/// full hour: `12:00`) it is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
+/// `near`: a word of a time or a day is beside it, or it begins a span (`12:00 to 13:00`). Without a sign of a time (`near`, am/pm, a leading
+/// zero, an hour from 13 up, a range) it is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
 fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
     if let Some((from, to)) = core.split_once(['-', '\u{2013}']).filter(|(a, b)| a.contains(':') && b.contains(':')) {
         let (first, _) = time(from, None, true)?;
@@ -192,7 +192,7 @@ fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
         Some(_) => return None,
         None => {}
     }
-    if hour_of_day > 23 || m > 59 || !(zone.is_some() || clock24 || near || m == 0) {
+    if hour_of_day > 23 || m > 59 || !(zone.is_some() || clock24 || near) {
         return None;
     }
     if (hour_of_day, m) == (0, 0) {
@@ -245,11 +245,26 @@ fn chemical(core: &str) -> Option<String> {
     })
 }
 
-/// `blue/violet`, `he/she` as "blue or violet"; `and/or` as "and or". Two plain words only: no unit (`km/h`), no name (`TCP/IP`), no path.
+/// Words that stand beside a slash as a choice between the two. A slash is also a rate (`mg/kg`), a path (`src/aloud`), a type (`text/html`):
+/// what is not here keeps it.
+const CHOICES: &[&[&str]] = &[
+    &["he", "she", "they"],
+    &["him", "her", "them"],
+    &["his", "her", "their"],
+    &["yes", "no"],
+    &["on", "off"],
+    &["true", "false"],
+    &["left", "right"],
+    &["black", "white", "grey", "gray", "red", "orange", "yellow", "green", "blue", "violet", "purple", "pink", "brown", "indigo", "cyan"],
+];
+
+/// `blue/violet`, `he/she` as "blue or violet"; `and/or` as "and or".
 fn either(core: &str) -> Option<String> {
     let (one, other) = core.split_once('/')?;
-    let plain = |w: &str| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_lowercase());
-    (plain(one) && plain(other) && unit(core).is_none()).then(|| if other == "or" { format!("{one} or") } else { format!("{one} or {other}") })
+    if (one, other) == ("and", "or") {
+        return Some("and or".into());
+    }
+    CHOICES.iter().any(|kind| kind.contains(&one) && kind.contains(&other)).then(|| format!("{one} or {other}"))
 }
 
 /// A number said in words when it is small (`5` is "five"), as it is after "minus".
@@ -282,7 +297,9 @@ pub fn say(sentence: &str) -> (String, bool) {
         let word = |t: Option<&&str>| t.map(|t| split_tail(t).0.to_lowercase()).unwrap_or_default();
         let near = |t: String| BEFORE_TIME.contains(&t.as_str()) || NEAR_TIME.contains(&t.as_str()) || weekday(&t, true).is_some() || month(&t, true).is_some();
         let beside = near(word(i.checked_sub(1).and_then(|p| tokens.get(p)))) || NEAR_TIME.contains(&word(next.as_ref()).as_str()) || weekday(&word(next.as_ref()), true).is_some();
-        if let Some((words, used)) = time(core, next, beside) {
+        // The first of a span: `12:00 to 13:00`, with or without the word.
+        let span = matches!(word(next.as_ref()).as_str(), "to" | "until" | "till" | "-" | "\u{2013}") && tokens.get(i + 2).is_some_and(|t| time(split_tail(t).0, None, true).is_some());
+        if let Some((words, used)) = time(core, next, beside || span) {
             out.push(format!("{words}{}", if used { split_tail(next.unwrap_or("")).1 } else { tail }));
             i += 1 + usize::from(used);
             continue;
