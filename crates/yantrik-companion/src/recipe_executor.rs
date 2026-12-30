@@ -1248,7 +1248,7 @@ fn finish<H: RecipeHost>(host: &mut H, recipe: &Recipe, steps: &[StoredStep], va
         format!("Recipe completed: {}\n\nResult: {}", recipe.name, last)
     };
     host.notify(id, &text);
-    tracing::info!(recipe_id = id, name = %recipe.name, steps = steps.len(), "Recipe completed");
+    tracing::info!(recipe_id = id, steps = steps.len(), "Recipe completed");
 }
 
 /// What a last step came to, for the completion message.

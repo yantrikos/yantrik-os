@@ -33,6 +33,8 @@ mod asked_tests;
 mod stopped_tests;
 #[cfg(test)]
 mod closed_turn_tests;
+#[cfg(test)]
+mod log_names_tests;
 pub mod config;
 pub mod config_file;
 mod research;

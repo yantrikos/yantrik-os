@@ -183,7 +183,7 @@ impl ProactiveEngine {
             tracing::warn!(
                 instinct = urge.instinct_name,
                 reason = why,
-                text = text.as_str(),
+                len = text.chars().count(),
                 "Proactive refused — the composed message is not something to say"
             );
             return None;

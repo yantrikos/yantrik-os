@@ -1281,7 +1281,7 @@ impl RecipeStore {
             .expect("insert recipe trigger");
         }
 
-        tracing::info!(recipe_id = %id, name = %name, steps = steps.len(), "Recipe created");
+        tracing::info!(recipe_id = %id, steps = steps.len(), "Recipe created");
         id
     }
 

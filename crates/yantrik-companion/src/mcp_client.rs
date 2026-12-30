@@ -258,7 +258,7 @@ impl McpConnection {
             }
 
             // Skip notifications and non-matching responses
-            tracing::trace!(msg = trimmed, "Skipping non-matching MCP message");
+            tracing::trace!(len = trimmed.len(), "Skipping non-matching MCP message");
         }
     }
 

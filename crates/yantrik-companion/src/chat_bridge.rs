@@ -242,13 +242,12 @@ pub fn start_chat(
         .spawn(move || {
             while let Ok(event) = event_rx.recv() {
                 match event {
-                    RouterEvent::MessageReceived { provider, sender_name, content_preview, replied, .. } => {
+                    RouterEvent::MessageReceived { provider, content_preview, replied, .. } => {
                         tracing::info!(
                             provider = %provider,
-                            sender = %sender_name,
                             replied,
-                            "Chat: {}",
-                            &content_preview[..content_preview.floor_char_boundary(60)],
+                            len = content_preview.chars().count(),
+                            "Chat: a message came",
                         );
                     }
                     RouterEvent::ProviderStatus { provider, health } => {

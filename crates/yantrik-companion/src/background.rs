@@ -312,7 +312,7 @@ pub fn run_think_cycle(service: &mut CompanionService) {
         );
 
         if let Some(summary) = ck5_report.summary_text() {
-            tracing::info!(summary = %summary, "CK-5 background findings");
+            tracing::info!(len = summary.chars().count(), "CK-5 background findings");
         }
 
         // Convert CK-5 findings into proactive urges

@@ -1882,7 +1882,7 @@ impl CompanionService {
                     None
                 } else {
                     let formatted = snippet.format_for_prompt(300);
-                    tracing::debug!(ck5_prompt = %formatted, "CK-5 context injected into system prompt");
+                    tracing::debug!(len = formatted.chars().count(), "CK-5 context injected into system prompt");
                     Some(formatted)
                 }
             } else {
@@ -2848,7 +2848,7 @@ impl CompanionService {
                     None
                 } else {
                     let formatted = snippet.format_for_prompt(300);
-                    tracing::debug!(ck5_prompt = %formatted, "CK-5 context injected into system prompt");
+                    tracing::debug!(len = formatted.chars().count(), "CK-5 context injected into system prompt");
                     Some(formatted)
                 }
             } else {
@@ -3884,12 +3884,12 @@ impl CompanionService {
     pub fn set_proactive_message(&mut self, msg: ProactiveMessage) {
         const MAX_PENDING: usize = 32;
         if let Some(why) = crate::proactive::must_not_be_said(&msg.text) {
-            tracing::warn!(why, text = %msg.text.chars().take(40).collect::<String>(), "Proactive thought refused at the queue, not delivered");
+            tracing::warn!(why, len = msg.text.chars().count(), "Proactive thought refused at the queue, not delivered");
             return;
         }
         if self.proactive_messages.len() >= MAX_PENDING {
             if let Some(dropped) = self.proactive_messages.pop_front() {
-                tracing::warn!(pending = MAX_PENDING, text = %dropped.text.chars().take(40).collect::<String>(), "Proactive queue full, oldest message dropped");
+                tracing::warn!(pending = MAX_PENDING, len = dropped.text.chars().count(), "Proactive queue full, oldest message dropped");
             }
         }
         self.proactive_messages.push_back(msg);
