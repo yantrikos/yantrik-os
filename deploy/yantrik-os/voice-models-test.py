@@ -262,18 +262,149 @@ class Tests(unittest.TestCase):
         self.command("install")
         file = self.active / "config.json"
         damaged = b"!" + DATA[1:]
+        stamp = file.stat().st_mtime_ns
         file.write_bytes(damaged)
+        os.utime(file, ns=(stamp, stamp))
+        # Same size and time are invisible to About. Explicit install hashes.
+        self.assertIn("ready=", self.command("status"))
+        file.write_bytes(b"cut short")
+        os.utime(file, ns=(stamp, stamp))
         self.assertIn("offer=", self.command("status"))
         self.http.model = damaged
         self.assertIn("verification", self.command("install", False))
-        self.assertEqual(file.read_bytes(), damaged)
+        self.assertEqual(file.read_bytes(), b"cut short")
+        file.write_bytes(damaged)
+        os.utime(file, ns=(stamp, stamp))
         self.http.model = DATA
         self.assertIn("ready=", self.command("install"))
         self.assertEqual(file.read_bytes(), DATA)
         self.assertIn("ready=", self.command("status"))
+        stamp = file.stat().st_mtime_ns
         file.write_bytes(b"cut short")
+        os.utime(file, ns=(stamp, stamp))
         self.command("remove")
         self.assertFalse(self.active.exists())
+
+    def test_replacement_over_managed_file_survives_install_and_remove(self):
+        self.serve()
+        self.command("install")
+        file = self.active / "config.json"
+        marker = self.active / voice.MANAGED
+        record = marker.read_bytes()
+        stamp = file.stat().st_mtime_ns
+        for personal in (b"!" + DATA[1:], DATA + b"larger model"):
+            file.write_bytes(personal)
+            os.utime(file, ns=(stamp, stamp + 1))
+            self.assertIn("custom voice files in whisper", self.command("status"))
+            self.assertIn("custom voice files in whisper", self.command("install"))
+            self.assertIn("whisper", self.command("remove", False))
+            self.assertEqual(file.read_bytes(), personal)
+            self.assertEqual(marker.read_bytes(), record)
+        self.assertEqual(sum(url.endswith(SHA) for url, _ in self.http.requests), 1)
+        file.write_bytes(DATA)
+        os.utime(file, ns=(stamp, stamp + 1))
+        self.assertIn("installed", self.command("install"))
+        self.assertIn("installed", self.command("status"))
+
+    def test_old_receipt_names_follow_the_same_ownership_rule(self):
+        self.serve()
+        old = self.active / "voices/previous.bin"
+        old.parent.mkdir()
+        old.write_bytes(b"previous")
+        stamp = old.stat().st_mtime_ns
+        marker = self.active / voice.MANAGED
+        marker.write_text(f"yantrik-voice-v1 whisper\n{voice.sha(old)} voices/previous.bin {stamp}\n")
+        old.write_bytes(b"personal")
+        os.utime(old, ns=(stamp, stamp + 1))
+        self.assertIn("custom", self.command("install"))
+        self.assertIn("whisper", self.command("remove", False))
+        self.assertEqual(old.read_bytes(), b"personal")
+        os.utime(old, ns=(stamp, stamp))
+        self.assertIn("offer=", self.command("status"))
+        self.assertIn("installed", self.command("install"))
+        self.assertFalse(old.exists())
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
+
+    def test_predecessor_does_not_override_a_different_receipt(self):
+        self.models.prepare()
+        file = self.active / "config.json"
+        file.write_bytes(DATA)
+        stamp = file.stat().st_mtime_ns
+        voice.mark("whisper", self.active, self.models.groups["whisper"], self.models.state)
+        file.write_bytes(b"earlier release")
+        os.utime(file, ns=(stamp, stamp + 1))
+        with patch.object(voice, "PREDECESSORS", (("whisper/config.json", voice.sha(file)),)):
+            self.assertEqual(self.models.inspect(verify=True), ({}, ["whisper"]))
+            with self.assertRaisesRegex(voice.Pause, "whisper"):
+                self.models.remove()
+        self.assertEqual(file.read_bytes(), b"earlier release")
+
+    def test_bad_marker_is_rebuilt_only_over_verified_files(self):
+        self.serve()
+        file = self.active / "config.json"
+        marker = self.active / voice.MANAGED
+        file.write_bytes(DATA)
+        marker.write_bytes(b"torn")
+        self.assertIn("installed", self.command("install"))
+        self.assertIn("installed", self.command("status"))
+        self.assertEqual(self.http.requests, [("/nightly/release.signed", None)])
+        marker.write_bytes(b"torn")
+        file.write_bytes(b"mine")
+        self.assertIn("custom", self.command("install"))
+        self.assertIn("Nothing removed", self.command("remove", False))
+        self.assertEqual(file.read_bytes(), b"mine")
+
+    def test_unreadable_marker_on_matching_files_is_replaced(self):
+        self.serve()
+        self.command("install")
+        marker = self.active / voice.MANAGED
+        marker.chmod(0)
+        self.assertIn("installed", self.command("install"))
+        self.assertIn("installed", self.command("status"))
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(sum(url.endswith(SHA) for url, _ in self.http.requests), 1)
+
+    def test_obsolete_staged_file_cannot_be_activated_or_discarded_if_replaced(self):
+        self.serve()
+        self.models.prepare()
+        stage = self.models.state / "whisper"
+        stage.mkdir()
+        old = stage / "old.bin"
+        old.write_bytes(b"previous")
+        stamp = old.stat().st_mtime_ns
+        voice.mark("whisper", stage, {"old.bin": (voice.sha(old), 8)}, self.models.state)
+        old.write_bytes(b"personal")
+        os.utime(old, ns=(stamp, stamp + 1))
+        self.assertIn(".voice/whisper", self.command("install", False))
+        self.assertIn(".voice/whisper", self.command("remove", False))
+        self.assertEqual(old.read_bytes(), b"personal")
+        old.write_bytes(b"previous")
+        os.utime(old, ns=(stamp, stamp + 1))
+        self.assertIn("installed", self.command("install"))
+        self.assertFalse((self.active / "old.bin").exists())
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
+
+    def test_receipt_sync_failure_preserves_previous_marker(self):
+        self.models.prepare()
+        marker = self.active / voice.MANAGED
+        previous = f"yantrik-voice-v1 whisper\n{SHA} config.json 0\n".encode()
+        marker.write_bytes(previous)
+        (self.active / "config.json").write_bytes(DATA)
+        with patch.object(voice.os, "fsync", side_effect=OSError("sync failed")), self.assertRaises(OSError):
+            voice.mark("whisper", self.active, self.models.groups["whisper"], self.models.state)
+        self.assertEqual(marker.read_bytes(), previous)
+        self.assertFalse(list(self.models.state.iterdir()))
+
+    def test_foreign_staging_entry_names_the_private_folder(self):
+        self.serve()
+        self.command("install")
+        stage = self.models.state / "whisper"
+        stage.mkdir()
+        (stage / "mine").write_bytes(b"personal")
+        self.assertIn(".voice/whisper", self.command("install", False))
+        self.assertIn(".voice/whisper", self.command("remove", False))
+        self.assertEqual((stage / "mine").read_bytes(), b"personal")
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
 
     def test_marker_does_not_authorize_unexpected_files_or_links(self):
         self.serve()
@@ -308,7 +439,11 @@ class Tests(unittest.TestCase):
         self.command("install")
         old = self.models.state / "whisper"
         shutil.copytree(self.active, old)
-        (old / "config.json").write_bytes(b"predecessor")
+        # An interrupted exchange keeps the predecessor's receipt and mtime.
+        file = old / "config.json"
+        stamp = file.stat().st_mtime_ns
+        file.write_bytes(b"predecessor")
+        os.utime(file, ns=(stamp, stamp))
         stale = self.part.parent / ("b" * 64)
         stale.write_bytes(b"partial")
         stale.with_suffix(".refused").touch()
@@ -339,6 +474,23 @@ class Tests(unittest.TestCase):
         self.assertIn("ready=", self.command("install"))
         self.assertEqual(self.http.requests[-1], ("/nightly/voice-" + SHA, None))
         self.assertFalse(list(self.part.parent.iterdir()))
+
+    def test_personal_replacement_during_download_survives(self):
+        self.serve()
+        self.http.hold = True
+        file = self.active / "config.json"
+        with subprocess.Popen([self.bin / "yantrik-update", "voice", "install"], env=self.env,
+                              stdout=subprocess.PIPE, text=True) as running:
+            for _ in range(100):
+                if self.part.exists() and self.part.stat().st_size:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(self.part.exists())
+            file.write_bytes(b"mine")
+            self.http.release.set()
+            self.assertIn("changed in whisper", running.communicate(timeout=6)[0])
+        self.assertIn("custom", self.command("install"))
+        self.assertEqual(file.read_bytes(), b"mine")
 
     def test_status_uses_metadata_install_checks_hashes(self):
         (self.active / "config.json").write_bytes(b"x" * len(DATA))

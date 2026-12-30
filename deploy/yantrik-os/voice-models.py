@@ -111,34 +111,64 @@ def is_part(path):
     return re.fullmatch(r"[a-f0-9]{64}(?:\.refused)?", path.name)
 
 
-def receipt(group, root, files):
-    # An inexpensive change detector for About. Only install decides whether
-    # the bytes are good, by comparing hashes against the signed index.
-    lines = [f"yantrik-voice-v1 {group}\n"]
-    for name, (digest, _) in files.items():
-        lines.append(f"{digest} {name} {(root / name).stat().st_mtime_ns}\n")
-    return "".join(lines).encode("ascii")
+def receipt(root, files):
+    return {name: (digest, (root / name).stat().st_mtime_ns)
+            for name, (digest, _) in files.items()}
+
+
+def read_receipt(root):
+    marker = root / MANAGED
+    if not os.path.lexists(marker):
+        return {}
+    safe(marker)  # A link or unsafe file is never an absent receipt.
+    try:
+        with marker.open("rb") as source:
+            record = source.read(8193)
+    except OSError:
+        return {}
+    lines = record.splitlines(keepends=True)
+    if (len(record) > 8192 or len(lines) < 2
+            or lines[0] != f"yantrik-voice-v1 {root.name}\n".encode()):
+        return {}
+    entries = {}
+    for line in lines[1:]:
+        match = re.fullmatch(rb"([0-9a-f]{64}) ((?:voices/)?[a-z][a-z0-9_.-]*) (-?[0-9]{1,20})\n", line)
+        if not match:
+            return {}
+        digest, name, stamp = match.groups()
+        name = name.decode("ascii")
+        if name in entries:
+            return {}
+        entries[name] = (digest.decode("ascii"), int(stamp))
+    return entries
 
 
 def mark(group, root, files, state):
     previous = check_tree(root, files)
-    record = receipt(group, root, files)
+    record = receipt(root, files)
     if record == previous:
         return
     with tempfile.NamedTemporaryFile(dir=state, delete=False) as tmp:
-        tmp.write(record)
-        os.fchmod(tmp.fileno(), 0o644)
-    os.replace(tmp.name, root / MANAGED)
-    sync(root / MANAGED)
+        try:
+            tmp.write(f"yantrik-voice-v1 {group}\n".encode("ascii"))
+            for name, (digest, stamp) in record.items():
+                tmp.write(f"{digest} {name} {stamp}\n".encode("ascii"))
+            os.fchmod(tmp.fileno(), 0o644)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, root / MANAGED)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
     sync(root)
 
 
 def check_tree(root, files):
     # Refuse custom directories, unexpected entries and symlinks, including
     # intermediate components. Only replace or remove an OS model directory.
-    expected = {root / f for f in files} | {root / MANAGED}
-    dirs = {p.parent for p in expected} | {root}
     safe(root, True)
+    recorded = read_receipt(root)
+    expected = {root / f for f in files.keys() | recorded.keys()} | {root / MANAGED}
+    dirs = {p.parent for p in expected} | {root}
     for directory_path in dirs:
         if directory_path != root:
             if not os.path.lexists(directory_path):
@@ -146,20 +176,59 @@ def check_tree(root, files):
             safe(directory_path, True)
         for p in directory_path.iterdir():
             if p not in expected and p not in dirs:
-                raise Pause("Keeping custom voice files in " + root.name + ".")
+                raise Pause(f"Keeping custom voice files in {folder(root)}.")
             safe(p, p in dirs)
-    marker = root / MANAGED
-    if not marker.exists():
-        return None
-    with marker.open("rb") as source:
-        record = source.read(8193)
-    lines = record.splitlines(keepends=True)
-    if (len(record) > 8192 or len(lines) < 2
-            or lines[0] != f"yantrik-voice-v1 {root.name}\n".encode()
-            or not all(re.fullmatch(rb"[0-9a-f]{64} (?:voices/)?[a-z][a-z0-9_.-]* -?[0-9]{1,20}\n", line)
-                       for line in lines[1:])):
-        raise Pause("Unrecognised voice marker in " + root.name + ".")
-    return record
+    return recorded
+
+
+def folder(root):
+    return ".voice/" + root.name if root.parent.name == ".voice" else root.name
+
+
+def owned(group, name, digest, meta, files, recorded):
+    # A receipt covers individual files. An unknown hash with a new mtime
+    # could be a personal model copied over ours, even at the exact same size.
+    if name in files and digest == files[name][0]:
+        return True
+    if not recorded:
+        return (f"{group}/{name}", digest) in PREDECESSORS
+    return name in recorded and (digest == recorded[name][0] or meta.st_mtime_ns == recorded[name][1])
+
+
+def inventory(root, files):
+    recorded = check_tree(root, files)
+    present = {}
+    for name in files.keys() | recorded.keys():
+        path = root / name
+        if path.exists():
+            present[name] = path.stat()
+    return recorded, present
+
+
+def fingerprint(index, recorded, present):
+    stamp = hashlib.sha256(index.encode())
+    for name, entry in sorted(recorded.items()):
+        stamp.update(f"{name}:{entry};".encode())
+    for name, meta in sorted(present.items()):
+        stamp.update(f"{name}:{meta.st_ino}:{meta.st_size}:{meta.st_ctime_ns};".encode())
+    return stamp.digest()
+
+
+def check_discard(root, files, *, staged):
+    recorded, present = inventory(root, files)
+    # Only private staging may hold unmarked, incomplete downloads. After
+    # an exchange it can also hold a marked predecessor. Protect both sides.
+    if not recorded:
+        if not staged and not all(matches(root / f, *spec) for f, spec in files.items()):
+            raise Pause(f"Keeping custom voice files in {folder(root)}.")
+        return recorded
+    for name, meta in present.items():
+        if name in recorded and meta.st_mtime_ns == recorded[name][1]:
+            continue
+        digest = sha(root / name) if meta.st_size <= 700_000_000 else None
+        if not owned(root.name, name, digest, meta, files, recorded):
+            raise Pause(f"Keeping custom voice files in {folder(root)}.")
+    return recorded
 
 
 class Models:
@@ -171,6 +240,7 @@ class Models:
         self.session = None
         self.lock_fd = None
         self.transfers = {}
+        self.checked = {}
         # Parse the very bytes that are compared with the signed digest.
         with index.open("rb") as source:
             data = source.read(8193)
@@ -193,53 +263,55 @@ class Models:
 
     def inspect(self, verify=False):
         needed, kept = {}, []
+        if verify:
+            self.checked.clear()
         for group, files in self.groups.items():
             active = self.root / group
             if not os.path.lexists(active):
                 needed[group] = files
                 continue
             try:
-                managed = check_tree(active, files)
+                recorded, present = inventory(active, files)
             except Pause:
                 kept.append(group)
                 continue
             # A legacy tiny or a custom recogniser can have the same names.
             # Remember a rejected tree only until it or the signed list changes.
             marker = self.root / (".voice-kept-" + group)
-            stamp = hashlib.sha256(self.index.encode())
-            present = {}
-            for name in files:
-                path = active / name
-                if path.exists():
-                    meta = path.stat()
-                    stamp.update(f"{name}:{meta.st_ino}:{meta.st_size}:{meta.st_ctime_ns};".encode())
-                    present[name] = meta.st_size
-            if not verify and not managed and os.path.lexists(marker):
+            stamp = fingerprint(self.index, recorded, present)
+            if not verify and recorded and any(
+                    name not in recorded or meta.st_mtime_ns != recorded[name][1]
+                    for name, meta in present.items()):
+                kept.append(group)
+                continue
+            if not verify and not recorded and os.path.lexists(marker):
                 safe(marker)
                 with marker.open("rb") as source:
-                    if source.read(33) == stamp.digest():
+                    if source.read(33) == stamp:
                         kept.append(group)
                         continue
-            complete = all(present.get(f) == size for f, (_, size) in files.items())
+            complete = present.keys() == files.keys() and all(
+                present[f].st_size == size for f, (_, size) in files.items())
             if not verify and complete:
-                complete = managed == receipt(group, active, files)
+                complete = recorded == receipt(active, files)
             if verify:
                 custom = False
-                for name, size in present.items():
-                    digest = sha(active / name) if size <= 700_000_000 else None
-                    if digest != files[name][0]:
+                for name, meta in present.items():
+                    digest = sha(active / name) if meta.st_size <= 700_000_000 else None
+                    if name not in files or digest != files[name][0]:
                         complete = False
-                        if not managed and (f"{group}/{name}", digest) not in PREDECESSORS:
+                        if not owned(group, name, digest, meta, files, recorded):
                             custom = True
                             break
                 if custom:
                     with tempfile.NamedTemporaryFile(dir=self.state, delete=False) as tmp:
-                        tmp.write(stamp.digest())
+                        tmp.write(stamp)
                         os.fchmod(tmp.fileno(), 0o644)
                     os.replace(tmp.name, marker)
                     kept.append(group)
                     continue
                 marker.unlink(missing_ok=True)
+                self.checked[group] = stamp
             if not complete:
                 needed[group] = files
         return needed, kept
@@ -379,7 +451,10 @@ fetch_whole "$@" </dev/null
         for group, files in needed.items():
             stage = self.state / group
             directory(stage)
-            check_tree(stage, files)
+            if check_discard(stage, files, staged=True).keys() - files.keys():
+                # Never activate obsolete receipt entries alongside new pins.
+                shutil.rmtree(stage)
+                directory(stage)
             for name, (digest, size) in files.items():
                 dest = stage / name
                 directory(dest.parent)
@@ -410,13 +485,19 @@ fetch_whole "$@" </dev/null
         for group, files in self.groups.items():
             if group in kept:
                 continue
+            active = self.root / group
+            # A person may replace a model during a long transfer. Recheck
+            # before adopting or exchanging the tree we verified earlier.
+            current = fingerprint(self.index, *inventory(active, files)) if os.path.lexists(active) else None
+            if current != self.checked.get(group):
+                raise Pause(f"Voice files changed in {group}. Check again.")
             if group in needed:
                 stage = self.state / group
                 mark(group, stage, files, self.state)
-                swap(stage, self.root / group, files)
+                swap(stage, active, files)
             else:
                 # Adopt an unmarked set only after verifying every file.
-                mark(group, self.root / group, files, self.state)
+                mark(group, active, files, self.state)
         self.cleanup(kept)
         self.ready(kept)
 
@@ -427,7 +508,7 @@ fetch_whole "$@" </dev/null
             stage = self.state / group
             if group in kept or not os.path.lexists(stage):
                 continue
-            check_tree(stage, files)
+            check_discard(stage, files, staged=True)
             sync(self.root)
             sync(self.state)
             shutil.rmtree(stage)
@@ -446,16 +527,14 @@ fetch_whole "$@" </dev/null
         for group, files in self.groups.items():
             active = self.root / group
             stage = self.state / group
-            try:
-                if os.path.lexists(stage):
-                    check_tree(stage, files)
-                if os.path.lexists(active):
-                    managed = check_tree(active, files)
-                    if not managed and not all(matches(active / f, *spec) for f, spec in files.items()):
-                        kept.append(group)
-                plan.append((active, stage))
-            except Pause:
-                kept.append(group)
+            for root in (stage, active):
+                if not os.path.lexists(root):
+                    continue
+                try:
+                    check_discard(root, files, staged=root == stage)
+                except Pause:
+                    kept.append(folder(root))
+            plan.append((active, stage))
         if os.path.lexists(self.parts):
             safe(self.parts, True)
             for part in self.parts.iterdir():
