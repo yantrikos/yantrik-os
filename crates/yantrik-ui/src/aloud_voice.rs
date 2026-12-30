@@ -126,7 +126,7 @@ pub fn unavailable() -> Option<&'static str> {
 /// The files that the natural voice needs, all read-only on the machine: the model and its voice, the runtime that the hearing worker
 /// brings, the worker's own program and `espeak-ng`. Where one is missing nothing changes for anybody.
 const NATURAL_FILES: [&str; 5] = [
-    "/opt/yantrik/models/kokoro/model_quantized.onnx",
+    "/opt/yantrik/models/kokoro/model_uint8.onnx",
     "/opt/yantrik/models/kokoro/voices/af_heart.bin",
     "/opt/yantrik/lib/hearing/libonnxruntime.so",
     "/usr/lib/yantrik/yantrik-speaking",

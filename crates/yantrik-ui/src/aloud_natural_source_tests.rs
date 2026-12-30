@@ -8,14 +8,21 @@ fn between<'a>(src: &'a str, from: &str, to: &str) -> &'a str {
 }
 
 #[test]
-fn the_voice_loads_when_the_person_presses_to_speak_and_at_no_other_time() {
+fn the_voice_loads_when_the_ears_are_ready_or_the_microphone_has_closed_and_at_no_other_time() {
     let voice = include_str!("voice.rs");
+    // The press loads nothing itself: the ears are loading and the memory is read once the ears are there, not in the same second.
     let press = between(voice, "pub fn press(", "\n    }\n");
-    let at = press.find("crate::aloud_shell::prepare_voice()").expect("the press loads the voice");
-    assert!(at < press.find("std::thread::Builder::new().name(\"voice-turn\"").unwrap(), "beside the ears, before they start");
-    assert!(at > press.find("is_on()").unwrap(), "not in Private mode");
-    assert!(at > press.find("is_locked()").unwrap(), "not on a locked screen");
-    assert_eq!(voice.matches("prepare_voice(").count(), 1);
+    assert!(!press.contains("prepare_voice("), "the press does not start the voice: {press}");
+    let body = between(voice, "fn recognize(", "\n}\n");
+    assert_eq!(body.matches("prepare_voice(").count(), 2, "when the ears are ready, and when the microphone has closed");
+    let begin = body.find("hearing::begin(").unwrap();
+    let first = body.find("prepare_voice(").unwrap();
+    let last = body.rfind("prepare_voice(").unwrap();
+    assert!(begin < first && first < last, "after the ears were asked to load");
+    assert!(body[..first].rfind("turn.loaded()").is_some_and(|at| first - at < 120), "the first is when the ears are ready");
+    assert!(body.rfind("drop(input)").unwrap() < last && last < body.find("turn.finish(").unwrap(), "the second is after the microphone closed");
+    assert!(body[last - 80..last].contains("!prepared"), "and only if the first did not come");
+    assert_eq!(voice.matches("prepare_voice(").count(), 2);
     // Nowhere else is it started: not at sign-in, not by the speaker, not by a mind.
     for (name, src) in [("main.rs", include_str!("main.rs")), ("aloud_shell.rs", include_str!("aloud_shell.rs")), ("streaming.rs", include_str!("streaming.rs"))] {
         let uses = src.matches("prepare_voice(").count() + src.matches("aloud_voice::prepare(").count() + src.matches(".keeper()").count();
@@ -90,7 +97,7 @@ fn nothing_is_spoken_while_the_lock_is_asked_for_or_up_the_worker_included() {
 fn the_end_of_the_shell_ends_the_workers_with_the_voices_and_a_stop_leaves_the_worker_alone() {
     let shell = include_str!("aloud_shell.rs");
     let end = between(shell, "pub fn shutdown()", "\n}\n");
-    assert!(end.contains("quiet();") && end.contains("voice().end_all(std::time::Duration::from_secs(1))"), "{end}");
+    assert!(end.contains("quiet();") && end.contains("voice().end_all(until.saturating_duration_since(std::time::Instant::now()))") && end.contains("crate::voice::wait_until(until)"), "{end}");
     let natural = include_str!("aloud_natural.rs");
     let end_all = between(natural, "pub fn end_all(", "\n    }\n");
     assert!(end_all.contains("self.keeper.clone()") && end_all.contains("self.piper.end_all(limit)") && end_all.contains("worker.join()"), "{end_all}");

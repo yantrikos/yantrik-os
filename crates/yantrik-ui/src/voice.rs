@@ -142,8 +142,6 @@ impl Voice {
         let chosen = mind();
         ui.set_voice_state(PREPARING);
         ui.set_voice_transcribed("".into());
-        // The natural voice loads beside the ears, so that it is ready when the answer comes (#2111, 1b).
-        crate::aloud_shell::prepare_voice();
         MIC_OPEN.store(true, Ordering::SeqCst);
         ui.set_voice_active(true);
         let config = config.clone();
@@ -411,6 +409,8 @@ fn recognize(
     );
     let mut held_ms = None;
     let mut loading = Ok(());
+    // The natural voice loads beside the ears, after them: when they are ready, or when the microphone has closed (#2111, 1b).
+    let mut prepared = false;
     let stop = listen_keyed(
         &mut utterance,
         &mut last_voice,
@@ -424,6 +424,10 @@ fn recognize(
         || {
             lookout.poll(Instant::now());
             loading = turn.check_load();
+            if !prepared && turn.loaded() {
+                prepared = true;
+                crate::aloud_shell::prepare_voice();
+            }
             if ticket.valid() && loading.is_ok() { input.read() } else { MicRead::Closed }
         },
     );
@@ -431,6 +435,9 @@ fn recognize(
     let rate = input.rate;
     drop(input);
     drop(capture);
+    if !prepared && loading.is_ok() {
+        crate::aloud_shell::prepare_voice();
+    }
     loading?;
     // Quiet before the first word is counted in the detector's own frames, not digital zeros.
     let quiet_before_ms = utterance.quiet_before_ms();
