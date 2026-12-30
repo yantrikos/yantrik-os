@@ -33,6 +33,8 @@ pub(crate) struct World {
     /// What the worker takes (ms) and makes (ms of sound) for the sentence it is asked when it has loaded.
     pub(crate) probe_takes: AtomicU64,
     pub(crate) probe_sound_ms: AtomicU64,
+    /// The first line does not come in its time.
+    pub(crate) probe_times_out: AtomicBool,
     /// The length of the sound of every other sentence, in ms (0: a few bytes, far under two seconds).
     pub(crate) sentence_sound_ms: AtomicU64,
     /// Every number the keeper told as measured.
@@ -49,6 +51,9 @@ impl Speaker for Fake {
                     return Err(Error::Cancelled);
                 }
                 std::thread::sleep(Duration::from_millis(2));
+            }
+            if self.0.probe_times_out.load(SeqCst) {
+                return Err(Error::Timeout);
             }
             return Ok(vec![0; self.0.probe_sound_ms.load(SeqCst) as usize * 48]);
         }
@@ -111,6 +116,7 @@ pub(crate) fn world() -> Arc<World> {
         die_at: 0.into(),
         probe_takes: 0.into(),
         probe_sound_ms: 2000.into(),
+        probe_times_out: false.into(),
         sentence_sound_ms: 0.into(),
         measured: Default::default(),
     })
@@ -122,12 +128,12 @@ pub(crate) fn keeper(w: &Arc<World>, retry_ms: u64, speed: u32) -> Arc<Keeper> {
 
 /// As `keeper`, with the memory read at most once in `memory_every` (the others read it at every look, so that a test can change it).
 pub(crate) fn keeper_reading(w: &Arc<World>, retry_ms: u64, speed: u32, memory_every: Duration) -> Arc<Keeper> {
-    keeper_timed(w, Timing { retry_after: Duration::from_millis(retry_ms), watch_every: Duration::from_millis(5), clock_speed: speed, memory_every, work_speed: 1 })
+    keeper_timed(w, Timing { retry_after: Duration::from_millis(retry_ms), watch_every: Duration::from_millis(5), clock_speed: speed, memory_every, work_speed: 1, slow_for: aloud_pick::SLOW_FOR })
 }
 
 /// A keeper whose work counts a hundred times faster than the clock when its speed is measured: the work of 15 ms is one of 1.5 s.
 pub(crate) fn keeper_measuring(w: &Arc<World>) -> Arc<Keeper> {
-    keeper_timed(w, Timing { retry_after: Duration::from_secs(600), watch_every: Duration::from_millis(5), clock_speed: 1, memory_every: Duration::ZERO, work_speed: 100 })
+    keeper_timed(w, Timing { retry_after: Duration::from_secs(600), watch_every: Duration::from_millis(5), clock_speed: 1, memory_every: Duration::ZERO, work_speed: 100, slow_for: aloud_pick::SLOW_FOR })
 }
 
 fn keeper_timed(w: &Arc<World>, timing: Timing) -> Arc<Keeper> {
@@ -594,21 +600,73 @@ fn probed(w: &Arc<World>, takes: u64) -> Arc<Keeper> {
 }
 
 #[test]
-fn a_machine_that_makes_less_than_one_and_six_tenths_seconds_of_sound_for_each_second_of_work_does_not_use_the_voice() {
+fn three_slow_first_lines_at_three_presses_make_the_machine_too_slow_and_one_only_this_answer() {
     let w = world();
-    let k = probed(&w, 15); // 2 s of sound in 1.5 s: 1.3 for each second
-    assert!(k.too_slow());
-    assert!(!k.ready() && !k.eligible(), "the worker ends, and the row says Lessac");
+    let k = probed(&w, 21); // 2 s of sound in 2.1 s: under 1 for each second
+    assert!(!k.ready() && !k.facts(true).held, "the worker ends: this answer is Lessac's");
     assert_eq!(w.dropped.load(SeqCst), 1);
-    assert_eq!(k.facts(true).held, false);
-    assert_eq!(aloud_pick::choose(&k.facts(true)), aloud_pick::Maker::Piper, "the first answer is Lessac's, whole");
+    assert!(!k.too_slow() && k.eligible(), "one busy moment is not a slow machine");
     let number = w.measured.lock().unwrap()[0];
-    assert!((1.0..1.4).contains(&number), "{number}");
-    // Not loaded again until the desktop starts anew.
-    k.prepare();
+    assert!((0.6..1.0).contains(&number), "{number}");
+    for press in 2..=3 {
+        k.prepare();
+        wait_for("the next press loads and measures again", || w.dropped.load(SeqCst) == press);
+        wait_for("it is over", || !k.facts(true).held);
+    }
+    assert!(k.too_slow() && !k.eligible(), "and the row says Lessac");
+    assert_eq!(aloud_pick::choose(&k.facts(true)), aloud_pick::Maker::Piper, "the first answer is Lessac's, whole");
     k.prepare();
     std::thread::sleep(Duration::from_millis(40));
-    assert_eq!(w.starts.load(SeqCst), 1);
+    assert_eq!(w.starts.load(SeqCst), 3, "not loaded again");
+    // "Try it" measures anew: the machine was busy, and is not now.
+    w.probe_takes.store(5, SeqCst);
+    k.measure_anew();
+    k.prepare();
+    wait_for("the voice is back", || k.ready());
+    assert!(!k.too_slow() && k.eligible());
+}
+
+#[test]
+fn a_first_line_without_a_sound_says_nothing_about_the_machine() {
+    let w = world();
+    w.probe_sound_ms.store(0, SeqCst);
+    let k = probed(&w, 1);
+    wait_for("it is used", || k.ready());
+    assert!(w.measured.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_first_line_that_does_not_come_in_its_time_is_a_slow_one_and_no_failure() {
+    let w = world();
+    w.probe_times_out.store(true, SeqCst);
+    let k = keeper_measuring(&w);
+    for press in 1..=3 {
+        assert!(!k.too_slow());
+        k.prepare();
+        wait_for("measured", || w.dropped.load(SeqCst) == press && !k.facts(true).held);
+    }
+    assert!(k.too_slow(), "three in a row; as a failure it would rest ten minutes and be tried for ever");
+}
+
+/// The one who waits for the worker asks the queue whether the turn lives, and the queue asks the keeper: never with the lock held.
+#[test]
+fn nothing_is_asked_of_the_queue_while_the_keeper_is_locked() {
+    let w = world();
+    w.start_hangs.store(true, SeqCst);
+    let k = keeper(&w, 1000, 1);
+    k.prepare();
+    let stood_still = AtomicBool::new(false);
+    k.wait_ready(Duration::from_millis(60), &|| {
+        let (said, heard) = std::sync::mpsc::channel();
+        let other = k.clone();
+        std::thread::spawn(move || said.send(other.ready()));
+        if heard.recv_timeout(Duration::from_millis(500)).is_err() {
+            stood_still.store(true, SeqCst);
+        }
+        true
+    });
+    w.start_hangs.store(false, SeqCst);
+    assert!(!stood_still.load(SeqCst), "a thread that asked the keeper meanwhile got no answer");
 }
 
 #[test]

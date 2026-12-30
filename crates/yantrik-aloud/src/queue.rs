@@ -248,6 +248,8 @@ impl Aloud {
             }
             return false;
         }
+        // Asked before the queue is locked: the voice has a lock of its own, and asks the queue whether a turn lives while it holds it.
+        let short_first = self.shared.voice.short_first();
         let mut st = self.shared.lock();
         if st.closed || st.epoch != epoch {
             return false;
@@ -255,7 +257,7 @@ impl Aloud {
         // The first sentence of a turn, when it is long and the voice asks for it, is two entries: judged whole above, cut here.
         let first = st.came == 0;
         st.came += 1;
-        let parts = if first && self.shared.voice.short_first() { crate::first::first_parts(&sentence) } else { vec![sentence] };
+        let parts = if first && short_first { crate::first::first_parts(&sentence) } else { vec![sentence] };
         for text in parts {
             st.todo.push_back(Item { text, notice, first });
         }

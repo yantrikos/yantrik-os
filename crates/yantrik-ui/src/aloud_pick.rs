@@ -73,13 +73,49 @@ pub fn turn_open(since_press: Duration, answered: bool) -> bool {
 /// With no answer at all, a worker that was loaded for a press stays this long.
 pub const NO_ANSWER: Duration = Duration::from_secs(180);
 
-/// Under this many seconds of sound for each second of work, a machine is too slow for the natural voice (measured on the first line
-/// that the worker says, and again on long sentences).
-pub const MIN_SPEED: f32 = 1.6;
-/// A sentence with at least this many seconds of sound is judged while the answer is made; `SLOW_IN_A_ROW` of them in a row, each made
-/// more slowly than it is long, make the machine too slow for the next answer.
+/// Under this many seconds of sound for each second of work, the first line that the worker says was slow. It is a short one and the first,
+/// so it is dearer than a sentence of an answer: 1.75 to 2.1 where long sentences come at 2.3 to 2.65 (measured with the real model).
+pub const MIN_SPEED: f32 = 1.2;
+/// A sentence with at least this many seconds of sound is judged while the answer is made.
 pub const JUDGED_FROM: f32 = 2.0;
 pub const SLOW_IN_A_ROW: u32 = 3;
+/// A machine found too slow is tried again after this long: it may have been busy, or on battery, and many are not started anew for weeks.
+pub const SLOW_FOR: Duration = Duration::from_secs(6 * 3600);
+
+/// What is known of this machine's speed. One slow moment is not a slow machine: `SLOW_IN_A_ROW` first lines, at as many presses, or as many
+/// long sentences, each made more slowly than it is long.
+#[derive(Default)]
+pub struct Pace {
+    lines: u32,
+    sentences: u32,
+    slow_until: Option<Instant>,
+}
+
+impl Pace {
+    /// A first line was made at `speed` (`None`: not in its time). Whether the voice is used for this press.
+    pub fn first_line(&mut self, speed: Option<f32>, now: Instant, slow_for: Duration) -> bool {
+        let fast = speed.is_some_and(|s| s >= MIN_SPEED);
+        self.lines = if fast { 0 } else { self.lines + 1 };
+        self.judge(self.lines, now, slow_for);
+        fast
+    }
+
+    /// A long sentence of an answer was made at `speed`.
+    pub fn sentence(&mut self, speed: f32, now: Instant, slow_for: Duration) {
+        self.sentences = if speed >= 1.0 { 0 } else { self.sentences + 1 };
+        self.judge(self.sentences, now, slow_for);
+    }
+
+    fn judge(&mut self, in_a_row: u32, now: Instant, slow_for: Duration) {
+        if in_a_row >= SLOW_IN_A_ROW {
+            *self = Pace { slow_until: Some(now + slow_for), ..Pace::default() };
+        }
+    }
+
+    pub fn too_slow(&self, now: Instant) -> bool {
+        self.slow_until.is_some_and(|until| now < until)
+    }
+}
 /// What Settings says where the machine is too slow.
 pub const TOO_SLOW: &str = "This computer is too slow for the natural voice, so Lessac reads.";
 

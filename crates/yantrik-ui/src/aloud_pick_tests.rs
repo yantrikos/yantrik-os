@@ -123,6 +123,35 @@ fn the_speed_is_the_seconds_of_sound_for_each_second_of_work_and_the_row_says_wh
     assert!((speed(two_seconds, Duration::from_secs(1)) - 2.0).abs() < 0.01);
     assert!((speed(two_seconds, Duration::from_millis(1250)) - 1.6).abs() < 0.01);
     assert!(speed(0, Duration::ZERO) == 0.0, "no sound is no speed, and no work is no division by zero");
-    assert_eq!((MIN_SPEED, JUDGED_FROM, SLOW_IN_A_ROW), (1.6, 2.0, 3));
+    assert_eq!((MIN_SPEED, JUDGED_FROM, SLOW_IN_A_ROW), (1.2, 2.0, 3));
     assert_eq!(TOO_SLOW, "This computer is too slow for the natural voice, so Lessac reads.");
+}
+
+#[test]
+fn one_slow_moment_is_not_a_slow_machine_and_a_slow_machine_is_tried_again_after_hours() {
+    let (now, hours) = (Instant::now(), SLOW_FOR);
+    let mut pace = Pace::default();
+    assert!(!pace.first_line(Some(1.1), now, hours), "Lessac for this answer");
+    assert!(!pace.first_line(None, now, hours), "one that does not come in its time is slow too");
+    assert!(!pace.too_slow(now));
+    assert!(pace.first_line(Some(1.75), now, hours), "a fast one starts the count again");
+    for _ in 0..2 {
+        pace.first_line(Some(0.9), now, hours);
+    }
+    assert!(!pace.too_slow(now));
+    pace.first_line(Some(0.9), now, hours);
+    assert!(pace.too_slow(now) && pace.too_slow(now + hours - Duration::from_secs(1)));
+    assert!(!pace.too_slow(now + hours), "a machine that was busy, or on battery");
+    // Then it takes three again.
+    let later = now + hours;
+    pace.first_line(Some(0.9), later, hours);
+    assert!(!pace.too_slow(later));
+    // Long sentences count for themselves.
+    let mut pace = Pace::default();
+    for speed in [0.9, 0.9, 1.0, 0.9, 0.9] {
+        pace.sentence(speed, now, hours);
+    }
+    assert!(!pace.too_slow(now));
+    pace.sentence(0.5, now, hours);
+    assert!(pace.too_slow(now));
 }

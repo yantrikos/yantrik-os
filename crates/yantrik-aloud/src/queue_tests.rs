@@ -341,3 +341,44 @@ fn a_turn_made_quiet_between_the_parts_says_neither_the_rest_nor_anything_after_
     assert!(voice.said.lock().unwrap().is_empty());
     assert!(!aloud.speaking());
 }
+
+/// A voice whose `short_first` waits for another thread that asks the queue whether a turn lives: what a voice does that has a lock of its
+/// own, held by the thread that waits for its worker (#2111, review of round 3: everything stood still).
+struct Asks {
+    aloud: std::sync::OnceLock<crate::Aloud>,
+    stood_still: std::sync::atomic::AtomicBool,
+}
+
+impl crate::Voice for Asks {
+    fn make(&self, _: &str, _: &dyn Fn() -> bool) -> Result<crate::Sound, String> {
+        Err("no sound here".into())
+    }
+    fn play(&self, _: &crate::Sound, _: &dyn Fn() -> bool) {}
+    fn stop(&self) {}
+    fn short_first(&self) -> bool {
+        let Some(aloud) = self.aloud.get().cloned() else { return false };
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.send(aloud.speaking()));
+        if heard.recv_timeout(Duration::from_millis(500)).is_err() {
+            self.stood_still.store(true, Ordering::SeqCst);
+        }
+        true
+    }
+}
+
+struct Open;
+impl crate::Gate for Open {
+    fn may_speak(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn the_voice_is_not_asked_anything_while_the_queue_is_locked() {
+    let voice = std::sync::Arc::new(Asks { aloud: Default::default(), stood_still: Default::default() });
+    let aloud = crate::Aloud::new(voice.clone(), std::sync::Arc::new(Open));
+    let _ = voice.aloud.set(aloud.clone());
+    let epoch = aloud.begin_for_test();
+    assert!(aloud.enqueue(epoch, "A sentence.".into()));
+    assert!(!voice.stood_still.load(Ordering::SeqCst), "a thread that asked the queue meanwhile got no answer");
+}

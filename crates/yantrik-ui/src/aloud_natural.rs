@@ -53,6 +53,7 @@ impl<P: Voice + Ending> NaturalVoice<P> {
             answers.generation()
         };
         *self.trying.lock().unwrap_or_else(|e| e.into_inner()) = Some(generation);
+        self.keeper.measure_anew();
         self.keeper.prepare();
     }
 
