@@ -126,7 +126,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<SystemMonitor>) 
         }
         Command::Ended { outcome } => match outcome {
             Ok(observed) => {
-                tracing::info!("{}", observed.sentence());
+                tracing::info!("a process was ended");
                 m.failure = None;
                 m.ended = Some(observed);
                 fx.changed(PART_NOTICE);
@@ -192,7 +192,7 @@ fn due(m: &mut Model, fx: &Effects<SystemMonitor>) -> bool {
 /// answered to whoever asked, so the two cannot come away with different accounts. A button's
 /// refusal is a notice, not a refused command (whose effects would be dropped).
 fn not_ended(m: &mut Model, reason: String, fx: &mut Effects<SystemMonitor>) {
-    tracing::warn!("Kill failed: {reason}");
+    tracing::warn!(len = reason.len(), "a kill did not end its process");
     m.failure = Some(reason.clone());
     fx.changed(PART_NOTICE);
     fx.settle(Err(Refused::new("not_ended", reason)));

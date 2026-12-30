@@ -105,8 +105,8 @@ fn show_on_ui_thread(osd: Osd, restore: Option<String>) {
                     w.window().set_fullscreen(false);
                     *slot = Some(w);
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "no on-screen display window");
+                Err(_) => {
+                    tracing::warn!("no on-screen display window");
                     return false;
                 }
             }
@@ -116,8 +116,8 @@ fn show_on_ui_thread(osd: Osd, restore: Option<String>) {
         let was_up = w.window().is_visible();
         match w.show() {
             Ok(()) => !was_up,
-            Err(e) => {
-                tracing::warn!(error = %e, "could not show the on-screen display");
+            Err(_) => {
+                tracing::warn!("could not show the on-screen display");
                 false
             }
         }

@@ -14,10 +14,10 @@ use crate::store::{file, Library, ALL, FAVORITES};
 pub(super) fn write(m: &mut Model, fx: &mut Fx, after: After, restore: Restore) {
     let bytes = match file::encode(&m.library) {
         Ok(bytes) => bytes,
-        Err(why) => {
+        Err(_why) => {
             // Nothing can be written that cannot be encoded; the change is taken back as a write
             // that did not finish would be.
-            tracing::error!(error = %why, "the library could not be encoded");
+            tracing::error!("the library could not be encoded");
             did_not_finish(m, after, &restore, fx);
             return;
         }
@@ -53,8 +53,8 @@ pub(super) fn update(m: &mut Model, command: Command, fx: &mut Fx) {
                     if m.lane.spend(write.ticket) {
                         match on_disk {
                             Ok(library) => take_back(m, library, &write.restore, fx),
-                            Err(e) => {
-                                tracing::warn!(error = %e, "the library could not be read back");
+                            Err(_e) => {
+                                tracing::warn!("the library could not be read back");
                             }
                         }
                     }

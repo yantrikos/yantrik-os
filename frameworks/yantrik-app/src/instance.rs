@@ -145,7 +145,14 @@ pub fn present_running(app_name: &str) {
             "Already running; asked it to show its window, and it did"
         ),
         Some(said) => {
-            tracing::warn!(app = app_name, answer = ?answered, "{said}");
+            tracing::warn!(
+                app = app_name,
+                kind = match &answered {
+                    crate::present::Presented::Refused(why) | crate::present::Presented::Unanswered(why) => yantrik_ipc_transport::service_kind(why),
+                    _ => "other",
+                },
+                "the running copy did not take the hand-over"
+            );
             // Also on stderr, for a person who started it from a terminal and reads no log.
             eprintln!("{said}");
         }
@@ -164,7 +171,7 @@ fn claim_in(
         // `socket_dir` hands back its last candidate unchecked when it could prepare none, and a
         // directory that may be someone else's is no place to keep a file whose contents decide
         // whether we run. Running unguarded risks a second window; trusting it risks worse.
-        tracing::warn!(app = app_name, dir = %dir.display(), "Pid directory is not private to us; running unguarded");
+        tracing::warn!(app = app_name, "Pid directory is not private to us; running unguarded");
         return Some(InstanceGuard {
             path: PathBuf::new(),
             _lock: None,
@@ -180,7 +187,7 @@ fn claim_in(
         }
         Err(crate::lock::LockError::Io(e)) => {
             // The pid file below still guards; only the instant-race protection is lost.
-            tracing::warn!(app = app_name, error = %e, "Could not take the instance lock; the pid file alone guards");
+            tracing::warn!(app = app_name, kind = ?e.kind(), "Could not take the instance lock; the pid file alone guards");
             None
         }
     };
@@ -215,9 +222,9 @@ fn claim_in(
         Err(e) => {
             // Not being able to write the pid file is not a reason to refuse to run.
             if lock.is_some() {
-                tracing::warn!(app = app_name, error = %e, "Could not write pid file; the lock alone guards");
+                tracing::warn!(app = app_name, kind = ?e.kind(), "Could not write pid file; the lock alone guards");
             } else {
-                tracing::warn!(app = app_name, error = %e, "Could not write pid file or take the lock; running unguarded");
+                tracing::warn!(app = app_name, kind = ?e.kind(), "Could not write pid file or take the lock; running unguarded");
             }
             Some(InstanceGuard {
                 path: PathBuf::new(),

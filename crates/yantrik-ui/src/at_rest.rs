@@ -88,7 +88,7 @@ pub fn install(ui: &App) {
             // The one way off the lock is `unlocked()`, which takes the lock down first. Anything else that sets a screen while
             // it is up (a worker that ends late, a row left standing) finds the lock again before anything is drawn.
             if leaves_the_lock(shown, crate::session_lock::is_locked()) {
-                tracing::warn!(screen = shown, "a screen was set while the desktop is locked; the lock stays");
+                tracing::warn!(screen_id = shown, "a screen was set while the desktop is locked; the lock stays");
                 if let Some(ui) = weak.upgrade() {
                     ui.set_current_screen(LOCK_SCREEN);
                 }

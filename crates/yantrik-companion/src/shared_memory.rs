@@ -96,8 +96,8 @@ impl SharedMemory {
         let args = json!({ "query": query, "top_k": top_k.clamp(1, 20), "include": "all" });
         match self.call("recall", args) {
             Ok(result) => hits_from(&result),
-            Err(e) => {
-                tracing::debug!(error = %e, "shared memory: recall skipped");
+            Err(_e) => {
+                tracing::debug!("shared memory: recall skipped");
                 Vec::new()
             }
         }

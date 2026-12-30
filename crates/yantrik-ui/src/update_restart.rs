@@ -173,7 +173,7 @@ pub fn ask_if_waiting() {
             .action(LATER, "Later")
             .urgency(Level::Normal),
     );
-    tracing::info!(build = %w.build, windows = w.windows.len(), counted = w.counted, "told the person a restart is waiting");
+    tracing::info!(version = %w.build, windows = w.windows.len(), counted_count = w.counted, "told the person a restart is waiting");
 }
 
 /// One of the buttons, pressed. UI thread, from `wire::notifications::invoke_action` only, after

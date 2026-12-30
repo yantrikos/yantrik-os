@@ -173,7 +173,7 @@ impl Config {
                 // The file exists and does not say what it means. Falling back quietly would
                 // leave a person who wrote `"kind": "openai"` wondering why their prompts are
                 // going nowhere; a log line they can find is the least that is owed.
-                tracing::warn!("{} is not usable ({problem}); Studio drew placeholders instead", path.display());
+                tracing::warn!("the Studio config is not usable; Studio drew placeholders instead");
                 Config {
                     refused: Some(format!(
                         "{} was not used: {problem}. Studio draws placeholders until it is fixed.",

@@ -113,10 +113,10 @@ pub fn resolve_action(action_id: &str, installed_apps: &[DesktopEntry]) -> LensA
         .strip_prefix("launch:")
         .or_else(|| action_id.strip_prefix("exec:"))
     {
-        if let Some(shelf) = super::wire::dock::shelved(app).or_else(|| super::wire::dock::shelved_exec(app)) {
+        if let Some(_shelf) = super::wire::dock::shelved(app).or_else(|| super::wire::dock::shelved_exec(app)) {
             tracing::warn!(
                 action = %action_id,
-                "{} is not part of this build: {}", shelf.name, shelf.reason
+                "an app is not part of this build"
             );
             return LensAction::Noop;
         }

@@ -64,8 +64,8 @@ pub fn open(ui: &App, record: bool) {
         if slot.is_none() {
             match make() {
                 Ok(w) => *slot = Some(w),
-                Err(e) => {
-                    tracing::warn!(error = %e, "no capture bar window");
+                Err(_) => {
+                    tracing::warn!("no capture bar window");
                     return;
                 }
             }
@@ -77,8 +77,8 @@ pub fn open(ui: &App, record: bool) {
         // the mind's first (recorder::makes_way).
         w.set_recording(recorder::running_for_person());
         w.set_compact(width > 0.0 && width < COMPACT_BELOW);
-        if let Err(e) = w.show() {
-            tracing::warn!(error = %e, "could not show the capture bar");
+        if w.show().is_err() {
+            tracing::warn!("could not show the capture bar");
             return;
         }
         w.invoke_focus_bar();

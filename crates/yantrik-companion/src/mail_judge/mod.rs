@@ -219,7 +219,7 @@ pub fn turn_for(mem: &Memory, run: u64, generation: u64, conn: &Connection, now:
     let waiting = match judge::waiting_first(conn, now, HELD * 3) {
         Ok(w) => w,
         Err(e) => {
-            tracing::debug!(error = %e, "mail judge: the waiting mails could not be read");
+            tracing::warn!(kind = yantrik_kernel::store_kind(&e), "mail judge: the waiting mails could not be read");
             return None;
         }
     };
@@ -248,7 +248,7 @@ pub fn turn_for(mem: &Memory, run: u64, generation: u64, conn: &Connection, now:
     match wanted(conn, now, &Ask { generation, no_model, swept }) {
         Ok(w) => Some(w),
         Err(e) => {
-            tracing::debug!(error = %e, "mail judge: what is wanted could not be read");
+            tracing::warn!(kind = yantrik_kernel::store_kind(&e), "mail judge: what is wanted could not be read");
             None
         }
     }
@@ -258,7 +258,7 @@ pub fn turn_for(mem: &Memory, run: u64, generation: u64, conn: &Connection, now:
 /// the next turn.
 fn settle(conn: &Connection, w: &Waiting, outcome: &Outcome, now: f64) {
     if let Err(e) = judge::apply(conn, w, outcome, now) {
-        tracing::debug!(error = %e, "mail judge: an outcome was not written");
+        tracing::warn!(kind = yantrik_kernel::store_kind(&e), "mail judge: an outcome was not written");
     }
 }
 

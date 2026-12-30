@@ -96,7 +96,7 @@ fn with_notes(mut views: HashMap<String, JobView>, notes: &HashMap<String, Strin
 pub fn say(id: &str, why: &str) {
     let changed = with_board(|board| board.notes.insert(id.to_string(), why.to_string()).as_deref() != Some(why));
     if changed {
-        tracing::info!(harness = %id, why = %why, "a row says why");
+        tracing::info!(harness = %id, "a row says why");
         crate::harness_catalogue::invalidate();
     }
 }
@@ -141,7 +141,7 @@ pub fn refuse(id: &str, why: &str) {
             },
         );
     });
-    tracing::info!(harness = %id, why = %why, "an install was not started");
+    tracing::info!(harness = %id, "an install was not started");
 }
 
 /// Only the Settings button can request a move. Keep the existing model settings.
@@ -189,7 +189,7 @@ pub fn install(manifest: &Manifest) -> Result<String, String> {
             }
             if manifest.configure.is_some() {
                 if let Err(e) = configure(&manifest) {
-                    tracing::warn!(harness = %manifest.id, error = %e, "the setup after an install did not open");
+                    tracing::warn!(harness = %manifest.id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "the setup after an install did not open");
                 }
             }
         }) as Then)
@@ -300,7 +300,7 @@ pub fn apply_mind_unit_change(verb: &str) {
                 .ok_or_else(|| "this image has no Yantrik Mind manifest".to_string())
                 .and_then(|m| start(&m));
             if let Err(e) = outcome {
-                tracing::warn!(harness = id, error = %e, "choosing the Mind did not start it");
+                tracing::warn!(harness = id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "choosing the Mind did not start it");
             }
         }
         "stop" => {
@@ -448,7 +448,7 @@ fn finish(id: &str, error: Option<String>) {
     // and every later decision see it at once and not up to a reload window later.
     crate::harness_catalogue::invalidate();
     match error {
-        Some(error) => tracing::warn!(harness = %id, error = %error, "a harness job failed"),
+        Some(error) => tracing::warn!(harness = %id, kind = yantrik_ipc_transport::service_kind(&error.to_string()), "a harness job failed"),
         None => tracing::info!(harness = %id, "a harness job finished"),
     }
 }

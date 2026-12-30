@@ -337,13 +337,13 @@ impl RunStore {
             match (outcome, restored) {
                 (Ok(erased), Ok(())) => Ok(Erased { checkpointed, ..erased }),
                 // It committed: the erasure happened, and the reply must say so.
-                (Ok(erased), Err(err)) => {
-                    tracing::error!(error = %err, "erased, but secure_delete could not be put back on the run store's connection");
+                (Ok(erased), Err(_)) => {
+                    tracing::error!("erased, but secure_delete could not be put back on the run store's connection");
                     Ok(Erased { checkpointed, warning: Some(SECURE_DELETE_WARNING.to_string()), ..erased })
                 }
                 (Err(refusal), restored) => {
-                    if let Err(err) = restored {
-                        tracing::error!(error = %err, "secure_delete could not be put back on the run store's connection");
+                    if restored.is_err() {
+                        tracing::error!("secure_delete could not be put back on the run store's connection");
                     }
                     Err(refusal)
                 }
@@ -721,8 +721,8 @@ fn restore_secure_delete(db: &Connection, previous: i64) -> rusqlite::Result<()>
 fn checkpoint(db: &rusqlite::Connection) -> bool {
     match db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
         Ok(busy) => busy == 0,
-        Err(e) => {
-            tracing::error!(error = %e, "the run store could not empty its write-ahead log after an erasure");
+        Err(_) => {
+            tracing::error!("the run store could not empty its write-ahead log after an erasure");
             false
         }
     }

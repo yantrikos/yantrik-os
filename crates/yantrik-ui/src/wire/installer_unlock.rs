@@ -69,8 +69,8 @@ pub const CONSOLE_GROUND: [u8; 3] = [0x0e, 0x11, 0x17];
 /// start (the lock screen asks, as it always has), so it is logged, not fatal.
 pub fn enrol(mount_dir: &str, username: &str) {
     match chroot_cmd(mount_dir, &[ENROL, username]) {
-        Ok(_) => tracing::info!(user = username, "Installer: the disk's password signs this account in at boot"),
-        Err(e) => tracing::warn!(error = %e, "Installer: could not enrol the account for the one-password start; the lock screen will ask after boot"),
+        Ok(_) => tracing::info!("Installer: the disk's password signs this account in at boot"),
+        Err(_) => tracing::warn!("Installer: could not enrol the account for the one-password start; the lock screen will ask after boot"),
     }
 }
 

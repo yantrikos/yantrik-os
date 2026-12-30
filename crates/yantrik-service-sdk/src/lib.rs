@@ -177,8 +177,8 @@ pub fn run_service(id: &str, handler: impl ServiceHandler) {
         let addr = RpcServer::default_address(id);
         let server = RpcServer::new(&addr);
         tracing::info!(service = id, "Starting service");
-        if let Err(e) = server.serve(handler).await {
-            tracing::error!(service = id, error = %e, "Service failed");
+        if server.serve(handler).await.is_err() {
+            tracing::error!(service = id, "Service failed");
         }
     });
 }

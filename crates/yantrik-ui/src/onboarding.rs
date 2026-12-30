@@ -167,8 +167,7 @@ pub fn save_profile_to_config(profile: &OnboardingProfile, config_path: &str) {
         } else {
             tracing::info!(
                 interests = profile.interests.len(),
-                location = %profile.home_location,
-                notif = %profile.notification_pref,
+                notif_kind = %profile.notification_pref,
                 "Onboarding profile saved to config"
             );
         }

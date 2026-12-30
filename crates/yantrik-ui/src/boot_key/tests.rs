@@ -1,7 +1,5 @@
 //! The key the disk's password made, against the real engine and a real store file.
 
-use std::sync::{Arc, Mutex};
-
 use rusqlite::Connection;
 use yantrik_boot_key::{derive, Key};
 use yantrikdb_core::vault;
@@ -272,29 +270,13 @@ fn an_operation_prints_the_name_of_what_it_is_and_nothing_it_carries() {
 
 // ── The key in no log line, error, Debug or description ──
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn the_key_is_in_no_log_line_error_or_description() {
     let _g = serial();
     let k = key();
     let hex = k.to_hex();
-    let log = Log::default();
-    let said = log.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || said.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
     let mut seen = Vec::new();
-    tracing::subscriber::with_default(subscriber, || {
+    let ((), lines) = yantrik_log_catch::logged(|| {
         let f = Fixture::new();
         f.store("kept");
         // Every way in, with the right key, a wrong one, and where a wrapping fails.
@@ -319,8 +301,12 @@ fn the_key_is_in_no_log_line_error_or_description() {
         seen.push(format!("{:?}", Op::AdoptAndWrap(String::new(), Some(key()))));
     });
     vault::lock();
-    let text = String::from_utf8(log.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap();
-    assert!(!text.is_empty(), "something was logged, so the search means something");
+    // The line the last step is about (the refused wrapping) is found first, by its own words: a log nobody heard proves nothing.
+    assert!(
+        lines.iter().any(|l| l.contains("The vault could not be made to open at the start; the card asks for it")),
+        "the refused wrapping's line was not caught: {lines:?}"
+    );
+    let text = lines.join("\n");
     for said in seen.iter().map(String::as_str).chain([text.as_str()]) {
         for part in [&hex[..], &hex[..16], &hex[48..]] {
             assert!(!said.contains(part), "{said:?}");

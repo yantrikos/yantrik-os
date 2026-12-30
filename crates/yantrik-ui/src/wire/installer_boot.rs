@@ -38,7 +38,7 @@ pub fn install_efi(
 ) -> Result<Option<String>, String> {
     let apple = super::installer_partition::is_apple(Some(disk));
     let nvram = efi::nvram(apple, external, layout.in_partition, boot_first);
-    tracing::info!(apple, external, in_partition = layout.in_partition, ?nvram, "Installer: installing GRUB for EFI");
+    tracing::info!("Installer: installing GRUB for EFI");
     let mut notes: Vec<String> = Vec::new();
 
     // Whether \EFI\BOOT may be written, asked before any grub-install writes to the partition:
@@ -47,7 +47,7 @@ pub fn install_efi(
     // YANTRIK.OWN. A directory that cannot be listed counts as holding another system's files.
     let esp = format!("{mount_dir}/boot/efi");
     let fallback = efi::check_fallback(&Sudo, &esp, apple);
-    tracing::info!(?fallback, "Installer: the EFI partition's \\EFI\\BOOT, before writing");
+    tracing::info!("Installer: the EFI partition's \\EFI\\BOOT, before writing");
 
     let mut no_nvram: Vec<&str> = NAMED.to_vec();
     no_nvram.push("--no-nvram");
@@ -55,16 +55,16 @@ pub fn install_efi(
         // Firmware that will not take a new entry is normal enough — a locked-down board, or
         // efivars mounted read-only. It costs the named entry, not the install, because the
         // removable path does not need NVRAM at all.
-        if let Err(e) = chroot_cmd(mount_dir, NAMED) {
-            tracing::warn!(error = %e, "could not register a UEFI boot entry; the removable path will carry the boot");
+        if chroot_cmd(mount_dir, NAMED).is_err() {
+            tracing::warn!("could not register a UEFI boot entry; the removable path will carry the boot");
             chroot_cmd(mount_dir, &no_nvram)?;
         }
     } else {
         chroot_cmd(mount_dir, &no_nvram)?;
     }
     if nvram == (Nvram::Entry { first: false }) {
-        if let Err(e) = add_entry_last(mount_dir, disk, layout) {
-            tracing::warn!(error = %e, "could not add a UEFI boot entry for Yantrik OS");
+        if add_entry_last(mount_dir, disk, layout).is_err() {
+            tracing::warn!("could not add a UEFI boot entry for Yantrik OS");
             notes.push("The firmware took no boot entry for Yantrik OS; choose it from the firmware's boot menu.".into());
         }
     }
@@ -77,8 +77,8 @@ pub fn install_efi(
         Fallback::Keep(note) => Written::Kept(note),
     };
     match written {
-        Written::Set(set) => {
-            tracing::info!(?set, "Installer: EFI fallback written, each file recorded in YANTRIK.OWN");
+        Written::Set(_) => {
+            tracing::info!("Installer: EFI fallback written, each file recorded in YANTRIK.OWN");
             if apple && layout.in_partition {
                 notes.push(
                     "macOS still starts by default. To start Yantrik OS, hold Option at the chime and choose EFI Boot."
@@ -87,7 +87,7 @@ pub fn install_efi(
             }
         }
         Written::Kept(note) => {
-            tracing::info!(%note, "Installer: \\EFI\\BOOT left as it was");
+            tracing::info!("Installer: \\EFI\\BOOT left as it was");
             notes.push(note);
         }
     }
@@ -145,7 +145,7 @@ fn add_entry_last(mount_dir: &str, disk: &str, layout: &Layout) -> Result<(), St
     )?;
     let num = efi::entry_number(&made, "Yantrik OS").ok_or("efibootmgr did not list the new entry")?;
     run_cmd("efibootmgr", &["-o", &efi::boot_order_with(&order, &num, false)])?;
-    tracing::info!(entry = %num, "Installer: UEFI entry added, last in the boot order");
+    tracing::info!("Installer: UEFI entry added, last in the boot order");
     Ok(())
 }
 
@@ -159,8 +159,8 @@ pub fn write_macos_entry(mount_dir: &str, layout: &Layout) {
     }
     let path = format!("{mount_dir}/etc/grub.d/35_yantrik_macos");
     let written = sudo_write(&path, efi::GRUB_MACOS_SCRIPT).and_then(|_| run_cmd("chmod", &["0755", &path]));
-    if let Err(e) = written {
-        tracing::warn!(error = %e, "could not add the macOS entry to the boot menu");
+    if written.is_err() {
+        tracing::warn!("could not add the macOS entry to the boot menu");
     }
 }
 
@@ -187,7 +187,7 @@ pub fn quiet_linux_entries(mount_dir: &str) {
     let _ = chroot_cmd(mount_dir, &["sed", "-i", QUIET_BOOT_SED, script]);
     let quiet = std::fs::read_to_string(format!("{mount_dir}{script}")).is_ok_and(|s| is_quiet(&s));
     if !quiet {
-        tracing::warn!("the boot menu's entries will show GRUB's loading lines: {script} has no quiet_boot=\"0\" to switch");
+        tracing::warn!("the boot menu's entries will show GRUB's loading lines: 10_linux has no quiet_boot=\"0\" to switch");
     }
 }
 

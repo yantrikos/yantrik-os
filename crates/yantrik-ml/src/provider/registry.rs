@@ -133,7 +133,7 @@ impl ProviderRegistry {
         entry: ProviderEntry,
     ) {
         let id = id.into();
-        tracing::info!(provider_id = %id, name = %entry.display_name, "Registering provider");
+        tracing::info!(provider_id = %id, "Registering provider");
         if let Ok(mut providers) = self.providers.write() {
             providers.insert(id, Arc::new(entry));
         }
@@ -214,7 +214,7 @@ impl ProviderRegistry {
                 if entry.is_usable() {
                     return Some(entry);
                 }
-                tracing::warn!(provider = %id, task = ?task, "Routed provider unhealthy, falling back");
+                tracing::warn!(provider = %id, kind = ?task, "Routed provider unhealthy, falling back");
             }
         }
 
@@ -281,7 +281,6 @@ impl ProviderRegistry {
                     }
                     tracing::warn!(
                         provider = %entry.display_name,
-                        error = %e,
                         "Provider failed, trying fallback chain"
                     );
                 }
@@ -306,7 +305,7 @@ impl ProviderRegistry {
                             if let Ok(mut h) = entry.health.lock() {
                                 h.record_failure(&e.to_string());
                             }
-                            tracing::warn!(provider = %id, error = %e, "Fallback provider also failed");
+                            tracing::warn!(provider = %id, "Fallback provider also failed");
                         }
                     }
                 }
@@ -342,7 +341,6 @@ impl ProviderRegistry {
                     }
                     tracing::warn!(
                         provider = %entry.display_name,
-                        error = %e,
                         "Streaming provider failed, trying fallback chain"
                     );
                 }
@@ -410,7 +408,7 @@ impl ProviderRegistry {
                     if let Ok(mut h) = entry.health.lock() {
                         h.record_failure(&err_msg);
                     }
-                    tracing::warn!(provider = %id, error = %err_msg, "Health check failed");
+                    tracing::warn!(provider = %id, "Health check failed");
                 }
             }
         }

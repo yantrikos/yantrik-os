@@ -110,12 +110,12 @@ impl Index {
         match Self::open(path, busy) {
             Ok(i) => Ok(i),
             Err(OpenError::Other(e)) => Err(e),
-            Err(OpenError::Unusable(why)) => {
+            Err(OpenError::Unusable(_)) => {
                 let aside = path.with_extension(format!(
                     "db.corrupt-{}",
                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
                 ));
-                tracing::warn!(error = %why, from = %path.display(), to = %aside.display(), "The photo index could not be used: moved aside, and rebuilt");
+                tracing::warn!("The photo index could not be used: moved aside, and rebuilt");
                 let _ = std::fs::rename(path, &aside);
                 let _ = std::fs::remove_file(path.with_extension("db-wal"));
                 let _ = std::fs::remove_file(path.with_extension("db-shm"));
@@ -372,7 +372,7 @@ fn sweep_set_aside(path: &Path) {
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count();
     if removed > 0 {
-        tracing::info!(removed, "Old photo indexes that had been moved aside were removed: they held words read from pictures");
+        tracing::info!(removed_count = removed, "Old photo indexes that had been moved aside were removed: they held words read from pictures");
     }
 }
 

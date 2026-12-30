@@ -90,7 +90,7 @@ pub fn with<R>(f: impl FnOnce(&mut Bench) -> R) -> Option<R> {
 pub fn ensure_desktop(home: &std::path::Path) -> PathBuf {
     let dir = crate::filebrowser::desktop_dir(home);
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(dir = %dir.display(), error = %e, "The desktop folder could not be made");
+        tracing::warn!(error = %e, "The desktop folder could not be made");
     }
     dir
 }

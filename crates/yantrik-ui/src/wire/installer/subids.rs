@@ -48,12 +48,12 @@ pub fn ensure(mount_dir: &str, username: &str) {
         Ok(out) => match out.trim().parse::<u32>() {
             Ok(uid) => uid,
             Err(_) => {
-                tracing::warn!(user = username, output = %out.trim(), "installer: no uid to give subordinate ids to");
+                tracing::warn!("installer: no uid to give subordinate ids to");
                 return;
             }
         },
-        Err(e) => {
-            tracing::warn!(user = username, error = %e, "installer: no uid to give subordinate ids to");
+        Err(_) => {
+            tracing::warn!("installer: no uid to give subordinate ids to");
             return;
         }
     };
@@ -79,10 +79,10 @@ pub fn ensure(mount_dir: &str, username: &str) {
         let range = format!("{first}-{last}");
         match chroot_cmd(mount_dir, &["usermod", flag, &range, username]) {
             Ok(_) => {
-                tracing::info!(user = username, file, range = %range, "installer: subordinate ids added")
+                tracing::info!("installer: subordinate ids added")
             }
-            Err(e) => {
-                tracing::warn!(user = username, file, error = %e, "installer: could not add subordinate ids; the first update will")
+            Err(_) => {
+                tracing::warn!("installer: could not add subordinate ids; the first update will")
             }
         }
     }

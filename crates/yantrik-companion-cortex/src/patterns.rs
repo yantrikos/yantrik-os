@@ -239,9 +239,9 @@ impl PatternMiner {
              LIMIT 30",
         ) {
             Ok(s) => s,
-            Err(e) => {
+            Err(_) => {
                 // Table might not have 'active' column yet — fall back
-                tracing::debug!("Pattern query failed (expected on first run): {e}");
+                tracing::debug!("Pattern query failed (expected on first run)");
                 return items;
             }
         };

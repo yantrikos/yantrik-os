@@ -81,6 +81,8 @@ llamacpp-metal = ["llamacpp", "llama-cpp-2/metal"]         # Apple Silicon (M1/M
 libc = { workspace = true }
 
 [dev-dependencies]
+# The log lines a test caught, and that the line was caught before it is said to hold no secret (#2174).
+yantrik-log-catch = { workspace = true }
 tempfile = "3"
 
 [[bin]]

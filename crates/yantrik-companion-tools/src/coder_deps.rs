@@ -196,7 +196,7 @@ pub fn install_deps(language: &str, deps: &[String]) -> Result<String, String> {
     // not there (#1175).
     ensure_install_dir(&deps_root_in(&home)).map_err(|e| format!("Could not make the dependencies folder: {e}"))?;
     ensure_install_dir(&scripts).map_err(|e| format!("Could not make the scripts folder {}: {e}", scripts.display()))?;
-    tracing::info!(lang = language, deps = ?deps, "Auto-installing dependencies");
+    tracing::info!(count = deps.len(), "Auto-installing dependencies");
     let (status, archive, err) = run_staged(command, INSTALL_DEADLINE).map_err(|e| format!("Could not run {program}: {e}"))?;
     if !status {
         return Err(format!("Dependency install failed ({program}): {}", err.chars().take(500).collect::<String>()));

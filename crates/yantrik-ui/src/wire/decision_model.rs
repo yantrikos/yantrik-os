@@ -84,7 +84,7 @@ fn push(ui: &App, config: &JudgeConfig, chat_at: Locality) {
 fn save(config_path: &Option<std::path::PathBuf>, config: &JudgeConfig) -> Result<(), String> {
     let path = yantrik_companion::config_file::machine_config_path(config_path.as_deref());
     yantrik_companion::config_file::write_judge_section(&path, config).map_err(|e| {
-        tracing::error!(path = %path.display(), error = %e, "Failed to save the decision model");
+        tracing::error!("Failed to save the decision model");
         format!("It is in use now, but it could not be saved ({e}), so after a restart the old choice returns.")
     })
 }

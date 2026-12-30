@@ -116,7 +116,7 @@ impl EmailHandler {
         let store = self.store.clone();
         let pass: opening::Pass = Arc::new(move |when| migrate_and_say(&store, when));
         if let Err(e) = opening::until_done("email-secrets-migrate", pass, MIGRATE_EVERY, MIGRATE_TIMES) {
-            tracing::warn!(error = %e, "no thread to move mail passwords into the vault");
+            tracing::warn!(kind = ?e.kind(), "no thread to move mail passwords into the vault");
         }
     }
 
@@ -218,10 +218,9 @@ impl EmailHandler {
             .store_refreshed(&account, &tokens.access, &tokens.refresh, tokens.expires_at)
             .map_err(store::StoreError::into_service_error)?;
         if kept {
-            tracing::info!(account = %account.id, "Google access token renewed");
+            tracing::info!("Google access token renewed");
         } else {
             tracing::warn!(
-                account = %account.id,
                 "the account was removed while its Google token was being renewed"
             );
         }
@@ -283,7 +282,7 @@ impl EmailHandler {
             let saved = store
                 .save_google(email, &tokens.access, &tokens.refresh, tokens.expires_at)
                 .map_err(|e| e.into_service_error().message)?;
-            tracing::info!(account = %saved.id, "account saved from a Google sign-in");
+            tracing::info!("account saved from a Google sign-in");
             Ok(saved)
         });
 
@@ -465,7 +464,7 @@ impl ServiceHandler for EmailHandler {
                     .store
                     .save_settings(&settings)
                     .map_err(store::StoreError::into_service_error)?;
-                tracing::info!(account = %saved.id, "account saved");
+                tracing::info!("account saved");
                 Ok(serde_json::to_value(saved).unwrap())
             }
 
@@ -589,7 +588,7 @@ fn names_a_folder(params: &serde_json::Value) -> bool {
 fn folder_or_inbox_logged<'a>(params: &'a serde_json::Value, method: &str) -> &'a str {
     if !names_a_folder(params) {
         tracing::warn!(
-            method,
+            kind = method,
             "no folder given; acting on INBOX. UIDs are per-mailbox — send the folder the \
              message was listed from, or this can act on the wrong message"
         );
@@ -1393,14 +1392,13 @@ mod tests {
 
 /// One migration pass, with counts and nothing else in the log. Answers whether secrets are left
 /// in the file, for the retry loop.
-fn migrate_and_say(store: &AccountStore, when: &str) -> bool {
+fn migrate_and_say(store: &AccountStore, _when: &str) -> bool {
     let report = store.migrate();
     if report != store::Migration::default() {
         tracing::info!(
-            moved = report.moved,
-            waiting_for_the_vault = report.waiting,
-            failed = report.failed,
-            when,
+            moved_count = report.moved,
+            waiting_count = report.waiting,
+            failed_count = report.failed,
             "Mail account secrets moved into the credential vault"
         );
     }

@@ -164,7 +164,7 @@ fn main() {
         }
     };
     let health = Arc::new(Mutex::new(Health::default()));
-    tracing::info!(dir = %dir.display(), "Journal open");
+    tracing::info!("Journal open");
 
     {
         let journal = journal.clone();
@@ -185,7 +185,7 @@ fn drain(journal: Arc<Mutex<Journal>>, health: Arc<Mutex<Health>>, cursor_path: 
     let mut last_progress = Instant::now();
     let mut announced = false;
 
-    tracing::info!(next_seq = cursor.next_seq, source = %cursor.source, "Resuming");
+    tracing::info!(next_seq_id = cursor.next_seq, "Resuming");
 
     loop {
         let client = yantrik_ipc_transport::SyncRpcClient::new(&address)
@@ -242,8 +242,8 @@ fn drain(journal: Arc<Mutex<Journal>>, health: Arc<Mutex<Health>>, cursor_path: 
             // period when the machine was busy.
             if missed > 0 {
                 tracing::warn!(
-                    missed,
-                    from = cursor.next_seq,
+                    missed_count = missed,
+                    from_id = cursor.next_seq,
                     "The eye's ring overran before this drain read it; those observations are \
                      unrecoverable and the loss is being recorded in-band"
                 );
@@ -284,7 +284,7 @@ fn drain(journal: Arc<Mutex<Journal>>, health: Arc<Mutex<Health>>, cursor_path: 
                         // Do not advance the cursor past something that is not on disk. Losing
                         // the write and keeping the cursor would be the ring's failure mode with
                         // extra steps.
-                        tracing::error!(error = %e, seq, "Append failed; not advancing the cursor");
+                        tracing::error!(kind = ?e.kind(), seq_id = seq, "Append failed; not advancing the cursor");
                         std::thread::sleep(RETRY);
                         return;
                     }
@@ -305,7 +305,7 @@ fn drain(journal: Arc<Mutex<Journal>>, health: Arc<Mutex<Health>>, cursor_path: 
         if next_seq != cursor.next_seq {
             cursor.next_seq = next_seq;
             if let Err(e) = cursor.save(&cursor_path) {
-                tracing::error!(error = %e, "Cannot persist the cursor; will replay on restart");
+                tracing::error!(kind = ?e.kind(), "Cannot persist the cursor; will replay on restart");
             }
             last_progress = Instant::now();
         }

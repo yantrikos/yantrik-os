@@ -332,14 +332,14 @@ pub fn step<H: RecipeHost>(host: &mut H, recipe_id: &str) -> Advance {
     let cur = recipe.current_step;
     // A step that reads an answer still coming — or an Agent step with no place for its agent, or
     // the end with answers still out — waits for its agents, here, without running.
-    if let Some(block) = blocked_on_agents(&steps, cur, &vars) {
+    if blocked_on_agents(&steps, cur, &vars).is_some() {
         begin_wait(
             host,
             recipe_id,
             WaitRecord { step: cur, inner: Vec::new(), since: now, until: None, agents: true, put_off: None },
             cur,
         );
-        tracing::info!(recipe_id, step = cur, waits_on = ?block, "Recipe waits on its agents");
+        tracing::info!(recipe_id, step = cur, "Recipe waits on its agents");
         return Advance::Blocked;
     }
     if cur >= steps.len() {
@@ -447,7 +447,7 @@ pub fn tick(service: &mut CompanionService) -> usize {
         taken += run(service, &id, MAX_STEPS_PER_TICK);
     }
     if taken > 0 {
-        tracing::info!(taken, "Recipe executor tick complete");
+        tracing::info!(step_count = taken, "Recipe executor tick complete");
     }
     taken
 }
@@ -602,7 +602,7 @@ fn agent_step<H: RecipeHost>(
             trail.ran(cur);
             save_trail(host, id, &trail);
             let until = now + (s.minutes * 60 + ANSWER_GRACE_SECS) as f64;
-            tracing::info!(recipe_id = id, step = cur, agent = %s.agent, role = %s.role, "Recipe handed work to an agent");
+            tracing::info!(recipe_id = id, step = cur, agent = %s.agent, "Recipe handed work to an agent");
             let run = AgentRun {
                 role: s.role,
                 role_name: crate::recipe::stage_title(title.as_ref(), vars).unwrap_or(s.role_name),
@@ -624,7 +624,7 @@ fn agent_step<H: RecipeHost>(
             Advance::Next
         }
         Err(AgentRefusal::Wait(why) | AgentRefusal::Ask(why)) => {
-            tracing::info!(recipe_id = id, step = cur, why = %why, "An Agent step's start was put off");
+            tracing::info!(recipe_id = id, step = cur, "An Agent step's start was put off");
             let record = WaitRecord {
                 step: cur,
                 inner: Vec::new(),
@@ -793,7 +793,7 @@ pub fn release_agents<H: RecipeHost>(host: &mut H, recipe_id: &str, why: &str) -
     }
     if let_go > 0 {
         host.with_conn(|c| save_agent_runs(c, recipe_id, &runs));
-        tracing::info!(recipe_id, let_go, "A recipe's agents were let go");
+        tracing::info!(recipe_id, released_count = let_go, "A recipe's agents were let go");
     }
     let_go
 }
@@ -950,8 +950,8 @@ fn agent_in_arm<H: RecipeHost>(
     // frames are saved yet, so that check saw only the Branch, never the Agent step in its arm:
     // a fourth agent started past AGENTS_AT_ONCE, and a loop back into the arm started the step
     // again over its last round's agent, still working, which was then never polled or released.
-    if let Some(block) = blocks_on_agents(here, &agent_key(cur, frames), &agent_runs(vars)) {
-        tracing::info!(recipe_id = id, step = cur, waits_on = ?block, "An Agent step inside a Branch's arm waits on the recipe's agents");
+    if blocks_on_agents(here, &agent_key(cur, frames), &agent_runs(vars)).is_some() {
+        tracing::info!(recipe_id = id, step = cur, "An Agent step inside a Branch's arm waits on the recipe's agents");
         // The frames keep pointing at the step, as for a start the shell put off: it is asked
         // again from there once the agents it waits on have answered.
         let at = frames.last().map(|f| f.next).unwrap_or(0);
@@ -1001,7 +1001,7 @@ fn agent_in_arm<H: RecipeHost>(
             }
             save_trail(host, id, trail);
             let until = now + (s.minutes * 60 + ANSWER_GRACE_SECS) as f64;
-            tracing::info!(recipe_id = id, step = cur, key = %key, agent = %s.agent, role = %s.role, "A Branch handed work to an agent");
+            tracing::info!(recipe_id = id, step = cur, agent = %s.agent, "A Branch handed work to an agent");
             let run = AgentRun {
                 role: s.role,
                 role_name: crate::recipe::stage_title(title.as_ref(), vars).unwrap_or(s.role_name),
@@ -1028,7 +1028,7 @@ fn agent_in_arm<H: RecipeHost>(
             Advance::Next
         }
         Err(AgentRefusal::Wait(why) | AgentRefusal::Ask(why)) => {
-            tracing::info!(recipe_id = id, step = cur, why = %why, "An Agent step's start was put off inside a Branch's arm");
+            tracing::info!(recipe_id = id, step = cur, "An Agent step's start was put off inside a Branch's arm");
             // The frames keep pointing at the step: the start is asked again from there. They
             // are saved even on a first entry, where nothing has saved them yet — `enter_branch`
             // has counted the round in the trail, and re-entering must not count it again.
@@ -1248,7 +1248,7 @@ fn finish<H: RecipeHost>(host: &mut H, recipe: &Recipe, steps: &[StoredStep], va
         format!("Recipe completed: {}\n\nResult: {}", recipe.name, last)
     };
     host.notify(id, &text);
-    tracing::info!(recipe_id = id, name = %recipe.name, steps = steps.len(), "Recipe completed");
+    tracing::info!(recipe_id = id, steps = steps.len(), "Recipe completed");
 }
 
 /// What a last step came to, for the completion message.
@@ -1279,7 +1279,7 @@ fn stop_spinning<H: RecipeHost>(host: &mut H, recipe: &Recipe, steps: &[StoredSt
     release_agents(host, &recipe.id, &format!("The {} recipe was stopped, so its work is no longer wanted.", recipe.name));
     host.with_conn(|c| RecipeStore::set_error(c, &recipe.id, &format!("Stopped: {why}")));
     host.notify(&recipe.id, &format!("Recipe '{}' stopped: {why}", recipe.name));
-    tracing::warn!(recipe_id = %recipe.id, budget, "Recipe stopped by its step budget");
+    tracing::warn!(recipe_id = %recipe.id, budget_count = budget, "Recipe stopped by its step budget");
 }
 
 /// A step failed: what its `on_error` says to do.
@@ -1307,7 +1307,7 @@ fn recover<H: RecipeHost>(
             let tried = vars.get(&key).and_then(|v| v.as_u64()).unwrap_or(0);
             if tried < *max as u64 {
                 set(host, id, &key, json!(tried + 1));
-                tracing::info!(recipe_id = id, step = cur, retry = tried + 1, max = *max, "Recipe step retry");
+                tracing::info!(recipe_id = id, step = cur, retry_count = tried + 1, max_count = *max, "Recipe step retry");
                 Advance::Next
             } else {
                 fail(host, recipe, cur, err, &format!("Failed after {max} retries: {err}"))
@@ -1340,7 +1340,7 @@ fn fail<H: RecipeHost>(host: &mut H, recipe: &Recipe, cur: usize, step_error: &s
         RecipeStore::set_error(c, &recipe.id, recipe_error);
     });
     host.notify(&recipe.id, &format!("Recipe '{}' failed at step {}: {}", recipe.name, cur + 1, recipe_error));
-    tracing::warn!(recipe_id = %recipe.id, step = cur, error = %recipe_error, "Recipe failed");
+    tracing::warn!(recipe_id = %recipe.id, step = cur, "Recipe failed");
     Advance::Stopped
 }
 

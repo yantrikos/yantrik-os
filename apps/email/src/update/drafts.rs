@@ -8,7 +8,7 @@
 
 use yantrik_app::effects::Effects;
 
-use super::{clear_notice, say};
+use super::{clear_notice, say, say_failed};
 use crate::command::{Command, Ending, Work};
 use crate::files;
 use crate::model::{part, FileOp, Keep, Model, COMPOSING, SENDING};
@@ -89,10 +89,10 @@ pub fn done(m: &mut Model, op: FileOp, outcome: Result<(), String>, fx: &mut Eff
         }
         (FileOp::Save { keep: Keep::Saved, .. }, Err(e)) => {
             m.composer.status.clear();
-            say(m, fx, format!("Could not save the draft: {e}"));
+            say_failed(m, fx, &e.to_string(), format!("Could not save the draft: {e}"));
         }
         // The lane copy stays: it is the only copy that lasts.
-        (FileOp::Save { .. }, Err(e)) => say(m, fx, format!("Could not keep the unsent message: {e}")),
+        (FileOp::Save { .. }, Err(e)) => say_failed(m, fx, &e.to_string(), format!("Could not keep the unsent message: {e}")),
         (FileOp::Clear { after_send, .. }, Ok(())) => {
             m.composer.kept = Ok(None);
             m.composer.kept_unsure = false;
@@ -102,7 +102,7 @@ pub fn done(m: &mut Model, op: FileOp, outcome: Result<(), String>, fx: &mut Eff
             }
         }
         (FileOp::Clear { after_send: true, .. }, Err(e)) => {
-            say(m, fx, format!("The message was sent; the draft is still on disk: {e}"))
+            say_failed(m, fx, &e.to_string(), format!("The message was sent; the draft is still on disk: {e}"))
         }
         // Closing an empty composer: a file that could not be removed is reopened by Compose.
         (FileOp::Clear { .. }, Err(_)) => {}

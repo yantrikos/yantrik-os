@@ -32,7 +32,7 @@ pub(super) fn keep_live(path: &Path, live: &[u8]) -> Result<PathBuf, String> {
                     let _ = std::fs::remove_file(&copy);
                     return Err(e);
                 }
-                tracing::info!(file = %path.display(), copy = %copy.display(), "kept the live config before replacing it");
+                tracing::info!("kept the live config before replacing it");
                 return Ok(copy);
             }
             Err(_) if std::fs::symlink_metadata(&copy).is_ok() => continue,

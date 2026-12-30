@@ -298,7 +298,7 @@ impl ApiLLM {
         let body_str = serde_json::to_string(body)?;
 
         let tool_count = body.get("tools").and_then(|t| t.as_array()).map(|a| a.len()).unwrap_or(0);
-        tracing::debug!(body_bytes = body_str.len(), tools = tool_count, url = %yantrik_shown_address::address_of(&url), "Ollama request");
+        tracing::debug!(body_bytes = body_str.len(), tool_count, "Ollama request");
 
         let agent = self.agent();
 
@@ -308,7 +308,7 @@ impl ApiLLM {
             .map_err(crate::refusal::unanswered)
             .map_err(|e| self.stopped_or(e))
             .map_err(|e| {
-                tracing::error!(error = %e, body_bytes = body_str.len(), tools = tool_count, "Ollama API request failed");
+                tracing::error!(body_bytes = body_str.len(), tool_count, "Ollama API request failed");
                 e
             })
             .context("Ollama API request failed")?;
@@ -316,18 +316,7 @@ impl ApiLLM {
         let status = resp.status();
         if status != 200 {
             let err_body = resp.into_body().read_to_string().unwrap_or_default();
-            if self.quiet {
-                tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "Ollama API returned error (its body is not logged)");
-                anyhow::bail!("Ollama API request failed: http status: {}", status.as_u16());
-            }
-            let preview = &err_body[..err_body.len().min(1000)];
-            tracing::error!(
-                status = status.as_u16(),
-                body_bytes = body_str.len(),
-                tools = tool_count,
-                error_response = %preview,
-                "Ollama API returned error"
-            );
+            tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "Ollama API returned error (its body is not logged)");
             anyhow::bail!("Ollama API request failed: http status: {}", status.as_u16());
         }
 
@@ -351,7 +340,7 @@ impl ApiLLM {
             if let Some(tools) = tools.filter(|t| !t.is_empty()) {
                 if self.needs_text_injection_for_tool_count(tool_count) {
                     tracing::info!(
-                        tool_count, max = Self::MAX_OLLAMA_NEMOTRON_NATIVE_TOOLS,
+                        tool_count, max_count = Self::MAX_OLLAMA_NEMOTRON_NATIVE_TOOLS,
                         "Nemotron: too many tools for native, falling back to text-injection"
                     );
                 }
@@ -411,7 +400,7 @@ impl ApiLLM {
             if let Some(tools) = tools.filter(|t| !t.is_empty()) {
                 if self.needs_text_injection_for_tool_count(tool_count) {
                     tracing::info!(
-                        tool_count, max = Self::MAX_OLLAMA_NEMOTRON_NATIVE_TOOLS,
+                        tool_count, max_count = Self::MAX_OLLAMA_NEMOTRON_NATIVE_TOOLS,
                         "Nemotron: too many tools for native, falling back to text-injection"
                     );
                 }
@@ -679,17 +668,7 @@ impl ApiLLM {
         let status = resp.status();
         if status != 200 {
             let err_body = resp.into_body().read_to_string().unwrap_or_default();
-            if self.quiet {
-                tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "OpenAI-compatible API returned error (its body is not logged)");
-                return Ok(Err((status.as_u16(), err_body)));
-            }
-            let preview = crate::refusal::excerpt(&err_body, self.api_key.as_deref());
-            tracing::error!(
-                status = status.as_u16(),
-                body_bytes = body_str.len(),
-                error_response = %preview,
-                "OpenAI-compatible API returned error"
-            );
+            tracing::error!(status = status.as_u16(), body_bytes = body_str.len(), error_bytes = err_body.len(), "OpenAI-compatible API returned error (its body is not logged)");
             return Ok(Err((status.as_u16(), err_body)));
         }
 
@@ -921,7 +900,7 @@ impl ApiLLM {
         no_answer_after_thinking(&full_text, &api_tool_calls, reasoning_chars, &stop_reason, self.quiet)?;
         warn_unreadable_calls(&api_tool_calls, self.quiet);
         if reasoning_chars > 0 {
-            tracing::debug!(reasoning_chars, finish_reason = %logged_finish(&stop_reason, self.quiet), "the model thought before answering");
+            tracing::debug!(reasoning_count = reasoning_chars, kind = %logged_finish(&stop_reason, true), "the model thought before answering");
         }
 
         let tool_calls = if !api_tool_calls.is_empty() {
@@ -962,8 +941,8 @@ fn no_answer_after_thinking(
     }
     let failure = ThoughtWithoutAnswer { finish_reason: logged_finish(finish_reason, quiet).to_string(), reasoning_chars };
     tracing::warn!(
-        finish_reason = %failure.finish_reason,
-        reasoning_chars,
+        kind = %logged_finish(finish_reason, true),
+        reasoning_count = reasoning_chars,
         "the model thought but gave no answer"
     );
     Err(failure.into())
@@ -983,17 +962,10 @@ fn logged_finish(reason: &str, quiet: bool) -> &str {
 /// did so without a word, and the turn ended as an empty answer nobody could explain.
 ///
 /// A quiet call logs how many, and no name or argument: they are the model's words.
-fn warn_unreadable_calls(calls: &[ApiToolCall], quiet: bool) {
-    if quiet {
-        let unreadable = calls.iter().filter(|c| ToolCall::from_api(c).is_none()).count();
-        if unreadable > 0 {
-            tracing::warn!(unreadable, "the model's native tool calls have arguments that are not JSON (not logged)");
-        }
-        return;
-    }
-    for call in calls.iter().filter(|c| ToolCall::from_api(c).is_none()) {
-        let arguments: String = call.function.arguments.chars().take(200).collect();
-        tracing::warn!(tool = %call.function.name, %arguments, "the model's native tool call has arguments that are not JSON");
+fn warn_unreadable_calls(calls: &[ApiToolCall], _quiet: bool) {
+    let unreadable = calls.iter().filter(|c| ToolCall::from_api(c).is_none()).count();
+    if unreadable > 0 {
+        tracing::warn!(unreadable_count = unreadable, "the model's native tool calls have arguments that are not JSON (not logged)");
     }
 }
 

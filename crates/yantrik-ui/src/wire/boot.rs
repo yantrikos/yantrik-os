@@ -115,9 +115,6 @@ pub fn wire(ui: &App, ctx: &AppContext, services: ServiceManager) {
                 // Said plainly in the log, because the desktop is about to appear with things
                 // missing and somebody will want to know which.
                 tracing::warn!(
-                    services_settled,
-                    companion_up,
-                    desktop_drawn,
                     "Boot deadline reached with stages unfinished — showing the desktop anyway"
                 );
             }

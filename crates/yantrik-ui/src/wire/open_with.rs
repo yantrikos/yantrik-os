@@ -17,8 +17,8 @@ use crate::App;
 pub fn launch(action: &FileAction, name: &str, full: &Path, ui: Option<&App>) {
     // The one gate every file launch passes (files_open, Open with, the MIME default): a mind
     // opens files only in Yantrik's own apps (#942).
-    if let Err(why) = crate::control_files_mind::may_open_in_default_app(action, &crate::apps::Catalogue::shared().get()) {
-        tracing::warn!(path = %full.display(), "{why}");
+    if crate::control_files_mind::may_open_in_default_app(action, &crate::apps::Catalogue::shared().get()).is_err() {
+        tracing::warn!("A mind may not open a file in this app");
         return;
     }
     // What the desktop's Continue row offers next. A mind opening a file is not the person
@@ -58,7 +58,7 @@ pub fn launch(action: &FileAction, name: &str, full: &Path, ui: Option<&App>) {
                     // Through the shared setter, so a stale Open/Rename from an older
                     // creation notice does not stay behind under this message.
                     Some(ui) => super::files::set_notice(ui, &message, None),
-                    None => tracing::error!("{message}"),
+                    None => tracing::error!("a file cannot be played: no media player (mpv) is installed"),
                 }
                 return;
             }
@@ -86,7 +86,6 @@ pub fn launch(action: &FileAction, name: &str, full: &Path, ui: Option<&App>) {
                 ),
                 None => tracing::error!(
                     app = %id,
-                    path = %full.display(),
                     "Cannot open the file: the app is not installed any more"
                 ),
             }
@@ -104,7 +103,7 @@ pub fn open_in_browser(target: &str) {
             argv.push(target);
             super::dock::spawn_app_with_args("browser", bin, &argv);
         }
-        None => tracing::error!(target, "Cannot open it in a browser: none is installed"),
+        None => tracing::error!("Cannot open it in a browser: none is installed"),
     }
 }
 

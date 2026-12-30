@@ -195,8 +195,8 @@ impl ServiceHandler for WeatherHandler {
                 let outlook = parse_outlook(&json);
                 let current = outlook.current.clone();
                 self.places.learned(&loc, fahrenheit, outlook);
-                let air_quality = fetch_air_quality(&loc).unwrap_or_else(|e| {
-                    tracing::warn!(error = %e.message, "air quality not fetched; the reading stands without it");
+                let air_quality = fetch_air_quality(&loc).unwrap_or_else(|_e| {
+                    tracing::warn!("air quality not fetched; the reading stands without it");
                     air_quality_unknown()
                 });
                 let result = yantrik_ipc_contracts::weather::Forecast {

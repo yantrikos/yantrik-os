@@ -241,7 +241,7 @@ impl Gateway {
                 if let Some(done) = shrink(body, limit) {
                     note_shrunk(call, done);
                     tokens = estimate(body);
-                    tracing::info!(account = %target.account, results = done.results, bytes = done.bytes, "the call looked too large for the account; earlier tool results were cut");
+                    tracing::info!(results_count = done.results, bytes = done.bytes, "the call looked too large for the account; earlier tool results were cut");
                 }
             }
         }
@@ -251,7 +251,7 @@ impl Gateway {
             // Checked before the request is counted: a call kept out was never sent.
             let used = self.holds.used_last_minute(&key);
             if let Some(refusal) = crate::asked::took_the_persons_minute(grant, call.asked.as_deref(), target, used, tokens, per_minute) {
-                tracing::info!(account = %target.account, used, tokens, per_minute, "a call the companion started was kept out of the minute a person's call will need");
+                tracing::info!(used_count = used, tokens_count = tokens, per_minute_count = per_minute, "a call the companion started was kept out of the minute a person's call will need");
                 return Err(refusal);
             }
         }

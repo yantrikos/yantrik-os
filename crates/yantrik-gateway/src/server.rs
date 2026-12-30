@@ -463,7 +463,7 @@ impl Gateway {
         // A mind never searches through an account: before any turn is asked, any account is routed, anything is sent.
         let left_out = crate::own_search::admit(&mut body)?;
         if !left_out.is_empty() {
-            tracing::info!(fields = ?left_out, "fields that are not on the safe list were left out of the request");
+            tracing::info!(count = left_out.len(), "fields that are not on the safe list were left out of the request");
             crate::server::note_left_out(call, left_out);
         }
         crate::interrupt::note_harness(&grant.harness);
@@ -669,7 +669,7 @@ impl Gateway {
                 if let Ok(mut refused) = self.template_refused.lock() {
                     refused.insert(target.account.clone());
                 }
-                tracing::info!(account = %target.account, "the account's server refused chat_template_kwargs; it is sent no switch from now on");
+                tracing::info!("the account's server refused chat_template_kwargs; it is sent no switch from now on");
             }
         }
         self.learn_from_reply(&target, &mut reply, call.rid);

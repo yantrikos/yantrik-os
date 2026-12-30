@@ -221,12 +221,11 @@ pub(crate) fn pick_changed() {
         let model = starting_model("pi").map(|s| s.model().to_string()).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string());
         Ok(provider_handoff::Offer { token, model, models: crate::ai_accounts::catalogue().models().cloned().collect(), rooms })
     };
-    let models = format!("{no_room} of the catalogue's models have no known room");
     match provider_handoff::pi_refresh(&home(), readable, offered) {
-        Ok(provider_handoff::PiRefresh::Written(files)) => tracing::info!(files = %files.join(", "), "Pi's room files written; {models}"),
-        Ok(provider_handoff::PiRefresh::Unchanged) => tracing::info!("Pi's room files are as this build writes them; {models}"),
-        Ok(provider_handoff::PiRefresh::Skipped(why)) => tracing::info!("Pi's room files not written: {why}; {models}"),
-        Err(e) => tracing::warn!(error = %e, "Pi was not told the room of the model now picked"),
+        Ok(provider_handoff::PiRefresh::Written(_)) => tracing::info!(count = no_room, "Pi's room files written; models with no known room"),
+        Ok(provider_handoff::PiRefresh::Unchanged) => tracing::info!(count = no_room, "Pi's room files are as this build writes them; models with no known room"),
+        Ok(provider_handoff::PiRefresh::Skipped(_)) => tracing::info!(count = no_room, "Pi's room files not written; models with no known room"),
+        Err(_) => tracing::warn!("Pi was not told the room of the model now picked"),
     }
     // The same moments (the shell started, the accounts were read or shared differently, another
     // model was picked) are the ones that decide whether the default Mind can answer.
@@ -324,7 +323,7 @@ pub(crate) fn wire_after_install(harness: &str) {
         }
         Ok(w) => tracing::info!(harness, outcome = ?w, "model step at install"),
         Err(e) => {
-            tracing::warn!(harness, error = %e, "the model step at install did not run");
+            tracing::warn!(harness, "the model step at install did not run");
             // The install itself stands; the person is told it still uses its own models, why, and
             // where to try again. A harness with no model step has nothing to tell.
             let Some(name) = provider_handoff::adapter_for(harness).map(|a| a.name().to_string()) else { return };
@@ -354,8 +353,8 @@ pub(crate) fn not_wired_toast(name: &str, why: &str) -> crate::ToastData {
 
 /// The toast's Undo: the harness goes back to its own models and its own file.
 pub(crate) fn undo_wired(harness: &str) {
-    if let Err(e) = use_own_models(harness) {
-        tracing::warn!(harness, error = %e, "undoing the model step did not work");
+    if use_own_models(harness).is_err() {
+        tracing::warn!(harness, "undoing the model step did not work");
     }
 }
 
@@ -399,8 +398,8 @@ pub(crate) fn protect_assignments() {
     let summary = match move_now() {
         Ok(false) => return,
         Ok(true) => "DeepSeek now uses Yantrik models to protect your private information.",
-        Err(e) => {
-            tracing::warn!(error = %e, "could not move the earlier DeepSeek assignment");
+        Err(_) => {
+            tracing::warn!("could not move the earlier DeepSeek assignment");
             "DeepSeek could not switch to Yantrik models. Check its provider before using it."
         }
     };
@@ -621,8 +620,8 @@ pub(crate) fn wire(ui: &App) {
             let reverted = revert(&harness);
             // The desktop gives its default Mind the person's model again at the next start; not after this press.
             if reverted.is_ok() && harness == crate::default_mind::MIND {
-                if let Err(e) = use_own_models(&harness) {
-                    tracing::warn!(error = %e, "the Mind may be given the person's model again at the next start");
+                if use_own_models(&harness).is_err() {
+                    tracing::warn!("the Mind may be given the person's model again at the next start");
                 }
             }
             match reverted {

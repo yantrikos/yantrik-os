@@ -174,7 +174,7 @@ pub fn plain_name(what: &str, v: &str) -> Result<(), String> {
 /// The root for `home`, held, or why there is none; the reason is also logged (the notice: the
 /// person's updater or installer has to make it).
 pub fn require_root(home: &Path) -> Result<workshops::OpenRoot, String> {
-    workshops::open_root(home).inspect_err(|why| tracing::warn!("workshops: {why}"))
+    workshops::open_root(home).inspect_err(|why| tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "workshops: no usable root"))
 }
 
 /// The folder for `name` in `agent`'s place under the root, as `check_folder` would read it.

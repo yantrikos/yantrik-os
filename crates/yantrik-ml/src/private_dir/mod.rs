@@ -187,10 +187,7 @@ fn resolve(runtime: Option<PathBuf>, home: Option<PathBuf>, runtime_name: &str, 
     if let Some(runtime) = runtime.filter(|r| r.is_dir()) {
         match prepare(&runtime, Path::new(runtime_name)) {
             Ok(dir) => return Ok(dir),
-            Err(e) => tracing::warn!(
-                runtime = %runtime.display(), error = %e,
-                "runtime {runtime_name} dir refused; using the one under home"
-            ),
+            Err(_) => tracing::warn!("the runtime dir was refused; using the one under home"),
         }
     }
     let home = home.ok_or_else(|| no_place("neither XDG_RUNTIME_DIR nor HOME is usable"))?;

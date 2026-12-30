@@ -327,8 +327,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             if !scored.is_empty() {
                 tracing::info!(
                     count = scored.len(),
-                    top_pressure = scored[0].pressure,
-                    top_title = %scored[0].urge.title,
                     "Whisper cards generated"
                 );
                 cards::push_whisper_cards(&card_mgr, &ui_weak, &scored);

@@ -145,13 +145,13 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(r) => r,
-        Err(e) => {
-            tracing::error!(error = %e, "yantrik-egress could not start its runtime");
+        Err(_) => {
+            tracing::error!("yantrik-egress could not start its runtime");
             std::process::exit(1);
         }
     };
-    if let Err(e) = runtime.block_on(run()) {
-        tracing::error!(error = %e, "yantrik-egress stopped");
+    if runtime.block_on(run()).is_err() {
+        tracing::error!("yantrik-egress stopped");
         std::process::exit(1);
     }
 }
@@ -176,7 +176,7 @@ async fn run() -> Result<(), String> {
     let state = Arc::new(Mutex::new(state::State::load(&dir)));
     {
         let s = state.lock().map_err(|_| "state poisoned")?;
-        tracing::info!(mode = ?s.policy.mode, rules = s.policy.rules.len(), private = s.private, serve_uid, %listen, %public_listen, "yantrik-egress starting");
+        tracing::info!(mode = ?s.policy.mode, rules = s.policy.rules.len(), state = s.private, user_id = serve_uid, "yantrik-egress starting");
     }
 
     let _ = std::fs::remove_file(&control_path);
@@ -195,8 +195,8 @@ async fn run() -> Result<(), String> {
             loop {
                 tokio::time::sleep(FLUSH).await;
                 if let Ok(mut s) = state.lock() {
-                    if let Err(e) = s.save_ledger() {
-                        tracing::warn!(error = %e, "the ledger could not be written");
+                    if s.save_ledger().is_err() {
+                        tracing::warn!("the ledger could not be written");
                     }
                 }
             }

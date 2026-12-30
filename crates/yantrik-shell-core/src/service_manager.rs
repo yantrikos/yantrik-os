@@ -112,8 +112,8 @@ impl ServiceManager {
         };
 
         for id in ids {
-            if let Err(e) = self.start(&id) {
-                tracing::error!(service = %id, error = %e, "Failed to autostart service");
+            if self.start(&id).is_err() {
+                tracing::error!(service = %id, "Failed to autostart service");
             }
         }
     }
@@ -145,7 +145,7 @@ impl ServiceManager {
 
         let binary = entry.binary.clone();
         inner.services.get_mut(id).unwrap().status = ServiceStatus::Starting;
-        tracing::info!(service = id, binary = %binary.display(), "Starting service");
+        tracing::info!(service = id, "Starting service");
 
         let mut command = Command::new(&binary);
         // A crash, an OOM kill or a `pkill` of the shell leaves no one to stop a service.
@@ -228,8 +228,8 @@ impl ServiceManager {
     pub fn scan_and_register(&self, manifests_dir: &Path) {
         let entries = match std::fs::read_dir(manifests_dir) {
             Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(path = %manifests_dir.display(), error = %e, "Cannot scan service dir");
+            Err(_) => {
+                tracing::warn!("Cannot scan service dir");
                 return;
             }
         };
@@ -275,8 +275,8 @@ impl Inner {
                 }
             }
             Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(service = id, error = %e, "Error checking service status");
+            Err(_) => {
+                tracing::warn!(service = id, "Error checking service status");
             }
         }
     }

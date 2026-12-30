@@ -106,8 +106,7 @@ impl Scheduler {
 
         tracing::info!(
             task_id = %task_id,
-            label = %label,
-            schedule_type = %schedule_type,
+            kind = %schedule_type,
             "Scheduled task created"
         );
 
@@ -153,7 +152,7 @@ impl Scheduler {
                     params![now, new_count, task_id],
                 )
                 .ok();
-                tracing::info!(task_id, label = %task.label, "Scheduled task completed (max invocations)");
+                tracing::info!(task_id, "Scheduled task completed (max invocations)");
                 return;
             }
         }
@@ -169,7 +168,7 @@ impl Scheduler {
                     params![now, new_count, task_id],
                 )
                 .ok();
-                tracing::info!(task_id, label = %task.label, "One-shot task completed");
+                tracing::info!(task_id, "One-shot task completed");
                 return;
             }
             "interval" => {
@@ -198,8 +197,7 @@ impl Scheduler {
 
         tracing::debug!(
             task_id,
-            label = %task.label,
-            next_invoke = ?next,
+            next_secs = ?next,
             "Scheduled task advanced"
         );
     }

@@ -58,10 +58,7 @@ impl Tool for DiscoverToolsTool {
         let category = args.get("category").and_then(|v| v.as_str());
         let list_all = args.get("list_all").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        tracing::debug!(
-            ?query, ?category, list_all,
-            "discover_tools called"
-        );
+        tracing::debug!("discover_tools called");
 
         let metadata = match ctx.registry_metadata {
             Some(m) => m,

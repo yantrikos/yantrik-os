@@ -940,7 +940,7 @@ impl CompanionBridge {
                 let _ = reply_tx.send(items);
             }
             Err(why) => {
-                tracing::debug!(reason = %why, "newest memories asked of the worker");
+                tracing::debug!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "newest memories asked of the worker");
                 let _ = cmd_tx.send(CompanionCommand::RecentMemories { limit, reply_tx });
             }
         });
@@ -1249,7 +1249,7 @@ fn worker_loop(
             c
         }
         Err(why) => {
-            tracing::error!(reason = %why, "Companion unavailable — answering every request with this");
+            tracing::error!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Companion unavailable — answering every request with this");
             online.store(false, Ordering::Relaxed);
             // #30: say so on screen, not only in the log. This path has no companion to
             // push_state from, so it sets the status-bar notice itself.
@@ -1426,7 +1426,7 @@ fn worker_loop(
                 let outcome = start_recipe_run(&companion.db.conn(), &recipe, &variables, leave.as_ref());
                 match &outcome {
                     Ok(started) => {
-                        tracing::info!(recipe = %recipe, run = %started.run, formation = started.formation, "Recipe started");
+                        tracing::info!(run = %started.run, "Recipe started");
                         signal_recipe(&cmd_tx, &mut recipe_signals, started.run.clone());
                         crate::recipes::record(
                             &started.run,
@@ -1438,7 +1438,7 @@ fn worker_loop(
                         );
                     }
                     Err(why) => {
-                        tracing::info!(recipe = %recipe, why = %why, "Recipe: not started");
+                        tracing::info!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Recipe: not started");
                         crate::recipes::record(&recipe, Err(why.clone()));
                     }
                 }
@@ -1451,14 +1451,14 @@ fn worker_loop(
                 let outcome = yantrik_companion::recipe_view::apply(&companion.db.conn(), &recipe_id, &op);
                 match &outcome {
                     Ok(applied) => {
-                        tracing::info!(recipe_id = %recipe_id, op = op.verb(), "Recipe: {}", applied.message);
+                        tracing::info!(recipe_id = %recipe_id, action = op.verb(), "Recipe: applied");
                         // Running again — after an answer, or resumed: the executor takes it now,
                         // the way a chat turn's sweep would.
                         if applied.run_now {
                             signal_recipe(&cmd_tx, &mut recipe_signals, recipe_id.clone());
                         }
                     }
-                    Err(why) => tracing::info!(recipe_id = %recipe_id, op = op.verb(), why = %why, "Recipe: refused"),
+                    Err(why) => tracing::info!(recipe_id = %recipe_id, action = op.verb(), kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Recipe: refused"),
                 }
                 crate::recipes::record(&recipe_id, outcome.map(|a| a.message));
                 recipes_dirty = true;
@@ -1505,7 +1505,7 @@ fn worker_loop(
                     text
                 };
 
-                tracing::info!(text = %text, "Processing message");
+                tracing::info!(len = text.chars().count(), "Processing message");
                 // Emit user message event
                 let msg_trace = if !is_system_generated {
                     event_bus.emit(
@@ -1644,17 +1644,17 @@ fn worker_loop(
 
                         tracing::info!(
                             elapsed_ms = start.elapsed().as_millis(),
-                            tokens = token_count,
-                            online = ok,
-                            offline_mode = response.offline_mode,
-                            model_failure = response.model_failure.as_deref().unwrap_or(""),
+                            token_count = token_count,
+                            state = ok,
+                            mode = response.offline_mode,
+                            failure_len = response.model_failure.as_deref().unwrap_or("").len(),
                             "Generation complete"
                         );
                     }
                     Err(panic_info) => {
                         let msg = crate::worker_guard::panic_summary(panic_info.as_ref());
                         tracing::error!(
-                            panic = %msg,
+                            panic_len = msg.len(),
                             elapsed_ms = start.elapsed().as_millis(),
                             "Companion panicked during message handling — recovering"
                         );
@@ -1742,7 +1742,7 @@ fn worker_loop(
                         let _ = reply_tx.send(items);
                     }
                     Err(e) => {
-                        tracing::error!(error = %e, "Memory recall failed");
+                        tracing::error!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Memory recall failed");
                         let _ = reply_tx.send(vec![]);
                     }
                 }
@@ -1774,7 +1774,7 @@ fn worker_loop(
                         let _ = reply_tx.send(items);
                     }
                     Err(e) => {
-                        tracing::error!(error = %e, "Listing recent memories failed");
+                        tracing::error!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Listing recent memories failed");
                         let _ = reply_tx.send(vec![]);
                     }
                 }
@@ -1841,7 +1841,7 @@ fn worker_loop(
             }
             Ok(CompanionCommand::SetIncognitoMode { enabled }) => {
                 companion.set_incognito(enabled);
-                tracing::info!(incognito = enabled, "Incognito mode toggled");
+                tracing::info!(state = enabled, "Incognito mode toggled");
             }
             Ok(CompanionCommand::SetJudge { config }) => {
                 companion.set_judge_config(config);
@@ -1913,7 +1913,7 @@ fn worker_loop(
                     "system",
                     None,
                 ) {
-                    tracing::warn!(error = %e, "Failed to record system event");
+                    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to record system event");
                 }
 
                 // Buffer event for automation matching in think cycle
@@ -1939,7 +1939,7 @@ fn worker_loop(
                     )
                 };
                 for run in started {
-                    tracing::info!(recipe = %run, event = %safe_domain, "Recipe event trigger fired");
+                    tracing::info!(run = %run, "Recipe event trigger fired");
                 }
                 }
             }
@@ -1947,7 +1947,7 @@ fn worker_loop(
                 // Poll background tasks — returns notifications for completed tasks
                 let bg_notifications = companion.poll_background_tasks();
                 for notif in &bg_notifications {
-                    tracing::info!(text = %notif, "Background task completed — sending notification");
+                    tracing::info!(len = notif.chars().count(), "Background task completed — sending notification");
                     let text = notif.clone();
                     let weak = ui_weak.clone();
                     let notif_text = if notif.len() > 100 {
@@ -2055,7 +2055,7 @@ fn worker_loop(
                         "system",
                         None,
                     ) {
-                        tracing::warn!(error = %e, "Failed to record system snapshot");
+                        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to record system snapshot");
                     } else {
                         tracing::debug!("Hourly system snapshot stored");
                     }
@@ -2086,9 +2086,9 @@ fn worker_loop(
                         "system",
                         None,
                     ) {
-                        tracing::warn!(error = %e, "Failed to record system issue");
+                        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to record system issue");
                     } else {
-                        tracing::info!(text = %safe, "System issue recorded to memory");
+                        tracing::info!(len = safe.chars().count(), "System issue recorded to memory");
                     }
                 }
             }
@@ -2102,7 +2102,7 @@ fn worker_loop(
                     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                     if let Some((key, at)) = last_delivered.clone().filter(|(_, at)| t - at < 7200.0) {
                         let _ = at;
-                        tracing::info!(key = %key, "A proactive line was dismissed");
+                        tracing::info!("A proactive line was dismissed");
                         companion.record_proactive_dismissal(&key, t);
                         dismissals.record(&key, t);
                     }
@@ -2244,9 +2244,9 @@ fn worker_loop(
                             || scan_result.attention_threads > 0
                         {
                             tracing::info!(
-                                overdue = scan_result.overdue_threads,
-                                approaching = scan_result.approaching_threads,
-                                attention = scan_result.attention_threads,
+                                overdue_count = scan_result.overdue_threads,
+                                approaching_count = scan_result.approaching_threads,
+                                attention_count = scan_result.attention_threads,
                                 "Open loops monitor: scan complete"
                             );
                         }
@@ -2265,7 +2265,7 @@ fn worker_loop(
                     tracing::info!(
                         triggers = triggers.len(),
                         patterns = patterns.len(),
-                        conflicts = conflicts_count,
+                        conflicts_count = conflicts_count,
                         "Think cycle — caching cognition results"
                     );
 
@@ -2388,8 +2388,7 @@ fn worker_loop(
                                 title, body, explanation, playbook_id,
                             } => {
                                 tracing::info!(
-                                    playbook = %playbook_id,
-                                    title = %title,
+                                    playbook_id = %playbook_id,
                                     "Playbook Notify action"
                                 );
                                 // Deliver as proactive message
@@ -2405,8 +2404,7 @@ fn worker_loop(
                                 description, playbook_id,
                             } => {
                                 tracing::info!(
-                                    playbook = %playbook_id,
-                                    description = %description,
+                                    playbook_id = %playbook_id,
                                     "Playbook QueueTask action"
                                 );
                                 yantrik_companion::task_queue::TaskQueue::enqueue(
@@ -2421,7 +2419,7 @@ fn worker_loop(
                                 tool_name, explanation, playbook_id, ..
                             } => {
                                 tracing::info!(
-                                    playbook = %playbook_id,
+                                    playbook_id = %playbook_id,
                                     tool = %tool_name,
                                     "Playbook SuggestTool action"
                                 );
@@ -2483,7 +2481,7 @@ fn worker_loop(
                 if over_budget {
                     tracing::info!(
                         count = companion.daily_proactive_count,
-                        budget = companion.daily_message_budget(),
+                        budget_count = companion.daily_message_budget(),
                         "Daily proactive budget exceeded, suppressing all urges"
                     );
                 }
@@ -2492,7 +2490,6 @@ fn worker_loop(
                     tracing::info!(
                         instinct = %spec.instinct_name,
                         urgency = spec.urgency,
-                        reason = %spec.reason,
                         "Urge generated"
                     );
                     if over_budget {
@@ -2505,7 +2502,6 @@ fn worker_loop(
                         let jittered_cooldown = yantrik_companion::synthesis_gate::jitter_cooldown(EXECUTE_COOLDOWN_SECS);
                         if now_ts - last < jittered_cooldown {
                             tracing::debug!(
-                                key = %spec.cooldown_key,
                                 "EXECUTE urge on cooldown, skipping"
                             );
                             continue;
@@ -2541,7 +2537,7 @@ fn worker_loop(
                 if !execute_urges.is_empty() {
                     let gate = urge_gate_inputs(interruptibility, over_budget);
                     if let Some(why) = yantrik_companion::urge_gate::closed_reason(&gate) {
-                        tracing::info!(reason = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
+                        tracing::info!(outcome = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
                         for u in &execute_urges {
                             companion.record_suppressed_urge(&u.cooldown_key, why);
                         }
@@ -2576,9 +2572,9 @@ fn worker_loop(
 
                         tracing::info!(
                             count = execute_urges.len(),
-                            picked = %exec_urge.instinct_name,
+                            instinct = %exec_urge.instinct_name,
                             urgency = exec_urge.urgency,
-                            serendipity = serendipity,
+                            state = serendipity,
                             tier = exec_urge.time_sensitivity.tier(),
                             category = ?exec_urge.category,
                             "Processing EXECUTE urge (tier-softmax selector)"
@@ -2597,7 +2593,6 @@ fn worker_loop(
                         }
                         tracing::info!(
                             instinct = %instinct_name,
-                            instruction = %instruction,
                             "Executing research urge"
                         );
                         // A panic in this turn is logged and the worker carries on; a failed turn says nothing.
@@ -2675,8 +2670,7 @@ fn worker_loop(
                     let gate_suppressed = matches!(gate_result, yantrik_companion::synthesis_gate::GateDecision::Suppress { .. });
                     if let yantrik_companion::synthesis_gate::GateDecision::Suppress { ref reason } = gate_result {
                         tracing::info!(
-                            reason = %reason,
-                            text = msg.text,
+                            outcome = %reason,
                             "Synthesis Gate suppressed proactive message"
                         );
                         companion.record_suppressed_urge(&delivery_key, reason);
@@ -2691,9 +2685,8 @@ fn worker_loop(
                     // Lens, and `deliver_proactive` keeps it out of the notification store.
                     if let Some(why) = yantrik_companion::proactive::must_not_be_said(&msg.text) {
                         tracing::warn!(
-                            reason = why,
-                            text = msg.text,
-                            urges = ?msg.urge_ids,
+                            outcome = why,
+                            urge_count = msg.urge_ids.len(),
                             "Refused a proactive message: it is not something to say"
                         );
                         companion.record_suppressed_urge(&delivery_key, why);
@@ -2706,7 +2699,6 @@ fn worker_loop(
                         );
                     } else if on_cooldown {
                         tracing::info!(
-                            key = %delivery_key,
                             "Proactive message on per-key cooldown, skipping"
                         );
                         companion.record_suppressed_urge(&delivery_key, "per-key cooldown");
@@ -2728,8 +2720,7 @@ fn worker_loop(
                         );
                     } else if interruptibility < 0.5 {
                         tracing::info!(
-                            interruptibility,
-                            text = msg.text,
+                            score = interruptibility,
                             "Suppressing proactive message (deep work mode)"
                         );
                         companion.record_suppressed_urge(&delivery_key, "deep work mode");
@@ -2753,7 +2744,6 @@ fn worker_loop(
                         // would make the anti-repetition tracker suppress it the next time it
                         // is genuinely due.
                         tracing::info!(
-                            text = msg.text,
                             "Holding proactive message — a mind is answering right now"
                         );
                         companion.record_suppressed_urge(&delivery_key, "a mind is mid-answer");
@@ -2766,8 +2756,7 @@ fn worker_loop(
                         );
                     } else {
                         tracing::info!(
-                            text = msg.text,
-                            urges = ?msg.urge_ids,
+                            urge_count = msg.urge_ids.len(),
                             daily_count = companion.daily_proactive_count,
                             "Delivering proactive message to UI"
                         );
@@ -2839,7 +2828,7 @@ fn worker_loop(
                             if let Err(e) = yantrik_companion::telegram::send_message(
                                 &companion.config.telegram, &msg.text,
                             ) {
-                                tracing::warn!(error = %e, "Failed to forward proactive to Telegram");
+                                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to forward proactive to Telegram");
                             }
                         }
 
@@ -2875,7 +2864,7 @@ fn worker_loop(
                 } else {
                     let pending = companion.urge_queue.count_pending(&companion.db.conn());
                     tracing::debug!(
-                        pending_urges = pending,
+                        pending_count = pending,
                         "No proactive message this cycle"
                     );
                 }
@@ -2934,11 +2923,8 @@ fn worker_loop(
                     if task.steps_completed >= MAX_TASK_STEPS {
                         tracing::warn!(
                             task_id = %task.task_id,
-                            title = %task.title,
-                            steps = task.steps_completed,
-                            "Task exceeded max steps ({}) — auto-failing",
-                            MAX_TASK_STEPS
-                        );
+                            step_count = task.steps_completed,
+                            "Task exceeded max steps — auto-failing");
                         yantrik_companion::task_queue::TaskQueue::fail(
                             &companion.db.conn(),
                             &task.task_id,
@@ -2953,9 +2939,8 @@ fn worker_loop(
 
                     tracing::info!(
                         task_id = %task.task_id,
-                        title = %task.title,
                         status = %task.status.as_str(),
-                        steps = task.steps_completed,
+                        step_count = task.steps_completed,
                         "Processing queued task"
                     );
 
@@ -3009,13 +2994,13 @@ fn worker_loop(
                         companion.set_proactive_message(msg);
                         tracing::info!(
                             task_id = %task.task_id,
-                            tools = %resp.tool_calls_made.join(", "),
+                            tool = %resp.tool_calls_made.join(", "),
                             "Queued task completed — notifying user"
                         );
                     } else if !resp.tool_calls_made.is_empty() {
                         tracing::info!(
                             task_id = %task.task_id,
-                            tools = %resp.tool_calls_made.join(", "),
+                            tool = %resp.tool_calls_made.join(", "),
                             "Queued task progress — {} tools called",
                             resp.tool_calls_made.len()
                         );
@@ -3105,14 +3090,14 @@ fn worker_loop(
             }
             Ok(CompanionCommand::RenameUser { name }) => {
                 companion.config.user_name = name.clone();
-                tracing::info!(user_name = %name, "User renamed at runtime");
+                tracing::info!("User renamed at runtime");
             }
             Ok(CompanionCommand::MailSenseAsk) => {
                 crate::mail_tick::on_worker_turn(&companion.db.conn());
             }
             Ok(CompanionCommand::RenameCompanion { name }) => {
                 companion.config.personality.name = name.clone();
-                tracing::info!(companion_name = %name, "Companion renamed at runtime");
+                tracing::info!(name_len = name.len(), "Companion renamed at runtime");
             }
             Ok(CompanionCommand::Shutdown) | Err(_) => {
                 tracing::info!("Companion worker shutting down");
@@ -3279,7 +3264,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
         .as_ref()
         .map(|d| format!("candle:dir:{d}"));
     let embedder = if let Some(ref dir) = config.yantrikdb.embedder_model_dir {
-        tracing::info!(dir, "Loading embedder from directory");
+        tracing::info!("Loading embedder from directory");
         // A configured directory is a PREFERENCE, not a requirement.
         //
         // The default path /opt/yantrik/models/embedder is written into the config on every
@@ -3290,7 +3275,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
         match CandleEmbedder::from_dir(std::path::Path::new(dir)) {
             Ok(e) => e,
             Err(e) => {
-                tracing::warn!(dir, error = %e, "No embedder there — falling back to the default");
+                tracing::warn!(error = %e, "No embedder there — falling back to the default");
                 default_embedder()?
             }
         }
@@ -3335,8 +3320,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
         let model = config.llm.api_model.as_deref()
             .ok_or_else(|| "api_model required for API backend".to_string())?;
         tracing::info!(
-            backend = config.llm.backend,
-            base_url = %base_url,
+            mode = config.llm.backend,
             model,
             "Using API LLM backend"
         );
@@ -3349,8 +3333,8 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
             .map(|f| f.n_gpu_layers).unwrap_or(99);
         let ctx_size = config.llm.max_context_tokens as u32;
         tracing::info!(
-            gguf, gpu_layers, ctx_size,
-            raw_max_ctx = config.llm.max_context_tokens,
+            layer_count = gpu_layers, ctx_count = ctx_size,
+            raw_ctx_count = config.llm.max_context_tokens,
             "Using llama.cpp backend"
         );
         #[cfg(feature = "llamacpp")]
@@ -3360,19 +3344,17 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
         #[cfg(not(feature = "llamacpp"))]
         { panic!("llamacpp feature not enabled at compile time") }
     } else if let Some(ref dir) = config.llm.model_dir {
-        tracing::info!(dir, "Loading Candle LLM from directory");
+        tracing::info!("Loading Candle LLM from directory");
         std::sync::Arc::new(CandleLLM::from_dir(std::path::Path::new(dir))
             .map_err(|e| format!("failed to load LLM from directory: {e}"))?)
     } else if let (Some(ref gguf), Some(ref tok)) =
         (&config.llm.gguf_path, &config.llm.tokenizer_path)
     {
-        tracing::info!(gguf, tok, "Loading Candle LLM from explicit paths");
+        tracing::info!("Loading Candle LLM from explicit paths");
         std::sync::Arc::new(CandleLLM::from_gguf(std::path::Path::new(gguf), std::path::Path::new(tok))
             .map_err(|e| format!("failed to load LLM: {e}"))?)
     } else {
         tracing::info!(
-            repo = config.llm.hub_repo,
-            gguf = config.llm.hub_gguf,
             "Downloading LLM from HuggingFace Hub"
         );
         let files = GGUFFiles::from_hub(
@@ -3400,7 +3382,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
             "llamacpp" => {
                 let path = fb_config.model_path.as_deref()
                     .ok_or_else(|| "model_path required for llamacpp fallback".to_string())?;
-                tracing::info!(model = path, gpu_layers = fb_config.n_gpu_layers, "Fallback: llama.cpp");
+                tracing::info!(layer_count = fb_config.n_gpu_layers, "Fallback: llama.cpp");
                 FallbackConfig::LlamaCpp {
                     model_path: std::path::PathBuf::from(path),
                     n_gpu_layers: fb_config.n_gpu_layers,
@@ -3411,7 +3393,7 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
                 let url = fb_config.api_base_url.as_deref()
                     .ok_or_else(|| "api_base_url required for API fallback".to_string())?;
                 let model = fb_config.api_model.as_deref().unwrap_or("default");
-                tracing::info!(url = %yantrik_app_runtime::place::address_of(url), model, "Fallback: API");
+                tracing::info!(model, "Fallback: API");
                 FallbackConfig::Api {
                     base_url: url.to_string(),
                     model: model.to_string(),
@@ -3452,8 +3434,6 @@ fn build_companion(mut config: CompanionConfig, llm_switch: &yantrik_ml::LlmSwit
     });
 
     tracing::info!(
-        db_path = config.yantrikdb.db_path,
-        user = config.user_name,
         "Companion initialized"
     );
 

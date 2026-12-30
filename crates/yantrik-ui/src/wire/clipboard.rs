@@ -75,11 +75,11 @@ fn wire_paste(ui: &App, ctx: &AppContext) {
                     Ok(s) if s.success() => {
                         tracing::debug!("Clipboard paste: wrote {} bytes", content.len());
                     }
-                    Ok(s) => {
-                        tracing::warn!("wl-copy exited with {}", s);
+                    Ok(_) => {
+                        tracing::warn!("wl-copy exited with a failure");
                     }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "wl-copy failed");
+                    Err(_) => {
+                        tracing::warn!("wl-copy failed");
                     }
                 }
             });

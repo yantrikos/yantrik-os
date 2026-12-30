@@ -50,7 +50,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // this screen, so the scan used to time out into "Unknown". The disk
         // row measures the install target and is a one-shot of its own.
         let weak = ui.as_weak();
-        let has_gpu = gpu.is_some();
         let local_worth_it = matches!(
             gpu.as_deref(),
             Some("NVIDIA") | Some("AMD ROCm") | Some("AMD (amdgpu)")
@@ -85,10 +84,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let recommend = if local_worth_it { "local" } else { "cloud" };
                 ui.set_onboard_ai_hw_recommend(recommend.into());
                 tracing::info!(
-                    gpu = has_gpu,
-                    local_worth_it,
-                    runtime,
-                    recommend,
                     "Onboarding: scan complete"
                 );
             });
@@ -280,7 +275,7 @@ fn probe_runtime(configured: Option<&str>) -> bool {
 
     for url in &candidates {
         if agent.get(url).call().is_ok() {
-            tracing::info!(endpoint = %yantrik_app_runtime::place::address_of(url), "Onboarding: LLM runtime reachable");
+            tracing::info!("Onboarding: LLM runtime reachable");
             return true;
         }
     }

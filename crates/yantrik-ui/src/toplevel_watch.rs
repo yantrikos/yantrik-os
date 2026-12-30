@@ -74,7 +74,7 @@ pub fn start() {
     STARTED.call_once(|| {
         let spawned = std::thread::Builder::new().name("yos-toplevels".to_string()).spawn(|| {
             if let Err(why) = follow() {
-                tracing::warn!(%why, "not following window focus; taskbar entries will only bring windows forward");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "not following window focus; taskbar entries will only bring windows forward");
             }
             LIVE.store(false, Ordering::Relaxed);
             if let Ok(mut log) = LOG.lock() {

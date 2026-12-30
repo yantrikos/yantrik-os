@@ -482,9 +482,9 @@ fn surface_keys(
     let id = fold_name(surface);
     if !is_surface_name(&id) {
         tracing::warn!(
-            entry = app_id,
-            surface,
-            "{KEY_SURFACE} is not a surface name (lowercase words joined by `-`); the entry is \
+            app = app_id,
+            kind = KEY_SURFACE,
+            "the surface key is not a surface name (lowercase words joined by `-`); the entry is \
              listed as an app without a surface"
         );
         return (None, Vec::new(), None);
@@ -492,7 +492,7 @@ fn surface_keys(
     let mut names: Vec<String> = Vec::new();
     for alias in aliases.split(';').map(fold_name).filter(|a| !a.is_empty()) {
         if !is_surface_name(&alias) {
-            tracing::warn!(entry = app_id, alias, "{KEY_ALIASES} names something that is not a surface name; left out");
+            tracing::warn!(app = app_id, kind = KEY_ALIASES, "the aliases key names something that is not a surface name; left out");
             continue;
         }
         if alias != id && !names.contains(&alias) {

@@ -54,8 +54,8 @@ pub fn copy_text(text: String, done: impl FnOnce(Result<(), String>) + Send + 's
     let spawned = std::thread::Builder::new().name("reply-copy".into()).spawn(move || {
         done(run_copy("wl-copy", &[], &text, COPY_DEADLINE));
     });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "could not start a copy");
+    if spawned.is_err() {
+        tracing::warn!("could not start a copy");
     }
 }
 
@@ -67,8 +67,8 @@ pub fn wire(ui: &App) {
         let _ = std::thread::Builder::new()
             .name("reply-link".into())
             .spawn(move || {
-                if let Err(e) = crate::open_url::open(&url) {
-                    tracing::warn!(error = %e, "a link in a reply was not opened");
+                if crate::open_url::open(&url).is_err() {
+                    tracing::warn!("a link in a reply was not opened");
                 }
             });
     });
@@ -79,8 +79,8 @@ pub fn wire(ui: &App) {
     actions.on_copy_text(move |text, id| {
         let ui_weak = ui_weak.clone();
         copy_text(text.to_string(), move |result| {
-            if let Err(e) = &result {
-                tracing::warn!(error = %e, "a code block was not copied");
+            if result.is_err() {
+                tracing::warn!("a code block was not copied");
             }
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = ui_weak.upgrade() {

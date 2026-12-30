@@ -194,15 +194,10 @@ fn run_perspective_cycle(
     match db.detect_perspective_shifts(&ctx) {
         Ok(shifts) => {
             for shift in &shifts {
-                tracing::info!(
-                    activate = ?shift.activate,
-                    deactivate = ?shift.deactivate,
-                    reason = %shift.reason,
-                    "CK-5: Perspective shift detected"
-                );
+                tracing::info!("CK-5: Perspective shift detected");
                 // Auto-activate recommended perspectives
-                if let Err(e) = db.activate_perspective(shift.activate) {
-                    tracing::warn!("Failed to activate perspective: {e}");
+                if let Err(_e) = db.activate_perspective(shift.activate) {
+                    tracing::warn!("Failed to activate perspective");
                 }
                 if let Some(deact) = shift.deactivate {
                     let _ = db.deactivate_perspective(deact);
@@ -210,13 +205,13 @@ fn run_perspective_cycle(
             }
             report.perspective_shifts = shifts;
         }
-        Err(e) => tracing::debug!("Perspective shift detection skipped: {e}"),
+        Err(_e) => tracing::debug!("Perspective shift detection skipped"),
     }
 
     // Cache cognitive style
     match db.active_cognitive_style() {
         Ok(style) => report.cognitive_style = Some(style),
-        Err(e) => tracing::debug!("Cognitive style read failed: {e}"),
+        Err(_e) => tracing::debug!("Cognitive style read failed"),
     }
 
     // Check for perspective conflicts
@@ -248,13 +243,13 @@ fn run_schema_match(db: &YantrikDB, now_ms: u64, report: &mut CK5CycleReport) {
             if !matches.is_empty() {
                 tracing::debug!(
                     count = matches.len(),
-                    top_score = matches.first().map(|m| m.1).unwrap_or(0.0),
+                    score = matches.first().map(|m| m.1).unwrap_or(0.0),
                     "CK-5: Schema matches found"
                 );
             }
             report.matched_schemas = matches;
         }
-        Err(e) => tracing::debug!("Schema matching skipped: {e}"),
+        Err(_e) => tracing::debug!("Schema matching skipped"),
     }
 }
 
@@ -283,7 +278,7 @@ fn observe_interaction_episode(
 
     match db.observe_episode_for_schema(&episode) {
         Ok(()) => report.schemas_observed += 1,
-        Err(e) => tracing::debug!("Schema observation failed: {e}"),
+        Err(_e) => tracing::debug!("Schema observation failed"),
     }
 }
 
@@ -306,10 +301,10 @@ fn assign_narrative_episode(
 
     match db.assign_episode_to_arc(&episode) {
         Ok(arc_id) => {
-            tracing::debug!(arc = arc_id.0, "CK-5: Episode assigned to narrative arc");
+            tracing::debug!(arc_id = arc_id.0, "CK-5: Episode assigned to narrative arc");
             report.narrative_episode_assigned = true;
         }
-        Err(e) => tracing::debug!("Narrative arc assignment failed: {e}"),
+        Err(_e) => tracing::debug!("Narrative arc assignment failed"),
     }
 }
 
@@ -335,14 +330,14 @@ fn record_replay_experience(
     // Expected utility is neutral — deviation from this becomes the TD error
     let expected_utility = 0.0;
 
-    if let Err(e) = db.record_experience(
+    if let Err(_e) = db.record_experience(
         episode_node_id(now_ms),
         expected_utility,
         action,
         outcome,
         now_ms,
     ) {
-        tracing::debug!("Replay experience recording failed: {e}");
+        tracing::debug!("Replay experience recording failed");
     }
 }
 
@@ -352,14 +347,14 @@ fn check_arc_health(db: &YantrikDB, now_ms: u64, report: &mut CK5CycleReport) {
         Ok(alerts) => {
             for alert in &alerts {
                 tracing::info!(
-                    arc = alert.arc_id.0,
-                    alert_type = ?alert.alert_type,
+                    arc_id = alert.arc_id.0,
+                    kind = ?alert.alert_type,
                     "CK-5: Narrative arc alert"
                 );
             }
             report.arc_alerts = alerts;
         }
-        Err(e) => tracing::debug!("Arc health check failed: {e}"),
+        Err(_e) => tracing::debug!("Arc health check failed"),
     }
 }
 
@@ -371,13 +366,13 @@ fn check_belief_health(db: &YantrikDB, report: &mut CK5CycleReport) {
                 tracing::info!(
                     extreme = health.extreme_priors.len(),
                     instabilities = health.potential_instabilities.len(),
-                    healthy = health.healthy,
+                    outcome = health.healthy,
                     "CK-5: Belief network health issues"
                 );
             }
             report.network_health = Some(health);
         }
-        Err(e) => tracing::debug!("Belief network health check skipped: {e}"),
+        Err(_e) => tracing::debug!("Belief network health check skipped"),
     }
 }
 
@@ -400,17 +395,17 @@ fn run_dream_cycle(db: &YantrikDB, now_ms: u64, report: &mut CK5CycleReport) {
                 Ok(dream) => {
                     if dream.replays_executed > 0 {
                         tracing::info!(
-                            replays = dream.replays_executed,
+                            replay_count = dream.replays_executed,
                             "CK-5: Dream cycle completed"
                         );
                     }
                     report.dream_report = Some(dream);
                 }
-                Err(e) => tracing::debug!("Dream cycle failed: {e}"),
+                Err(_e) => tracing::debug!("Dream cycle failed"),
             }
         }
         Ok(false) => {}
-        Err(e) => tracing::debug!("Replay check failed: {e}"),
+        Err(_e) => tracing::debug!("Replay check failed"),
     }
 }
 
@@ -426,15 +421,15 @@ fn run_analogy_maintenance(
             let total_pruned = maint.pruned_low_quality + maint.pruned_stale;
             if total_pruned > 0 {
                 tracing::debug!(
-                    pruned_quality = maint.pruned_low_quality,
-                    pruned_stale = maint.pruned_stale,
-                    remaining = maint.remaining,
+                    pruned_quality_count = maint.pruned_low_quality,
+                    pruned_stale_count = maint.pruned_stale,
+                    remaining_count = maint.remaining,
                     "CK-5: Analogy maintenance"
                 );
             }
             report.analogy_maintenance = Some(maint);
         }
-        Err(e) => tracing::debug!("Analogy maintenance failed: {e}"),
+        Err(_e) => tracing::debug!("Analogy maintenance failed"),
     }
 }
 
@@ -451,7 +446,7 @@ fn run_regret_detection(db: &YantrikDB, report: &mut CK5CycleReport) {
                     if !regret.top_regrets.is_empty() {
                         tracing::info!(
                             regrets = regret.top_regrets.len(),
-                            rate = regret.regret_rate,
+                            score = regret.regret_rate,
                             "CK-5: Regrets detected"
                         );
                     }
@@ -464,7 +459,7 @@ fn run_regret_detection(db: &YantrikDB, report: &mut CK5CycleReport) {
                     }
                     report.regret_report = Some(regret);
                 }
-                Err(e) => tracing::debug!("Regret detection failed: {e}"),
+                Err(_e) => tracing::debug!("Regret detection failed"),
             }
         }
         _ => {}
@@ -480,7 +475,7 @@ fn run_replay_maintenance(
 ) {
     match db.replay_buffer_maintenance(now_ms) {
         Ok(pruned) => report.replay_entries_pruned = pruned,
-        Err(e) => tracing::debug!("Replay maintenance failed: {e}"),
+        Err(_e) => tracing::debug!("Replay maintenance failed"),
     }
 }
 
@@ -491,14 +486,14 @@ fn run_schema_maintenance(db: &YantrikDB, now_ms: u64, config: &CK5Config) {
             let total = maint.pruned_low_confidence + maint.decayed;
             if total > 0 {
                 tracing::debug!(
-                    pruned = maint.pruned_low_confidence,
-                    decayed = maint.decayed,
-                    merged = maint.merged,
+                    pruned_count = maint.pruned_low_confidence,
+                    decayed_count = maint.decayed,
+                    merged_count = maint.merged,
                     "CK-5: Schema maintenance"
                 );
             }
         }
-        Err(e) => tracing::debug!("Schema maintenance failed: {e}"),
+        Err(_e) => tracing::debug!("Schema maintenance failed"),
     }
 }
 

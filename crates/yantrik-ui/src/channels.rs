@@ -160,7 +160,7 @@ pub fn from_phone(
             said = format!("{}...", &said[..at]);
         }
         if let Err(why) = outbox.send(&asker.provider, &asker.conversation, &said) {
-            tracing::warn!(provider = %asker.provider, reason = %why, "an answer to the phone could not be sent");
+            tracing::warn!(provider = %asker.provider, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "an answer to the phone could not be sent");
         }
     });
     if spawned.is_err() {
@@ -224,7 +224,7 @@ fn ask_from_phone(prompt: String, asker: &Asker) -> String {
     // command that waits out the hold, or act with another of its agents' tokens (security review
     // of the phone cards, N2 and N3). So the phone is told, and nothing is sent to it.
     let name = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
-    tracing::info!(mind = %active, "a turn from a phone was not sent: only the built-in companion answers a phone");
+    tracing::info!(harness = %active, "a turn from a phone was not sent: only the built-in companion answers a phone");
     desk_only(&name)
 }
 
@@ -235,14 +235,14 @@ fn ask_held_mind(host: &yantrik_harness::Host, active: &str, name: &str, turn: T
     let agent: AgentId = match host.ensure_main(active) {
         Ok(agent) => agent,
         Err(why) => {
-            tracing::warn!(mind = %active, reason = %why, "a turn from a phone found no mind to answer");
+            tracing::warn!(harness = %active, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone found no mind to answer");
             return format!("{name} is not attached right now.");
         }
     };
     let hold = match crate::agents::reaches::hold_remote(host, &agent) {
         Ok(hold) => hold,
         Err(why) => {
-            tracing::error!(agent = %agent, reason = %why, "a turn from a phone was not sent");
+            tracing::error!(agent = %agent, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone was not sent");
             return "Nothing was sent: this mind could not be held to what a phone may ask.".to_string();
         }
     };
@@ -257,7 +257,7 @@ fn ask_held_mind(host: &yantrik_harness::Host, active: &str, name: &str, turn: T
     let answer = match host.send_to_holding(&agent, turn, |token| hold.holds(token)) {
         Ok(answer) => answer,
         Err(why) => {
-            tracing::warn!(agent = %agent, reason = %why, "a turn from a phone was not sent");
+            tracing::warn!(agent = %agent, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone was not sent");
             return if why == crate::private_mode::PAUSED { why } else { format!("{name} could not take it right now.") };
         }
     };
@@ -369,7 +369,7 @@ pub fn card_raised(card_id: &str, irreversible: bool, published: &str) {
     let _ = std::thread::Builder::new().name("phone-card".into()).spawn(move || {
         // Not kept: a card's code must never become context for a later turn.
         if let Err(why) = outbox.send_unkept(&turn.provider, &turn.conversation, &said) {
-            tracing::warn!(provider = %turn.provider, reason = %why, "a card could not be sent to the phone");
+            tracing::warn!(provider = %turn.provider, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a card could not be sent to the phone");
         }
     });
 }
@@ -423,11 +423,11 @@ fn card_answer(text: &str, asker: &Asker) -> Option<String> {
     let decided = if allow { crate::approvals::grant(&card.card_id) } else { crate::approvals::deny(&card.card_id) };
     Some(match decided {
         Ok(()) => {
-            tracing::warn!(card = %card.card_id, provider = %card.provider, allow, "a card was answered from the phone");
+            tracing::warn!(card_id = %card.card_id, provider = %card.provider, outcome = if allow { "allowed" } else { "denied" }, "a card was answered from the phone");
             if allow { "Allowed.".to_string() } else { "Denied.".to_string() }
         }
         Err(why) => {
-            tracing::info!(card = %card.card_id, reason = %why, "a phone's answer did not apply");
+            tracing::info!(card_id = %card.card_id, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a phone's answer did not apply");
             "That card was already answered or has gone.".to_string()
         }
     })
@@ -479,7 +479,7 @@ fn gather(answer: yantrik_harness::Answer) -> String {
                 if why == crate::private_mode::PAUSED {
                     return why;
                 }
-                tracing::warn!(reason = %why, "a turn from a phone failed");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone failed");
                 return "The answer did not come; it is on the desktop's log.".to_string();
             }
             Chunk::Event(_) => {}

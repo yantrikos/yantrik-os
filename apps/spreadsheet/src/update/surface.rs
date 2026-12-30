@@ -67,7 +67,7 @@ pub fn answer(m: &mut Model, fx: &mut Effects<YSheets>, value: Value) {
 /// error.
 pub fn refuse(m: &mut Model, fx: &mut Effects<YSheets>, sentence: impl Into<String>) {
     let sentence = cells::failed(m, sentence);
-    tracing::warn!(error = %sentence, "ySheets refused an action");
+    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&sentence), "ySheets refused an action");
     settle_refused(fx, sentence);
 }
 

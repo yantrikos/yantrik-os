@@ -164,16 +164,14 @@ fn ended_in_error(
         Ending::Closed => {}
         Ending::DisplayGone => {
             tracing::warn!(
-                program,
-                error,
+                app = program,
                 "The display went away, so the event loop ended; closing, not crashing"
             );
         }
         Ending::Failure => {
             tracing::error!(
-                program,
-                error,
-                display_still_there = ?still_there,
+                app = program,
+                state = ?still_there,
                 "The event loop ended with an error that was not the display going away; \
                  writing a problem record"
             );

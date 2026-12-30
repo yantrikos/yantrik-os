@@ -281,8 +281,8 @@ impl ChatRouter {
         // Resolve conversation + policy
         let (conv_rowid, policy) = match store::get_or_create_conversation(&db, &msg.conversation) {
             Ok(r) => r,
-            Err(e) => {
-                tracing::error!(provider = provider_id, error = %e, "Failed to resolve conversation");
+            Err(_) => {
+                tracing::error!(provider = provider_id, "Failed to resolve conversation");
                 return;
             }
         };
@@ -363,9 +363,9 @@ impl ChatRouter {
                                     response_preview: truncate(&response, 100),
                                 });
                             }
-                            tracing::info!(provider = provider_id, conversation = %msg.conversation.id, "Chat: AI replied");
+                            tracing::info!(provider = provider_id, "Chat: AI replied");
                         }
-                        Err(e) => tracing::error!(provider = provider_id, error = %e, "Failed to send AI response"),
+                        Err(_) => tracing::error!(provider = provider_id, "Failed to send AI response"),
                     }
 
                     // Emit message received event (with reply)
@@ -396,8 +396,6 @@ impl ChatRouter {
 
         tracing::debug!(
             provider = provider_id,
-            conversation = %msg.conversation.id,
-            sender = %msg.sender.display_name,
             mode = ?policy.mode,
             "Chat: message received (no reply)"
         );

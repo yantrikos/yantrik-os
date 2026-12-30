@@ -161,7 +161,7 @@ impl FeatureRegistry {
 
     /// Register a new feature.
     pub fn register(&mut self, feature: Box<dyn ProactiveFeature>) {
-        tracing::info!(feature = feature.name(), "Registered proactive feature");
+        tracing::info!(feature_kind = feature.name(), "Registered proactive feature");
         self.features.push(feature);
     }
 

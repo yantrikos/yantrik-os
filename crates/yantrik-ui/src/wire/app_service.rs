@@ -144,7 +144,7 @@ fn spawn(app: &'static FrameworkApp, generation: u64) -> Result<(), String> {
         };
         let up = answering(app.id);
         with_starts(|starts| starts.exited(app.id, generation, success, up, &how, Instant::now()));
-        tracing::info!(app = app.id, success, up, "an on-demand start ended: {how}");
+        tracing::info!(app = app.id, "an on-demand start ended");
     });
     Ok(())
 }

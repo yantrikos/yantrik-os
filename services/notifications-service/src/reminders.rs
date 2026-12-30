@@ -88,7 +88,7 @@ pub fn spawn(store: Arc<Store>, dir: PathBuf) {
         .name("calendar-reminders".into())
         .spawn(move || run(store, dir));
     if let Err(e) = spawned {
-        tracing::error!(error = %e, "could not start the calendar reminder thread; no event will be announced");
+        tracing::error!(kind = ?e.kind(), "could not start the calendar reminder thread; no event will be announced");
     }
 }
 
@@ -107,7 +107,7 @@ pub fn calendar_dir() -> PathBuf {
 
 fn run(store: Arc<Store>, dir: PathBuf) {
     let mut sent = Sent::load(&dir);
-    tracing::info!(calendar = %dir.display(), "calendar reminders are running");
+    tracing::info!("calendar reminders are running");
     loop {
         std::thread::sleep(TICK);
         tick(&store, &dir, &mut sent, Local::now());
@@ -137,14 +137,14 @@ fn tick<Tz: TimeZone>(store: &Store, dir: &Path, sent: &mut Sent, now: DateTime<
         }
         let answer = store.add_os_notice_at(NAME, notice, now.with_timezone(&Utc));
         if answer["stored"] == true {
-            tracing::info!(id = %due.id, kind = due.kind.as_str(), duplicate = answer["duplicate"] == true, "announced an event");
+            tracing::info!(id = %due.id, kind = due.kind.as_str(), state = answer["duplicate"] == true, "announced an event");
         } else if answer["refused"].is_string() {
             // Built here, so a refusal is a fault in this file; asking again every tick would
             // not change the answer.
-            tracing::error!(id = %due.id, kind = due.kind.as_str(), why = %answer["refused"], "the store refused a calendar notice");
+            tracing::error!(id = %due.id, kind = due.kind.as_str(), "the store refused a calendar notice");
         } else {
             // Not kept (the store could not be written): not recorded, so the next tick asks again.
-            tracing::warn!(id = %due.id, kind = due.kind.as_str(), why = %answer["why"], "a calendar notice was not stored; trying again next tick");
+            tracing::warn!(id = %due.id, kind = due.kind.as_str(), "a calendar notice was not stored; trying again next tick");
             continue;
         }
         sent.record(due.kind, &due.id, &due.start);
@@ -156,8 +156,8 @@ fn tick<Tz: TimeZone>(store: &Store, dir: &Path, sent: &mut Sent, now: DateTime<
         if !sent.has(Kind::Early, &e.id, &start) {
             continue;
         }
-        if let Err(why) = store.revise_os_title(&notice_id(Kind::Early, &e.id, &start), &early_title(&e.title, &start, place)) {
-            tracing::warn!(id = %e.id, %why, "could not put an edited event's words on its early card; trying again next tick");
+        if let Err(_why) = store.revise_os_title(&notice_id(Kind::Early, &e.id, &start), &early_title(&e.title, &start, place)) {
+            tracing::warn!(id = %e.id, "could not put an edited event's words on its early card; trying again next tick");
         }
     }
     // Only from a complete reading: an event that could not be read this tick has not gone.
@@ -165,8 +165,8 @@ fn tick<Tz: TimeZone>(store: &Store, dir: &Path, sent: &mut Sent, now: DateTime<
         let live = live_ids(&read.events);
         match store.withdraw_os_notices(PREFIX, |id| live.contains(id)) {
             Ok(0) => {}
-            Ok(n) => tracing::info!(withdrawn = n, "took back the cards of events that were moved or deleted"),
-            Err(why) => tracing::warn!(%why, "could not take back the cards of moved or deleted events"),
+            Ok(n) => tracing::info!(count = n, "took back the cards of events that were moved or deleted"),
+            Err(_why) => tracing::warn!("could not take back the cards of moved or deleted events"),
         }
     }
     sent.prune(now.naive_local());
@@ -523,7 +523,7 @@ impl Sent {
             Ok(()) => self.dirty = false,
             Err(e) => {
                 let _ = std::fs::remove_file(&temp);
-                tracing::warn!(path = %self.path.display(), error = %e, "could not write what the calendar timer has announced");
+                tracing::warn!(kind = ?e.kind(), "could not write what the calendar timer has announced");
             }
         }
     }

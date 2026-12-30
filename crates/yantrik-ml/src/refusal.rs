@@ -254,9 +254,8 @@ pub fn send_dropping_refused<T>(
             return Ok(Err((status, text)));
         }
         tracing::warn!(
-            host = %host_of(base_url),
             model,
-            parameters = ?refused,
+            parameter_count = refused.len(),
             "the model refused sampling parameters (400); asking once more without them, and not sending them again"
         );
         if let Some(fields) = body.as_object_mut() {

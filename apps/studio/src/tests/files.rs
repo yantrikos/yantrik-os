@@ -300,7 +300,6 @@ fn a_configuration_that_was_not_used_says_which_file_and_what_is_wrong() {
 /// and not in what `set_backend` refuses with.
 #[test]
 fn a_key_pasted_where_a_variable_name_goes_is_said_nowhere() {
-    use std::sync::{Arc, Mutex};
     use yantrik_testing::Call;
     const SECRET: &str = "SECRET123";
     let dir = std::env::temp_dir().join(format!("studio-pasted-{}", std::process::id()));
@@ -312,29 +311,10 @@ fn a_key_pasted_where_a_variable_name_goes_is_said_nowhere() {
     )
     .unwrap();
 
-    // What the app logs while it reads the file.
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_max_level(tracing::Level::TRACE).finish();
-    let config = tracing::subscriber::with_default(subscriber, || {
-        // Another test may have reached the same log line with nobody listening, and the callsite
-        // remembers that; ask it again now that someone is.
-        tracing::callsite::rebuild_interest_cache();
-        crate::config::Config::read(&file)
-    });
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    assert!(logged.contains("is not usable"), "the read logged nothing, so the check below proves nothing: {logged:?}");
+    // What the app logs while it reads the file, at every level; the line is found first, by its own words.
+    let (config, lines) = yantrik_log_catch::logged(|| crate::config::Config::read(&file));
+    let logged = lines.join("\n");
+    assert!(lines.iter().any(|l| l.contains("is not usable")), "the read logged nothing, so the check below proves nothing: {logged:?}");
     assert!(!logged.contains(SECRET), "the log repeats the key: {logged}");
     let said = config.refused.clone().expect("the file was refused");
     assert!(said.contains("not the key itself") && !said.contains(SECRET) && !said.contains("sk-"), "{said}");
@@ -374,7 +354,6 @@ fn a_key_pasted_where_a_variable_name_goes_is_said_nowhere() {
 /// is accepted as a name. It is said nowhere: a name is said only for a variable that is set here.
 #[test]
 fn a_key_shaped_like_a_variable_name_is_said_nowhere_and_a_set_variable_is_named() {
-    use std::sync::{Arc, Mutex};
     use yantrik_testing::Call;
     const KEY: &str = "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
     std::env::remove_var(KEY);
@@ -387,32 +366,17 @@ fn a_key_shaped_like_a_variable_name_is_said_nowhere_and_a_set_variable_is_named
     )
     .unwrap();
 
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_max_level(tracing::Level::TRACE).finish();
     // It is a valid name, so the file is accepted as it is written (the person's config still works
     // once they set the variable), and what the app logs about it repeats nothing.
-    let config = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
+    let (config, lines) = yantrik_log_catch::logged(|| {
         let config = crate::config::Config::read(&file);
         tracing::warn!("{}", config.backend.api_key().unwrap_err());
         config
     });
     assert!(config.refused.is_none());
     assert_eq!(config.backend.api_key_env, KEY, "what the person gave is kept");
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    assert!(logged.contains("is not set"), "nothing was logged to check: {logged:?}");
+    let logged = lines.join("\n");
+    assert!(lines.iter().any(|l| l.contains("is not set")), "nothing was logged to check: {logged:?}");
     assert!(!logged.contains("hf_"), "the log repeats the key: {logged}");
 
     let f = super::with_config("hf-key", config);

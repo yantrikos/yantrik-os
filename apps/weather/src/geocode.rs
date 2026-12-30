@@ -36,7 +36,7 @@ pub fn lookup(weather: &dyn WeatherApi, query: &str, fall_back: bool) -> Result<
             return Err(GeocodeFailure::NotFound(query.to_string()));
         }
         Err(e) if !fall_back => return Err(GeocodeFailure::Unreachable(e.to_string())),
-        Err(e) => tracing::debug!(error = %e, "weather service did not geocode; asking Open-Meteo"),
+        Err(e) => tracing::debug!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "weather service did not geocode; asking Open-Meteo"),
     }
     direct(query)
 }

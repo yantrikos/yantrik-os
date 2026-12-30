@@ -75,11 +75,11 @@ pub fn announce(card: &Card) {
                     match post(&ready) {
                         Answer::Done => break,
                         Answer::Refused => {
-                            tracing::warn!(event = %ready.event_id, "the notifications service refused a meeting brief's notice");
+                            tracing::warn!(id = %ready.event_id, "the notifications service refused a meeting brief's notice");
                             break;
                         }
                         Answer::Later if attempt + 1 < ATTEMPTS => std::thread::sleep(RETRY),
-                        Answer::Later => tracing::warn!(event = %ready.event_id, "a meeting brief's notice could not be posted; the card is still shown"),
+                        Answer::Later => tracing::warn!(id = %ready.event_id, "a meeting brief's notice could not be posted; the card is still shown"),
                     }
                 }
             }

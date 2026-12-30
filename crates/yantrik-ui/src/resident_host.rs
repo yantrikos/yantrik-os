@@ -57,7 +57,7 @@ pub fn gives_the_day(app_id: &str, bin: &str, path: &Path, by_person: bool) -> O
         None => Some(program),
         Some(why) => {
             if shell::is_resident(app_id) || shell::is_resident(bin) || program == installed {
-                tracing::warn!(app = app_id, why, "Resident starts without the day");
+                tracing::warn!(app = app_id, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Resident starts without the day");
             }
             None
         }

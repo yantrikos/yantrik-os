@@ -59,7 +59,7 @@ pub fn search_account_first(
         }
         Err(why) => why.trim().trim_end_matches('.').to_string(),
     };
-    tracing::info!(account = %name, "the account's search gave nothing; the engines the card named are asked");
+    tracing::info!("the account's search gave nothing; the engines the card named are asked");
     if !wanted() {
         return Err(STOPPED.to_string());
     }

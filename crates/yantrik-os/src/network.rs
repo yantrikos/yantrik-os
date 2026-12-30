@@ -192,8 +192,8 @@ pub(crate) fn publish(snapshot: NetworkSnapshot) -> bool {
 pub fn run_network_monitor(tx: Sender<SystemEvent>) {
     let connection = match new_connection() {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "No system D-Bus — network monitor disabled");
+        Err(_) => {
+            tracing::warn!("No system D-Bus — network monitor disabled");
             return;
         }
     };
@@ -288,7 +288,7 @@ fn listen_for_signals(conn: &Connection, wake_tx: &crossbeam_channel::Sender<()>
                 }
                 tracing::warn!("NetworkManager signal stream ended; resubscribing");
             }
-            Err(why) => tracing::warn!(%why, "Network signal listener is down; retrying"),
+            Err(_) => tracing::warn!("Network signal listener is down; retrying"),
         }
         LISTENING.store(false, Ordering::Relaxed);
         // Wake the reader so it re-reads now and falls back to its poll, not at the next signal.

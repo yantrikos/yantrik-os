@@ -3,9 +3,9 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
 
 use super::*;
+use yantrik_log_catch::logged;
 
 const MARK: &str = "ZZMAILMARKERZZ";
 
@@ -39,36 +39,6 @@ fn echoing(status: u16) -> (String, std::thread::JoinHandle<()>) {
     (url, served)
 }
 
-fn log_all(sink: Arc<Mutex<Vec<u8>>>) -> impl tracing::Subscriber + Send + Sync {
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl tracing::Subscriber for Lines {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, e: &tracing::Event<'_>) {
-            struct V<'a>(&'a mut Vec<u8>);
-            impl tracing::field::Visit for V<'_> {
-                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                    let _ = write!(self.0, "{}={:?} ", f.name(), v);
-                }
-            }
-            let mut line = Vec::new();
-            e.record(&mut V(&mut line));
-            let mut sink = self.0.lock().unwrap();
-            sink.extend_from_slice(&line);
-            sink.push(b'\n');
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-    Lines(sink)
-}
-
 /// What a call logged and what its error said, for a server that sends the input back with `status`.
 fn asked(status: u16, quiet: bool) -> (String, String) {
     let (url, served) = echoing(status);
@@ -76,20 +46,19 @@ fn asked(status: u16, quiet: bool) -> (String, String) {
     if quiet {
         llm = llm.quiet_about_bodies();
     }
-    let sink = Arc::new(Mutex::new(Vec::new()));
     let config = GenerationConfig { max_tokens: 20, temperature: 0.0, ..Default::default() };
-    let said = tracing::subscriber::with_default(log_all(sink.clone()), || llm.chat(&[ChatMessage::user(&format!("a mail {MARK}"))], &config, None));
+    let (said, lines) = logged(|| llm.chat(&[ChatMessage::user(&format!("a mail {MARK}"))], &config, None));
     drop(served);
     let error = format!("{:#} {:?}", said.err().expect("the server refused"), "");
-    let log = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
-    (log, error)
+    (lines.join("\n"), error)
 }
 
 #[test]
-fn without_the_setting_the_body_an_error_sends_back_is_logged() {
-    // The ordinary call keeps its first 200 characters in the log: that is what the setting is for.
+fn without_the_setting_the_body_an_error_sends_back_is_not_logged_either() {
+    // No call logs a reply's words (#2174); the setting is for what an error holds. The line about the error was caught.
     let (log, _) = asked(500, false);
-    assert!(log.contains(MARK), "this test must see the leak it guards against: {log}");
+    assert!(log.contains("its body is not logged"), "the line about the error was caught: {log}");
+    assert!(!log.contains(MARK), "{log}");
 }
 
 #[test]
@@ -98,7 +67,7 @@ fn a_quiet_call_logs_status_and_sizes_only_and_its_error_holds_no_body() {
         let (log, error) = asked(status, true);
         assert!(!log.contains(MARK), "{status}: {log}");
         assert!(!error.contains(MARK), "{status}: {error}");
-        assert!(log.contains(&status.to_string()), "the status is logged: {log}");
+        assert!(log.contains("its body is not logged") && log.contains(&format!("status={status}")), "the line about the error was caught, with its status: {log}");
         assert!(log.contains("bytes"), "and a size: {log}");
     }
 }
@@ -174,10 +143,9 @@ enum Way {
 
 /// What `llm` logged, and what came back (answer fields and error together), for one chat.
 fn chatted(llm: ApiLLM, way: Way) -> (String, String) {
-    let sink = Arc::new(Mutex::new(Vec::new()));
     let config = GenerationConfig { max_tokens: 20, temperature: 0.0, ..Default::default() };
     let messages = [ChatMessage::user("a mail")];
-    let said = tracing::subscriber::with_default(log_all(sink.clone()), || match way {
+    let (said, lines) = logged(|| match way {
         Way::Stream => llm.chat_streaming(&messages, &config, None, &mut |_| {}),
         Way::Whole | Way::Ollama => llm.chat(&messages, &config, None),
     });
@@ -186,8 +154,7 @@ fn chatted(llm: ApiLLM, way: Way) -> (String, String) {
         Ok(r) => format!("answered with {} tool calls", r.api_tool_calls.len()),
         Err(e) => format!("{e:#} {e:?}"),
     };
-    let log = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
-    (log, back)
+    (lines.join("\n"), back)
 }
 
 fn server_says(status: u16, content_type: &'static str, body: String, way: Way, quiet: bool) -> (String, String) {
@@ -230,11 +197,29 @@ fn replies() -> Vec<(&'static str, u16, &'static str, String, Way)> {
     ]
 }
 
+/// The words of the line a quiet call logs about each reply of `replies()`, as the code has it today; `None` for the one reply it
+/// logs nothing about: a stream's error event is only returned as an error, whose words are checked as `back`.
+fn its_line(what: &str) -> Option<&'static str> {
+    Some(match what {
+        "a whole answer whose tool call is not JSON" | "a streamed answer whose tool call is not JSON" => "arguments that are not JSON (not logged)",
+        "a whole reply of thinking only" | "a streamed reply of thinking only" => "the model thought but gave no answer",
+        "an error body from the Ollama path" => "Ollama API returned error (its body is not logged)",
+        "an error body of a 400 that names no parameter" | "an error body that is not JSON" => "OpenAI-compatible API returned error (its body is not logged)",
+        "an error event in a stream" => return None,
+        other => panic!("{other}: say which line it logs"),
+    })
+}
+
 #[test]
 fn a_quiet_call_logs_nothing_a_reply_said_and_its_error_holds_none_of_it() {
     let mut leaks = Vec::new();
     for (what, status, kind, body, way) in replies() {
         let (log, back) = server_says(status, kind, body, way, true);
+        // The line the reply is about was caught, so that "no marker in the log" has seen it.
+        match its_line(what) {
+            Some(line) => assert!(log.contains(line), "{what}: the line `{line}` was not caught: {log:?}"),
+            None => assert!(log.is_empty() && back.contains("its words are not kept"), "{what}: it logs nothing and returns an error: {log:?} {back:?}"),
+        }
         if log.contains(MARK) {
             leaks.push(format!("{what}: a log line holds the reply: {log}"));
         }
@@ -246,22 +231,18 @@ fn a_quiet_call_logs_nothing_a_reply_said_and_its_error_holds_none_of_it() {
 }
 
 #[test]
-fn without_the_setting_what_a_reply_said_is_logged_as_it_was() {
-    // The places that log a reply's words when not quiet, and keep doing so: a call that is not about a mail.
+fn without_the_setting_what_a_reply_said_is_not_logged_but_still_said_in_an_error() {
+    // No log line holds a reply's words, quiet or not (#2174); what an error says is another matter: a call that is not about a mail.
     let mut leaks = Vec::new();
     for (what, status, kind, body, way) in replies() {
         let (log, back) = server_says(status, kind, body, way, false);
-        if log.contains(MARK) || back.contains(MARK) {
+        assert!(!log.contains(MARK), "{what}: a log line holds the reply: {log}");
+        if back.contains(MARK) {
             leaks.push(what);
         }
     }
-    for expected in [
-        "a whole answer whose tool call is not JSON",
-        "a streamed answer whose tool call is not JSON",
-        "an error event in a stream",
-        "an error body from the Ollama path",
-    ] {
-        assert!(leaks.contains(&expected), "{expected} is logged or said when not quiet, as before: {leaks:?}");
+    for expected in ["an error event in a stream"] {
+        assert!(leaks.contains(&expected), "{expected} is said when not quiet, as before: {leaks:?}");
     }
 }
 

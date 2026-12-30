@@ -571,14 +571,14 @@ fn wifi_connect(params: &WifiConnectParams) -> Result<WifiState, ServiceError> {
     let kept = autoconnect::connect(&nmcli::System, &device, ssid, params.password.as_deref())
         .map_err(|t| service_error(&t))?;
     match &kept {
-        autoconnect::KeptTrying::Set(profile) => {
-            tracing::info!(%profile, "joined; the profile now retries forever after a drop")
+        autoconnect::KeptTrying::Set(_profile) => {
+            tracing::info!("joined; the profile now retries forever after a drop")
         }
-        autoconnect::KeptTrying::AlreadySet(profile) => {
-            tracing::info!(%profile, "joined; the profile's own retries setting was left as it is")
+        autoconnect::KeptTrying::AlreadySet(_profile) => {
+            tracing::info!("joined; the profile's own retries setting was left as it is")
         }
-        autoconnect::KeptTrying::Failed(why) => {
-            tracing::warn!(%why, "joined, but the profile could not be set to keep retrying")
+        autoconnect::KeptTrying::Failed(_why) => {
+            tracing::warn!("joined, but the profile could not be set to keep retrying")
         }
     }
 
@@ -605,13 +605,13 @@ fn keep_saved_networks_trying() {
         Ok(touched) => {
             for row in touched {
                 match row.result {
-                    Ok(true) => tracing::info!(profile = %row.name, "saved Wi-Fi network set to retry forever after a drop (was NetworkManager's default of 4)"),
+                    Ok(true) => tracing::info!("saved Wi-Fi network set to retry forever after a drop (was NetworkManager's default of 4)"),
                     Ok(false) => {}
-                    Err(why) => tracing::warn!(profile = %row.name, %why, "could not set the saved Wi-Fi network to keep retrying"),
+                    Err(_why) => tracing::warn!("could not set the saved Wi-Fi network to keep retrying"),
                 }
             }
         }
-        Err(trouble) => tracing::warn!(why = %trouble.message(), "could not list the saved Wi-Fi networks to keep them retrying"),
+        Err(_trouble) => tracing::warn!("could not list the saved Wi-Fi networks to keep them retrying"),
     }
 }
 

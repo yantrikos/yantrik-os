@@ -1281,7 +1281,7 @@ impl RecipeStore {
             .expect("insert recipe trigger");
         }
 
-        tracing::info!(recipe_id = %id, name = %name, steps = steps.len(), "Recipe created");
+        tracing::info!(recipe_id = %id, steps = steps.len(), "Recipe created");
         id
     }
 
@@ -1343,7 +1343,7 @@ impl RecipeStore {
                 params![id, i as i64, step_json],
             ).ok();
         }
-        tracing::info!(recipe_id = %id, name = %name, steps = steps.len(), "Built-in recipe registered");
+        tracing::info!(recipe_id = %id, steps = steps.len(), "Built-in recipe registered");
     }
 
     /// Get a recipe by ID.
@@ -1663,7 +1663,7 @@ impl RecipeStore {
         }
         tracing::info!(
             recipe_id = %recipe_id,
-            from_step,
+            from_step_count = from_step,
             new_count = new_steps.len(),
             "Replaced remaining recipe steps (replan)"
         );
@@ -1819,12 +1819,12 @@ impl RecipeStore {
                         _ => now,
                     };
                     Self::record_trigger_fired(conn, &recipe_id, at);
-                    tracing::info!(recipe_id = %recipe_id, run = %run, trigger = ?trigger, "Recipe trigger fired");
+                    tracing::info!(recipe_id = %recipe_id, run = %run, "Recipe trigger fired");
                     started.push(run);
                 }
                 // A recipe already in flight is not started over itself (`start_run`); nothing
                 // is recorded, so the trigger is asked again at the next tick.
-                Err(why) => tracing::debug!(recipe_id = %recipe_id, %why, "A due trigger could not start its recipe"),
+                Err(_why) => tracing::debug!(recipe_id = %recipe_id, "A due trigger could not start its recipe"),
             }
         }
         started
@@ -1848,10 +1848,10 @@ impl RecipeStore {
             match Self::start_run(conn, &recipe_id, None) {
                 Ok((_, run)) => {
                     Self::record_trigger_fired(conn, &recipe_id, now);
-                    tracing::info!(recipe_id = %recipe_id, run = %run, event = %event_type, "Recipe event trigger fired");
+                    tracing::info!(recipe_id = %recipe_id, run = %run, "Recipe event trigger fired");
                     started.push(run);
                 }
-                Err(why) => tracing::debug!(recipe_id = %recipe_id, %why, "An event trigger could not start its recipe"),
+                Err(_why) => tracing::debug!(recipe_id = %recipe_id, "An event trigger could not start its recipe"),
             }
         }
         started

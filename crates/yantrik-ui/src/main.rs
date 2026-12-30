@@ -543,7 +543,7 @@ fn main() {
     // before anything publishes anything. After this the taskbar refresh keeps it current on its
     // own cadence; this call is only about the first answer being right rather than the fourth.
     let adopted = windows::refresh_compositor_windows();
-    tracing::info!(adopted, "Windows already open when the shell started");
+    tracing::info!(count = adopted, "Windows already open when the shell started");
 
     // And publish the desktop itself, the same way every app does. Without it, "what is on my
     // desktop right now" was answerable only by photographing a status bar we wrote ourselves.

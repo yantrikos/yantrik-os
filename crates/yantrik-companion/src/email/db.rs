@@ -37,7 +37,7 @@ pub fn init_tables(conn: &Connection) {
         CREATE INDEX IF NOT EXISTS idx_emails_date ON emails(date_ts DESC);
         CREATE INDEX IF NOT EXISTS idx_emails_from_nocase ON emails(from_addr COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_emails_folder ON emails(account_id, folder, date_ts DESC);"
-    ).unwrap_or_else(|e| tracing::error!("Email DB init failed: {}", e));
+    ).unwrap_or_else(|e| tracing::error!(kind = yantrik_kernel::store_kind(&e), "Email DB init failed"));
 }
 
 /// Cached email row.
@@ -138,7 +138,7 @@ pub fn list_emails(conn: &Connection, account_id: i64, folder: &str, limit: usiz
     ) {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("list_emails prepare failed: {}", e);
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "list_emails prepare failed");
             return Vec::new();
         }
     };
@@ -167,7 +167,7 @@ pub fn list_emails(conn: &Connection, account_id: i64, folder: &str, limit: usiz
     match rows {
         Ok(mapped) => mapped.filter_map(|r| r.ok()).collect(),
         Err(e) => {
-            tracing::error!("list_emails query failed: {}", e);
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "list_emails query failed");
             Vec::new()
         }
     }
@@ -233,7 +233,7 @@ pub fn search_emails(conn: &Connection, account_id: i64, query: &str, limit: usi
     ) {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("search_emails prepare failed: {}", e);
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "search_emails prepare failed");
             return Vec::new();
         }
     };
@@ -262,7 +262,7 @@ pub fn search_emails(conn: &Connection, account_id: i64, query: &str, limit: usi
     match rows {
         Ok(mapped) => mapped.filter_map(|r| r.ok()).collect(),
         Err(e) => {
-            tracing::error!("search_emails query failed: {}", e);
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "search_emails query failed");
             Vec::new()
         }
     }
@@ -338,7 +338,7 @@ pub fn emails_with_participants(conn: &Connection, addresses: &[String], since_t
     ) {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("emails_with_participants prepare failed: {}", e);
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "emails_with_participants prepare failed");
             return Vec::new();
         }
     };
@@ -376,7 +376,7 @@ pub fn emails_with_participants(conn: &Connection, addresses: &[String], since_t
                     .filter(|m| m.from_addr.trim().eq_ignore_ascii_case(&needle) || is_recipient(&m.to_addr, &needle))
                     .take(limit),
             ),
-            Err(e) => tracing::error!("emails_with_participants query failed: {}", e),
+            Err(e) => tracing::error!(kind = yantrik_kernel::store_kind(&e), "emails_with_participants query failed"),
         }
     }
     found.sort_by(|a, b| b.date_ts.total_cmp(&a.date_ts).then(b.id.cmp(&a.id)));

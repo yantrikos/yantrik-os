@@ -59,7 +59,7 @@ impl Connector for FacebookConnector {
                 tracing::info!("Facebook profile synced");
                 entities.extend(profile);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Facebook profile"),
+            Err(_e) => tracing::warn!("Failed to fetch Facebook profile"),
         }
 
         // 2. Friends list
@@ -68,7 +68,7 @@ impl Connector for FacebookConnector {
                 tracing::info!(count = friends.len(), "Facebook friends synced");
                 entities.extend(friends);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Facebook friends"),
+            Err(_e) => tracing::warn!("Failed to fetch Facebook friends"),
         }
 
         // 3. Events
@@ -77,7 +77,7 @@ impl Connector for FacebookConnector {
                 tracing::info!(count = events.len(), "Facebook events synced");
                 entities.extend(events);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Facebook events"),
+            Err(_e) => tracing::warn!("Failed to fetch Facebook events"),
         }
 
         // 4. Liked pages (interests)
@@ -86,7 +86,7 @@ impl Connector for FacebookConnector {
                 tracing::info!(count = likes.len(), "Facebook likes synced");
                 entities.extend(likes);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Facebook likes"),
+            Err(_e) => tracing::warn!("Failed to fetch Facebook likes"),
         }
 
         Ok(entities)

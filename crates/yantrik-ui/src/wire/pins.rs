@@ -80,7 +80,7 @@ pub fn toggle(app_id: &str) -> bool {
         pins.push(id.clone());
         true
     };
-    tracing::info!(app = %id, pinned = now_pinned, "Pins changed");
+    tracing::info!(app = %id, state = now_pinned, "Pins changed");
     super::settings::set_pinned_apps(pins);
     now_pinned
 }

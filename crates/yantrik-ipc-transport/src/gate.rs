@@ -165,7 +165,7 @@ pub fn ceiling_from(text: &str) -> String {
         if grade(value).is_some() {
             return value.to_string();
         }
-        tracing::warn!(value = %value, "tool_permission is not a grade; using {DEFAULT_CEILING}");
+        tracing::warn!(kind = DEFAULT_CEILING, "tool_permission is not a grade; using the default");
         return DEFAULT_CEILING.to_string();
     }
     DEFAULT_CEILING.to_string()
@@ -423,13 +423,13 @@ fn names_a_live_shell(doc: &serde_json::Value) -> bool {
 /// that rebooted — leave `ask` behind rather than its last mode (#154, #333).
 pub fn mode_from(text: &str, now_unix: u64) -> Mode {
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
-        tracing::warn!("{MODE_FILE} is not JSON; using {DEFAULT_MODE}");
+        tracing::warn!(kind = DEFAULT_MODE, "the mode file is not JSON; using the default mode");
         return Mode::named(DEFAULT_MODE);
     };
     if !names_a_live_shell(&doc) {
         // The rules go with the shell: "allow for this session" was an answer to cards a
         // process that is gone will never raise again.
-        tracing::warn!("{MODE_FILE} names a shell that is not running; using {DEFAULT_MODE}");
+        tracing::warn!(kind = DEFAULT_MODE, "the mode file names a shell that is not running; using the default mode");
         return Mode::named(DEFAULT_MODE);
     }
     let is_mode = |name: &str| MODES.iter().any(|(m, _)| *m == name);
@@ -437,7 +437,7 @@ pub fn mode_from(text: &str, now_unix: u64) -> Mode {
     let legacy = |name: &str| if name == "bypass" { "auto".to_string() } else { name.to_string() };
     let mut name = legacy(doc["mode"].as_str().unwrap_or(""));
     if !is_mode(&name) {
-        tracing::warn!(mode = %name, "{MODE_FILE} names no mode this OS defines; using {DEFAULT_MODE}");
+        tracing::warn!(kind = DEFAULT_MODE, "the mode file names no mode this OS defines; using the default mode");
         name = DEFAULT_MODE.to_string();
     }
     // A bypass whose deadline has passed has lowered the mode. Session rules survive a drop to

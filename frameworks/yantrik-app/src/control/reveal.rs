@@ -173,7 +173,7 @@ pub(super) fn draw(app: &str, order: &Order) -> Value {
     let newer = seen.admit(order.life, order.seq);
     SEEN.with(|s| s.set(seen));
     if !newer {
-        tracing::info!(app, seq = order.seq, on = order.on, "app.reveal: an older order, not drawn");
+        tracing::info!(app, seq_id = order.seq, state = order.on, "app.reveal: an older order, not drawn");
         return json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": 0, "dropped": true });
     }
     let epoch = EPOCH.with(|e| {
@@ -192,7 +192,7 @@ pub(super) fn draw(app: &str, order: &Order) -> Value {
             }
         });
     }
-    tracing::info!(app, on = order.on, count = order.ids.len(), windows, seq = order.seq, "app.reveal");
+    tracing::info!(app, state = order.on, count = order.ids.len(), windows_count = windows, seq_id = order.seq, "app.reveal");
     json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": windows })
 }
 

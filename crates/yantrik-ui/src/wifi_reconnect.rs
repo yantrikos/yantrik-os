@@ -157,7 +157,7 @@ pub fn press(snapshot: &NetworkSnapshot, client: &dyn WifiClient) -> Option<Reco
     match Tile::from(snapshot).tap() {
         Tap::TurnRadioOn => {
             if let Err(why) = client.set_radio(true) {
-                tracing::warn!(%why, "Wi-Fi radio could not be turned on");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Wi-Fi radio could not be turned on");
             }
             None
         }

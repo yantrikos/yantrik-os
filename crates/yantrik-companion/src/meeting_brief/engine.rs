@@ -116,7 +116,7 @@ pub fn tick(conn: &Connection, calendar: &dyn CalendarBackend, sources: &Sources
     let now_ts = now_unix as f64;
     let params = EventsParams { start_date: stamp(now), end_date: stamp(now + Duration::hours(LOOK_AHEAD_HOURS)) };
     match calendar.list(&params) {
-        Err(why) => tracing::debug!(error = %why, "meeting brief: the calendar did not answer"),
+        Err(_why) => tracing::debug!("meeting brief: the calendar did not answer"),
         Ok(events) => {
             settle(conn, &events, own, now_unix);
             for meeting in due_and_live(conn, &events, own, now_unix) {

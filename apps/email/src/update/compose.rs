@@ -6,7 +6,7 @@ use yantrik_app::jobs::{Concurrency, JobKey, Scope};
 use yantrik_app::Refused;
 
 use super::drafts::{file_op, UNSURE, UNSURE_STATUS};
-use super::say;
+use super::{say, say_failed};
 use crate::backend::calls::{self, Outgoing};
 use crate::command::{Command, Listing, Work};
 use crate::model::{part, FileOp, Keep, Model, SENDING};
@@ -47,7 +47,7 @@ pub fn compose_new(m: &mut Model, fx: &mut Effects<Email>) {
         }
         Err(e) => {
             m.composer.status.clear();
-            say(m, fx, format!("Could not read the saved draft: {e}"));
+            say_failed(m, fx, &e.to_string(), format!("Could not read the saved draft: {e}"));
         }
     }
 }
@@ -151,7 +151,7 @@ pub fn sent(m: &mut Model, outcome: Result<(), String>, fx: &mut Effects<Email>)
             let folder = m.folder.clone();
             // The folder again, so what was sent shows; a failure there is said by the listing.
             if let Err(e) = super::mailbox::load_folder(m, &folder, Listing::AfterSend, fx) {
-                tracing::warn!(error = %e, "the folder was not read again after a send");
+                tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), "the folder was not read again after a send");
             }
         }
         Err(e) => {
@@ -161,7 +161,7 @@ pub fn sent(m: &mut Model, outcome: Result<(), String>, fx: &mut Effects<Email>)
             let went = m.composer.sending.clone();
             keep_after_send(m, unsure, went, fx);
             m.sync_status = "Not sent".into();
-            say(m, fx, format!("Could not send the message: {e}"));
+            say_failed(m, fx, &e.to_string(), format!("Could not send the message: {e}"));
         }
     }
 }

@@ -208,6 +208,6 @@ pub fn cancel(m: &mut Model, fx: &mut Effects<Email>) {
 
 pub fn cancelled(outcome: Result<(), String>) {
     if let Err(e) = outcome {
-        tracing::warn!(error = %e, "the mail service could not be told to cancel");
+        tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), "the mail service could not be told to cancel");
     }
 }

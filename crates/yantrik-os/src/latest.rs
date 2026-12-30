@@ -23,8 +23,8 @@ where
             apply(value);
         }
     });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, worker = name, "could not start the worker; changes will not be applied");
+    if spawned.is_err() {
+        tracing::warn!(kind = name, "could not start the worker; changes will not be applied");
     }
     tx
 }

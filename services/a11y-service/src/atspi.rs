@@ -295,10 +295,10 @@ impl Atspi {
         let Ok(name) = zbus::names::BusName::try_from(bus_name) else { return 0 };
         match bus.get_connection_unix_process_id(name).await {
             Ok(pid) => pid,
-            Err(e) => {
+            Err(_e) => {
                 // Reported rather than silently zero. An application that cannot be attributed
                 // is still worth listing, but nobody should read a 0 as a fact.
-                tracing::debug!(bus_name, error = %e, "no pid for connection");
+                tracing::debug!(bus_id = bus_name, "no pid for connection");
                 0
             }
         }

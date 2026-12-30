@@ -29,6 +29,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 yantrik-testing = { workspace = true }
+# What a test hears of the log, line by line (#2174).
+yantrik-log-catch = { workspace = true }
 
 [build-dependencies]
 yantrik-app-build = { workspace = true }

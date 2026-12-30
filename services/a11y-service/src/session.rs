@@ -54,7 +54,7 @@ fn listen(runtime: &tokio::runtime::Runtime, atspi: &Atspi, sight: &Sight, handl
     }
 
     sight.set_listening(true);
-    tracing::info!(events = registered, "Listening to the accessibility bus");
+    tracing::info!(count = registered, "Listening to the accessibility bus");
     let mut watcher = Watcher::new(runtime, atspi, sight, handles, private, registry);
     watcher.follow(&raw_rx);
     Ok(())
@@ -102,7 +102,7 @@ pub fn start(handles: handles::Shared, private: fn() -> bool) -> Sight {
     let feed = sight.clone();
     let spawned = std::thread::Builder::new().name("a11y-watch".into()).spawn(move || watch_thread(feed, handles, private));
     if let Err(e) = spawned {
-        tracing::error!(error = %e, "No watcher thread; the screen model will stay empty");
+        tracing::error!(kind = ?e.kind(), "No watcher thread; the screen model will stay empty");
     }
     sight
 }
@@ -128,7 +128,7 @@ fn watch_thread(sight: Sight, handles: handles::Shared, private: fn() -> bool) {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(e) => {
-            tracing::error!(error = %e, "No runtime; the screen model will stay empty");
+            tracing::error!(kind = ?e.kind(), "No runtime; the screen model will stay empty");
             return;
         }
     };
@@ -144,7 +144,7 @@ fn watch_thread(sight: Sight, handles: handles::Shared, private: fn() -> bool) {
             // Said once per reason, not once per attempt: a machine with no accessibility bus
             // would otherwise write the same line every thirty seconds for ever.
             Err(why) if why != last_why => {
-                tracing::warn!(%why, "Not listening to the accessibility bus; will keep trying");
+                tracing::warn!("Not listening to the accessibility bus; will keep trying");
                 last_why = why;
             }
             Err(_) => {}

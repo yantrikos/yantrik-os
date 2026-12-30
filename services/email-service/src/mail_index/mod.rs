@@ -256,7 +256,7 @@ impl MailAdapter {
         if now_gen != generation {
             return Ok(json!({ "status": "restarted" }));
         }
-        tracing::info!(accounts = accounts.len(), new_signals = total, more, "mail adapter synced");
+        tracing::info!(accounts = accounts.len(), new_count = total, more_count = more as u8, "mail adapter synced");
         Ok(json!({ "status": "ok", "more": more, "new_signals": total, "accounts": results }))
     }
 }

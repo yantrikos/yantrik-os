@@ -15,7 +15,7 @@ pub async fn run_server(
 
     // Load embedder
     let embedder = if let Some(dir) = embedder_dir {
-        tracing::info!(dir = %dir.display(), "Loading embedder from directory");
+        tracing::info!("Loading embedder from directory");
         CandleEmbedder::from_dir(dir)?
     } else {
         tracing::info!("Downloading MiniLM embedder from HuggingFace Hub");
@@ -28,9 +28,9 @@ pub async fn run_server(
 
     let stats = db.stats(None)?;
     tracing::info!(
-        active = stats.active_memories,
-        entities = stats.entities,
-        edges = stats.edges,
+        active_count = stats.active_memories,
+        entities_count = stats.entities,
+        edges_count = stats.edges,
         "YantrikDB initialized"
     );
 

@@ -34,7 +34,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let term_split_poll_timer: Rc<RefCell<Option<Timer>>> = Rc::new(RefCell::new(None));
 
     ui.on_navigate(move |screen| {
-        tracing::debug!(screen, "Navigate to screen");
+        tracing::debug!(surface = screen, "Navigate to screen");
         // Leaving the notification centre is when what it showed counts as read.
         super::notifications::navigated(&ui_weak, screen);
 

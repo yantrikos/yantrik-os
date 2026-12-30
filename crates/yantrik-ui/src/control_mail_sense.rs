@@ -246,7 +246,7 @@ impl Machine {
     fn dispatch(&self, generation: u64) -> Option<usize> {
         match self.cleaner.run(generation, self) {
             Ok(n) => {
-                tracing::info!(removed = n, "mail sense: notes from unseen mail removed");
+                tracing::info!(removed_count = n, "mail sense: notes from unseen mail removed");
                 Some(n)
             }
             Err(()) => {

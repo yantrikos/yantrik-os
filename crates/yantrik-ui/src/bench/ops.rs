@@ -245,7 +245,7 @@ pub fn archive_names(b: &mut Bench, names: &[String]) -> Result<Vec<Archived>, S
                 done.push(a);
             }
             Err(e) => {
-                tracing::warn!(error = %e, "Archive on the desktop failed");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Archive on the desktop failed");
                 first_failure.get_or_insert(e.to_string());
             }
         }

@@ -4,8 +4,6 @@
 //! print. A sentinel on the code's second line (the preview is the first) is followed through
 //! everything the app does.
 
-use std::sync::{Arc, Mutex, OnceLock};
-
 use serde_json::{json, Value};
 use yantrik_app::app::WindowId;
 
@@ -13,43 +11,13 @@ use super::open;
 
 const SENTINEL: &str = "SENTINEL-c0de-5ecret";
 
-/// Every log line any test in this process writes, at every level.
-fn captured() -> Arc<Mutex<Vec<u8>>> {
-    static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
-    LOG.get_or_init(|| {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let sink = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || Sink(sink.clone()))
-            .finish();
-        let _ = tracing::subscriber::set_global_default(subscriber);
-        log
-    })
-    .clone()
-}
-
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 fn leaks(value: &Value) -> bool {
     value.to_string().contains(SENTINEL)
 }
 
 #[test]
 fn a_snippets_code_reaches_no_log_answer_notice_or_describe() {
-    let log = captured();
-    tracing::info!("the capture is listening");
+    let heard = yantrik_log_catch::everywhere();
     let code = format!("# deploy\nexport TOKEN={SENTINEL}");
     let f = open();
     let mut answers = Vec::new();
@@ -102,7 +70,9 @@ fn a_snippets_code_reaches_no_log_answer_notice_or_describe() {
         }
     }
 
-    let text = String::from_utf8_lossy(&log.lock().unwrap_or_else(|p| p.into_inner())).to_string();
-    assert!(text.contains("the capture is listening"), "the capture works");
+    let lines = heard.lines();
+    // The refused write is the line this is about; it is found first, by its own words.
+    assert!(lines.iter().any(|l| l.contains("snippet action failed")), "the refused write's line was not caught, so the check below proves nothing: {lines:?}");
+    let text = lines.join("\n");
     assert!(!text.contains(SENTINEL), "a log line carried the code:\n{text}");
 }

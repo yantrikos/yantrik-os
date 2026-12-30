@@ -117,19 +117,19 @@ pub fn write_request(path: &Path, tier: Option<&str>) -> std::io::Result<bool> {
 pub fn wire(ui: &App, cpu_renderer: bool) {
     let reduced = read(&state_path());
     ui.global::<MotionPrefs>().set_reduced(reduced);
-    tracing::info!(reduced, "Reduce motion read");
+    tracing::info!(state = reduced, "Reduce motion read");
     let repaint_ms = std::env::var("YANTRIK_MOTION_REPAINT_MS").ok().and_then(|v| v.trim().parse::<u64>().ok());
     if repaint_ms.is_some() {
         let tier = requested_tier(cpu_renderer, repaint_ms);
         std::thread::spawn(move || match write_request(&request_path(), tier) {
             Ok(true) => {
                 tracing::info!(?tier, "Asked labwc for a lower motion tier");
-                if let Err(e) = reconfigure() {
-                    tracing::info!(error = %e, "labwc was not told; the request applies within a second of the next transition");
+                if reconfigure().is_err() {
+                    tracing::info!("labwc was not told; the request applies within a second of the next transition");
                 }
             }
             Ok(false) => {}
-            Err(e) => tracing::warn!(error = %e, "Could not write the motion request"),
+            Err(_) => tracing::warn!("Could not write the motion request"),
         });
     }
 }
@@ -144,12 +144,12 @@ pub fn set_reduced(ui: &App, reduced: bool) {
 pub fn apply_to_machine(path: &Path, reduced: bool) {
     match write(path, reduced) {
         Ok(true) => {
-            if let Err(e) = reconfigure() {
-                tracing::info!(error = %e, "labwc was not told about reduce motion; it applies at the next start");
+            if reconfigure().is_err() {
+                tracing::info!("labwc was not told about reduce motion; it applies at the next start");
             }
         }
         Ok(false) => {}
-        Err(e) => tracing::warn!(error = %e, "Reduce motion could not be saved"),
+        Err(_) => tracing::warn!("Reduce motion could not be saved"),
     }
 }
 

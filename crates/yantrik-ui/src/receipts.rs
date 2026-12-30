@@ -635,7 +635,7 @@ fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Val
                 None => format!("Taken back: {what}."),
                 Some(Ok(())) => format!("Taken back: {what}. Its copy in Google Calendar is removed too."),
                 Some(Err(why)) => {
-                    tracing::warn!(%why, "the Google copy of a taken-back event could not be removed");
+                    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the Google copy of a taken-back event could not be removed");
                     format!("Removed here: {what}. The copy in Google Calendar is still there; remove it there.")
                 }
             };

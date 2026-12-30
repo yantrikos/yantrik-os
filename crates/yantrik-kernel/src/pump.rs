@@ -122,10 +122,10 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
     if !still() {
         return cancelled(r, owed);
     }
-    let fail = |mut r: Report, step: Step, e: &dyn std::fmt::Display| {
-        // What the system said may hold an address; it is for a debug log and no more.
-        tracing::debug!(?step, error = %e, "the pump stopped");
-        tracing::warn!(?step, "the pump stopped on a failed step");
+    // What the system said may hold an address: the log says of which kind (from the error itself), no more.
+    let service = |e: &dyn std::fmt::Display| crate::kind::service_kind(&e.to_string());
+    let fail = |mut r: Report, step: Step, kind: &str| {
+        tracing::warn!(?step, kind, "the pump stopped on a failed step");
         r.stop = Stop::Failed(step);
         r
     };
@@ -139,7 +139,7 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
                 r.stop = Stop::Disabled;
                 return r;
             }
-            Err(e) => return fail(r, Step::Describe, &e),
+            Err(e) => return fail(r, Step::Describe, service(&e)),
         }
     }
     if budget.sync_due {
@@ -148,7 +148,7 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         }
         match adapter.sync() {
             Ok(s) => r.synced = s.state == SyncState::Read,
-            Err(e) => return fail(r, Step::Sync, &e),
+            Err(e) => return fail(r, Step::Sync, service(&e)),
         }
     }
     if !owed.is_empty() {
@@ -164,7 +164,7 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
                 r.acked += n;
                 owed.clear();
             }
-            Err(e) => return fail(r, Step::Ack, &e),
+            Err(e) => return fail(r, Step::Ack, service(&e)),
         }
     }
     while r.batches < budget.batches {
@@ -176,14 +176,14 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         }
         let offered = match adapter.pending(BATCH) {
             Ok(b) => b,
-            Err(e) => return fail(r, Step::Pending, &e),
+            Err(e) => return fail(r, Step::Pending, service(&e)),
         };
         r.unreadable = r.unreadable.max(offered.unreadable);
         let batch = offered.signals;
         if batch.is_empty() {
             if offered.unreadable > 0 {
                 // All that is left cannot be read: asking again would only spin.
-                return fail(r, Step::Pending, &"every pending item is unreadable");
+                return fail(r, Step::Pending, "other");
             }
             r.stop = Stop::Empty;
             return r;
@@ -203,13 +203,13 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
             // The database was held past what is left of the tick, or the wait ended because of a reset:
             // nothing was taken.
             Err(e) if is_busy(&e) => return if still() { late(r) } else { cancelled(r, owed) },
-            Err(e) => return fail(r, Step::Take, &e),
+            Err(e) => return fail(r, Step::Take, crate::kind::store_kind(&e)),
         };
         r.batches += 1;
         r.taken += taken.len();
         if taken.is_empty() {
             // Offered something and kept none of it: asking again would only spin.
-            return fail(r, Step::Take, &"nothing was taken");
+            return fail(r, Step::Take, "other");
         }
         if !still() {
             // Taken, and the run was reset: not carried. The adapter offers them again.
@@ -226,11 +226,11 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         }
         match adapter.ack(&taken) {
             // A batch that settled none would be offered again unchanged, every pump.
-            Ok(0) => return fail(r, Step::Ack, &"the acknowledgement settled nothing"),
+            Ok(0) => return fail(r, Step::Ack, "other"),
             Ok(n) => r.acked += n,
             Err(e) => {
                 carry(owed, &taken);
-                return fail(r, Step::Ack, &e);
+                return fail(r, Step::Ack, service(&e));
             }
         }
     }

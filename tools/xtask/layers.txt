@@ -27,6 +27,7 @@ L0  crates/yantrik-image-core
 L0  crates/yantrik-file-follow
 L0  crates/yantrik-file-find
 L0  crates/yantrik-say
+L0  crates/yantrik-log-catch
 L0  crates/yantrik-aloud
 L0  crates/yantrik-river
 L0  crates/yantrik-written

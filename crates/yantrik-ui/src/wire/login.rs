@@ -66,7 +66,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     if authenticated {
-                        tracing::info!(user = %username, "Login successful");
+                        tracing::info!("Login successful");
                         fails.store(0, Ordering::Relaxed);
                         ui.set_login_error("".into());
                         // The check can take long (the vault). A lock that came meanwhile is opened by its own unlock alone.
@@ -80,7 +80,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         ui.invoke_navigate(1);
                     } else {
                         let count = fails.fetch_add(1, Ordering::Relaxed) + 1;
-                        tracing::warn!(user = %username, attempts = count, "Login failed");
+                        tracing::warn!("Login failed");
                         if count >= 5 {
                             ui.set_login_error("Too many attempts. Please wait.".into());
                             // Add delay for brute-force protection
@@ -142,13 +142,13 @@ pub(crate) fn adopt_session_password(bridge: &Arc<crate::bridge::CompanionBridge
                      it; nothing was changed."
                 );
             }
-            Some(Outcome::Unusable(why)) => {
-                tracing::warn!(reason = %why, "The vault could not be opened at sign-in");
+            Some(Outcome::Unusable(_)) => {
+                tracing::warn!("The vault could not be opened at sign-in");
             }
             None => {}
         },
-        Err(e) => {
-            tracing::warn!(error = %e, "Could not reach the vault at sign-in");
+        Err(_) => {
+            tracing::warn!("Could not reach the vault at sign-in");
         }
     }
 }
@@ -171,7 +171,7 @@ pub(crate) fn open_with_boot_key(bridge: &Arc<crate::bridge::CompanionBridge>, k
                 crate::provider_vault::opened();
             }
             Ok(reply) => tracing::info!(outcome = ?reply.outcome, "The vault did not open at the start with the disk's password"),
-            Err(e) => tracing::warn!(error = %e, "Could not reach the vault at the start"),
+            Err(_) => tracing::warn!("Could not reach the vault at the start"),
         }
     });
 }
@@ -208,13 +208,13 @@ pub(crate) fn verify_password(username: &str, password: &str) -> bool {
             if parts.len() >= 2 && parts[0] == username {
                 let stored_hash = parts[1];
                 if stored_hash.starts_with('!') || stored_hash.starts_with('*') || stored_hash.is_empty() {
-                    tracing::warn!(user = username, "Account is locked or has no password");
+                    tracing::warn!("Account is locked or has no password");
                     return false;
                 }
                 return verify_shadow_hash(password, stored_hash);
             }
         }
-        tracing::warn!(user = username, "User not found in /etc/shadow");
+        tracing::warn!("User not found in /etc/shadow");
     } else {
         tracing::warn!("No unix_chkpwd and no /etc/shadow to read: the password cannot be checked");
     }
@@ -257,14 +257,14 @@ fn verify_shadow_hash(password: &str, stored_hash: &str) -> bool {
                 Ok(output) if output.status.success() => {
                     let generated = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     let matched = generated == stored_hash;
-                    tracing::debug!(matched, "Shadow hash comparison");
+                    tracing::debug!(outcome = matched, "Shadow hash comparison");
                     matched
                 }
                 _ => false,
             }
         }
-        Err(e) => {
-            tracing::warn!(error = %e, "openssl passwd failed for shadow verification");
+        Err(_) => {
+            tracing::warn!("openssl passwd failed for shadow verification");
             false
         }
     }

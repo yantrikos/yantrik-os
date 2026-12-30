@@ -78,7 +78,7 @@ impl Gateway {
                         self.params_refused.save(&remembered);
                     }
                 }
-                tracing::info!(model = %model_id, params = ?all_dropped, "the model's provider refused these parameters; they are sent no more");
+                tracing::info!(model = %model_id, count = all_dropped.len(), "the model's provider refused these parameters; they are sent no more");
             }
             return Ok(reply);
         }

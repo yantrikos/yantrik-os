@@ -106,7 +106,7 @@ pub fn run(bus: Bus, sock: libc::c_int) {
     let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(sock) };
     if let Err(why) = attribution_possible() {
         bus.push(Kind::SourceFailed { source: "processes".into(), reason: why.clone() }, None);
-        tracing::warn!(reason = %why, "Process events cannot be attributed here");
+        tracing::warn!("Process events cannot be attributed here");
         return;
     }
 
@@ -126,7 +126,7 @@ pub fn run(bus: Bus, sock: libc::c_int) {
                     Kind::SourceFailed { source: "processes".into(), reason: e.to_string() },
                     None,
                 );
-                tracing::warn!(error = %e, "Process connector stopped");
+                tracing::warn!(kind = ?e.kind(), "Process connector stopped");
                 return;
             }
         };

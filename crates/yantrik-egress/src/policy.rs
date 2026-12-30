@@ -260,11 +260,11 @@ impl Policy {
     }
 
     pub fn load(path: &std::path::Path) -> Policy {
-        Policy::read(path).unwrap_or_else(|e| {
+        Policy::read(path).unwrap_or_else(|_| {
             // A policy that is there and does not read is not half-used, and not opened wide
             // either — audit would let everything through. It refuses everything until the
             // person writes it again; the shell says so.
-            tracing::error!(error = %e, "the egress policy does not read; refusing everything until it is written again");
+            tracing::error!("the egress policy does not read; refusing everything until it is written again");
             Policy { mode: Mode::Enforce, rules: Vec::new() }
         })
     }

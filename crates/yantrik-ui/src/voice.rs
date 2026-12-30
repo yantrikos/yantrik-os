@@ -91,7 +91,7 @@ fn come_forward() {
     crate::wire::open_screens::note_current(); // the raise is on another thread, which cannot read the page
     std::thread::spawn(|| {
         if let Err(why) = crate::windows::raise_shell() {
-            tracing::warn!(reason = %why, "the voice key was pressed, but the Lens could not come in front");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the voice key was pressed, but the Lens could not come in front");
         }
     });
 }
@@ -348,7 +348,7 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
         Stop::InputClosed => "input closed",
         Stop::Overflow => "input overflow",
     };
-    tracing::info!(floor = utterance.noise_floor(), threshold = utterance.threshold(), reason, "Voice listening stopped");
+    tracing::info!(floor = utterance.noise_floor(), threshold = utterance.threshold(), reason_kind = reason, "Voice listening stopped");
     match stop {
         Stop::Cancel => Err(CANCELLED),
         Stop::Overflow => Err(hearing::INCOMPLETE),
@@ -383,7 +383,7 @@ fn recognize(
     let turn = hearing::begin(ticket, locale, config, ui)?;
     turn.check_load()?;
     let input = Input::open(ticket).map_err(|err| {
-        tracing::warn!(%err, "Voice input unavailable");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&err.to_string()), "Voice input unavailable");
         "Check that a microphone is connected and available."
     })?;
     LAST_MIC_USE.store(chrono::Utc::now().timestamp().max(0) as u64, Ordering::Relaxed);

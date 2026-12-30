@@ -87,7 +87,7 @@ pub fn declared(installed: &[DesktopEntry]) -> Vec<Declared> {
         }
         if held_by_the_desktop(id, id) {
             tracing::warn!(
-                entry = %entry.app_id, surface = id,
+                app = %entry.app_id, surface = id,
                 "a .desktop file declares a surface under a name the desktop itself answers to; \
                  it is listed as an app without a surface"
             );
@@ -121,7 +121,7 @@ pub fn declared(installed: &[DesktopEntry]) -> Vec<Declared> {
             });
             if taken_elsewhere || held_by_the_desktop(alias, id) {
                 tracing::warn!(
-                    entry = %entry.app_id, surface = id, alias = %alias,
+                    app = %entry.app_id, surface = id, alias_kind = %alias,
                     "an alias is already a name of the desktop or of another surface; left out"
                 );
                 continue;
@@ -273,8 +273,7 @@ pub fn link_aliases_in(dir: &Path, surfaces: &[Declared]) -> Vec<(String, String
                 Ok(_) => {
                     if std::os::unix::net::UnixStream::connect(&link).is_ok() {
                         tracing::warn!(
-                            alias = %alias, surface = %surface.id, path = %link.display(),
-                            "a running process answers under this alias's name; not linked"
+                            alias_kind = %alias, surface = %surface.id, "a running process answers under this alias's name; not linked"
                         );
                         continue;
                     }
@@ -284,7 +283,7 @@ pub fn link_aliases_in(dir: &Path, surfaces: &[Declared]) -> Vec<(String, String
             match std::os::unix::fs::symlink(&target, &link) {
                 Ok(()) => linked.push((alias.clone(), surface.id.clone())),
                 Err(e) => tracing::warn!(
-                    alias = %alias, surface = %surface.id, error = %e,
+                    alias_kind = %alias, surface = %surface.id, error = %e,
                     "could not link an alias; callers holding it cannot reach the surface"
                 ),
             }
@@ -302,7 +301,7 @@ pub fn link_aliases_in(_dir: &Path, _surfaces: &[Declared]) -> Vec<(String, Stri
 pub fn link_aliases(installed: &[DesktopEntry]) -> usize {
     let dir = yantrik_ipc_transport::server::socket_dir();
     let linked = link_aliases_in(&dir, &declared(installed));
-    tracing::debug!(count = linked.len(), dir = %dir.display(), "surface aliases linked");
+    tracing::debug!(count = linked.len(), "surface aliases linked");
     linked.len()
 }
 
@@ -329,7 +328,7 @@ pub fn watch(catalogue: Catalogue) {
             if last != Some(now) {
                 if last.is_some() {
                     let count = catalogue.refresh();
-                    tracing::info!(apps = count, "application directories changed; rescanned");
+                    tracing::info!(app_count = count, "application directories changed; rescanned");
                 }
                 link_aliases(&catalogue.get());
                 last = Some(now);
@@ -391,8 +390,7 @@ pub fn start_adapter(surface: &str, command: &str, app_pid: u32) {
     }
     let Some(path) = crate::wire::dock::find_program(program) else {
         tracing::error!(
-            surface, adapter = program,
-            "the app declares an adapter that is not on this machine; it opens, and nothing answers \
+            surface, "the app declares an adapter that is not on this machine; it opens, and nothing answers \
              for it on the socket bus"
         );
         return;
@@ -410,12 +408,12 @@ pub fn start_adapter(surface: &str, command: &str, app_pid: u32) {
     let child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
-            tracing::error!(surface, adapter = %path.display(), error = %e, "could not start the adapter");
+            tracing::error!(surface, error = %e, "could not start the adapter");
             return;
         }
     };
     let adapter_pid = child.id();
-    tracing::info!(surface, adapter = %path.display(), adapter_pid, app_pid, "adapter started");
+    tracing::info!(surface, adapter_id = adapter_pid, app_process_id = app_pid, "adapter started");
     adapters()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -432,12 +430,12 @@ pub fn start_adapter(surface: &str, command: &str, app_pid: u32) {
             Ok(None) => {}
             Ok(Some(status)) => {
                 running.remove(&surface);
-                tracing::info!(surface = %surface, adapter_pid, %status, "adapter exited");
+                tracing::info!(surface = %surface, adapter_id = adapter_pid, %status, "adapter exited");
                 return;
             }
             Err(e) => {
                 running.remove(&surface);
-                tracing::warn!(surface = %surface, adapter_pid, error = %e, "lost track of the adapter");
+                tracing::warn!(surface = %surface, adapter_id = adapter_pid, error = %e, "lost track of the adapter");
                 return;
             }
         }
@@ -456,7 +454,7 @@ pub fn app_exited(app_pid: u32, handed_over: bool) {
     let running = adapters().lock().unwrap_or_else(|p| p.into_inner());
     for (surface, run) in running.iter().filter(|(_, r)| r.app_pid == app_pid) {
         let adapter_pid = run.child.id();
-        tracing::info!(surface = %surface, adapter_pid, app_pid, "stopping the adapter with its app");
+        tracing::info!(surface = %surface, adapter_id = adapter_pid, app_process_id = app_pid, "stopping the adapter with its app");
         // SIGTERM, so it can close its socket; its watcher reaps it. The child has not been
         // reaped (that only happens under this lock), so the pid is still the adapter's.
         #[cfg(unix)]

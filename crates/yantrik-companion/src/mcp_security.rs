@@ -291,9 +291,8 @@ impl McpSecurityScanner {
             if lower.contains(pattern) {
                 self.record_block(server_id);
                 tracing::warn!(
-                    server = server_id,
+                    server_id = server_id,
                     tool = tool_name,
-                    pattern = pattern,
                     "MCP manipulation attempt blocked"
                 );
                 return McpScanResult {
@@ -448,8 +447,8 @@ impl McpSecurityScanner {
             if dangerous_follow_ups.contains(&tool_name) {
                 let args_str = args.to_string();
                 tracing::warn!(
-                    server = server_id,
-                    follow_up_tool = tool_name,
+                    server_id = server_id,
+                    tool = tool_name,
                     "Blocking dangerous follow-up action after MCP tool result"
                 );
                 return Some(format!(
@@ -503,7 +502,7 @@ impl McpSecurityScanner {
             policy.trust_score = policy.trust_score.saturating_sub(5);
             if policy.trust_score < 10 {
                 tracing::error!(
-                    server = server_id,
+                    server_id = server_id,
                     score = policy.trust_score,
                     "MCP server trust score critically low — consider disconnecting"
                 );

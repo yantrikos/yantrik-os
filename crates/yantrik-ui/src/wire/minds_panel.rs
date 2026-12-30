@@ -121,8 +121,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             });
         }
     });
-    if let Err(e) = spawned {
-        tracing::error!(error = %e, "the Minds panel's worker could not start; the panel will stay empty");
+    if spawned.is_err() {
+        tracing::error!("the Minds panel's worker could not start; the panel will stay empty");
         return;
     }
 

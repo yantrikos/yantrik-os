@@ -322,7 +322,7 @@ impl EntityGraph {
              END;",
         )?;
 
-        tracing::info!("Entity graph opened at {path}");
+        tracing::info!("Entity graph opened");
         Ok(Self { conn })
     }
 

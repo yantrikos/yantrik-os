@@ -106,7 +106,7 @@ impl ChatProvider for MatrixProvider {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        tracing::info!(user = ?self.user_id, "Matrix connected");
+        tracing::info!("Matrix connected");
         self.health = ProviderHealth::Connected;
         Ok(())
     }

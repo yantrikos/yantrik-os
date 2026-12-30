@@ -87,7 +87,7 @@ impl Gateway {
             None => (Why::FreeDay, true),
         };
         let card = Card { id: 0, harness: grant.harness.clone(), provider: target.provider.clone(), from_local: target.at_home(), resets_in: today.resets_in, why, named, options: options.clone(), need };
-        tracing::info!(harness = %grant.harness, options = options.len(), end = daily.end.words(), "the day is spent; asking the person where to carry on");
+        tracing::info!(harness = %grant.harness, options = options.len(), kind = daily.end.words(), "the day is spent; asking the person where to carry on");
         if let Some(Choice::Switch { model, .. }) = self.holds.cards.ask(card) {
             let chosen = route::parse(&model).and_then(|r| self.accounts.target(&r.account, &r.model).ok());
             // Asked again as every resend is: what was true when the card was drawn may not be now.

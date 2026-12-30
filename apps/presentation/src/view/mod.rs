@@ -66,7 +66,7 @@ pub fn wire(cx: &Cx<YPresent>, ui: &PresentationApp) {
             "first" => WindowAction::First,
             "last" => WindowAction::Last,
             "escape" => WindowAction::Escape,
-            other => return tracing::warn!(key = other, "unknown key name from the screen"),
+            _ => return tracing::warn!("unknown key name from the screen"),
         };
         if let Some(ui) = weak.upgrade() {
             run.run(Command::Window { action, canvas: canvas(&ui) });

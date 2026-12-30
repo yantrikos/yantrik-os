@@ -43,7 +43,7 @@ fn turn_on() -> Result<serde_json::Value, String> {
     }
     location_consent::turn_on().map_err(|e| format!("The switch could not be written: {e}"))?;
     let now = location_consent::verdict();
-    tracing::warn!("{}: a person allowed it on the shell's card", now.line());
+    tracing::warn!("a person allowed it on the shell's card");
     Ok(serde_json::json!({ "location_lookups": now.line() }))
 }
 
@@ -51,7 +51,7 @@ fn turn_on() -> Result<serde_json::Value, String> {
 pub fn status() -> String {
     let verdict = location_consent::verdict();
     if let Verdict::Refused(why) = &verdict {
-        tracing::warn!(reason = %why, "a location-lookup switch is present and was not believed");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a location-lookup switch is present and was not believed");
     }
     verdict.line()
 }

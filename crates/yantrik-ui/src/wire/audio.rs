@@ -74,8 +74,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // The slider already shows where the person put it; the worker makes the machine agree.
     // Moving it while muted is asking to hear something, so it unmutes, as the other desktops do.
     let apply = yantrik_os::latest::spawn_latest("yos-volume-set", |pct: u8| {
-        if let Err(e) = audio::set_volume(pct) {
-            tracing::warn!(error = %e, "volume was not set");
+        if audio::set_volume(pct).is_err() {
+            tracing::warn!("volume was not set");
             return;
         }
         if audio::read().is_some_and(|s| s.muted) {
@@ -96,8 +96,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let Some(ui) = weak.upgrade() else { return };
         changed_locally();
         let want = !ui.get_volume_muted();
-        if let Err(e) = audio::set_mute(want) {
-            tracing::warn!(error = %e, "mute was not changed");
+        if audio::set_mute(want).is_err() {
+            tracing::warn!("mute was not changed");
         }
         // The machine's answer, not the one that was asked for.
         publish(&ui, audio::read());

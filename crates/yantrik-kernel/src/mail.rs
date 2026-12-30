@@ -236,7 +236,7 @@ impl<R: Rpc> Adapter for MailAdapter<R> {
             out.push(s);
         }
         if unreadable > 0 {
-            tracing::warn!(unreadable, "the mail service holds signals this build cannot read");
+            tracing::warn!(unreadable_count = unreadable, "the mail service holds signals this build cannot read");
         }
         Ok(Pending { signals: out, unreadable })
     }

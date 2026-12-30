@@ -96,8 +96,8 @@ impl Prover {
         let report = run(proofs, ask, build, now);
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
         if let Some(path) = &self.path {
-            if let Err(why) = write(path, &report) {
-                tracing::warn!("the proofs' report was not kept: {why}");
+            if write(path, &report).is_err() {
+                tracing::warn!("the proofs' report was not kept");
             }
         }
         Reply { state: "proven", text: report.text(), report: Some(report) }

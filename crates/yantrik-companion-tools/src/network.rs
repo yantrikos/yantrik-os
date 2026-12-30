@@ -270,8 +270,8 @@ impl WebFetchTool {
             };
             match llm_extract(base, &self.model, &content, prompt, url) {
                 Ok(result) => return result,
-                Err(e) => {
-                    tracing::warn!("web_fetch LLM extraction failed: {e}, trying claude-cli");
+                Err(_) => {
+                    tracing::warn!("web_fetch LLM extraction failed, trying claude-cli");
                 }
             }
         }
@@ -279,8 +279,8 @@ impl WebFetchTool {
         // Fallback: try claude-cli for extraction (works when backend is claude-cli)
         match claude_cli_extract(&content, prompt, url) {
             Ok(result) => return result,
-            Err(e) => {
-                tracing::debug!("web_fetch claude-cli extraction unavailable: {e}");
+            Err(_) => {
+                tracing::debug!("web_fetch claude-cli extraction unavailable");
             }
         }
 

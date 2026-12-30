@@ -224,8 +224,8 @@ impl WallModel {
         let (cache, ui, live, queue) = (self.cache.clone(), self.ui.clone(), self.generation.clone(), self.queue.clone());
         let spawned = std::thread::Builder::new().name("photos-thumbs".into()).spawn(move || {
             // The folder is the app's own and nothing else trims it.
-            if let Err(e) = yantrik_photos::thumbs::trim(&cache, THUMBS_LIMIT) {
-                tracing::debug!(error = %e, "The thumbnail cache was not trimmed");
+            if let Err(_e) = yantrik_photos::thumbs::trim(&cache, THUMBS_LIMIT) {
+                tracing::debug!("The thumbnail cache was not trimmed");
             }
             while let Some(w) = queue.next() {
                 // Rows were replaced since this was asked: nobody is waiting for it.
@@ -235,8 +235,8 @@ impl WallModel {
                 // A decoder that panics on a bad file answers "no picture"; the worker lives on.
                 let pixels = guarded(&w.path, || match yantrik_photos::thumbs::wall(&cache, &w.path) {
                     Ok(t) => Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&t.rgba, t.width, t.height)),
-                    Err(e) => {
-                        tracing::debug!(file = %w.path.display(), error = %e, "No thumbnail for this picture");
+                    Err(_e) => {
+                        tracing::debug!("No thumbnail for this picture");
                         None
                     }
                 });
@@ -247,17 +247,17 @@ impl WallModel {
             }
         });
         if let Err(e) = spawned {
-            tracing::warn!(error = %e, "The thumbnail worker could not start; tiles stay as their ground");
+            tracing::warn!(kind = ?e.kind(), "The thumbnail worker could not start; tiles stay as their ground");
         }
     }
 }
 
 /// Run a decode; one that panics on a bad file answers "no picture" and the worker lives on.
-fn guarded<T>(file: &std::path::Path, decode: impl FnOnce() -> Option<T>) -> Option<T> {
+fn guarded<T>(_file: &std::path::Path, decode: impl FnOnce() -> Option<T>) -> Option<T> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)) {
         Ok(made) => made,
         Err(_) => {
-            tracing::warn!(file = %file.display(), "A decoder panicked on this picture: it has no thumbnail");
+            tracing::warn!("A decoder panicked on this picture: it has no thumbnail");
             None
         }
     }

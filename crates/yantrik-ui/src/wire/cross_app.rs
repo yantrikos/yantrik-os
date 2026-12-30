@@ -195,8 +195,8 @@ fn wire_cross_app_action(ui: &App, ctx: &AppContext) {
                 ui.invoke_navigate(screen);
             }
 
-            other => {
-                tracing::warn!("Unknown cross-app action: {other}");
+            _ => {
+                tracing::warn!("Unknown cross-app action");
             }
         }
     });

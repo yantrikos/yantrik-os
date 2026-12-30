@@ -121,7 +121,7 @@ impl TaskQueue {
         )
         .map_err(|e| format!("Failed to enqueue task: {e}"))?;
 
-        tracing::info!(task_id = %task_id, title = %title, priority, "Task queued");
+        tracing::info!(task_id = %task_id, priority_count = priority, "Task queued");
         Ok(task_id)
     }
 
@@ -186,7 +186,7 @@ impl TaskQueue {
             rusqlite::params![reason, now, task_id],
         )
         .ok();
-        tracing::warn!(task_id = %task_id, reason = %reason, "Task failed");
+        tracing::warn!(task_id = %task_id, "Task failed");
     }
 
     /// Cancel a task.

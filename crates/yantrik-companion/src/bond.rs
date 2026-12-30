@@ -287,8 +287,7 @@ impl BondTracker {
         let level_changed = new_level != old_level;
         if level_changed {
             tracing::info!(
-                old = old_level.name(),
-                new = new_level.name(),
+                level = new_level.name(),
                 score = new_score,
                 "Bond level changed!"
             );

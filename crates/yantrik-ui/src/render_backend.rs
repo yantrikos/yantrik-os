@@ -52,7 +52,7 @@ struct Verdict {
 pub fn select() -> Renderer {
     if let Ok(existing) = std::env::var("SLINT_BACKEND") {
         if has_explicit_renderer(&existing) {
-            tracing::info!(backend = %existing, "Renderer set explicitly; leaving it alone");
+            tracing::info!(backend_kind = %existing, "Renderer set explicitly; leaving it alone");
             return Renderer::from_backend(&existing);
         }
     }
@@ -63,12 +63,12 @@ pub fn select() -> Renderer {
         // Only fill this in if the operator has not expressed an opinion.
         if std::env::var("GALLIUM_DRIVER").is_err() {
             std::env::set_var("GALLIUM_DRIVER", driver);
-            tracing::info!(driver, "Set GALLIUM_DRIVER so Mesa finds the GPU");
+            tracing::info!(driver_kind = driver, "Set GALLIUM_DRIVER so Mesa finds the GPU");
         }
     }
 
     std::env::set_var("SLINT_BACKEND", v.backend);
-    tracing::info!(backend = v.backend, reason = v.reason, "Renderer selected");
+    tracing::info!(backend_kind = v.backend, reason_kind = v.reason, "Renderer selected");
     Renderer::from_backend(v.backend)
 }
 
@@ -136,7 +136,6 @@ impl Renderer {
                     return ms;
                 }
                 _ => tracing::warn!(
-                    value = %raw,
                     "YANTRIK_AMBIENT_MS is not a non-negative integer; ignoring it"
                 ),
             }
@@ -183,7 +182,7 @@ fn decide() -> Verdict {
             };
         }
         tracing::info!(
-            driver = %driver,
+            driver_kind = %driver,
             "Render node present but its driver does not accelerate; using the software rasteriser"
         );
     }

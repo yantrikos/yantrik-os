@@ -122,7 +122,7 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                 Ok(reply) => match &reply.outcome {
                     Some(outcome @ (Outcome::Protected | Outcome::Unlocked)) => {
                         tracing::info!(
-                            first_time = matches!(outcome, Outcome::Protected),
+                            state = matches!(outcome, Outcome::Protected),
                             "The vault was opened from the desktop's prompt"
                         );
                         crate::provider_vault::opened();
@@ -131,8 +131,8 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                     Some(other) => Some(other.message()),
                     None => None,
                 },
-                Err(e) => {
-                    tracing::warn!(error = %e, "Could not reach the vault from the prompt");
+                Err(_) => {
+                    tracing::warn!("Could not reach the vault from the prompt");
                     Some("The vault did not answer. Try again in a moment.".to_string())
                 }
             };
@@ -164,8 +164,8 @@ pub(crate) fn ask_the_person(ui: &App) {
 /// Beside a tall approval card the password card stands further left than the room an app leaves free, so a press on the closed
 /// reply box brings the shell in front too.
 fn card_in_front() {
-    if let Err(why) = crate::windows::raise_shell() {
-        tracing::warn!(reason = %why, "the password card is up, and the shell could not take the keyboard");
+    if crate::windows::raise_shell().is_err() {
+        tracing::warn!("the password card is up, and the shell could not take the keyboard");
     }
 }
 
@@ -213,9 +213,7 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
                 if bridge.vault(Op::Read, VAULT_TIMEOUT).is_ok() {
                     let status = vault_unlock::cached_status();
                     tracing::info!(
-                        protected = status.protected,
-                        unlocked = status.unlocked,
-                        why = status.why.as_deref().unwrap_or(""),
+                        state = status.unlocked,
                         "Vault state at startup"
                     );
                     return;

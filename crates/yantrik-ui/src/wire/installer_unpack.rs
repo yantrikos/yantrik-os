@@ -49,7 +49,7 @@ impl Unpacked {
 /// Unpack the image onto the disk, saying how far it is (0 to 100).
 pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> Unpacked {
     if !Path::new(IMAGE).is_file() {
-        tracing::warn!("Installer: {IMAGE} is not there; copying the running system file by file");
+        tracing::warn!("Installer: the system image is not there; copying the running system file by file");
         return Unpacked::Nothing;
     }
     let child = Command::new("sudo")
@@ -62,8 +62,8 @@ pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> Unpacked {
         .spawn();
     let mut child = match child {
         Ok(child) => child,
-        Err(e) => {
-            tracing::warn!(error = %e, "Installer: unsquashfs did not start; copying file by file");
+        Err(_) => {
+            tracing::warn!("Installer: unsquashfs did not start; copying file by file");
             return Unpacked::Nothing;
         }
     };
@@ -72,8 +72,8 @@ pub fn unpack_image(mount_dir: &str, percent: &dyn Fn(i32)) -> Unpacked {
     }
     match child.wait() {
         Ok(status) if status.success() => Unpacked::All,
-        other => {
-            tracing::warn!(?other, "Installer: unsquashfs did not finish; the copy after it does the rest");
+        _ => {
+            tracing::warn!("Installer: unsquashfs did not finish; the copy after it does the rest");
             Unpacked::Some
         }
     }

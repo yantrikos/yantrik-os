@@ -270,8 +270,8 @@ fn instance_window_id(id: &str, profile: &str) -> String {
 /// reach this one.
 pub fn name_windows(id: &str) {
     let window_id = instance_window_id(id, crate::paths::Paths::for_app(id).profile());
-    if let Err(e) = slint::set_xdg_app_id(window_id) {
-        tracing::warn!(app = id, error = %e, "This app's windows have no app id");
+    if slint::set_xdg_app_id(window_id).is_err() {
+        tracing::warn!(app = id, "This app's windows have no app id");
     }
 }
 
@@ -298,7 +298,7 @@ pub fn alpha_backend(wants_alpha: bool, current: &str) -> Option<&'static str> {
 pub fn choose_alpha_backend(wants_alpha: bool) {
     let current = std::env::var("SLINT_BACKEND").unwrap_or_default();
     if let Some(backend) = alpha_backend(wants_alpha, &current) {
-        tracing::info!(from = %current, to = backend, "this window needs alpha: starting on FemtoVG");
+        tracing::info!("this window needs alpha: starting on FemtoVG");
         std::env::set_var("SLINT_BACKEND", backend);
     }
 }

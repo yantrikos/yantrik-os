@@ -28,8 +28,8 @@ pub fn wire(ui: &App) {
     let state = ui.global::<InitiativeState>();
     let weak = ui.as_weak();
     state.on_research_off(move || {
-        if let Err(why) = crate::control_research::turn_off() {
-            tracing::warn!("background research could not be turned off: {why}");
+        if crate::control_research::turn_off().is_err() {
+            tracing::warn!("background research could not be turned off");
         }
         if let Some(ui) = weak.upgrade() {
             refresh(&ui);
@@ -38,7 +38,7 @@ pub fn wire(ui: &App) {
     state.on_research_ask(|| {
         match crate::control_research::ask_again() {
             Ok(()) => yantrik_companion::research_offer::offer("Settings"),
-            Err(why) => tracing::warn!("{why}"),
+            Err(_) => tracing::warn!("background research could not be asked again"),
         }
     });
     refresh(ui);

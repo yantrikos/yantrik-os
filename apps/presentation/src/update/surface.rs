@@ -60,7 +60,7 @@ pub fn answer(m: &mut Model, fx: &mut Effects<YPresent>, value: Value) {
 /// A refusal the person at the window sees too: the notice, and the call's error.
 pub fn refuse(m: &mut Model, fx: &mut Effects<YPresent>, sentence: impl Into<String>) {
     let sentence = sentence.into();
-    tracing::warn!(error = %sentence, "yPresent refused an action");
+    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&sentence), "yPresent refused an action");
     m.notice.set(sentence.clone());
     settle_refused(fx, sentence);
 }

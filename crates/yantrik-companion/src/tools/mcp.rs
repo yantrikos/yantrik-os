@@ -71,9 +71,8 @@ impl Tool for McpProxyTool {
             let scan = scanner.scan_request(&self.server_id, &self.mcp_tool_name, args);
             if !scan.safe {
                 tracing::warn!(
-                    server = %self.server_id,
+                    server_id = %self.server_id,
                     tool = %self.mcp_tool_name,
-                    reason = %scan.reason,
                     "MCP request blocked by security scanner"
                 );
                 return format!("Security: {}", scan.reason);
@@ -111,9 +110,8 @@ impl Tool for McpProxyTool {
             let scan = scanner.scan_response(&self.server_id, &self.mcp_tool_name, &result);
             if !scan.safe {
                 tracing::warn!(
-                    server = %self.server_id,
+                    server_id = %self.server_id,
                     tool = %self.mcp_tool_name,
-                    reason = %scan.reason,
                     "MCP response blocked by security scanner"
                 );
                 return format!("Security: {}", scan.reason);
@@ -147,16 +145,15 @@ pub fn register_mcp_servers(reg: &mut ToolRegistry, servers: &[McpServerEntry]) 
         match connect_and_register(reg, server) {
             Ok(count) => {
                 tracing::info!(
-                    server = %server.id,
-                    tools = count,
-                    trust = %server.trust,
+                    server_id = %server.id,
+                    tool_count = count,
+                    level = %server.trust,
                     "MCP server connected"
                 );
             }
-            Err(e) => {
+            Err(_e) => {
                 tracing::warn!(
-                    server = %server.id,
-                    error = %e,
+                    server_id = %server.id,
                     "Failed to connect MCP server — skipping"
                 );
             }

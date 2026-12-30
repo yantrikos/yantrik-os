@@ -125,8 +125,8 @@ pub fn read_clipboard() -> Option<String> {
 
 /// Empty the clipboard, once its key is in the vault.
 pub fn clear_clipboard() {
-    if let Err(e) = std::process::Command::new("wl-copy").arg("--clear").status() {
-        tracing::warn!(error = %e, "the clipboard could not be cleared after a key was kept");
+    if std::process::Command::new("wl-copy").arg("--clear").status().is_err() {
+        tracing::warn!("the clipboard could not be cleared after a key was kept");
     }
 }
 

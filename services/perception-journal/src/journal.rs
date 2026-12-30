@@ -147,7 +147,6 @@ impl Journal {
         while total > MAX_BYTES && segments.len() > 1 {
             let (path, bytes) = segments.remove(0);
             tracing::warn!(
-                segment = %path.display(),
                 bytes,
                 "Journal retention reached; dropping the oldest segment. History before this \
                  point is no longer replayable."

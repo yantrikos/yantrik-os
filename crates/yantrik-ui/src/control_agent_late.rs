@@ -49,7 +49,7 @@ pub(crate) fn report_late(done: &RunAnswer) {
         return;
     };
     let kept = deliver(&done.agent, late_note(done));
-    tracing::info!(agent = %done.agent, job = %done.job, kept, "a command finished after its call returned; noted for the agent's next turn");
+    tracing::info!(agent = %done.agent, job = %done.job, state = kept, "a command finished after its call returned; noted for the agent's next turn");
 }
 
 /// Which of the agents' commands were last reported to their agent as still running — and so,

@@ -119,7 +119,7 @@ static PASS: Mutex<Option<(f64, String)>> = Mutex::new(None);
 fn decide(v: Value) {
     let state = v.get("state").and_then(|s| s.as_str()).unwrap_or("off").to_string();
     let jobs = v.get("jobs").and_then(|j| j.as_array()).map_or(0, |a| a.len());
-    tracing::info!(state = %state, jobs, "prepare pass");
+    tracing::info!(state = %state, job_count = jobs, "prepare pass");
     *PASS.lock().unwrap_or_else(|e| e.into_inner()) = Some((Local::now().timestamp() as f64, state));
     publish(v);
 }
@@ -256,7 +256,7 @@ pub(crate) fn pass(db: &yantrikdb_core::YantrikDB, spawn: Spawn<'_>) {
     let due = t.due as i64;
     let done = Box::new(move |outcome: Outcome| match outcome {
         Outcome::Ran(r) => {
-            tracing::info!(item = %title, state = r.state, tokens = r.tokens, refused = r.refused.len(), "prepared");
+            tracing::info!(state = r.state, token_count = r.tokens, refused = r.refused.len(), "prepared");
             publish(json!({ "switch": "on", "state": r.line.clone(), "last": describe_report(&r) }));
             post_result(&id, &title, &r, due);
         }
@@ -301,9 +301,9 @@ fn post_result(item_id: &str, title: &str, r: &Report, starts_at: i64) {
     crate::receipts::prepared(title, &r.folder.to_string_lossy());
     let params = result_params(item_id, title, r, starts_at);
     match crate::notice_desk::call(NOTICE_PREPARED, params, POST_TIMEOUT) {
-        Ok(answer) if answer["stored"] == false => tracing::warn!(%answer, "the prepared card was not stored"),
+        Ok(answer) if answer["stored"] == false => tracing::warn!("the prepared card was not stored"),
         Ok(_) => tracing::info!("the prepared card was posted"),
-        Err(e) => tracing::warn!(error = %e, "the prepared card was not posted"),
+        Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "the prepared card was not posted"),
     }
 }
 

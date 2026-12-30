@@ -107,8 +107,8 @@ pub fn extract_and_learn(
 
     let response = match llm.chat(&messages, &config, None) {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("Learning extraction failed: {e}");
+        Err(_e) => {
+            tracing::warn!("Learning extraction failed");
             return;
         }
     };
@@ -127,8 +127,8 @@ pub fn extract_and_learn(
 
     let parsed: serde_json::Value = match serde_json::from_str(&json_str) {
         Ok(v) => v,
-        Err(e) => {
-            tracing::debug!("Learning JSON parse failed: {e}, text: {json_str}");
+        Err(_e) => {
+            tracing::debug!(len = json_str.len(), "Learning JSON parse failed");
             return;
         }
     };
@@ -168,13 +168,13 @@ pub fn extract_and_learn(
 
         // Reject system event text that the LLM shouldn't be memorizing
         if SYSTEM_EVENT_PREFIXES.iter().any(|p| memory_text.starts_with(p)) {
-            tracing::debug!(memory_text, "Rejecting system event from learning");
+            tracing::debug!(len = memory_text.len(), "Rejecting system event from learning");
             continue;
         }
 
         // Write-time dedup gate: check if we already have this memory
         if is_duplicate(db, &memory_text) {
-            tracing::debug!(memory_text, "Skipping duplicate memory");
+            tracing::debug!(len = memory_text.len(), "Skipping duplicate memory");
             continue;
         }
 
@@ -192,14 +192,14 @@ pub fn extract_and_learn(
             None,
         ) {
             Ok(rid) => {
-                tracing::debug!(rid, memory_text, "Learned from conversation");
+                tracing::debug!(memory_id = rid, len = memory_text.len(), "Learned from conversation");
                 // Written through to the machine's shared memory too, so every mind on it can
                 // recall what the person told this one (#31). Off this thread: the server is
                 // optional, and learning must not wait for it.
                 let (shared_text, shared_domain) = (memory_text.to_string(), domain.to_string());
                 std::thread::spawn(move || {
-                    if let Err(e) = crate::shared_memory::SharedMemory::machine().remember(&shared_text, importance, &shared_domain) {
-                        tracing::debug!(error = %e, "shared memory: a learned fact was not shared");
+                    if let Err(_e) = crate::shared_memory::SharedMemory::machine().remember(&shared_text, importance, &shared_domain) {
+                        tracing::debug!("shared memory: a learned fact was not shared");
                     }
                 });
                 // Assign importance tier + variable half-life (Gap 5)
@@ -244,7 +244,7 @@ pub fn extract_and_learn(
                     }
                 }
             }
-            Err(e) => tracing::warn!("Failed to record learned memory: {e}"),
+            Err(_e) => tracing::warn!("Failed to record learned memory"),
         }
     }
 
@@ -392,10 +392,7 @@ fn detect_contradictions(db: &YantrikDB, new_id: &str, new_text: &str, domain: &
             tracing::info!(
                 new_id,
                 existing_id = %existing_id,
-                similarity = sim,
-                new_text,
-                existing_text = %existing_text,
-                domain,
+                score = sim,
                 "Contradiction detected — flagging both memories"
             );
 
@@ -500,8 +497,8 @@ fn reflect_on_exchange(
 
     let response = match llm.chat(&messages, &config, None) {
         Ok(r) => r,
-        Err(e) => {
-            tracing::debug!("Self-reflection failed: {e}");
+        Err(_e) => {
+            tracing::debug!("Self-reflection failed");
             return;
         }
     };
@@ -546,7 +543,7 @@ fn reflect_on_exchange(
     if let Some(reflection_text) = sanitize::validate_memory_text(raw_reflection) {
         // Write-time dedup for self-reflections too
         if is_duplicate(db, &reflection_text) {
-            tracing::debug!(reflection_text, "Skipping duplicate self-reflection");
+            tracing::debug!(len = reflection_text.len(), "Skipping duplicate self-reflection");
             return;
         }
 
@@ -563,8 +560,8 @@ fn reflect_on_exchange(
             "self",
             None,
         ) {
-            Ok(rid) => tracing::debug!(rid, reflection_text, "Self-reflection recorded"),
-            Err(e) => tracing::debug!("Failed to record self-reflection: {e}"),
+            Ok(rid) => tracing::debug!(memory_id = rid, len = reflection_text.len(), "Self-reflection recorded"),
+            Err(_e) => tracing::debug!("Failed to record self-reflection"),
         }
     }
 }

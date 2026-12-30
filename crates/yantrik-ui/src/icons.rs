@@ -136,7 +136,7 @@ fn locate(name: &str) -> Option<PathBuf> {
             }
         }
     }
-    tracing::debug!(icon = name, "No decodable icon found in any theme");
+    tracing::debug!("No decodable icon found in any theme");
     None
 }
 
@@ -156,7 +156,7 @@ fn load(path: &Path) -> Option<slint::Image> {
         Err(e) => {
             // SVG support depends on how Slint was built; an SVG that will not decode is
             // reported once and then treated as missing, which the caller already handles.
-            tracing::debug!(path = %path.display(), error = %e, "Icon found but did not decode");
+            tracing::debug!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Icon found but did not decode");
             None
         }
     }

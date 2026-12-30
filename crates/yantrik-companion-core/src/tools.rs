@@ -118,7 +118,7 @@ impl ToolRegistry {
                         tool.permission(),
                         ctx.max_permission
                     );
-                    tracing::warn!("{}", msg);
+                    tracing::warn!(tool = name, "A tool call was refused: the permission is above the ceiling");
                     if !ctx.incognito {
                     audit_log(ctx.db, name, tool.category(), args, &msg);
                 }
@@ -132,7 +132,7 @@ impl ToolRegistry {
                 if let Err(refusal) = crate::reach::check_call(name, tool.category(), args)
                     .and_then(|()| crate::taint::check_call(name, tool.category(), args)).and_then(|()| crate::changes::check_call(name))
                 {
-                    tracing::warn!("{}", refusal);
+                    tracing::warn!(tool = name, "A tool call was refused by a gate");
                     if !ctx.incognito {
                     audit_log(ctx.db, name, tool.category(), args, &refusal);
                 }

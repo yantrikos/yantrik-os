@@ -91,7 +91,7 @@ pub fn build_registry(config: &CompanionConfig) -> ToolRegistry {
     if ha.enabled {
         if let (Some(base_url), Some(token)) = (&ha.base_url, &ha.token) {
             yantrik_companion_tools::home_assistant::register(&mut reg, base_url, token);
-            tracing::info!("Home Assistant tools registered ({})", yantrik_shown_address::address_of(base_url));
+            tracing::info!("Home Assistant tools registered");
         } else {
             tracing::warn!("Home Assistant enabled but base_url or token missing — skipping");
         }

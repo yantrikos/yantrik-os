@@ -69,7 +69,7 @@ impl Catalogue {
         if !dropped.is_empty() {
             let names: Vec<String> =
                 dropped.iter().map(|e| format!("{} ({})", e.name, e.exec)).collect();
-            tracing::debug!(apps = ?names, "Left out of the launcher: nothing to run");
+            tracing::debug!(dropped_count = names.len(), "Left out of the launcher: nothing to run");
         }
         let scanned = Arc::new(kept);
         let count = scanned.len();

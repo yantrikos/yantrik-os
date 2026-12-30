@@ -48,12 +48,12 @@ pub fn is_apple(disk: Option<&str>) -> bool {
 pub fn holds_macos(disk: &str) -> bool {
     match apply::read_table(disk, &run_ran) {
         Ok(t) => t.parts.iter().any(|p| classify::kind_of(p).name() == "macos"),
-        Err(e) => {
+        Err(_) => {
             let blank = run_ran("blkid", &["-p", disk]).code == Some(2) && {
                 let sigs = run_ran("wipefs", &["-n", "--noheadings", "-O", "TYPE", disk]);
                 sigs.code == Some(0) && sigs.stdout.trim().is_empty()
             };
-            tracing::info!(disk, error = %e, blank, "Installer: no table read; a disk that is not blank counts as macOS's");
+            tracing::info!("Installer: no table read; a disk that is not blank counts as macOS's");
             !blank
         }
     }

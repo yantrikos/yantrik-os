@@ -80,8 +80,8 @@ impl Specs {
                 Ok(spec) if !spec.command.trim().is_empty() => {
                     specs.by_command.insert(spec.command.clone(), spec);
                 }
-                Ok(_) => tracing::warn!(file = %file.path().display(), "a suggestion spec names no command"),
-                Err(e) => tracing::warn!(file = %file.path().display(), "a suggestion spec was skipped: {e}"),
+                Ok(_) => tracing::warn!("a suggestion spec names no command"),
+                Err(_e) => tracing::warn!("a suggestion spec was skipped"),
             }
         }
         specs

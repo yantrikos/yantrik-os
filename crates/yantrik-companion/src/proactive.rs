@@ -120,7 +120,7 @@ impl ProactiveEngine {
                 tracing::debug!(
                     elapsed_secs = elapsed as u64,
                     cooldown_secs = cooldown_secs as u64,
-                    bond = self.bond_level.name(),
+                    level = self.bond_level.name(),
                     "Proactive cooldown active (bond-scaled)"
                 );
                 return None;
@@ -128,7 +128,7 @@ impl ProactiveEngine {
 
             tracing::info!(
                 elapsed_secs = elapsed as u64,
-                bond = self.bond_level.name(),
+                level = self.bond_level.name(),
                 "Proactive cooldown expired, checking urges"
             );
         }
@@ -147,7 +147,7 @@ impl ProactiveEngine {
         if urge.urgency < self.config.delivery_threshold {
             tracing::info!(
                 urgency = urge.urgency,
-                threshold = self.config.delivery_threshold,
+                score = self.config.delivery_threshold,
                 "Proactive check: urgency below threshold"
             );
             return None;
@@ -182,8 +182,8 @@ impl ProactiveEngine {
         if let Some(why) = must_not_be_said(&text) {
             tracing::warn!(
                 instinct = urge.instinct_name,
-                reason = why,
-                text = text.as_str(),
+                kind = why,
+                len = text.chars().count(),
                 "Proactive refused — the composed message is not something to say"
             );
             return None;
@@ -193,8 +193,8 @@ impl ProactiveEngine {
         let is_question = text.ends_with('?');
         if !self.question_budget_ok(is_question) {
             tracing::info!(
-                statements = self.statements_today,
-                questions = self.questions_today,
+                statement_count = self.statements_today,
+                question_count = self.questions_today,
                 "Proactive skipped — question budget exceeded (2:1 ratio)"
             );
             return None;
@@ -212,9 +212,8 @@ impl ProactiveEngine {
         tracing::info!(
             instinct = urge.instinct_name,
             urgency = urge.urgency,
-            is_question,
-            statements = self.statements_today,
-            questions = self.questions_today,
+            statement_count = self.statements_today,
+            question_count = self.questions_today,
             "Proactive message delivered"
         );
 

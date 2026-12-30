@@ -119,7 +119,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
             asking.set(secret);
             crate::session_lock::note_secret(secret);
             ui.set_lock_prompt(secret.prompt().into());
-            tracing::info!(secret = secret.arg(), "Screen locked — the vault's key was zeroed with it");
+            tracing::info!("Screen locked — the vault's key was zeroed with it");
             // And at the compositor (#313): the shell's screen alone left every app window
             // above it, visible and usable. The session lock shows only the lock.
             let bridge = lock_bridge.clone();
@@ -310,9 +310,6 @@ fn wire_onboarding(ui: &App, ctx: &AppContext) {
         );
 
         tracing::info!(
-            interests = ?profile.interests,
-            location = %profile.home_location,
-            notif = %profile.notification_pref,
             "Onboarding profile collected"
         );
 
@@ -379,7 +376,7 @@ fn wire_file_open(ui: &App, ctx: &AppContext) {
             let expanded = filebrowser::expand_home(&current);
             expanded.join(&name_str)
         };
-        tracing::info!(path = %full.display(), "Opening file");
+        tracing::info!("Opening file");
 
         // One rule picks the app and one module launches it, so this double-click, an
         // "Open with" row and the control surface's `files_open` cannot drift apart (#233).
@@ -403,14 +400,14 @@ fn wire_whisper_cards(ui: &App, ctx: &AppContext) {
     ui.on_whisper_card_dismissed(move |id| {
         let id = id.to_string();
         let mut mgr = mgr.borrow_mut();
-        if let Some(source) = mgr.dismiss(&id) {
+        if mgr.dismiss(&id).is_some() {
             cards::sync_whisper_ui(&mgr, &ui_weak);
             br.record_system_event(
                 format!("Whisper card dismissed: {}", id),
                 "whisper-cards".to_string(),
                 0.2,
             );
-            tracing::debug!(id, source, "Whisper card dismissed");
+            tracing::debug!(id, "Whisper card dismissed");
         }
     });
 
@@ -421,14 +418,14 @@ fn wire_whisper_cards(ui: &App, ctx: &AppContext) {
     ui.on_whisper_card_action(move |id| {
         let id = id.to_string();
         let mut mgr = mgr.borrow_mut();
-        if let Some(source) = mgr.dismiss(&id) {
+        if mgr.dismiss(&id).is_some() {
             cards::sync_whisper_ui(&mgr, &ui_weak);
             br.record_system_event(
                 format!("Whisper card acted on: {}", id),
                 "whisper-cards".to_string(),
                 0.3,
             );
-            tracing::debug!(id, source, "Whisper card action");
+            tracing::debug!(id, "Whisper card action");
         }
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_lens_open(true);

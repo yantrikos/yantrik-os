@@ -101,7 +101,7 @@ fn log_once(key: String, what: &str) {
     static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if said.get_or_insert_with(HashSet::new).insert(key.clone()) {
-        tracing::warn!(about = key, "{what}");
+        tracing::warn!(kind = what, "a note about this machine's routes");
     }
 }
 
@@ -271,27 +271,26 @@ pub fn addresses() -> Option<Net> {
 /// the last good network is kept rather than one with no routes and no routers. A missing IPv6
 /// table is no IPv6, not a failure; a missing IPv4 one is no fallback.
 pub fn route_tables(dump: impl FnOnce() -> std::io::Result<Vec<Route>>, read: impl Fn(&str) -> std::io::Result<String>) -> Option<Vec<Route>> {
-    let e = match dump() {
-        Ok(r) => return Some(r),
-        Err(e) => e,
-    };
+    if let Ok(r) = dump() {
+        return Some(r);
+    }
     log_once(
         "route-dump".into(),
-        &format!("the kernel would not dump its routes over netlink ({e}); reading /proc, which lists IPv4's main table only"),
+        "the kernel would not dump its routes over netlink; reading /proc, which lists IPv4's main table only",
     );
     // Through `self`: the unit's `ProcSubset=pid` hides `/proc/net`, which is only a link to it.
     let v4 = match read("/proc/self/net/route") {
         Ok(t) => t,
-        Err(e) => {
-            tracing::warn!(error = %e, "this machine's routes could not be read, over netlink or from /proc");
+        Err(_) => {
+            tracing::warn!("this machine's routes could not be read, over netlink or from /proc");
             return None;
         }
     };
     let v6 = match read("/proc/self/net/ipv6_route") {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            tracing::warn!(error = %e, "this machine's IPv6 routes could not be read");
+        Err(_) => {
+            tracing::warn!("this machine's IPv6 routes could not be read");
             return None;
         }
     };

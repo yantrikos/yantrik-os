@@ -305,7 +305,7 @@ impl Gateway {
             None if no_credit(text) => Said { counted: Counted::Credit, limit: None, used: None, wait: None },
             None => return,
         };
-        tracing::info!(account = %target.account, limit = ?said.limit, used = ?said.used, wait = ?said.wait, "the account said its day is spent");
+        tracing::info!(limit_count = ?said.limit, used_count = ?said.used, wait_count = ?said.wait, "the account said its day is spent");
         self.holds.said.remember(&Self::said_key(target), mark_of(target), &said);
     }
 

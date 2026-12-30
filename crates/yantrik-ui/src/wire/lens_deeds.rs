@@ -227,8 +227,8 @@ pub fn follow(ui: &App, row: usize, transcript: u64) {
             }
         }
     });
-    if let Err(why) = spawned {
-        tracing::warn!(%why, "The conversation could not start reading what this turn made");
+    if spawned.is_err() {
+        tracing::warn!("The conversation could not start reading what this turn made");
     }
 }
 
@@ -251,8 +251,8 @@ pub fn wire(ui: &App) {
         dock.set_busy(true);
         let spawned = std::thread::Builder::new().name("yos-lens-take-back".into()).spawn(move || {
             let outcome = crate::control_receipts::take_back_now(&id);
-            if let Err(why) = &outcome {
-                tracing::warn!(%why, "Take back from a receipt was refused");
+            if outcome.is_err() {
+                tracing::warn!("Take back from a receipt was refused");
             }
             let (summary, body) = bridge::take_back_words(&outcome);
             let all = receipts::since(crate::control_receipts::day_start());

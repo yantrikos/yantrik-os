@@ -243,7 +243,6 @@ impl ChatProvider for DiscordProvider {
                             .and_then(|i| i.as_str())
                             .map(|s| s.to_string());
                         tracing::info!(
-                            session = ?self.session_id,
                             bot_id = ?self.bot_user_id,
                             "Discord gateway READY"
                         );

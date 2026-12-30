@@ -505,11 +505,7 @@ fn execute_script(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    tracing::info!(
-        sandbox = ?sandbox,
-        script = %filepath.display(),
-        "Executing in bubblewrap sandbox"
-    );
+    tracing::info!("Executing in bubblewrap sandbox");
 
     let start = std::time::Instant::now();
 

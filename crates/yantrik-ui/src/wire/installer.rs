@@ -79,12 +79,6 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
 
         std::thread::spawn(move || {
             tracing::info!(
-                username = %username,
-                target_disk = %target_disk,
-                hostname = %hostname,
-                keyboard = %keyboard,
-                timezone = %timezone,
-                encrypt,
                 "Installer thread started"
             );
 
@@ -107,8 +101,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
                 Some(p) => {
                     // Read from the vault, or from the file for a key not moved yet. A vault that
                     // will not give it up means the key is typed again, not that it is guessed.
-                    let key = p.resolve_key().unwrap_or_else(|why| {
-                        tracing::warn!(?why, "Installer: the live session's provider key could not be read; it will be asked for again");
+                    let key = p.resolve_key().unwrap_or_else(|_| {
+                        tracing::warn!("Installer: the live session's provider key could not be read; it will be asked for again");
                         None
                     });
                     (p.provider_type, p.name, p.base_url, key.unwrap_or_default(), p.model)
@@ -117,8 +111,6 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             };
             // The endpoint is not a secret; the key is, so only its presence is logged.
             tracing::info!(
-                ai_provider = %ai_provider,
-                ai_endpoint = %ai_base_url,
                 has_key = !ai_api_key.is_empty(),
                 "Installer: AI choice carried over from the live session"
             );
@@ -150,7 +142,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             let weak2 = weak.clone();
             let light_progress = light.clone();
             let result = run_install(&state, Box::new(move |percent, status| {
-                tracing::info!(percent, status, "Install progress");
+                tracing::info!(step = percent, status, "Install progress");
                 if let Some(light) = &light_progress {
                     light.progress(percent);
                 }
@@ -192,7 +184,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
                             // screen when install-progress reaches 100.
                         }
                         Err(e) => {
-                            tracing::error!(error = %e, "Installation failed");
+                            tracing::error!("Installation failed");
                             if let Some(light) = &light {
                                 light.fail();
                             }
@@ -269,7 +261,7 @@ fn prepare(ui: &App) {
         .collect();
     ui.set_onboard_keyboards(ModelRc::new(VecModel::from(choices)));
     ui.set_onboard_keyboard(detected.clone().into());
-    tracing::info!(layout = %detected, "Installer: keyboard layout detected");
+    tracing::info!("Installer: keyboard layout detected");
 
     // Disks, and what the installer itself runs from, for the Installed screen's last word.
     let weak = ui.as_weak();
@@ -280,7 +272,7 @@ fn prepare(ui: &App) {
             live.as_deref(),
             live.as_deref().is_some_and(|d| disk_is_external(&format!("/dev/{d}"))),
         );
-        tracing::info!(?medium, live = ?live, "Installer: running from");
+        tracing::info!("Installer: running from");
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_onboard_install_media_hint(crate::installer_medium::finish_hint(medium).into());
@@ -394,7 +386,7 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
     progress(1, "Detecting target disk...");
 
     tracing::info!(
-        mode = ?state.mode, target_disk = %state.target_disk, install_into = %state.install_into,
+        mode = ?state.mode,
         "Installer: starting, target from UI"
     );
 
@@ -423,7 +415,7 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
     let disk_name = erase_target(state)?;
     let disk = format!("/dev/{}", disk_name);
 
-    tracing::info!(disk = %disk, "Installer: will use disk");
+    tracing::info!("Installer: will use disk");
 
     // Validate block device exists
     if !std::path::Path::new(&disk).exists() {
@@ -431,7 +423,7 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
             list_block_devices()));
     }
 
-    tracing::info!(disk = %disk, "Installer: target disk resolved");
+    tracing::info!("Installer: target disk resolved");
 
     // A Mac's system disk is erased only on a confirmation that names it, however the install
     // was asked for: the screens, the control surface, or anything that went round both. Read
@@ -440,12 +432,12 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
         if let Some(why) = installer_rules::disk_problem(&disk_name, &disk_name, &state.erase_macos_disk) {
             return Err(why);
         }
-        tracing::warn!(disk = %disk, "Installer: erasing a disk that holds macOS, as confirmed");
+        tracing::warn!("Installer: erasing a disk that holds macOS, as confirmed");
     }
 
     // Detect boot mode: EFI if /sys/firmware/efi exists, BIOS otherwise
     let is_efi = std::path::Path::new("/sys/firmware/efi").exists();
-    tracing::info!(efi = is_efi, "Installer: boot mode detected");
+    tracing::info!("Installer: boot mode detected");
 
     // ── Steps 1-3: partition, encrypt if asked, format, mount (installer_disk.rs) ──
     let layout = installer_disk::prepare(&disk, is_efi, state.encrypt, &state.password, &*progress)?;
@@ -539,11 +531,11 @@ fn install_to_target(
     // The clock, from the Review screen (UTC unless the person changed it). Nothing sets it
     // later: the desktop's IP geolocation is off until the person turns it on (#1171).
     progress(61, "Setting the timezone...");
-    let zone = installer_locale::configure_target_timezone(
+    installer_locale::configure_target_timezone(
         mount_dir,
         if state.timezone.is_empty() { installer_locale::FALLBACK_TIMEZONE } else { &state.timezone },
     )?;
-    tracing::info!(timezone = %zone, "Installer: timezone set");
+    tracing::info!("Installer: timezone set");
 
     // ── Step 7: Bind-mount for chroot (needed BEFORE any chroot commands) ──
     progress(62, "Preparing chroot environment...");
@@ -614,7 +606,7 @@ fn install_to_target(
         if layout.encrypted() {
             return Err(format!("could not set the keyboard the disk's passphrase is typed on: {e}"));
         }
-        tracing::warn!(error = %e, "Could not write the installed keyboard layout");
+        tracing::warn!("Could not write the installed keyboard layout");
     }
 
     // ── Step 10: Configure AI provider ───────────────────────────
@@ -640,7 +632,7 @@ fn install_to_target(
     let boot_note = if is_efi {
         installer_boot::install_efi(mount_dir, disk, layout, disk_is_external(disk), state.boot_first)?
     } else {
-        tracing::info!("Installer: installing GRUB for BIOS on {disk}");
+        tracing::info!("Installer: installing GRUB for BIOS");
         chroot_cmd(
             mount_dir,
             &["grub-install", "--target=i386-pc", disk],
@@ -719,8 +711,8 @@ fn install_to_target(
     // Without encryption it is just as much the install's failure: an image that did not come out leaves a disk that does not start,
     // and the person is told so now, in plain words, not at the first boot (the detail is for the log).
     let args: &[&str] = if layout.encrypted() { &["update-initramfs", "-u", "-k", "all"] } else { &["update-initramfs", "-u"] };
-    chroot_cmd(mount_dir, args).map_err(|why| {
-        tracing::error!(%why, "Installer: update-initramfs failed");
+    chroot_cmd(mount_dir, args).map_err(|_| {
+        tracing::error!("Installer: update-initramfs failed");
         installer_disk::INITRAMFS_FAILED.to_string()
     })?;
     if layout.encrypted() {
@@ -730,8 +722,8 @@ fn install_to_target(
     // What the installer's own disc looks for, to start this system instead of itself again. The last
     // thing written: an install that failed on the way leaves no mark, or the disc would start a
     // system that is not whole (Codex's review of #1996).
-    if let Err(e) = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n") {
-        tracing::warn!(error = %e, "Installer: the disk is not marked; with the disc left in, the installer starts again");
+    if sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n").is_err() {
+        tracing::warn!("Installer: the disk is not marked; with the disc left in, the installer starts again");
     }
     // Not 100: `release` writes everything to the disk after this, which on a slow one takes longer than the Installed screen
     // counts down to the restart, and what the person has to read comes with the 100 (the caller sets the two together).
@@ -795,15 +787,14 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
                 tracing::info!("Password hash generated, setting via usermod");
                 let res = chroot_cmd(mount_dir, &["usermod", "-p", &hash, username]);
                 match res {
-                    Ok(o) => tracing::info!(output = %o, "usermod password set"),
-                    Err(e) => tracing::error!(error = %e, "usermod password failed"),
+                    Ok(_) => tracing::info!("usermod password set"),
+                    Err(_) => tracing::error!("usermod password failed"),
                 }
             }
             Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                tracing::error!(stderr = %stderr, "openssl passwd failed");
+                tracing::error!("openssl passwd failed");
             }
-            Err(e) => tracing::error!(error = %e, "openssl passwd spawn failed"),
+            Err(_) => tracing::error!("openssl passwd spawn failed"),
         }
     }
 
@@ -953,11 +944,11 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     for file in CARRIED_CHOICES {
         if let Ok(text) = std::fs::read_to_string(format!("{home}/.config/yantrik/{file}")) {
             if !holds_no_key(&text) {
-                tracing::warn!(file, "installer: a choices file holds something like a key; not carried");
+                tracing::warn!("installer: a choices file holds something like a key; not carried");
                 continue;
             }
-            if let Err(e) = sudo_write(&format!("{settings_dir}/{file}"), &text) {
-                tracing::warn!(file, error = %e, "installer: a first-run choice was not carried over");
+            if sudo_write(&format!("{settings_dir}/{file}"), &text).is_err() {
+                tracing::warn!("installer: a first-run choice was not carried over");
             }
         }
     }
@@ -1323,7 +1314,7 @@ fn rsync_percent(line: &str) -> Option<i32> {
 }
 
 pub(super) fn run_cmd(cmd: &str, args: &[&str]) -> Result<String, String> {
-    tracing::debug!(cmd = cmd, args = ?args, "installer: running command (via sudo)");
+    tracing::debug!("installer: running command (via sudo)");
 
     let mut sudo_args = vec![cmd];
     sudo_args.extend_from_slice(args);
@@ -1347,7 +1338,7 @@ pub(super) fn chroot_cmd(mount_dir: &str, args: &[&str]) -> Result<String, Strin
     let mut full_args = vec!["chroot", mount_dir];
     full_args.extend_from_slice(args);
 
-    tracing::debug!(args = ?full_args, "installer: chroot command (via sudo)");
+    tracing::debug!("installer: chroot command (via sudo)");
 
     let output = Command::new("sudo")
         .args(&full_args)
@@ -1421,7 +1412,7 @@ pub(crate) fn detect_disks() -> Vec<DiskInfo> {
         }
     }
     for d in &disks {
-        tracing::info!(name = %d.name, size = %d.size, model = %d.model, contents = %d.contents, "Detected disk");
+        tracing::info!(model = %d.model, "Detected disk");
     }
     disks
 }
@@ -1589,8 +1580,8 @@ fn install_grub_theme(mount_dir: &str) -> bool {
         .and_then(|_| run_cmd("cp", &["-a", &source, &target]));
     match copied {
         Ok(_) => true,
-        Err(e) => {
-            tracing::warn!(error = %e, "Installer: could not copy the boot menu theme; the plain menu it is");
+        Err(_) => {
+            tracing::warn!("Installer: could not copy the boot menu theme; the plain menu it is");
             false
         }
     }

@@ -212,13 +212,13 @@ impl AnticipationEngine {
     /// still runs: the text leaving a page is best effort, the brief ending is not.
     fn securely<T>(conn: &Connection, statement: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let previous: Option<i64> = conn.query_row("PRAGMA secure_delete", [], |r| r.get(0)).ok();
-        if let Err(e) = conn.pragma_update(None, "secure_delete", "ON") {
-            tracing::warn!(error = %e, "secure_delete could not be turned on for a brief's own statement");
+        if let Err(_e) = conn.pragma_update(None, "secure_delete", "ON") {
+            tracing::warn!("secure_delete could not be turned on for a brief's own statement");
         }
         let done = statement();
         if let Some(previous) = previous {
-            if let Err(e) = conn.pragma_update(None, "secure_delete", previous) {
-                tracing::error!(error = %e, "secure_delete could not be put back on this connection");
+            if let Err(_e) = conn.pragma_update(None, "secure_delete", previous) {
+                tracing::error!("secure_delete could not be put back on this connection");
             }
         }
         done

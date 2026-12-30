@@ -218,7 +218,7 @@ fn replace_consented(rules: &dyn FileRules, job: &SaveJob, disk: &dyn Disk, path
         Guarded::Refused => return Err(Box::new(SaveFailed { error: SaveError::conflict(rules.changed_on_disk(&path)), kept: None })),
         // Ours is in place and theirs could not be put back: it is kept, whole, beside the file.
         Guarded::KeptAside(kept) => {
-            tracing::warn!(file = %path.display(), kept = %kept.display(), "a file that is not the one the save expected arrived as it was written; it is kept beside the file");
+            tracing::warn!("a file that is not the one the save expected arrived as it was written; it is kept beside the file");
             (Witnessed::Replaced(Replaced::OutsideEdit), Some(Kept::Beside(kept)))
         }
     };

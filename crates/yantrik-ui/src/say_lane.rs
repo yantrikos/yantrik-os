@@ -336,7 +336,7 @@ fn work(said: &str, own_words: &str, origin: Origin, ui: slint::Weak<App>, claim
                     tracing::info!(ms = took.as_millis() as u64, "spoken command: end of speech to the act");
                 }
             }
-            tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "plain command done with no AI");
+            tracing::info!(steps = plan.steps.len(), state = matches!(outcome, lane::Outcome::Done { .. }), "plain command done with no AI");
             let volume = matches!(outcome, lane::Outcome::Done { .. }) && plan.steps.iter().any(|s| (s.app, s.action) == ("shell", "set_volume"));
             // A note this line made: its title, for Open (and only if it was made and there is a take-back for it).
             let opens = (matches!(outcome, lane::Outcome::Done { .. }) && !undo.is_empty()).then(|| lane::made_note_title(&plan).map(str::to_string)).flatten();
@@ -507,7 +507,7 @@ fn add(ui_weak: &slint::Weak<App>, press: Press) {
         let plan = offer.plan;
         let outcome = lane::run(&plan, &ShellDoer { ui: weak.clone() });
         let undo = lane::undo_for(&plan, &outcome);
-        tracing::info!(steps = plan.steps.len(), done = matches!(outcome, lane::Outcome::Done { .. }), "entry added on Add, with no AI");
+        tracing::info!(steps = plan.steps.len(), state = matches!(outcome, lane::Outcome::Done { .. }), "entry added on Add, with no AI");
         let text = lane::line(&outcome);
         let _ = weak.upgrade_in_event_loop(move |ui| show(&ui.as_weak(), &text, undo));
     });
@@ -559,7 +559,7 @@ pub fn wire(ui: &App) {
                 Step { app: "shell", action: "open_app", args: serde_json::json!({ "name": "notes" }) },
             ];
             if let Some(why) = steps.iter().find_map(|step| doer.step(step).err()) {
-                tracing::warn!(why = %why, "open the note made by the lane");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "open the note made by the lane");
             }
         });
     });
@@ -758,7 +758,7 @@ impl Doer for ShellDoer {
     fn step(&self, step: &Step) -> Result<Settled, String> {
         let done = self.step_inner(step);
         if let Err(detail) = &done {
-            tracing::warn!(app = step.app, action = step.action, detail = %detail, "plain command step failed");
+            tracing::warn!(app = step.app, action = step.action, kind = yantrik_ipc_transport::service_kind(&detail.to_string()), "plain command step failed");
         }
         done
     }

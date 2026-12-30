@@ -372,7 +372,7 @@ mod bus {
             Err(e) => {
                 *held = None;
                 note(false, Some(e.to_string()));
-                tracing::error!(%e, "Could not take a sleep inhibitor");
+                tracing::error!("Could not take a sleep inhibitor");
                 false
             }
         };
@@ -478,7 +478,7 @@ mod bus {
                 Err(_) => "the watcher panicked".to_string(),
             };
             note(false, Some(why.clone()));
-            tracing::error!(%why, retry_in_s = pause.as_secs(), "The sleep-lock watcher ended; restarting it");
+            tracing::error!(retry_in_s = pause.as_secs(), "The sleep-lock watcher ended; restarting it");
             std::thread::sleep(pause);
             // A run that lasted a while was healthy: start the backoff over.
             pause = if started.elapsed() > Duration::from_secs(60) { Duration::from_secs(1) } else { (pause * 2).min(Duration::from_secs(30)) };

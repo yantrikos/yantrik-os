@@ -159,8 +159,8 @@ pub fn pull(
     // the pages followed) is not said to be read.
     if refused.is_empty() && whole_window {
         if let Some(kept) = &kept {
-            if let Err(e) = pulled::write(kept, &pulled::with_pulled(windows, from, to, now)) {
-                tracing::warn!(error = %e, "could not keep which days were pulled");
+            if let Err(_e) = pulled::write(kept, &pulled::with_pulled(windows, from, to, now)) {
+                tracing::warn!("could not keep which days were pulled");
             }
         }
     }

@@ -36,7 +36,7 @@ fn tell(tries: u32, ask: &dyn Fn() -> Result<(), String>, pause: &dyn Fn(std::ti
             pause(std::time::Duration::from_millis(300 * u64::from(round + 1)));
         }
     }
-    tracing::warn!(why = %last, "the shell was not told of a push to Google");
+    tracing::warn!("the shell was not told of a push to Google");
     Err(last)
 }
 

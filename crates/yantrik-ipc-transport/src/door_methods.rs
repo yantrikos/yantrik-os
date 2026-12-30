@@ -64,9 +64,9 @@ impl MethodDoor {
         refused.names.insert(method.to_string());
         tracing::warn!(
             service = self.inner.service_id(),
-            method = %method,
-            caller_pid = peer.map(|p| p.pid).unwrap_or(0),
-            caller_uid = peer.map(|p| p.uid).unwrap_or(0),
+            kind = %method,
+            pid = peer.map(|p| p.pid).unwrap_or(0),
+            user_id = peer.map(|p| p.uid).unwrap_or(0),
             "refused a mind a method this door does not serve to minds (#411); logged once per method"
         );
     }

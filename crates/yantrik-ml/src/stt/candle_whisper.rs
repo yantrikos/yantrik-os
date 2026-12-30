@@ -67,7 +67,7 @@ impl CandleWhisper {
         let mel_filters = compute_mel_filters(num_mel_bins, m::N_FFT, m::SAMPLE_RATE as f64);
 
         tracing::info!(
-            num_mel_bins,
+            mel_bins_count = num_mel_bins,
             mel_filters_len = mel_filters.len(),
             "Computed mel filterbank"
         );
@@ -179,7 +179,7 @@ impl CandleWhisper {
         let no_speech = m::NO_SPEECH_TOKENS.iter().rev().find_map(|t| token_id(&inner.tokenizer, t));
 
         tracing::info!(
-            sot, lang_en, transcribe, no_timestamps, eot,
+            sot_id = sot, lang_en_id = lang_en, transcribe_id = transcribe, no_timestamps_id = no_timestamps, eot_id = eot,
             suppress_count = inner.suppress_tokens.len(),
             "Whisper decoder token IDs"
         );

@@ -76,7 +76,7 @@ pub(crate) fn post_model(op: &str, body: Option<&str>) -> Result<Option<String>,
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
-        tracing::info!(op, "changed the model of the moved Hermes");
+        tracing::info!(action = op, "changed the model of the moved Hermes");
         return Ok(notes(&String::from_utf8_lossy(&out.stdout)));
     }
     let said = String::from_utf8_lossy(&out.stderr);

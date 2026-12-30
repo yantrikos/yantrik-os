@@ -88,12 +88,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         });
         if put_away {
             if !crate::toplevel_watch::minimize(w.id) {
-                tracing::warn!(window = w.id, "could not put away the selected window");
+                tracing::warn!("could not put away the selected window");
             }
         } else {
             crate::window_stack_live::app_brought_forward(w.id);
             if !crate::toplevel_watch::activate(w.id) {
-                tracing::warn!(window = w.id, "could not activate the selected window");
+                tracing::warn!("could not activate the selected window");
             }
         }
     });
@@ -179,11 +179,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
                 other => Err(format!("the taskbar menu has no action `{other}`")),
             };
-            if let Err(why) = result {
+            if result.is_err() {
                 // The window the menu was opened over is simply gone, usually: the poll had it,
                 // the compositor no longer does.
                 tracing::warn!(
-                    action = %id, window = %title, reason = %why,
+                    action = %id,
                     "the taskbar menu's action did not run"
                 );
             }
@@ -199,14 +199,16 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// the same verbs, graded the same way and ending in the same functions.
 /// Bring the window called `title` forward, or the shell for one of its own screens' entries.
 fn switch_to(shell: &slint::Weak<App>, title: &str) {
-    tracing::info!(title = %title, "Switching to window");
+    // The log says the app, never the title: a title can be a mail's subject or a page's name.
+    let app = app_of(shell, title);
+    tracing::info!(app = %app, "Switching to window");
 
     // The entry for one of the shell's own screens (Files, Settings â€¦) is the shell itself:
     // there is no toplevel by that title to focus, so bring the shell forward instead.
     // One path for showing a screen: `open_screens::show`, which switches to it and raises the shell.
     if let Some(screen) = shell.upgrade().and_then(|ui| screen_of_entry(&ui, title, None)) {
         if !super::open_screens::show(screen) {
-            tracing::warn!(title = %title, "could not show the screen for its dock entry");
+            tracing::warn!(app = %app, "could not show the screen for its dock entry");
         }
         return;
     }
@@ -215,10 +217,19 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
     // is showing a window the compositor does not have under that name.
     if !crate::windows::present(title) {
         tracing::warn!(
-            title = %title,
+            app = %app,
             "no window matched that title; the taskbar and the compositor disagree"
         );
     }
+}
+
+/// The app of the taskbar entry titled `title`, for the log (`unknown` when the shell or the entry is gone).
+fn app_of(shell: &slint::Weak<App>, title: &str) -> String {
+    use slint::Model;
+    shell
+        .upgrade()
+        .and_then(|ui| ui.get_window_list().iter().find(|w| w.title == title).map(|w| w.app_id.to_string()))
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 /// The screen id of the taskbar entry titled `title`, when it is one of the shell's own screens.

@@ -55,8 +55,8 @@ impl Connector for InstagramConnector {
         // 1. Get Instagram business account ID via Facebook pages
         let ig_user_id = match get_instagram_user_id(access_token) {
             Ok(id) => id,
-            Err(e) => {
-                tracing::warn!(error = %e, "Could not find Instagram account, trying direct media fetch");
+            Err(_e) => {
+                tracing::warn!("Could not find Instagram account, trying direct media fetch");
                 // Fall back to direct media endpoint (works for basic display)
                 if let Ok(media) = fetch_media_direct(access_token) {
                     entities.extend(media);
@@ -71,7 +71,7 @@ impl Connector for InstagramConnector {
                 tracing::info!("Instagram profile synced");
                 entities.extend(profile);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Instagram profile"),
+            Err(_e) => tracing::warn!("Failed to fetch Instagram profile"),
         }
 
         // 3. Fetch recent media (posts)
@@ -80,7 +80,7 @@ impl Connector for InstagramConnector {
                 tracing::info!(count = media.len(), "Instagram media synced");
                 entities.extend(media);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Instagram media"),
+            Err(_e) => tracing::warn!("Failed to fetch Instagram media"),
         }
 
         Ok(entities)

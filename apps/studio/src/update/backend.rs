@@ -37,12 +37,14 @@ pub fn publish_grade(m: &mut Model) {
     let grade = m.grade();
     for action in FOLLOWS_THE_BACKEND {
         if let Err(problem) = control::regrade(action, grade) {
+            // What the registry said stays out of the log.
+            let _ = problem;
             // TestApp owns an unserved registry and has no process-global
             // control surface. Its grade is observed on the model instead.
             if cfg!(test) && control::published_grade(action).is_none() {
                 continue;
             }
-            tracing::error!("could not publish {grade} for {action}: {problem}");
+            tracing::error!(action, "could not publish the grade");
             m.graded = false;
             return;
         }

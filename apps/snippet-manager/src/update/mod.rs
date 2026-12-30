@@ -207,7 +207,7 @@ fn say(m: &mut Model, fx: &mut Fx, sentence: &str) {
 /// Something that went wrong, said twice: on the notice line, where the person sees it, and as the
 /// refusal of the call this command runs under, where a mind reads it.
 fn fail(m: &mut Model, fx: &mut Fx, why: &str) {
-    tracing::warn!(error = %why, "snippet action failed");
+    tracing::warn!(len = why.len(), "snippet action failed");
     say(m, fx, why);
     fx.settle(Err(Refused::new("not_done", why)));
 }

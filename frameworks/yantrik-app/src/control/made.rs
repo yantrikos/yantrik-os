@@ -82,7 +82,7 @@ fn write(file: &Path, entries: &[Entry]) -> std::io::Result<()> {
     out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     let dropped = entries.len().saturating_sub(QUEUE_MAX);
     if dropped > 0 {
-        tracing::warn!(dropped, "the queue of things made is full; the oldest were dropped and the shell will not be told of them");
+        tracing::warn!(dropped_count = dropped, "the queue of things made is full; the oldest were dropped and the shell will not be told of them");
     }
     for e in entries.iter().skip(dropped) {
         writeln!(out, "{}", e.to_json())?;
@@ -140,7 +140,7 @@ fn deliver(file: &Path, tell: &dyn Fn(&Made<'_>) -> Result<(), String>, sleep: &
             let told = tell(&Made { action: &entry.action, object: &entry.object, key: &entry.key, caller: &entry.caller, who: entry.who.clone(), args_sha: &entry.args_sha, grant: &entry.grant, made_by: &entry.made_by });
             match told {
                 Ok(()) => remove(file, entry),
-                Err(why) => tracing::warn!(%why, round, "the shell was not told what was made; it will be again"),
+                Err(why) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why), round, "the shell was not told what was made; it will be again"),
             }
         }
         if read(file).is_empty() {
@@ -260,7 +260,7 @@ pub(crate) fn at_start(app_id: &str) {
 fn after_act_in(file: PathBuf, who: Option<Caller>, by_agent: bool, action: &str, facts: &Facts, reply: &Value, start: fn(PathBuf)) {
     let Some(entry) = entry_for(who.as_ref(), by_agent, action, facts, reply) else { return };
     if let Err(e) = enqueue(&file, entry) {
-        tracing::warn!(error = %e, "could not keep what was made to tell the shell");
+        tracing::warn!(kind = ?e.kind(), "could not keep what was made to tell the shell");
         return;
     }
     start(file);
