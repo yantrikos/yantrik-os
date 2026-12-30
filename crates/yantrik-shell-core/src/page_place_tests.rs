@@ -96,7 +96,7 @@ fn a_page_and_what_is_beside_it_are_served_with_the_safe_headers() {
     assert_eq!(page.body, b"<h1>hi</h1>");
     assert_eq!(page.header("content-type").unwrap().split(';').next().unwrap(), "text/html");
     for (name, value) in [
-        ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"),
+        ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts allow-forms"),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
         ("Cross-Origin-Resource-Policy", "cross-origin"),
@@ -433,6 +433,24 @@ fn nothing_is_answered_while_private_mode_or_the_lock_shuts_the_place() {
     assert_eq!(silence(port, &path_of(&url)), 0, "shut: no answer at all");
     shut.store(false, Ordering::SeqCst);
     assert_eq!(get_path(port, &path_of(&url)).status, 200, "and it goes on after");
+    // A connection that was open before it was shut gets nothing either.
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(format!("GET {} HTTP/1.1\r\n", path_of(&url)).as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    shut.store(true, Ordering::SeqCst);
+    s.write_all(format!("Host: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+    let mut got = Vec::new();
+    let _ = s.read_to_end(&mut got);
+    assert!(got.is_empty(), "{:?}", String::from_utf8_lossy(&got));
+}
+
+#[test]
+fn a_rule_that_panics_while_a_page_is_shown_is_not_told_as_slow() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("a.html"), "x").unwrap();
+    let why = PagePlace::new().show(&dir, "a.html", Arc::new(|_| panic!("the rule"))).unwrap_err();
+    assert!(why.contains("could not be checked") && why.contains("nothing was opened"), "{why}");
 }
 
 #[test]
