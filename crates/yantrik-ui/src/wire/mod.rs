@@ -206,6 +206,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     crate::bench::wire(ui, ctx);
     voice_mode::wire(ui, ctx);
     settings::wire(ui, ctx);
+    audio::devices::wire(ui);
     system_poll::wire(ui, ctx);
     dock_live::wire(ui, ctx);
     package_manager::wire(ui, ctx);

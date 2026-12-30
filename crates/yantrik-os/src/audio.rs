@@ -217,7 +217,7 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
     let mut warned = false;
     loop {
         let mut command = Command::new("pactl");
-        command.arg("subscribe").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.arg("subscribe").env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         // Without this a shell that ends leaves its `pactl subscribe` behind (#1540).
         yantrik_ipc_contracts::child_lifetime::die_with_parent(&mut command);
         let mut child = match command.spawn() {
@@ -242,7 +242,7 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
         let (line_tx, line_rx) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if is_output_event(&line) && line_tx.send(()).is_err() {
+                if (is_output_event(&line) || routes::route_event(&line)) && line_tx.send(()).is_err() {
                     break;
                 }
             }
@@ -251,6 +251,7 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
         // `Err` from the blocking recv means the reader finished: pactl exited.
         while line_rx.recv().is_ok() {
             while line_rx.recv_timeout(SETTLE).is_ok() {}
+            let _ = tx.try_send(SystemEvent::AudioRoutesChanged);
             let now = read();
             if now != last {
                 last = now;
@@ -441,3 +442,5 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
+
+pub mod routes;

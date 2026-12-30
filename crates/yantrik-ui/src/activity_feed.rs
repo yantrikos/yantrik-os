@@ -237,7 +237,7 @@ impl ActivityAccumulator {
                 }
             }
             // The volume is not something the person did or the machine suffered.
-            SystemEvent::AudioChanged { .. } => {}
+            SystemEvent::AudioRoutesChanged | SystemEvent::AudioChanged { .. } => {}
         }
     }
 

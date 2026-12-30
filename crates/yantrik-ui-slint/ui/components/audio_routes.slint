@@ -1,0 +1,81 @@
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+export struct AudioRouteRow { key: string, label: string, active: bool }
+
+export global AudioRoutes {
+    in property <[AudioRouteRow]> sources;
+    in property <[AudioRouteRow]> sinks;
+    in property <string> microphone;
+    in property <string> speakers;
+    in property <string> socket;
+    in property <string> notice;
+    in property <float> level;
+    in-out property <int> opened: 0;
+    callback monitor(int);
+    callback select-route(string);
+    callback answer-socket(string, string);
+    changed opened => { self.monitor(self.opened); }
+}
+
+component DeviceList inherits VerticalLayout {
+    in property <int> which;
+    in property <string> label;
+    in property <string> current;
+    in property <[AudioRouteRow]> choices;
+    property <bool> expanded: AudioRoutes.opened == root.which;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            Text { text: root.label; color: Theme.text-primary; font-weight: 600; font-size: 15px; }
+            Text {
+                text: root.current == "" ? "No active device" : root.current;
+                color: Theme.text-secondary; font-size: 13px; overflow: elide;
+            }
+        }
+        YButton {
+            variant: 1;
+            label: root.expanded ? "Done" : "Choose";
+            pointer-only: true;
+            clicked => { AudioRoutes.opened = root.expanded ? 0 : root.which; }
+        }
+    }
+    if root.expanded : VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: root.which == 1 ? "Input level while this list is open" : "Output level while this list is open";
+            color: Theme.text-secondary; font-size: 12px;
+        }
+        Rectangle {
+            height: 5px; border-radius: 2px; background: Theme.border-default;
+            Rectangle { x: 0; width: parent.width * AudioRoutes.level; border-radius: 2px; background: Theme.holo-blue; }
+        }
+        if root.choices.length == 0 : Text { text: "No devices available"; color: Theme.text-secondary; }
+        for item in root.choices : YButton {
+            variant: item.active ? 0 : 1;
+            label: (item.active ? "✓  " : "") + item.label;
+            pointer-only: true;
+            clicked => { AudioRoutes.select-route(item.key); }
+        }
+    }
+}
+
+export component AudioSettings inherits VerticalLayout {
+    spacing: 14px;
+    DeviceList { which: 1; label: "Microphone"; current: AudioRoutes.microphone; choices: AudioRoutes.sources; }
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+    DeviceList { which: 2; label: "Speakers"; current: AudioRoutes.speakers; choices: AudioRoutes.sinks; }
+    if AudioRoutes.notice != "" : Text { text: AudioRoutes.notice; color: Theme.text-secondary; wrap: word-wrap; }
+}
+
+export component SocketQuestion inherits Rectangle {
+    background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-strong; border-radius: 10px;
+    VerticalLayout {
+        padding: 16px; spacing: 8px;
+        Text { text: "What did you plug in?"; color: Theme.text-primary; font-size: 17px; font-weight: 600; }
+        YButton { label: "Headset with microphone"; pointer-only: true; clicked => { AudioRoutes.answer-socket(AudioRoutes.socket, "headset"); } }
+        YButton { variant: 1; label: "Headphones"; pointer-only: true; clicked => { AudioRoutes.answer-socket(AudioRoutes.socket, "headphones"); } }
+        YButton { variant: 2; label: "Leave it"; pointer-only: true; clicked => { AudioRoutes.answer-socket(AudioRoutes.socket, "leave"); } }
+    }
+}

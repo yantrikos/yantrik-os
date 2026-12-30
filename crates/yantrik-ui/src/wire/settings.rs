@@ -55,6 +55,8 @@ pub struct UserSettings {
     /// The answer to a request made by voice is read aloud (#2111, "Answer aloud when I ask aloud"). On unless the person turns it
     /// off; a settings file that cannot be read counts as off (`load_file`).
     pub answer_aloud: bool,
+    /// Per-jack choices and the inputs whose initial level has already been checked.
+    pub audio_devices: std::collections::BTreeMap<String, String>,
     /// Resident (experimental, #1946): the day as a river of light. Off until the person turns it on; the one thing of it
     /// that is written to disk.
     pub resident_on: bool,
@@ -123,6 +125,7 @@ impl Default for UserSettings {
             dnd_mode: false,
             plain_commands: true,
             answer_aloud: true,
+            audio_devices: Default::default(),
             resident_on: false,
             // Named rather than empty: an empty wallpaper draws the flat fallback gradient,
             // which is the one backdrop that makes the translucent surfaces above it pointless.
@@ -285,6 +288,25 @@ pub fn answer_aloud() -> bool {
         Some(settings) => settings.answer_aloud,
         None => load().answer_aloud,
     }
+}
+
+pub(super) fn audio_choice(key: &str) -> Option<String> {
+    LIVE.get()?.lock().ok()?.audio_devices.get(key).cloned()
+}
+
+pub(super) fn remember_audio(key: &str, value: &str) -> bool {
+    let Some(shared) = LIVE.get() else { return false };
+    let Ok(mut settings) = shared.lock() else { return false };
+    if settings.audio_devices.len() >= 128 && !settings.audio_devices.contains_key(key) {
+        return false;
+    }
+    let mut next = settings.clone();
+    next.audio_devices.insert(key.into(), value.into());
+    if save(&next).is_err() {
+        return false;
+    }
+    *settings = next;
+    true
 }
 
 /// Switch it, and say whether the file was written: where it was not, the setting is what it was.

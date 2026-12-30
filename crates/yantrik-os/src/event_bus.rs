@@ -903,7 +903,7 @@ fn system_event_tag(event: &SystemEvent) -> &'static str {
         SystemEvent::BatteryChanged { .. } => "battery",
         SystemEvent::PowerProfileChanged { .. } => "power_profile",
         SystemEvent::NetworkChanged { .. } => "network",
-        SystemEvent::AudioChanged { .. } => "audio",
+        SystemEvent::AudioChanged { .. } | SystemEvent::AudioRoutesChanged => "audio",
         SystemEvent::NotificationReceived { .. } => "notification",
         SystemEvent::FileChanged { .. } => "file",
         SystemEvent::ProcessStarted { .. } => "proc_start",
