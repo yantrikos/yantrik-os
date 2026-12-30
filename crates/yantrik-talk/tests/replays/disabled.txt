@@ -1,0 +1,11 @@
+0 1 press key !disabled
+10 1 accepted 1 51
+20 1 ended 1 51
+30 1 drained 1 51
+330 1 timer 330
+400 1 tone 1 51
+410 1 press key
+420 2 press synthetic
+430 3 press mic !bypass
+500 4 press key !unknown
+= 0/0 0 0 - off

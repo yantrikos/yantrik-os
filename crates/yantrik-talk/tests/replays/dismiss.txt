@@ -1,0 +1,31 @@
+0 1 press key
+> show waiting
+> arm 300000
+1 1 accepted 1 51
+> show answering
+10 1 ended 1 51
+20 1 drained 1 51
+> show settling
+> arm 320
+320 1 timer 320
+> show tone
+> tone-up 1:51
+> arm 300000
+400 1 tone 1 51
+> show opening
+> open 1:51:0 901
+> arm 901
+410 1 opened 1 51 0
+420 1 frame 1 51 0 160 speech
+> show hearing
+> arm 30420
+790 1 frame 1 51 0 6080
+800 1 finish 1 51 0
+> close 1:51:0 decode 6080
+> show decoding
+> arm 300000
+900 1 dismiss 1 51 0
+> wipe 1:51:0
+> hide
+901 1 words 1 51 0 parakeet 380 goodbye
+= 1/1 0 1 0..6080 off
