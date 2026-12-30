@@ -308,9 +308,16 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // the store exactly as the caller sent it, because the grant is bound to those
         // bytes and this line must never become one more thing approved beside them.
         let target = target_line(&parsed, &naming);
+        // A move of an event: the calendar is asked for it now that a card is certain, and what it said goes into the request that becomes
+        // the card (`plain_calendar`): it is born plain or old and never changes. Not earlier: a call that is refused, or that runs
+        // unasked, does not wait for a calendar that hangs.
+        let was = match (app.as_str(), action.as_str()) {
+            ("calendar", "update_event") => parsed["id"].as_str().and_then(crate::plain_calendar::known),
+            _ => None,
+        };
         // And the app's sentence about this one call (#137): display only, like the naming
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
-        let asked = approvals::request(
+        let asked = approvals::request_moving(
             &requester,
             verified,
             approvals::Asked {
@@ -323,6 +330,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
                 explained: &explained,
             },
             parsed,
+            was,
         )?;
 
         // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
@@ -1982,8 +1990,12 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
     let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
-    let explained = approval_wording::visible_sentence(&card.explained);
     let display = crate::approval_display::for_card(&card, caller_confirmed, destructive, &changes.exactly);
+    // The line about a page stands once: where the question says it, on a line of its own, it is not said again as what the app says about
+    // this call. That line only: the question can hold the caller's own words, and those never take a sentence of the app away.
+    let explained = approval_wording::visible_sentence(&card.explained);
+    let said = explained == yantrik_shell_core::show_file::PAGE_CARD_LINE && display.context.lines().any(|line| line == explained);
+    let explained = if said { String::new() } else { explained };
     // Worked out before `card`'s fields are moved into the row.
     let age_text = age_shown(&card);
     crate::ApprovalRequest {
@@ -3098,6 +3110,7 @@ mod control_approvals_tests {
                 record: String::new(),
                 decided_at: String::new(),
                 session: false,
+                was: None,
                 age_secs: 3,
             }
         };
@@ -3354,6 +3367,7 @@ mod control_approvals_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 3,
         }
     }
@@ -3991,6 +4005,7 @@ mod target_line_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 12,
         });
         assert_eq!(row.target.as_str(), line.as_str());
@@ -4032,6 +4047,7 @@ mod target_line_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 1,
         });
         let mut lines: Vec<String> = vec![row.what.to_string(), row.exactly.to_string(), row.target.to_string(), row.explained.to_string()];

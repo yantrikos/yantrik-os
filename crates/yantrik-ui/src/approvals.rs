@@ -425,6 +425,8 @@ struct Record {
     withdrawn: bool,
     /// The words this request brought of its own, if any. See [`Wording`].
     wording: Wording,
+    /// What the calendar said of the event a move names, when the request came in; nothing for any other request.
+    was: Option<crate::plain_move::Was>,
     /// The stored state. Expiry is not stored: it is a fact about the clock, derived on every
     /// read, so a request cannot be alive merely because nothing looked at it.
     state: Status,
@@ -651,6 +653,8 @@ pub struct Card {
     pub can_session: bool,
     /// The words the request brought of its own ([`Wording`]); empty for the card as it was.
     pub wording: Wording,
+    /// What the calendar said of the event this move names, when the request came in: the card is born with it, and it never changes.
+    pub was: Option<crate::plain_move::Was>,
     pub status: Status,
     /// The one-line transcript record, once this has been decided. Empty while pending.
     pub record: String,
@@ -1101,6 +1105,7 @@ impl Store {
             session: false,
             withdrawn: false,
             wording: wording.bounded(),
+            was: None,
             state: Status::Pending,
         });
         Ok(Requested { id, status: Status::Pending, fresh: true })
@@ -1311,6 +1316,7 @@ impl Store {
                     && record.explained.is_empty()
                     && !record.wording.once_only,
                 wording: record.wording.clone(),
+                was: record.was.clone(),
                 said: record.said(),
                 open_ended: open_ended(&record.published),
                 status,
@@ -1410,6 +1416,28 @@ pub fn request(
     args: serde_json::Value,
 ) -> Result<Requested, String> {
     request_in(&mut locked(), crate::never_ask::refusal(), requester, verified, asked, args, Instant::now(), &hhmm())
+}
+
+/// [`request`] for a move of an event, with what the calendar said of it: kept with the card in the same step, so the card is born plain
+/// or old and does not change.
+pub fn request_moving(
+    requester: &str,
+    verified: Verified,
+    asked: Asked<'_>,
+    args: serde_json::Value,
+    was: Option<crate::plain_move::Was>,
+) -> Result<Requested, String> {
+    if let Some(why) = crate::never_ask::refusal() {
+        return Err(why);
+    }
+    let mut store = locked();
+    let requested = store.raise(requester, verified, asked, args, Instant::now(), &hhmm())?;
+    if requested.fresh {
+        if let Some(record) = store.records.iter_mut().find(|record| record.id == requested.id) {
+            record.was = was;
+        }
+    }
+    Ok(requested)
 }
 
 /// [`request`] on a given store, with the test-run refusal passed in. The refusal comes first,
