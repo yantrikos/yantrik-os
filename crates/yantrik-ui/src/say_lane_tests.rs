@@ -127,7 +127,7 @@ fn it_is_asked_only_for_what_the_lane_says_and_a_mind_that_asked_is_answered_by_
 fn a_failure_is_said_in_the_lanes_own_words_and_the_detail_goes_to_the_log() {
     let code = code();
     let doer = code.split_once("impl Doer for ShellDoer").unwrap().1;
-    assert!(doer.contains("tracing::warn!(app = step.app, action = step.action, detail = %detail"), "the detail is logged");
+    assert!(doer.contains("tracing::warn!(app = step.app, action = step.action, kind = yantrik_ipc_transport::service_kind(&detail.to_string()), \"plain command step failed\")"), "the kind of the detail is logged, not its words");
     // `lane::run` turns a failure into the lane's sentence; nothing here shows what an app answered.
     assert!(!code.contains("Not done") && !code.contains("Not undone"));
     let wire = code.split_once("pub fn wire(").unwrap().1;

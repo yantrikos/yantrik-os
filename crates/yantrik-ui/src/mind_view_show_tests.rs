@@ -132,9 +132,10 @@ fn the_only_caller_of_minimise_is_the_aside_landing() {
 fn every_deciding_call_and_the_landing_are_logged_at_info() {
     let src = include_str!("mind_view_show.rs");
     let code = src.split("#[cfg(test)]").next().unwrap();
-    assert!(code.contains(r#""Mind View landing""#) && code.contains("closed = landing == Landing::Aside") && code.contains("asked_for = asked") && code.contains("holder_known"));
-    assert!(code.contains(r#""Mind View is being minimised""#) && code.contains("path,"));
-    assert!(code.contains(r#""Mind View wlrctl call""#) && code.contains("exit = ?o.status.code()") && code.contains("output ="));
+    assert!(code.contains(r#""Mind View landing""#) && code.contains("state = landing == Landing::Aside") && code.contains("asked_count = asked") && code.contains("holder_known"));
+    assert!(code.contains(r#""Mind View is being minimised""#) && code.contains("path_kind = path"));
+    // What the call printed is not in the log: the exit code is.
+    assert!(code.contains(r#""Mind View wlrctl call""#) && code.contains("code = ?o.status.code()") && !code.contains("output ="));
     // No bare `wlrctl(` call outside the polling `found` and the logged `call`.
     let bare: Vec<_> = code.lines().filter(|l| l.contains("wlrctl(") && !l.trim_start().starts_with("//")).collect();
     assert_eq!(bare.len(), 2, "found and call only: {bare:?}");

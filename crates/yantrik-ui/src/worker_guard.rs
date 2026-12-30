@@ -63,8 +63,9 @@ mod tests {
         });
         assert_eq!(held, None);
         let text = lines.join("\n");
-        assert!(text.contains("EXECUTE urge panicked") && text.contains("byte index 1 is not a char boundary"), "{text:?}");
-        assert!(!text.contains("SECRET"), "the held text reached the log: {text:?}");
+        // What the panic said stays out of the log at any compiler: the line says which turn and how long it was.
+        assert!(text.contains("a worker panicked; it carries on") && text.contains("turn=\"EXECUTE urge\"") && text.contains("panic_len="), "{text:?}");
+        assert!(!text.contains("SECRET") && !text.contains("char boundary"), "the held text reached the log: {text:?}");
     }
 
     /// Newer compilers leave the string out of a slicing panic's text; older ones quote it. The
@@ -77,8 +78,8 @@ mod tests {
             })
         });
         let text = lines.join("\n");
-        assert!(text.contains("byte index 1 is not a char boundary"), "{text:?}");
-        assert!(!text.contains("SECRET"), "the held text reached the log: {text:?}");
+        assert!(text.contains("a worker panicked; it carries on") && text.contains("panic_len="), "{text:?}");
+        assert!(!text.contains("SECRET") && !text.contains("char boundary"), "the held text reached the log: {text:?}");
     }
 
     #[test]
@@ -99,6 +100,7 @@ mod tests {
         assert_eq!(first, None, "the panic must not leave the helper");
         assert_eq!(second.as_deref(), Some("hello"), "the next turn is taken");
         let text = lines.join("\n");
-        assert!(text.contains("EXECUTE urge panicked") && text.contains("boom"), "the panic is in the log: {text:?}");
+        assert!(text.contains("a worker panicked; it carries on") && text.contains("panic_len=4"), "the panic is in the log, by its length: {text:?}");
+        assert!(!text.contains("boom"), "what the panic said is not: {text:?}");
     }
 }

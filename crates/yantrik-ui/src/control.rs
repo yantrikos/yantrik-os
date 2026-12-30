@@ -3564,7 +3564,7 @@ mod open_is_one_step_tests {
         let f = &f[..f.find("\n}\n").unwrap()];
         assert!(f.contains("in_front_line("), "the answer settles it");
         assert!(f.contains("note_shown("), "the three-a-turn count and the receipt stay");
-        assert!(f.contains("tracing::info!(app = %shown.app_id, \"{}\", shown.receipt)"));
+        assert!(f.contains("tracing::info!(app = %shown.app_id, \"shown to the person\")"), "the log says the app, not the receipt's words");
     }
 
     #[test]
