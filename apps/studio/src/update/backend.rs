@@ -36,7 +36,9 @@ const FOLLOWS_THE_BACKEND: [&str; 2] = ["generate", "variations"];
 pub fn publish_grade(m: &mut Model) {
     let grade = m.grade();
     for action in FOLLOWS_THE_BACKEND {
-        if let Err(_problem) = control::regrade(action, grade) {
+        if let Err(problem) = control::regrade(action, grade) {
+            // What the registry said stays out of the log.
+            let _ = problem;
             // TestApp owns an unserved registry and has no process-global
             // control surface. Its grade is observed on the model instead.
             if cfg!(test) && control::published_grade(action).is_none() {
