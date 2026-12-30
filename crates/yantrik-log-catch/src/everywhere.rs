@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use crate::log_catch::Catch;
+use crate::log_catch::{stay_awake, Catch};
 
 static ALL: OnceLock<Catch> = OnceLock::new();
 
@@ -17,6 +17,7 @@ pub struct Heard {
 /// Other tests of the binary log meanwhile, and their lines are heard too: a test checks for **its own words**, and
 /// for a marker that no other test uses. Panics if the binary has another global listener (there can be only one).
 pub fn everywhere() -> Heard {
+    stay_awake();
     let all = ALL.get_or_init(|| {
         let catch = Catch::default();
         tracing::subscriber::set_global_default(catch.clone()).expect("another global log listener is set in this test binary: use this one in its place");
