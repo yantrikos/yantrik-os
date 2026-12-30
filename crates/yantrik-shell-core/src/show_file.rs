@@ -48,12 +48,14 @@ pub fn is_page(name: &str) -> bool {
     PAGE_TYPES.iter().any(|t| lower.ends_with(t))
 }
 
-/// Why a name is refused whatever it is: it spells a dot as `%2e`, or holds a character that cannot be seen.
+/// Why a name is refused whatever it is: it spells a dot as `%2e`, or holds a character that cannot be seen where
+/// writing does not need it ("می‌خواهم.txt" and "I ❤️ cats.html" are names a person gives).
 pub fn odd_name(name: &str) -> Option<&'static str> {
     if name.to_ascii_lowercase().contains("%2e") {
         return Some("it spells a dot as `%2e`");
     }
-    name.chars().any(yantrik_invisible::is_hidden).then_some("it holds a character that cannot be seen")
+    let hides = name.chars().any(char::is_control) || yantrik_invisible::hides_in_text(name);
+    hides.then_some("it holds a character that cannot be seen")
 }
 
 /// Whether this file would run, or unpack into what runs: by its last extension, or the execute bit.

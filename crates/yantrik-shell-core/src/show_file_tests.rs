@@ -148,10 +148,12 @@ fn the_page_types_are_the_types_of_the_one_table_the_three_readers_share() {
 
 #[test]
 fn a_percent_dot_or_an_invisible_character_makes_an_odd_name_and_a_plain_one_does_not() {
-    for odd in ["a%2e.html", "a%2E.html", "index%2ehtml", "a\u{200b}.html", "a\u{202e}lmth.x", "a\u{feff}.html", "a\u{7}.html", "a\u{0}b.html", "~/site/a\u{200d}/x.html"] {
+    for odd in ["a%2e.html", "a%2E.html", "index%2ehtml", "a\u{200b}.html", "a\u{202e}lmth.x", "a\u{feff}.html", "a\u{7}.html", "a\u{0}b.html", "~/site/a\u{200d}/x.html", "a\u{200c}b.txt", "a\nb.html", "a\u{fe0f}.html"] {
         assert!(odd_name(odd).is_some(), "{odd:?}");
     }
-    for plain in ["new-year-countdown.html", "caf\u{e9}.html", "100% done.html", "a%20b.html", "a.b.c.svg", "~/site/index.html", "\u{65e5}\u{672c}.html"] {
+    for plain in ["new-year-countdown.html", "caf\u{e9}.html", "100% done.html", "a%20b.html", "a.b.c.svg", "~/site/index.html", "\u{65e5}\u{672c}.html",
+        // Writing and emoji that need a character nobody sees.
+        "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}.txt", "I \u{2764}\u{fe0f} cats.html", "\u{1f469}\u{200d}\u{1f467}.png", "\u{915}\u{94d}\u{200d}\u{937}.html"] {
         assert_eq!(odd_name(plain), None, "{plain:?}");
     }
 }

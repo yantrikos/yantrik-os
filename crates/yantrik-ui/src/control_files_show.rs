@@ -15,7 +15,7 @@
 //! What such a page can reach once it is open: it is not opened as a `file:` page but served by the shell's small server
 //! (`yantrik_shell_core::page_place`) on 127.0.0.1, one folder (the page's own) at a random address, with a policy that keeps
 //! its own loads on that address. The browser itself then keeps it from drawing or reading `file:` addresses; pictures, styles
-//! and script beside the page work, pictures from the internet do not. The page is sandboxed (`sandbox allow-scripts`): it has no
+//! and script beside the page work, pictures from the internet do not. The page is sandboxed (`sandbox allow-scripts allow-forms`): it has no
 //! origin of its own, so it cannot read a file beside it by `fetch`, has no storage, and cannot load its own data file (the act's
 //! description tells the mind to put the data into the page). Only a page is served; a PDF or anything else the browser opens
 //! goes by its path. Only a connection of the person's own account is answered, and none in Private mode or under the lock. A page can

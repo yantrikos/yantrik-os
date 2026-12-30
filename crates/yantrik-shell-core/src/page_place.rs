@@ -8,8 +8,8 @@
 //! opened first and looked at after (`fstat` on the open file), with `O_NONBLOCK`, so that a named pipe in the folder
 //! is refused and never waited on. Only a page (`show_file::is_page`) is shown: any other file goes by its path, and
 //! a folder is never put behind an address for a PDF. Every answer carries a policy that keeps the page's own loads
-//! on this address and gives it no origin of its own (`sandbox allow-scripts`: it cannot read a file beside it by
-//! `fetch`, and has no storage), and says the page's pictures, styles and scripts may be loaded (`Cross-Origin-Resource-Policy:
+//! on this address and gives it no origin of its own (`sandbox allow-scripts allow-forms`: it cannot read a file beside it
+//! by `fetch`, and has no storage; its own script hears a form, which goes nowhere: `form-action 'none'`), and says the page's pictures, styles and scripts may be loaded (`Cross-Origin-Resource-Policy:
 //! cross-origin`); a page can still send itself to another address (`location = …`).
 //! Only a connection of the same account is answered (`yantrik_local_peer`), and none while the caller says the place
 //! is shut (Private mode, the lock). The listener and every check of a file run on threads of their own, never the one
@@ -24,6 +24,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ const CHUNK: usize = 64 * 1024;
 
 /// What every answer carries.
 const POLICY: &[(&str, &str)] = &[
-    ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"),
+    ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts allow-forms"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("Cross-Origin-Resource-Policy", "cross-origin"),
@@ -168,7 +169,10 @@ impl PagePlace {
             });
             let _ = said.send(found);
         }).map_err(|e| e.to_string())?;
-        let folder = heard.recv_timeout(CHECK_TIME).map_err(|_| format!("{name} could not be read in time, so nothing was opened."))??;
+        let folder = heard.recv_timeout(CHECK_TIME).map_err(|e| match e {
+            RecvTimeoutError::Timeout => format!("{name} could not be read in time, so nothing was opened."),
+            RecvTimeoutError::Disconnected => format!("{name} could not be checked, so nothing was opened."),
+        })??;
         let token = random_token()?;
         let on = self.listen()?;
         let mut pages = on.pages.lock().map_err(|_| "the page list is unavailable".to_string())?;
@@ -194,9 +198,16 @@ impl PagePlace {
     }
 }
 
+impl Listening {
+    /// Private mode or the lock, as the caller says now.
+    fn is_shut(&self) -> bool {
+        self.shut.lock().ok().and_then(|slot| slot.clone()).is_some_and(|shut| shut())
+    }
+}
+
 /// Whether this connection is to be answered at all: from this account, and while the place is not shut.
 fn welcome(stream: &TcpStream, on: &Listening) -> bool {
-    if on.shut.lock().ok().and_then(|slot| slot.clone()).is_some_and(|shut| shut()) {
+    if on.is_shut() {
         return false;
     }
     let (Ok(peer), Ok(ours)) = (stream.peer_addr(), stream.local_addr()) else { return false };
@@ -256,6 +267,10 @@ fn serve(stream: &TcpStream, on: &Listening, started: Instant) {
         Ok(head) => head,
         Err(code) => return drop(reply(stream, code, "bad request")),
     };
+    // It may have been shut while the request was on its way.
+    if on.is_shut() {
+        return;
+    }
     let _ = match answer(&head, on) {
         Ok((file, size, kind, send_body)) => send_file(stream, file, (size, kind, send_body), (on.limits, started)),
         Err((code, why)) => reply(stream, code, &why),

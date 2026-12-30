@@ -19,9 +19,9 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import yos_mcp_web  # noqa: E402
 
-# The bytes of these descriptions on 754acfe0, before #2166: the browser's tools (yos_mcp_web.py), files_open
+# The bytes of these descriptions on main with #2154 in it, before #2166: the browser's tools (yos_mcp_web.py), files_open
 # (control_files.rs), the browser's `go` (service.py), the Editor's `open` (documents.rs).
-BEFORE = {"web": 4382, "files_open": 659, "browser_go": 152, "editor_open": 155}
+BEFORE = {"web": 4382, "files_open": 678, "browser_go": 152, "editor_open": 155}
 OWN_BROWSER = "Own browser (unseen): "
 FAILED = []
 

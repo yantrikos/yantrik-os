@@ -515,6 +515,8 @@ fn a_name_that_spells_a_dot_or_hides_a_character_is_refused_whatever_it_opens() 
         let err = entry_verdict("~", name, &home).expect_err(name);
         assert!(err.contains("not a name a mind may open"), "{name:?}: {err}");
     }
-    std::fs::write(home.join("plain.html"), "x").unwrap();
-    assert!(entry_verdict("~", "plain.html", &home).is_ok());
+    for name in ["plain.html", "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}.txt", "I \u{2764}\u{fe0f} cats.html", "\u{1f469}\u{200d}\u{1f467}.png", "\u{915}\u{94d}\u{200d}\u{937}.html"] {
+        std::fs::write(home.join(name), "x").unwrap();
+        assert_eq!(entry_verdict("~", name, &home), Ok(()), "{name:?}");
+    }
 }

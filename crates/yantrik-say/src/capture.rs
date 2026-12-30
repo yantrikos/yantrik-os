@@ -10,6 +10,7 @@
 //! the first word.
 
 use crate::heard::FRAME_MS;
+use zeroize::{Zeroizing, Zeroize};
 
 /// A tap keeps at least this many frames (300 ms) of the sound before the first speech.
 pub const PREROLL_FRAMES: usize = 3;
@@ -41,7 +42,7 @@ pub struct Judged {
 pub struct Capture {
     keep: Keep,
     samples: Vec<f32>,
-    preroll: std::collections::VecDeque<Vec<f32>>,
+    preroll: std::collections::VecDeque<Zeroizing<Vec<f32>>>,
     kept_last: bool,
     quiet: usize,
     first_speech: Option<usize>,
@@ -52,6 +53,11 @@ pub struct Capture {
 impl Capture {
     pub fn new(keep: Keep) -> Self {
         Self { keep, samples: Vec::new(), preroll: Default::default(), kept_last: false, quiet: 0, first_speech: None, since_speech: None }
+    }
+
+    /// Reserve before the first frame so growing the buffer never frees old speech.
+    pub fn reserve_turn(&mut self, samples: usize) {
+        self.samples.reserve_exact(samples);
     }
 
     /// A frame as the microphone gave it, once, whatever the detector does with it (calibration, replay, zeros).
@@ -96,7 +102,7 @@ impl Capture {
     fn remember(&mut self, chunk: &[f32]) {
         let n = if self.keep == Keep::Speech { PREROLL_FRAMES } else { 0 };
         if n > 0 {
-            self.preroll.push_back(chunk.to_vec());
+            self.preroll.push_back(Zeroizing::new(chunk.to_vec()));
             while self.preroll.len() > n {
                 self.preroll.pop_front();
             }
@@ -119,14 +125,38 @@ impl Capture {
         self.since_speech.is_some_and(|n| n < END_QUIET_FRAMES)
     }
 
-    pub fn into_samples(self) -> Vec<f32> {
-        self.samples
+    pub fn into_samples(mut self) -> Vec<f32> {
+        std::mem::take(&mut self.samples)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.samples.zeroize();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_turn_keeps_the_same_allocation() {
+        for keep in [Keep::All, Keep::Speech] {
+            let mut c = Capture::new(keep);
+            c.reserve_turn(30 * 16_000);
+            let capacity = c.samples.capacity();
+            let address = c.samples.as_ptr();
+            assert!(capacity >= 480_000);
+            for _ in 0..300 {
+                let frame = [0.12; 1600];
+                c.heard(&frame);
+                c.judged(&frame, 0.12, SPEECH);
+                assert_eq!((c.samples.as_ptr(), c.samples.capacity()), (address, capacity));
+            }
+            assert_eq!(c.samples.len(), 480_000);
+        }
+    }
 
     const SPEECH: Judged = Judged { speech: true, in_speech: true };
     const QUIET: Judged = Judged { speech: false, in_speech: false };

@@ -29,6 +29,8 @@ yantrik-ml = { workspace = true, features = ["api-llm", "claude-cli"] }
 yantrikdb-core = { workspace = true }
 yantrik-os = { workspace = true }
 yantrik-say = { workspace = true }
+zeroize = "1"
+yantrik-hearing = { workspace = true }
 yantrik-aloud = { workspace = true }
 # Resident (#1946): the day the shell writes into the app, and its rules.
 yantrik-river = { workspace = true }
