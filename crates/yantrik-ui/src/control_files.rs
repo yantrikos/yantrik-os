@@ -196,7 +196,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            files_show::declare(Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser: it is shown from this machine only, so put its pictures, styles and plain scripts (no modules) beside the page, in its folder, and put the data into the page: it has no storage and cannot load its own data file; pictures from the internet do not load there, and it cannot show the person's other files); in any other turn it is refused, with the act of its own that opens that one")
+            files_show::declare(Action::new("files_open", "Show a file to the person, in their window. By its whole path, like ~/site/index.html, or by a name in the folder Files shows: image, text, audio, or a web page, SVG or PDF in the browser. To show something the person asked to see, this is the act: no look of your own first. In a turn the person started, a mind's open shows the file to the person (a web page it made, in their browser, from this machine only: put its pictures, styles and plain scripts (no modules) beside it, and put the data into the page: it has no storage and cannot load a data file; pictures from the internet do not load; it cannot show the person's other files); in any other turn it is refused, with the act of its own that opens that one")
                 .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
                 .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
                 .arg(Param::text("parent").describe("The folder `name` is in").optional())
@@ -310,7 +310,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
         .action(
             Action::new(
                 "files_new_folder",
-                "Create a folder here, or a nested path (a/b, ~/a/b) making missing parents; answers \
+                "Create a folder here, or a nested path (a/b, ~/a/b). Missing parents are made; answers \
                  `created` or `existed`, plus `made_parents`",
             )
             .arg(Param::text("name").describe("A name, or a/b, or ~/a/b; in the folder you are in, or in `parent`").optional())

@@ -422,6 +422,8 @@ jobs:
           python3 deploy/yantrik-os/yos-mcp-selftest-websearch.py
           python3 deploy/yantrik-os/yos-mcp-selftest-conversation.py
           python3 deploy/yantrik-os/yos-mcp-selftest-describe-budget.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-first-act.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-show.py
           python3 deploy/yantrik-os/yos-mcp-selftest-names.py
           python3 deploy/yantrik-os/yos-mcp-selftest-unasked.py
           python3 deploy/yantrik-os/yos-mcp-selftest-raised.py

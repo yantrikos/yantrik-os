@@ -105,9 +105,13 @@ fn point_after_raise(ui: &App, p: &Place, navigate: bool, before: Option<u64>) {
     guide.set_target(p.target);
     // Only a person's question can offer an ordinary action. A program
     // request never creates a button, even for an already visible place.
-    guide.set_has_action(navigate && matches!(p.target, 1..=6 | 11 | 14..=16 | 31 | 42 | 52 | 53 | 72..=74));
+    // Dark or Light already on: say so; there is nothing for "Do it" to change.
+    let on_already = crate::theme_style::already(p.target, ui.get_settings_dark_mode());
+    guide.set_has_action(
+        navigate && on_already.is_none() && matches!(p.target, 1..=6 | 11 | 14..=16 | 31 | 42 | 52 | 53 | 72..=74),
+    );
     guide.set_instruction(if navigate {
-        p.instruction.into()
+        on_already.unwrap_or(p.instruction).into()
     } else {
         Default::default()
     });
@@ -262,7 +266,7 @@ fn take_with_raise(
             if navigate {
                 point_after_raise(&ui, p, true, before);
             }
-            Some(p.instruction)
+            Some(crate::theme_style::already(p.target, ui.get_settings_dark_mode()).unwrap_or(p.instruction))
         }
         Found::Pair(a, b, line) => {
             if navigate {

@@ -948,6 +948,7 @@ mod tests {
             status: approvals::Status::Pending,
             record: String::new(),
             decided_at: String::new(),
+            was: None,
             session: false,
             age_secs: 5,
         };

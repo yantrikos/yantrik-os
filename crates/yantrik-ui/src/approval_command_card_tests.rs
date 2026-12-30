@@ -28,6 +28,7 @@ fn card(app: &str, action: &str, open_ended: bool, args: Vec<String>) -> Card {
         record: String::new(),
         decided_at: String::new(),
         session: false,
+        was: None,
         age_secs: 1,
     }
 }

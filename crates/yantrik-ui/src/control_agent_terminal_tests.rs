@@ -238,3 +238,12 @@ fn the_actions_answer_for_the_agent_the_token_names_and_nobody_else() {
     assert!(!note.contains(&token), "the note does not carry the token");
     assert!(notes_in(&turn("and now?")).is_empty(), "a note is delivered once");
 }
+
+/// A mind asked to show a person something reached for a command; the shell's own act for that is `files_open`, and the command's
+/// first words say so (#2166).
+#[test]
+fn agent_run_says_it_is_not_for_opening_something_for_the_person() {
+    let run = specs().into_iter().find(|a| a.name == "agent_run").unwrap();
+    let first = run.description.split(". ").next().unwrap();
+    assert!(first.contains("not to open something for the person (`files_open`)"), "{first}");
+}

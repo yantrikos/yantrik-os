@@ -268,7 +268,7 @@ pub(crate) fn specs() -> [Action; 4] {
             "agent_run",
             &format!(
                 "Run one command line in a fresh terminal of your own, in your pane — not the \
-                 person's Terminal. Its output is also shown live in a terminal in Mind View, \
+                 person's Terminal, and not to open something for the person (`files_open`). Its output is also shown live in a terminal in Mind View, \
                  your desk; `shown_in` in the answer says whether it was. Answers when it exits, with `exit_code` (or `signal`), \
                  `cwd_after` and the `tail` of its output; if it is still going after `wait` seconds \
                  it answers `running: true` with a `job` id. The directory carries to your next \

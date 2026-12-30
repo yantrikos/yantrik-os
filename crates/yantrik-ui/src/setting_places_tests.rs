@@ -226,7 +226,8 @@ fn guide_walk() {
         assert_eq!(guide.get_phase(), 3);
         draw(8001);
         assert_eq!(guide.get_phase(), 0);
-        assert_eq!(guide.get_instruction().as_str(), p.instruction);
+        let said = crate::theme_style::already(p.target, ui.get_settings_dark_mode()).unwrap_or(p.instruction);
+        assert_eq!(guide.get_instruction().as_str(), said);
         guide.invoke_answer(false);
         assert_eq!(guide.get_target(), 0);
     }
@@ -324,6 +325,15 @@ fn guide_walk() {
     assert_eq!(calls.get(), 1);
     guide.invoke_answer(true);
     assert_eq!(calls.get(), 1);
+    // Dark already on: the guide says so, rings the place, and offers no "Do it" (#2166).
+    ui.set_settings_dark_mode(true);
+    settle();
+    let said = take(&ui.as_weak(), "where can I turn on dark mode").unwrap();
+    settle();
+    assert_eq!(said, "Dark mode is on already. This is where you change it.");
+    assert_eq!(guide.get_instruction().as_str(), said);
+    assert_eq!(guide.get_target(), 2);
+    assert!(!guide.get_has_action(), "nothing to do: no Do it");
     ui.hide().unwrap();
 }
 
