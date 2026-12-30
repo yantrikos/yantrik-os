@@ -107,7 +107,8 @@ pub(crate) fn say(m: &mut Model, fx: &mut Effects<Email>, text: impl Into<String
     if m.notice == text {
         return;
     }
-    tracing::warn!(notice = %text, "email");
+    // The sentence holds what the person keeps (a subject, a folder) or what the server said about it: the log says of which kind.
+    tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&text), "email: a notice was shown");
     m.notice = text;
     fx.changed(part::STATUS);
 }

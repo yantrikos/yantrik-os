@@ -267,7 +267,7 @@ pub fn remove(m: &mut Model, key: i32, archive: bool, fx: &mut Effects<Email>) {
     let target = match target(m, &Pick::Key(key)) {
         Ok(target) => target,
         Err(e) => {
-            tracing::warn!(error = %e, "{} failed", if archive { "archive" } else { "delete" });
+            tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), "{} failed", if archive { "archive" } else { "delete" });
             return;
         }
     };
@@ -339,13 +339,13 @@ pub fn removed(
     match &how {
         Removal::Delete => {
             change_counts_of(m, &target.folder, |c| c.after_removal(target.was_read), fx);
-            tracing::info!(subject = %subject, "message deleted");
+            tracing::info!(id = %target.id, "message deleted");
         }
         Removal::Move(to) => {
             // Both ends of the move: it left this folder and arrived in that one.
             change_counts_of(m, to, |c| c.after_arrival(target.was_read), fx);
             change_counts_of(m, &target.folder, |c| c.after_removal(target.was_read), fx);
-            tracing::info!(subject = %subject, to = %to, "message moved");
+            tracing::info!(id = %target.id, "message moved");
         }
     }
 }
@@ -353,8 +353,8 @@ pub fn removed(
 /// Already on screen; logged so the reason is in the app's own log too.
 fn log_failure(how: &Removal, text: &str) {
     match how {
-        Removal::Delete => tracing::warn!(error = %text, "delete failed"),
-        Removal::Move(_) => tracing::warn!(error = %text, "archive failed"),
+        Removal::Delete => tracing::warn!(kind = %yantrik_ipc_transport::service_kind(text), "delete failed"),
+        Removal::Move(_) => tracing::warn!(kind = %yantrik_ipc_transport::service_kind(text), "archive failed"),
     }
 }
 

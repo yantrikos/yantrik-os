@@ -151,7 +151,7 @@ pub fn sent(m: &mut Model, outcome: Result<(), String>, fx: &mut Effects<Email>)
             let folder = m.folder.clone();
             // The folder again, so what was sent shows; a failure there is said by the listing.
             if let Err(e) = super::mailbox::load_folder(m, &folder, Listing::AfterSend, fx) {
-                tracing::warn!(error = %e, "the folder was not read again after a send");
+                tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), "the folder was not read again after a send");
             }
         }
         Err(e) => {

@@ -126,6 +126,7 @@ mod ai;
 mod compose;
 mod take_back;
 mod kinds;
+mod log_kind;
 mod logout;
 mod mailbox;
 mod markup;

@@ -16,7 +16,7 @@ impl Visit for Line {
 }
 
 #[derive(Clone, Default)]
-struct Catch(Arc<Mutex<Vec<String>>>);
+pub(crate) struct Catch(pub(crate) Arc<Mutex<Vec<String>>>);
 
 impl Subscriber for Catch {
     fn enabled(&self, _: &Metadata<'_>) -> bool {
