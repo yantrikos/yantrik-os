@@ -1,4 +1,4 @@
-//! Asking the person before mail leaves the machine (#1026, 520 gate).
+//! Asking before an external effect (#1054) or a mail send (#1026).
 //!
 //! A send is outward and cannot be undone. The companion's mail tools used to send under their
 //! own ceiling with nothing in front of the person: three replies went out on VM 520 in `auto`
@@ -21,6 +21,24 @@ use crate::app_ui::Desk;
 use crate::asks::{ask_with, Spec};
 
 pub use crate::asks::Permit;
+
+/// Ask for one external action after validation. Use the exact destination,
+/// operation and final payload for both the card and the call. Authentication
+/// material supplied by the connector is not an argument to the action.
+pub fn act<T>(
+    tool: &str,
+    destination: &str,
+    operation: &str,
+    payload: Option<&str>,
+    effect: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    use crate::asks::{self, Card, Question};
+    let mut card = Card::new(tool).text("to", destination).text("change", operation);
+    if let Some(text) = payload {
+        card = card.text("text", text);
+    }
+    asks::act(Question::OutwardAct, &card, effect)
+}
 
 /// The shell's question, and the grade it publishes it at.
 const ACTION: &str = "send_mail";

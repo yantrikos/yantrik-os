@@ -14,6 +14,7 @@ ALWAYS_ASKED = (
     ("shell", "send_chat_message"),
     ("shell", "plan_work"),
     ("shell", "change_item"),
+    ("shell", "outward_act"),
     ("shell", "agent_run_reach"),
     ("shell", "set_prepare_for_me"),
     ("shell", "import_from_door"),

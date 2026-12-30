@@ -455,7 +455,7 @@ pub fn parse_standing_rules(text: &str) -> Result<Vec<Rule>, String> {
         };
         if !standing_name_ok(app) || !standing_name_ok(action) || crate::approval_whole::is_question(app, action) {
             skipped.push(format!(
-                "line {}: `{app} {action}` is not two names of 1-64 characters from a-z, 0-9, `_`, `.` and `-`, or it names one of the companion's four questions, which no rule answers",
+                "line {}: `{app} {action}` is not two names of 1-64 characters from a-z, 0-9, `_`, `.` and `-`, or it names one of the companion's questions, which no rule answers",
                 index + 1
             ));
             continue;
@@ -917,7 +917,7 @@ impl Modes {
             // than mint a standing yes for something the person was never offered one for.
             return Err(format!(
                 "`{app}.{action}` cannot be allowed for a whole session: it is either graded \
-                 dangerous, the app says it cannot be undone, or it is one of the companion's four questions, which only a card answers. Allow it once instead."
+                 dangerous, the app says it cannot be undone, or it is one of the companion's questions, which only a card answers. Allow it once instead."
             ));
         }
         if self.rules.iter().any(|r| r.app == app && r.action == action && r.agent == agent) {

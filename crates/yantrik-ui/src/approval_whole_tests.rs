@@ -1,4 +1,4 @@
-//! The four questions are drawn whole, by the question and not by its sentence (#1311, round 2).
+//! The companion questions are drawn whole, by the question and not by its sentence (#1311, round 2).
 
 use serde_json::json;
 
@@ -9,13 +9,13 @@ fn long(n: usize) -> String {
 }
 
 #[test]
-fn the_four_questions_are_whole_whatever_their_sentence_says() {
+fn the_companion_questions_are_whole_whatever_their_sentence_says() {
     for q in &crate::control_questions::QUESTIONS {
         assert!(is_question("shell", q.name), "{}", q.name);
         // Not the sentence: an empty one, and a mild grade, change nothing.
         assert!(shown_whole("shell", q.name, "standard", ""), "{}", q.name);
     }
-    assert!(!is_question("shell", "send_mail") && !is_question("notes", "plan_work"), "only the shell's own four");
+    assert!(!is_question("shell", "send_mail") && !is_question("notes", "plan_work"), "only the shell's own questions");
     assert!(!shown_whole("notes", "plan_work", "standard", "Make a note."), "another app's action of the same name is not one");
 }
 

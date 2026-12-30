@@ -11,7 +11,7 @@
 //!   calendar notes and agenda titles to their model account;
 //! - `report_problem` posts a record as a public issue.
 //!
-//! The companion's four questions (`delete_for_good`, `send_chat_message`, `plan_work`, `change_item`)
+//! The companion's questions (`delete_for_good`, `send_chat_message`, `plan_work`, `change_item`, `outward_act`)
 //! are listed too: text the companion has read can tell it to do any of them, so only a card the
 //! person pressed counts, in every mode and under every rule.
 //!
@@ -28,18 +28,19 @@
 //! read this list and treat a listed action as one that cannot be undone: asked in every mode but
 //! full bypass, no session or standing rule covers it, plan mode still refuses it.
 
-/// `(app, action)`: the shell's own actions that ask in every mode. A shell test keeps the four
+/// `(app, action)`: the shell's own actions that ask in every mode. A shell test keeps the companion
 /// questions here equal to `control_questions::QUESTIONS`.
-pub const ALWAYS_ASKED: [(&str, &str); 14] = [
+pub const ALWAYS_ASKED: [(&str, &str); 15] = [
     ("shell", "allow_location_lookup"),
     ("shell", "allow_background_research"),
     ("shell", "report_problem"),
-    // The companion's four questions (#1313, round 4): the effect is approved, not the route to
+    // The companion's questions (#1313, round 4): the effect is approved, not the route to
     // it, so for these only a card the person pressed counts, in every mode.
     ("shell", "delete_for_good"),
     ("shell", "send_chat_message"),
     ("shell", "plan_work"),
     ("shell", "change_item"),
+    ("shell", "outward_act"),
     // A command that names places of the home the view hides (#1265): the person allows each one,
     // naming the place and the command, in every mode. `agent_run` itself has no such argument.
     ("shell", "agent_run_reach"),

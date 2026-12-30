@@ -1,16 +1,16 @@
-//! The companion's four questions are drawn whole (#1311, round 2): decided by the question, not
+//! The companion's questions are drawn whole (#1311, round 2): decided by the question, not
 //! by reading its sentence.
 //!
 //! A card shows its arguments whole when the grade is `dangerous` or the app's sentence says the
 //! action cannot be undone or runs whatever it is given (`approvals::shown_whole`). Two of the
-//! four questions (`plan_work`, `change_item`) say neither, and an ordinary card cuts a value at
+//! companion questions (`plan_work`, `change_item`) say neither, and an ordinary card cuts a value at
 //! sixty characters and counts eight rows: a mail subject of sixty-one characters could never be
 //! moved and a recipe of six steps never made. What the person is asked to allow is exactly the
-//! values the companion sends, so for these four the card shows every row, each value up to
+//! values the companion sends, so for these questions the card shows every row, each value up to
 //! [`approvals::WHOLE_VALUE_CHARS`], and a request that would not fit is refused before it is
 //! asked, never cut. The rows are more than eight because a plan lists a row for each step.
 //!
-//! Which requests are these is [`is_question`]: the shell's own four actions, by name. The
+//! Which requests are these is [`is_question`]: the shell's own questions, by name. The
 //! grade, the sentence and who is asking change nothing about it. Everything else is as it was
 //! (`approval_bounds`).
 
@@ -25,7 +25,7 @@ pub const ROWS: usize = 20;
 /// what that line carries, whole (security review of #1313, H1: 2400 accepted, 640 drawn).
 pub const TOTAL_CHARS: usize = crate::approval_bounds::TOTAL_CHARS;
 
-/// Whether this is one of the shell's four questions for the companion.
+/// Whether this is one of the shell's questions for the companion.
 pub fn is_question(app: &str, action: &str) -> bool {
     app == "shell" && crate::control_questions::QUESTIONS.iter().any(|q| q.name == action)
 }

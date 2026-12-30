@@ -1,4 +1,4 @@
-//! The four questions as the shell publishes them (#1311): each at its grade, each refused by its
+//! The companion questions as the shell publishes them (#1311): each at its grade, each refused by its
 //! handler, and the shell's own decision table reading them as the issue says. The same reading
 //! as `control_mail`'s tests: the grade and sentence come from the declaration itself.
 
@@ -32,7 +32,7 @@ fn each_question_is_published_at_its_grade_and_the_companion_agrees() {
     let published: Vec<_> = QUESTIONS.iter().map(|q| (q.name, q.grade)).collect();
     assert_eq!(
         published,
-        [("delete_for_good", "sensitive"), ("send_chat_message", "sensitive"), ("plan_work", "sensitive"), ("change_item", "standard")]
+        [("delete_for_good", "sensitive"), ("send_chat_message", "sensitive"), ("plan_work", "sensitive"), ("change_item", "standard"), ("outward_act", "sensitive")]
     );
     // The companion asks by the same names and grades, and draws each card as the shell does.
     for (q, ask) in QUESTIONS.iter().zip(Question::ALL) {
@@ -43,7 +43,7 @@ fn each_question_is_published_at_its_grade_and_the_companion_agrees() {
 
 #[test]
 fn what_cannot_be_undone_says_so_and_the_other_two_do_not() {
-    for name in ["delete_for_good", "send_chat_message"] {
+    for name in ["delete_for_good", "send_chat_message", "outward_act"] {
         assert!(gate::unrecoverable(question(name).sentence), "{name}");
     }
     for name in ["plan_work", "change_item"] {
@@ -80,7 +80,7 @@ fn every_question_takes_the_whole_vocabulary_and_each_field_is_optional() {
     }
 }
 
-/// Round 4 of #1313, item 1: the effect is approved, not the route to it. The four questions
+/// Round 4 of #1313, item 1: the effect is approved, not the route to it. The companion questions
 /// draw a card in every mode but full bypass (which asks nothing, #1353 decision D), and no session rule and no standing rule
 /// answers one; plan mode still refuses. Nothing else about which mode asks moves.
 fn in_mode(mode: Mode, now: Instant) -> Modes {
@@ -123,10 +123,10 @@ fn no_session_rule_and_no_standing_rule_answers_a_question() {
         // A rule cannot even be stored for it...
         let mut modes = in_mode(Mode::Auto, now);
         let stored = modes.person_add_rule_at("", "shell", q.name, q.grade, "Do it.", now);
-        assert!(stored.unwrap_err().contains("four questions"), "{}", q.name);
+        assert!(stored.unwrap_err().contains("companion's questions"), "{}", q.name);
         // ...a standing file naming it is refused whole, as for a bad line...
         let file = format!("shell agent_run\nshell {}\n", q.name);
-        assert!(crate::mind_mode::parse_standing_rules(&file).unwrap_err().contains("four questions"), "{}", q.name);
+        assert!(crate::mind_mode::parse_standing_rules(&file).unwrap_err().contains("companion's questions"), "{}", q.name);
         // ...and a rule that is somehow in force (a gate over one of the stored ones) answers nothing.
         for mode in [Mode::Ask, Mode::Auto] {
             let modes = in_mode(mode, now);
@@ -142,9 +142,9 @@ fn no_session_rule_and_no_standing_rule_answers_a_question() {
     assert!(modes.person_add_rule_at("", "notes", "plan_work", "sensitive", "Make a note.", now).is_ok());
 }
 
-/// The four and `ALWAYS_ASKED` agree, so a fifth question cannot be published without being asked.
+/// The questions and `ALWAYS_ASKED` agree, so a new question cannot be published without being asked.
 #[test]
-fn the_always_asked_list_holds_exactly_the_four_questions_and_the_three_consents() {
+fn the_always_asked_list_includes_each_question() {
     use yantrik_ipc_transport::always_asked::{always_asked, ALWAYS_ASKED};
     for q in &QUESTIONS {
         assert!(always_asked("shell", q.name), "{}", q.name);

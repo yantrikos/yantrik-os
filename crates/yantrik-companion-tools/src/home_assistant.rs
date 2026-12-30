@@ -24,10 +24,10 @@ fn validate_entity_id(id: &str) -> bool {
 }
 
 /// Run curl against HA API and return response body.
-fn ha_curl(base_url: &str, token: &str, method: &str, path: &str, body: Option<&str>) -> String {
+fn ha_curl(base_url: &str, token: &str, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
     let url = format!("{}{}", base_url, path);
     let mut cmd = std::process::Command::new("curl");
-    cmd.arg("-s")
+    cmd.arg("-q").arg("--globoff").arg("-s")
         .arg("-X").arg(method)
         .arg("-H").arg(format!("Authorization: Bearer {}", token))
         .arg("-H").arg("Content-Type: application/json")
@@ -41,15 +41,16 @@ fn ha_curl(base_url: &str, token: &str, method: &str, path: &str, body: Option<&
     cmd.arg(&url);
 
     match cmd.output() {
+        Ok(output) if !output.status.success() => Err("Error calling HA API".to_string()),
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if stdout.len() > 3000 {
+            Ok(if stdout.len() > 3000 {
                 format!("{}\n[Truncated — {} bytes]", &stdout[..stdout.floor_char_boundary(3000)], stdout.len())
             } else {
                 stdout.to_string()
-            }
+            })
         }
-        Err(e) => format!("Error calling HA API: {e}"),
+        Err(e) => Err(format!("Error calling HA API: {e}")),
     }
 }
 
@@ -87,7 +88,7 @@ impl Tool for HaGetStateTool {
         if !validate_entity_id(entity_id) {
             return "Error: invalid entity_id".to_string();
         }
-        ha_curl(&self.base_url, &self.token, "GET", &format!("/api/states/{}", entity_id), None)
+        ha_curl(&self.base_url, &self.token, "GET", &format!("/api/states/{}", entity_id), None).unwrap_or_else(|why| why)
     }
 }
 
@@ -142,24 +143,26 @@ impl Tool for HaCallServiceTool {
             return "Error: invalid domain or service name".to_string();
         }
 
-        // Build request body: merge entity_id into extra data
-        let body = if extra_data == "{}" {
-            format!("{{\"entity_id\": \"{}\"}}", entity_id)
-        } else {
-            // Parse extra data and inject entity_id
-            match serde_json::from_str::<serde_json::Value>(extra_data) {
-                Ok(mut v) => {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("entity_id".to_string(), serde_json::json!(entity_id));
-                    }
-                    v.to_string()
-                }
-                Err(_) => format!("{{\"entity_id\": \"{}\"}}", entity_id),
-            }
+        // Bind the final body, including the validated entity. Never put the
+        // connector's bearer token or userinfo from a URL on the card.
+        let Ok(serde_json::Value::Object(mut data)) = serde_json::from_str(extra_data) else {
+            return "Error: data must be a JSON object".to_string();
         };
-
-        let path = format!("/api/services/{}/{}", domain, service);
-        ha_curl(&self.base_url, &self.token, "POST", &path, Some(&body))
+        data.insert("entity_id".into(), serde_json::json!(entity_id));
+        let body = serde_json::Value::Object(data).to_string();
+        let path = format!("/api/services/{domain}/{service}");
+        let Ok(base) = url::Url::parse(&self.base_url) else {
+            return "Error: invalid Home Assistant address".to_string();
+        };
+        if !matches!(base.scheme(), "http" | "https") || !base.username().is_empty()
+            || base.password().is_some() || base.query().is_some() || base.fragment().is_some()
+        {
+            return "Error: use a Home Assistant address without credentials, query or fragment".to_string();
+        }
+        let destination = base.as_str().trim_end_matches('/');
+        crate::outward::act(self.name(), destination, &path, Some(&body), || {
+            ha_curl(destination, &self.token, "POST", &path, Some(&body))
+        }).unwrap_or_else(|why| why)
     }
 }
 
@@ -194,7 +197,10 @@ impl Tool for HaListEntitiesTool {
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
         let domain_filter = args.get("domain").and_then(|v| v.as_str()).unwrap_or("");
 
-        let response = ha_curl(&self.base_url, &self.token, "GET", "/api/states", None);
+        let response = match ha_curl(&self.base_url, &self.token, "GET", "/api/states", None) {
+            Ok(text) => text,
+            Err(why) => return why,
+        };
 
         // Parse JSON response and filter/format
         match serde_json::from_str::<serde_json::Value>(&response) {

@@ -187,3 +187,22 @@ fn an_effect_inside_the_closure_passes_whatever_the_strings_and_comments_hold() 
     inside_ask(source, "x.rs", "Scheduler::create(", "asks::plan(");
     inside_ask("fn f() { change(Question::X, |d, s| d.delete(s, 1)) }", "x.rs", "d.delete(s,", "change(Question::X");
 }
+
+/// #1054. Keep the actual dispatch inside the one-shot approval closure.
+/// The separate host availability check supplies no user command.
+#[test]
+fn outward_tools_cannot_dispatch_outside_the_approval() {
+    let ssh = include_str!("../../../../yantrik-companion-tools/src/ssh.rs");
+    let run = ssh.split_once("impl Tool for SshRunTool").unwrap().1;
+    let ha = include_str!("../../../../yantrik-companion-tools/src/home_assistant.rs");
+    let window = include_str!("../../../../yantrik-companion-tools/src/foreign_ui.rs");
+    let mcp = include_str!("../mcp.rs");
+    for (source, file, effect) in [
+        (run, "ssh", r#"Command::new("ssh")"#),
+        (ha, "home assistant", r#""POST""#),
+        (window, "window action", r#""a11y.act""#),
+        (mcp, "MCP", "conn.call_tool("),
+    ] {
+        inside_ask(source, file, effect, "outward::act(");
+    }
+}
