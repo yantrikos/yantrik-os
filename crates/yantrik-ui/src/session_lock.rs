@@ -452,6 +452,11 @@ pub fn lock_at_start(ui: &App, bridge: &std::sync::Arc<crate::bridge::CompanionB
         starts_open();
         return;
     }
+    // The renderer bench's scratch shell (#1599) must never take the session lock.
+    if crate::lock::bench_may_start_open() {
+        tracing::warn!(marker = crate::lock::BENCH_OPEN_MARKER, "Renderer bench: the scratch shell starts unlocked");
+        return;
+    }
     if crate::lock::account_says_no_password() {
         drop(typed);
         tracing::warn!("This account has no password; the desktop starts open. Set one to lock it at boot");
