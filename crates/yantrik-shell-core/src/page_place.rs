@@ -5,12 +5,19 @@
 //! and the random part stands for ONE folder, the page's own. Nothing listens until the first page is shown, and
 //! then only on 127.0.0.1. Only `GET` and `HEAD`, only for the `Host` `127.0.0.1:<port>`, only regular files below
 //! the folder: no `..`, no hidden name, no link that leaves it, no second name, nothing that runs. The file is
-//! opened first and looked at after (`fstat` on the open file). Every answer carries a policy that keeps the
-//! page's own loads on this address; a page can still send itself to another address (`location = …`).
-//! The listener and every check of a file run on threads of their own, never the one that draws.
+//! opened first and looked at after (`fstat` on the open file), with `O_NONBLOCK`, so that a named pipe in the folder
+//! is refused and never waited on. Only a page (`show_file::is_page`) is shown: any other file goes by its path, and
+//! a folder is never put behind an address for a PDF. Every answer carries a policy that keeps the page's own loads
+//! on this address and gives it no origin of its own (`sandbox allow-scripts`: it cannot read a file beside it by
+//! `fetch`, and has no storage), and says the page's pictures, styles and scripts may be loaded (`Cross-Origin-Resource-Policy:
+//! cross-origin`); a page can still send itself to another address (`location = …`).
+//! Only a connection of the same account is answered (`yantrik_local_peer`), and none while the caller says the place
+//! is shut (Private mode, the lock). The listener and every check of a file run on threads of their own, never the one
+//! that draws.
 
 use std::collections::VecDeque;
 use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
@@ -20,23 +27,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::show_file::{would_run, FileFacts};
+use crate::show_file::{is_page, odd_name, would_run, FileFacts};
 
 /// Asked for every file of a folder before it is given, with the file's real path: the caller's own rule for what a mind may name.
 pub type MayServe = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
-const MAX_PAGES: usize = 16;
+/// How many pages are kept: the answer to the mind says so.
+pub const MAX_PAGES: usize = 16;
 const MAX_CONNECTIONS: usize = 8;
 const MAX_HEAD: usize = 8 * 1024;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const HEAD_TIME: Duration = Duration::from_secs(10);
+/// A write that makes no progress for this long ends the connection.
+const STALL_TIME: Duration = Duration::from_secs(10);
+/// One connection may take this long in all.
+const TOTAL_TIME: Duration = Duration::from_secs(60);
+/// How long showing a page waits for the check of its file.
+const CHECK_TIME: Duration = Duration::from_secs(5);
+const CHUNK: usize = 64 * 1024;
 
 /// What every answer carries.
 const POLICY: &[(&str, &str)] = &[
-    ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'"),
+    ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
-    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "cross-origin"),
     ("X-DNS-Prefetch-Control", "off"),
     ("Cache-Control", "no-store"),
 ];
@@ -65,12 +80,22 @@ struct Listening {
     port: u16,
     pages: Mutex<VecDeque<Page>>,
     busy: AtomicUsize,
-    head_time: Duration,
+    limits: Limits,
+    owner: OwnerOf,
+    shut: Arc<Mutex<Option<Shut>>>,
+}
+
+/// A place among the eight, given back when this is dropped: when a connection ends, and when its thread panics.
+struct Busy(Arc<Listening>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The one small server of a shell.
 pub struct PagePlace {
-    head_time: Duration,
     limits: Limits,
     owner: OwnerOf,
     shut: Arc<Mutex<Option<Shut>>>,
@@ -81,6 +106,12 @@ pub struct PagePlace {
 pub fn shared() -> &'static PagePlace {
     static SHARED: std::sync::OnceLock<PagePlace> = std::sync::OnceLock::new();
     SHARED.get_or_init(PagePlace::new)
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { head: HEAD_TIME, stall: STALL_TIME, total: TOTAL_TIME }
+    }
 }
 
 impl Default for PagePlace {
@@ -96,20 +127,20 @@ impl PagePlace {
 
     /// As [`PagePlace::new`], waiting `head_time` for a request head.
     pub fn with_head_time(head_time: Duration) -> Self {
-        PagePlace { head_time, limits: Limits { head: head_time, stall: Duration::from_secs(30), total: Duration::from_secs(3600) }, owner: |_, _| Some(unsafe { libc::getuid() }), shut: Arc::new(Mutex::new(None)), listening: Mutex::new(None) }
+        Self::with_limits(Limits { head: head_time, ..Limits::default() })
     }
 
     /// As [`PagePlace::new`], with these limits.
     pub fn with_limits(limits: Limits) -> Self {
-        PagePlace { limits, ..Self::with_head_time(limits.head) }
+        PagePlace { limits, owner: yantrik_local_peer::uid_of, shut: Arc::new(Mutex::new(None)), listening: Mutex::new(None) }
     }
 
-    /// As [`PagePlace::new`], asking `owner` who is on the other end.
+    /// As [`PagePlace::new`], asking `owner` who is on the other end of a connection.
     pub fn with_owner(self, owner: OwnerOf) -> Self {
         PagePlace { owner, ..self }
     }
 
-    /// Answer nothing while `shut` says so.
+    /// Answer nothing while `shut` says so: Private mode, or the lock.
     pub fn shut_when(&self, shut: Shut) {
         if let Ok(mut slot) = self.shut.lock() {
             *slot = Some(shut);
@@ -122,11 +153,22 @@ impl PagePlace {
     }
 
     /// Show `name`, a file of `folder`: the address to open in the browser. Refused, with nothing listening for it,
-    /// when the file is one a request for it would be refused.
+    /// when it is not a page or is a file a request for it would be refused. The file is checked on a thread of
+    /// its own, which this waits for a few seconds at most.
     pub fn show(&self, folder: &Path, name: &str, may: MayServe) -> Result<String, String> {
-        let folder = folder.canonicalize().map_err(|e| format!("the folder could not be read: {e}"))?;
+        if !is_page(name) {
+            return Err(format!("`{name}` is not a web page, so it is not served; it opens by its path."));
+        }
         let page_name = single_name(name).ok_or_else(|| format!("`{name}` is not a plain file name, so nothing was opened."))?;
-        open_below(&folder, std::slice::from_ref(&page_name), &may).map_err(|(_, why)| format!("{name} cannot be shown: {why}."))?;
+        let (said, heard) = std::sync::mpsc::channel();
+        let (asked, checked_may, checked_name) = (folder.to_path_buf(), may.clone(), page_name.clone());
+        std::thread::Builder::new().name("page-place-check".into()).spawn(move || {
+            let found = asked.canonicalize().map_err(|e| format!("the folder could not be read: {e}")).and_then(|folder| {
+                open_below(&folder, std::slice::from_ref(&checked_name), &checked_may).map_err(|(_, why)| format!("{checked_name} cannot be shown: {why}.")).map(|_| folder)
+            });
+            let _ = said.send(found);
+        }).map_err(|e| e.to_string())?;
+        let folder = heard.recv_timeout(CHECK_TIME).map_err(|_| format!("{name} could not be read in time, so nothing was opened."))??;
         let token = random_token()?;
         let on = self.listen()?;
         let mut pages = on.pages.lock().map_err(|_| "the page list is unavailable".to_string())?;
@@ -144,7 +186,7 @@ impl PagePlace {
         }
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).map_err(|e| format!("no local address to show a page on: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let on = Arc::new(Listening { port, pages: Mutex::new(VecDeque::new()), busy: AtomicUsize::new(0), head_time: self.head_time });
+        let on = Arc::new(Listening { port, pages: Mutex::new(VecDeque::new()), busy: AtomicUsize::new(0), limits: self.limits, owner: self.owner, shut: self.shut.clone() });
         let for_thread = on.clone();
         std::thread::Builder::new().name("page-place".into()).spawn(move || accept(listener, for_thread)).map_err(|e| e.to_string())?;
         *slot = Some(on.clone());
@@ -152,22 +194,35 @@ impl PagePlace {
     }
 }
 
+/// Whether this connection is to be answered at all: from this account, and while the place is not shut.
+fn welcome(stream: &TcpStream, on: &Listening) -> bool {
+    if on.shut.lock().ok().and_then(|slot| slot.clone()).is_some_and(|shut| shut()) {
+        return false;
+    }
+    let (Ok(peer), Ok(ours)) = (stream.peer_addr(), stream.local_addr()) else { return false };
+    // SAFETY: getuid cannot fail.
+    (on.owner)(peer, ours) == Some(unsafe { libc::getuid() })
+}
+
 fn accept(listener: TcpListener, on: Arc<Listening>) {
     for stream in listener.incoming().flatten() {
-        if on.busy.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            on.busy.fetch_sub(1, Ordering::SeqCst);
+        let started = Instant::now();
+        if !welcome(&stream, &on) {
+            continue;
+        }
+        let before = on.busy.fetch_add(1, Ordering::SeqCst);
+        let place = Busy(on.clone());
+        if before >= MAX_CONNECTIONS {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let _ = reply(&stream, 503, "busy");
             continue;
         }
         let task = on.clone();
-        let spawned = std::thread::Builder::new().name("page-place-conn".into()).spawn(move || {
-            serve(&stream, &task);
-            task.busy.fetch_sub(1, Ordering::SeqCst);
+        // A failed spawn drops the closure, and the place with it.
+        let _ = std::thread::Builder::new().name("page-place-conn".into()).spawn(move || {
+            let _place = place;
+            serve(&stream, &task, started);
         });
-        if spawned.is_err() {
-            on.busy.fetch_sub(1, Ordering::SeqCst);
-        }
     }
 }
 
@@ -195,14 +250,14 @@ fn read_head(mut stream: &TcpStream, wait: Duration) -> Result<String, u16> {
     }
 }
 
-fn serve(stream: &TcpStream, on: &Listening) {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let head = match read_head(stream, on.head_time) {
+fn serve(stream: &TcpStream, on: &Listening, started: Instant) {
+    let _ = stream.set_write_timeout(Some(on.limits.stall));
+    let head = match read_head(stream, on.limits.head) {
         Ok(head) => head,
         Err(code) => return drop(reply(stream, code, "bad request")),
     };
     let _ = match answer(&head, on) {
-        Ok((file, size, kind, send_body)) => send_file(stream, file, size, kind, send_body),
+        Ok((file, size, kind, send_body)) => send_file(stream, file, (size, kind, send_body), (on.limits, started)),
         Err((code, why)) => reply(stream, code, &why),
     };
 }
@@ -241,14 +296,15 @@ fn answer(head: &str, on: &Listening) -> Result<Found, (u16, String)> {
 
 /// A name that is one plain component: not empty, not `.` or `..`, not hidden, no separator or NUL.
 fn single_name(name: &str) -> Option<String> {
-    let bad = name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']);
+    let bad = name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) || odd_name(name).is_some();
     (!bad).then(|| name.to_string())
 }
 
 /// Open the file `parts` below `folder` and judge it by what was opened.
 fn open_below(folder: &Path, parts: &[String], may: &MayServe) -> Result<(File, u64, &'static str), (u16, String)> {
     let wanted: PathBuf = parts.iter().fold(folder.to_path_buf(), |p, part| p.join(part));
-    let file = File::open(&wanted).map_err(|_| (404, "not found".to_string()))?;
+    // Not blocking: a named pipe is opened at once, and then seen not to be a regular file.
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&wanted).map_err(|_| (404, "not found".to_string()))?;
     let meta = file.metadata().map_err(|_| (404, "not found".to_string()))?;
     let name = parts.last().map(String::as_str).unwrap_or_default();
     let facts = FileFacts { regular: meta.is_file(), executable: meta.permissions().mode() & 0o111 != 0, linked: meta.nlink() > 1 };
@@ -332,10 +388,24 @@ fn reply(mut stream: &TcpStream, code: u16, why: &str) -> std::io::Result<()> {
     stream.write_all(why.as_bytes())
 }
 
-fn send_file(mut stream: &TcpStream, file: File, size: u64, kind: &str, send_body: bool) -> std::io::Result<()> {
+/// The file, a piece at a time: no piece may take longer than the stall limit, and the whole no longer than the total.
+fn send_file(mut stream: &TcpStream, mut file: File, (size, kind, send_body): (u64, &str, bool), (limits, started): (Limits, Instant)) -> std::io::Result<()> {
+    let end = started + limits.total;
+    let wait = || {
+        let left = end.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then(|| left.min(limits.stall)).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))
+    };
+    stream.set_write_timeout(Some(wait()?))?;
     stream.write_all(head_of(200, kind, size as usize, &[]).as_bytes())?;
-    if send_body {
-        std::io::copy(&mut file.take(size), &mut stream)?;
+    let (mut left, mut buf) = (if send_body { size } else { 0 }, vec![0u8; CHUNK]);
+    while left > 0 {
+        stream.set_write_timeout(Some(wait()?))?;
+        let n = file.read(&mut buf[..left.min(CHUNK as u64) as usize])?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&buf[..n])?;
+        left -= n as u64;
     }
     Ok(())
 }

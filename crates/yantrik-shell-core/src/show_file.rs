@@ -3,6 +3,7 @@
 use crate::agent_open::{is_yantrik_app, Handler, BROWSER_GO_TYPES};
 use crate::apps::DesktopEntry;
 use crate::office::is_libreoffice;
+use crate::page_place::MAX_PAGES;
 use crate::show_app::{gate, Situation};
 
 /// What the file system says of the file, read by the caller.
@@ -39,7 +40,7 @@ const OTHER_TYPES: &[&str] = &[
 pub const PAGE_TYPES: &[&str] = &[".html", ".htm", ".svg"];
 
 /// The one line the card says of such a page.
-pub const PAGE_CARD_LINE: &str = "Opens in your browser. A web page can load things from the internet and send what is written in it.";
+pub const PAGE_CARD_LINE: &str = "Opens in your browser. The page can show the pictures beside it and can take you to another address by itself.";
 
 /// Whether a file of this name is a page for the browser.
 pub fn is_page(name: &str) -> bool {
@@ -48,8 +49,11 @@ pub fn is_page(name: &str) -> bool {
 }
 
 /// Why a name is refused whatever it is: it spells a dot as `%2e`, or holds a character that cannot be seen.
-pub fn odd_name(_name: &str) -> Option<&'static str> {
-    None
+pub fn odd_name(name: &str) -> Option<&'static str> {
+    if name.to_ascii_lowercase().contains("%2e") {
+        return Some("it spells a dot as `%2e`");
+    }
+    name.chars().any(yantrik_invisible::is_hidden).then_some("it holds a character that cannot be seen")
 }
 
 /// Whether this file would run, or unpack into what runs: by its last extension, or the execute bit.
@@ -109,10 +113,11 @@ pub fn decide(file: &str, facts: FileFacts, handler: Handler, s: &Situation) -> 
     if !allowed {
         return Err(refused(file, "No app of the person's that is safe for a mind to start opens this,"));
     }
-    Ok(Opened {
-        receipt: format!("Opened {file} for you"),
-        answer: format!("{file} is coming up in {} now; nothing more to do for that.", app_words(handler, s.installed)),
-    })
+    let mut answer = format!("{file} is coming up in {} now; nothing more to do for that.", app_words(handler, s.installed));
+    if matches!(handler, Handler::Browser) && is_page(file) {
+        answer += &format!(" The address lives until the desktop restarts, or until {MAX_PAGES} newer pages were shown; then show it again.");
+    }
+    Ok(Opened { receipt: format!("Opened {file} for you"), answer })
 }
 
 /// The name of an app as the answer says it.
