@@ -129,6 +129,21 @@ fn an_all_day_event_moved_to_another_day_is_still_all_day() {
 }
 
 #[test]
+fn an_all_day_event_over_several_days_moved_by_its_date_keeps_its_length() {
+    // 22 to 24 September, three days, moved to 1 October: 1 to 3 October, and not one day without a word.
+    let moved = rescheduled("2026-09-22T00:00:00", "2026-09-24T23:59:00", true, Some("2026-10-01"), None, None).unwrap().unwrap();
+    assert_eq!(moved, ("2026-10-01T00:00:00".to_string(), "2026-10-03T23:59:00".to_string()));
+    // Across a month's end, and a leap day.
+    let moved = rescheduled("2028-02-27T00:00:00", "2028-03-01T23:59:00", true, Some("2028-12-30"), None, None).unwrap().unwrap();
+    assert_eq!(moved, ("2028-12-30T00:00:00".to_string(), "2029-01-02T23:59:00".to_string()));
+    // One day stays one day; an end that cannot be read is one day, as it was.
+    let one = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, Some("2026-09-25"), None, None).unwrap().unwrap();
+    assert_eq!(one, all_day_bounds("2026-09-25").unwrap());
+    let odd = rescheduled("2026-09-22T00:00:00", "whenever", true, Some("2026-09-25"), None, None).unwrap().unwrap();
+    assert_eq!(odd, all_day_bounds("2026-09-25").unwrap());
+}
+
+#[test]
 fn a_time_on_an_all_day_event_makes_it_a_timed_one_of_the_usual_length() {
     // The advice the calendar gives ("change it with `time`") has to be possible to follow.
     let moved = rescheduled("2026-09-22T00:00:00", "2026-09-22T23:59:00", true, None, Some("09:00"), None).unwrap().unwrap();

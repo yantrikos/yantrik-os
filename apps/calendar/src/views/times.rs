@@ -110,9 +110,15 @@ pub fn rescheduled(
             return Err("that event is all day, so it has no length to change; give a `time` (HH:MM) to make it a timed one".into());
         }
         let Some(date) = date else { return Ok(None) };
-        return all_day_bounds(date)
-            .map(Some)
-            .ok_or_else(|| format!("`{}` is not a date", date.trim()));
+        let (start, end) = all_day_bounds(date).ok_or_else(|| format!("`{}` is not a date", date.trim()))?;
+        // Moved by its date, an event over several days keeps its length: the last day moves as far as the first.
+        let days = |t: &str| NaiveDate::parse_from_str(t.get(..10)?, "%Y-%m-%d").ok();
+        let kept = days(current_start).zip(days(current_end)).map(|(first, last)| (last - first).num_days()).filter(|n| *n > 0);
+        let end = kept
+            .and_then(|n| NaiveDate::parse_from_str(&start[..10], "%Y-%m-%d").ok()?.checked_add_signed(Duration::days(n)))
+            .and_then(|last| all_day_bounds(&last.format("%Y-%m-%d").to_string()))
+            .map_or(end, |(_, end)| end);
+        return Ok(Some((start, end)));
     }
 
     if date.is_none() && time.is_none() && duration_min.is_none() {
