@@ -23,6 +23,21 @@ fn phonemes_are_joined_with_the_stops_put_back_without_a_space_before_them() {
     assert_eq!(assemble(vec![]), "");
 }
 
+/// The last letter of a clause was lost: `espeak-ng --stdin` drops the last sign of a text with no line end. With the real program.
+#[test]
+fn the_last_sound_of_a_clause_is_said() {
+    if !std::path::Path::new("/usr/bin/espeak-ng").exists() {
+        eprintln!("espeak-ng is not installed here: skipped");
+        return;
+    }
+    for (text, ends) in [("today", "A"), ("kitchen", "n"), ("minutes", "s"), ("dog", "ɡ"), ("calendar", "ɹ"), ("Open the calendar", "ɹ")] {
+        let ph = Espeak.phonemes(text).unwrap();
+        assert!(ph.ends_with(ends), "{text} -> {ph}");
+    }
+    let ph = Espeak.phonemes("I went today, then home.").unwrap();
+    assert!(ph.contains("A, ") && ph.ends_with("m."), "{ph}");
+}
+
 /// With the real program, where it is installed (the image has it): the signs that come out are all in the model's table.
 #[test]
 fn what_the_real_program_says_is_all_in_the_models_table() {

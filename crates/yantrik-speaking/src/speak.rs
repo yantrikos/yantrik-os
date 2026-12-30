@@ -1,5 +1,5 @@
 //! One sentence into sound: phonemes, pieces that fit the model, the model, silence off, pauses between.
-use crate::ids::{ids, ipa_to_kokoro};
+use crate::ids::ids;
 use crate::pcm::{join, to_pcm16, trim};
 use crate::pieces::{split, Cut, Measure, MAX_TOKENS};
 use crate::style::{Style, DIM};
@@ -29,7 +29,7 @@ pub trait Model {
 /// 16-bit mono at 24 kHz; empty when there was nothing to say (a text with no word in it).
 pub fn speak(text: &str, phonemizer: &dyn Phonemizer, style: &Style, model: &mut dyn Model) -> Result<Vec<u8>, Failed> {
     let pieces = split(text, &mut |piece: &str| {
-        let signs = ids(&ipa_to_kokoro(&phonemizer.phonemes(piece)?));
+        let signs = ids(&phonemizer.phonemes(piece)?);
         Ok(if signs.len() > MAX_TOKENS { Measure::TooLong } else { Measure::Fits(signs) })
     })
     .map_err(|cut| match cut {

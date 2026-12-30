@@ -30,8 +30,8 @@ impl Style {
         self.rows.len()
     }
 
-    /// The row for a sentence of this many signs (without the padding).
+    /// The row for a sentence of this many signs (without the padding): row `signs - 1`, as the reference has it.
     pub fn for_length(&self, signs: usize) -> &[f32; DIM] {
-        &self.rows[signs.min(self.rows.len() - 1)]
+        &self.rows[signs.saturating_sub(1).min(self.rows.len() - 1)]
     }
 }

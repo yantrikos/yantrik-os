@@ -74,30 +74,45 @@ fn signs_become_numbers_in_order_and_unknown_ones_are_left_out() {
     assert!(ids("").is_empty());
 }
 
+/// The vocabulary of a `config.json` of Kokoro: sign and number, read as JSON (a comma and a quote are signs too).
+fn vocab_of(text: &str) -> Vec<(char, i64)> {
+    let config: serde_json::Value = serde_json::from_str(text).unwrap();
+    config["vocab"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(sign, n)| {
+            let mut chars = sign.chars();
+            let (c, rest) = (chars.next().unwrap(), chars.next());
+            assert!(rest.is_none(), "one sign: {sign}");
+            (c, n.as_i64().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn the_vocabulary_of_a_config_is_read_as_json_with_the_comma_and_the_quote_as_signs() {
+    let config = "{\n  \"n_token\": 178,\n  \"vocab\": {\n    \";\": 1,\n    \",\": 3,\n    \"\\\"\": 11,\n    \"\\u0303\": 17,\n    \"\\\\\": 99,\n    \"a\": 43\n  }\n}";
+    let mut got = vocab_of(config);
+    got.sort();
+    assert_eq!(got, [('"', 11), (',', 3), (';', 1), ('\\', 99), ('a', 43), ('\u{303}', 17)]);
+}
+
 /// Needs `KOKORO_CONFIG`: the `config.json` of `hexgrad/Kokoro-82M` (or of its ONNX build). Not run in CI.
 #[test]
 #[ignore = "needs config.json of hexgrad/Kokoro-82M in KOKORO_CONFIG"]
 fn the_table_matches_the_models_config() {
     let text = std::fs::read_to_string(std::env::var("KOKORO_CONFIG").unwrap()).unwrap();
-    let vocab = &text[text.find("\"vocab\"").unwrap()..];
-    let body = &vocab[vocab.find('{').unwrap() + 1..];
-    let body = &body[..body.find('}').unwrap()];
-    // "sign": number, one per entry; a quote or backslash is escaped
-    let mut found = Vec::new();
-    for entry in body.split(",\n").flat_map(|l| l.split(", \"")) {
-        let Some((sign, n)) = entry.trim().rsplit_once("\":") else { continue };
-        let sign = sign.trim_start_matches('"').trim_start_matches(|c| c == '\n' || c == ' ' || c == '"');
-        let sign = match sign {
-            "\\\"" => '"',
-            "\\\\" => '\\',
-            s if s.starts_with("\\u") => char::from_u32(u32::from_str_radix(&s[2..6], 16).unwrap()).unwrap(),
-            s => s.chars().next().unwrap(),
-        };
-        found.push((sign, n.trim().trim_end_matches(',').parse::<i64>().unwrap()));
-    }
+    let mut found = vocab_of(&text);
     assert!(found.len() > 100, "{}", found.len());
     let mut ours: Vec<_> = VOCAB.to_vec();
     ours.sort();
     found.sort();
     assert_eq!(ours, found);
+}
+
+#[test]
+fn a_flap_is_a_t_for_american_english_as_the_reference_has_it() {
+    assert_eq!(ipa_to_kokoro("wˈɔːɾɚ"), "wˈɔTəɹ");
+    assert!(ids("T").len() == 1, "T is a sign of the table");
 }

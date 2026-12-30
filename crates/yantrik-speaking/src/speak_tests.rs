@@ -42,7 +42,7 @@ fn a_short_sentence_is_padded_styled_by_its_length_and_trimmed() {
     assert_eq!(model.asked.len(), 1);
     let (ids, row) = &model.asked[0];
     assert_eq!(ids, &[0, 43, 43, 43, 43, 43, 0], "the padding is number 0 at both ends");
-    assert_eq!(*row, 5.0, "the row is the number of signs, without the padding");
+    assert_eq!(*row, 4.0, "the row is the number of signs, without the padding, less one");
     let s = samples(&pcm);
     assert_eq!(s.len(), LEAD + 5 + TAIL, "a second of silence at each end is cut to what may stay");
     assert_eq!(s[LEAD], 16383);
@@ -67,6 +67,20 @@ fn a_sentence_over_510_signs_is_cut_and_every_word_is_said_with_a_pause_between_
     let signs: usize = model.asked.iter().map(|(ids, _)| ids.len() - 2).sum();
     let n = model.asked.len();
     assert_eq!(samples(&pcm).len(), signs + n * (LEAD + TAIL) + (n - 1) * PAUSE);
+}
+
+/// The phonemizer gives Kokoro's phonemes already (`Espeak` changes the IPA once): the worker does not change them again.
+#[test]
+fn the_phonemes_are_not_changed_a_second_time() {
+    struct Ready;
+    impl Phonemizer for Ready {
+        fn phonemes(&self, _: &str) -> Result<String, Failed> {
+            Ok("xr".into()) // `x` and `r` are signs of the table, and also what the changes of the IPA would turn into `k` and `ɹ`
+        }
+    }
+    let mut model = Echo::default();
+    speak("Hi", &Ready, &style(), &mut model).unwrap();
+    assert_eq!(model.asked[0].0, [0, 66, 60, 0]);
 }
 
 #[test]

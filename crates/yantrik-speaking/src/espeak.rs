@@ -55,7 +55,8 @@ impl Espeak {
             .map_err(|_| Failed::Phonemes)?;
         let mut stdin = child.stdin.take().ok_or(Failed::Phonemes)?;
         // On a thread of its own: a pipe that is full must not hold the worker.
-        let text = words.to_string();
+        // `espeak-ng --stdin` drops the last sign of a text that has no line end: the words go with one behind them.
+        let text = format!("{words}\n");
         let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
         let out = child.wait_with_output().map_err(|_| Failed::Phonemes)?;
         let _ = writer.join();

@@ -41,6 +41,8 @@ const CHANGES: &[(&str, &str)] = &[
     ("x", "k"),
     ("ç", "k"),
     ("ɐ", "ə"),
+    // The flap of American English ("water") is a `T` in the reference.
+    ("ɾ", "T"),
     ("ɬ", "l"),
 ];
 
