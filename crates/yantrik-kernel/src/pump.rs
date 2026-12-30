@@ -123,9 +123,8 @@ pub fn pump_with(conn: &Connection, now: f64, switches: Switches, adapter: &dyn 
         return cancelled(r, owed);
     }
     let fail = |mut r: Report, step: Step, e: &dyn std::fmt::Display| {
-        // What the system said may hold an address; it is for a debug log and no more.
-        tracing::debug!(?step, error = %e, "the pump stopped");
-        tracing::warn!(?step, "the pump stopped on a failed step");
+        // What the system said may hold an address: the log says of which kind, no more.
+        tracing::warn!(?step, kind = crate::kind::service_kind(&e.to_string()), "the pump stopped on a failed step");
         r.stop = Stop::Failed(step);
         r
     };

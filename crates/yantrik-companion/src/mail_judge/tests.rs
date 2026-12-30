@@ -10,6 +10,7 @@ use yantrik_brain::ingest::{take, Authenticated, Labels, Privacy, Sender, Signal
 
 use super::*;
 
+mod log;
 mod round3;
 mod round4;
 mod wanted_tests;
@@ -503,37 +504,6 @@ fn a_restart_loses_only_what_was_in_memory() {
 
 // ---- no word of a mail ------------------------------------------------------------------------------
 
-/// A subscriber at every level that writes what it hears to `sink`.
-fn log_all(sink: Arc<Mutex<Vec<u8>>>) -> impl tracing::Subscriber + Send + Sync {
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl tracing::Subscriber for Lines {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, e: &tracing::Event<'_>) {
-            struct V<'a>(&'a mut Vec<u8>);
-            impl tracing::field::Visit for V<'_> {
-                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                    use std::io::Write;
-                    let _ = write!(self.0, "{}={:?} ", f.name(), v);
-                }
-            }
-            let mut line = Vec::new();
-            e.record(&mut V(&mut line));
-            self.0.lock().unwrap().extend_from_slice(&line);
-            self.0.lock().unwrap().push(b'\n');
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-    Lines(sink)
-}
-
 /// Every cell of every table, as text.
 fn everything(c: &Connection) -> String {
     let tables: Vec<String> = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -561,9 +531,8 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     p.script("c", vec![Text::Failed]);
     p.script("d", vec![Text::Mail { subject: MARK.into(), body: MARK.into(), cut: false }]);
     p.answers(vec![Ans::Said(format!("not json {MARK}")), Ans::Failed]);
-    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
     let mut w = Wanted::default();
-    tracing::subscriber::with_default(log_all(log.clone()), || {
+    let ((), lines) = yantrik_log_catch::logged(|| {
         for n in 0..8 {
             w = round(&mem, &c, &p, noon() + n as f64);
         }
@@ -573,7 +542,9 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     });
     assert!(!w.cards.is_empty());
     assert!(p.asked.lock().unwrap().iter().any(|q| q.contains(MARK)), "the model is asked about it: that is the one place");
-    let logged = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let logged = lines.join("\n");
+    // The code writes no line at all for a model that fails or says nothing usable: that is checked, not assumed.
+    assert!(lines.is_empty(), "this run writes no line, and one that came would be new: {lines:?}");
     assert!(!logged.contains(MARK), "the log: {logged}");
     assert!(!format!("{w:?} {}", super::sync::params(&w, (1, 1))).contains(MARK), "the results: {w:?}");
     let tables = everything(&c);

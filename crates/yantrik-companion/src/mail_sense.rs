@@ -280,7 +280,7 @@ pub const MAIL_NAMESPACE: &str = "mail/";
 pub fn remove_unseen(conn: &Connection) -> Result<usize, ()> {
     // The judge's own rows (what was told, and the day's counts) go with what they were about.
     crate::mail_judge::clear(conn);
-    yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::debug!(error = %e, "mail sense: the unseen notes were not removed"))
+    yantrik_brain::ingest::remove_unseen(conn, MAIL_NAMESPACE).map_err(|e| tracing::warn!(kind = yantrik_kernel::store_kind(&e), "mail sense: the unseen notes were not removed"))
 }
 
 /// How a request reaches the companion worker at once, with no Think tick (the shell sets it: one command on
@@ -529,7 +529,7 @@ fn ensure() -> Result<(), ()> {
             None => Ok(()),
         };
     }
-    yantrik_ipc_transport::service::ensure("email").map_err(|e| tracing::debug!(error = %e, "mail sense: the service did not come up"))
+    yantrik_ipc_transport::service::ensure("email").map_err(|e| tracing::warn!(kind = yantrik_kernel::service_kind(&e), "mail sense: the service did not come up"))
 }
 
 /// `describe`, and only if it says the adapter is on, `sync`, with the 60 s timeout. No database.
@@ -562,9 +562,8 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
     let d = match a.describe() {
         Ok(d) => d,
         Err(e) => {
-            // The text is the system's: for a debug log at most.
-            tracing::debug!(error = %e, "mail sense: describe failed");
-            tracing::warn!("mail sense: the mail service could not be asked");
+            // The text is the system's and could quote the person's mail: the log says of which kind, no more.
+            tracing::warn!(kind = yantrik_kernel::service_kind(&e.0), "mail sense: the mail service could not be asked");
             keep(run, |s| s.trouble = true);
             return SyncOutcome::Failed;
         }
@@ -600,8 +599,7 @@ fn sync_on(door: &Door, run: u64, go: &dyn Fn() -> bool) -> SyncOutcome {
             }
         },
         Err(e) => {
-            tracing::debug!(error = %e, "mail sense: sync failed");
-            tracing::warn!("mail sense: a sync failed");
+            tracing::warn!(kind = yantrik_kernel::service_kind(&e.0), "mail sense: a sync failed");
             keep(run, |s| s.trouble = true);
             SyncOutcome::Failed
         }
@@ -653,13 +651,13 @@ fn pump_on(door: &Door, run: u64, gen: u64, conn: &Connection, now: f64, switche
 /// Is the service's index on? One `describe`. For the shell to settle its switch after a start.
 pub fn is_enabled() -> Result<bool, ()> {
     ensure()?;
-    Door::open(SYNC_TIMEOUT).adapter().describe().map(|d| d.enabled).map_err(|e| tracing::debug!(error = %e, "mail sense: describe failed"))
+    Door::open(SYNC_TIMEOUT).adapter().describe().map(|d| d.enabled).map_err(|e| tracing::warn!(kind = yantrik_kernel::service_kind(&e.0), "mail sense: describe failed"))
 }
 
 /// The switch in the service. Answers what the service now holds. Off clears its index.
 pub fn set_enabled(on: bool) -> Result<bool, ()> {
     ensure()?;
-    Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::debug!(error = %e, "mail sense: the switch was not set"))
+    Door::open(SYNC_TIMEOUT).set_enabled(on).map_err(|e| tracing::warn!(kind = yantrik_kernel::service_kind(&e.0), "mail sense: the switch was not set"))
 }
 
 /// How long the service may take to read one mail for the judge: it opens a connection to the mail server.
