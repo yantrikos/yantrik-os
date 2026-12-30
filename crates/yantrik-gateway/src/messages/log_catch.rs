@@ -36,8 +36,19 @@ impl Subscriber for Catch {
     fn exit(&self, _: &Id) {}
 }
 
+/// Two listeners that stay registered for as long as the tests run, and that no thread is told to log to.
+///
+/// A log line asks once whether anybody listens, and remembers it. While only one listener was ever registered, `tracing` asks the
+/// thread that reaches the line first: a test beside this one, with nobody listening, made the line silent for all, and the lines
+/// were missing here (main was red with it on 30 December). With two it asks every registered one.
+fn stay_awake() {
+    static AWAKE: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    AWAKE.get_or_init(|| [tracing::Dispatch::new(Catch::default()), tracing::Dispatch::new(Catch::default())]);
+}
+
 /// Run `f` and give back the lines it logged.
 pub(crate) fn logged<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    stay_awake();
     let catch = Catch::default();
     let out = tracing::subscriber::with_default(catch.clone(), f);
     let lines = catch.0.lock().unwrap().clone();
