@@ -81,7 +81,13 @@ def sync(path):
         os.close(fd)
 
 
-def swap(source, dest, files):
+def exchange_trees(source, dest):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, bytes(source), -100, bytes(dest), 2):
+        raise OSError(ctypes.get_errno(), "Cannot switch voice directories")
+
+
+def swap(source, dest, files, unchanged=lambda old: True):
     for name in files:
         sync(source / name)
     for parent in {Path(name).parent for name in files} - {Path(".")}:
@@ -91,14 +97,19 @@ def swap(source, dest, files):
     exchange = dest.exists()
     if exchange:
         safe(dest, True)
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.renameat2(-100, bytes(source), -100, bytes(dest), 2):
-            raise OSError(ctypes.get_errno(), "Cannot switch voice directories")
+        exchange_trees(source, dest)
     else:
         source.rename(dest)
     sync(dest.parent)
     sync(source.parent)
     if exchange:
+        # Writing our files to disk takes a while. A model that the person put
+        # in place meanwhile is in the old tree now: give it back, never delete it.
+        if not unchanged(source):
+            exchange_trees(source, dest)
+            sync(dest.parent)
+            sync(source.parent)
+            raise Pause(f"Voice files changed in {dest.name}. Check again.")
         shutil.rmtree(source)
 
 
@@ -229,6 +240,14 @@ def check_discard(root, files, *, staged):
         if not owned(root.name, name, digest, meta, files, recorded):
             raise Pause(f"Keeping custom voice files in {folder(root)}.")
     return recorded
+
+
+def same_tree(index, root, files, stamp):
+    # The files keep their inode and change time when their directory moves.
+    try:
+        return fingerprint(index, *inventory(root, files)) == stamp
+    except Pause:
+        return False
 
 
 class Models:
@@ -479,6 +498,12 @@ fetch_whole "$@" </dev/null
         self.guard()
         if self.index != sha(INDEX):
             raise Pause("The system was updated. Check the voice files again.")
+        # The receipt of an exchanged predecessor may still be in staging. It
+        # says nothing of the files that come now. Were it kept, a kill before
+        # the next mark would make our own files look like the person's.
+        for group in needed:
+            (self.state / group / MANAGED).unlink(missing_ok=True)
+            sync(self.state / group)
         # No active path changes until every file is complete and checked.
         for part, (dest, _, _) in tasks.items():
             part.replace(dest)
@@ -494,7 +519,8 @@ fetch_whole "$@" </dev/null
             if group in needed:
                 stage = self.state / group
                 mark(group, stage, files, self.state)
-                swap(stage, active, files)
+                swap(stage, active, files,
+                     lambda old: same_tree(self.index, old, files, current))
             else:
                 # Adopt an unmarked set only after verifying every file.
                 mark(group, active, files, self.state)
@@ -523,7 +549,7 @@ fetch_whole "$@" </dev/null
     def remove(self):
         # Preflight the entire operation. Never remove the first group before
         # discovering that a later group contains damaged or personal files.
-        plan, kept = [], []
+        plan, kept, stamps = [], [], {}
         for group, files in self.groups.items():
             active = self.root / group
             stage = self.state / group
@@ -531,10 +557,12 @@ fetch_whole "$@" </dev/null
                 if not os.path.lexists(root):
                     continue
                 try:
+                    if root == active:
+                        stamps[active] = fingerprint(self.index, *inventory(active, files))
                     check_discard(root, files, staged=root == stage)
                 except Pause:
                     kept.append(folder(root))
-            plan.append((active, stage))
+            plan.append((active, stage, files))
         if os.path.lexists(self.parts):
             safe(self.parts, True)
             for part in self.parts.iterdir():
@@ -543,11 +571,15 @@ fetch_whole "$@" </dev/null
                     raise Pause("Nothing removed. Unrecognised staged voice files.")
         if kept:
             raise Pause("Nothing removed. Custom, unsafe or damaged files in " + ", ".join(kept) + ".")
-        for active, stage in plan:
+        for active, stage, files in plan:
             if stage.exists():
                 shutil.rmtree(stage)
             if active.exists():
                 active.rename(stage)
+                # Checking every file takes seconds: see `swap`.
+                if not same_tree(self.index, stage, files, stamps.get(active)):
+                    stage.rename(active)
+                    raise Pause(f"Voice files changed in {active.name}. Check again.")
                 shutil.rmtree(stage)
         if self.parts.exists():
             shutil.rmtree(self.parts)

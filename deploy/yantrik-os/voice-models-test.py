@@ -558,6 +558,80 @@ class Tests(unittest.TestCase):
         self.assertEqual(seen, [file, file.parent, stage, self.active.parent])
         self.assertTrue((stage / "original").exists())
 
+    def marked(self, data=b"old bytes"):
+        # Our own earlier set, with its receipt, in the active place.
+        file = self.active / "config.json"
+        file.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        (self.active / voice.MANAGED).write_text(
+            f"yantrik-voice-v1 whisper\n{digest} config.json {file.stat().st_mtime_ns}\n")
+        return file
+
+    def staged(self):
+        self.models.prepare()
+        self.models.parts.mkdir(mode=0o700, exist_ok=True)
+
+    def during(self, moment, action):
+        # Does `action` once, the first time that `voice.<moment>` is reached.
+        real, once = getattr(voice, moment), []
+
+        def reached(*args, **kwargs):
+            if not once:
+                once.append(1)
+                action()
+            return real(*args, **kwargs)
+        return patch.object(voice, moment, side_effect=reached)
+
+    def fetch_here(self):
+        def fetch(url, part, digest, size, script):
+            part.write_bytes(DATA)
+        return (patch.object(self.models, "fetch", side_effect=fetch), patch.object(self.models, "guard"),
+                patch.object(voice, "INDEX", self.index),
+                patch.object(voice.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, voice.sha(self.index) + "\n", "")))
+
+    def test_model_put_in_place_while_ours_is_written_to_disk_survives(self):
+        file = self.active / "config.json"
+        self.staged()
+        for name, act in (("same name", lambda: file.write_bytes(b"mine, my own")),
+                          ("another name", lambda: (self.active / "extra.bin").write_bytes(b"mine too"))):
+            with self.subTest(name):
+                shutil.rmtree(self.active)
+                self.active.mkdir()
+                self.marked()
+                a, b, c, d = self.fetch_here()
+                # `swap` begins with a sync of each file of ours: that is where the seconds go.
+                with a, b, c, d, self.during("exchange_trees", act), self.assertRaises(voice.Pause) as pause:
+                    self.models.install("", "", "")
+                self.assertIn("changed in whisper", str(pause.exception))
+                self.assertIn(b"mine", b"".join(p.read_bytes() for p in self.active.iterdir()))
+                self.assertNotEqual(file.read_bytes(), DATA)
+
+    def test_model_put_in_place_while_remove_checks_survives(self):
+        file = self.marked()
+        self.staged()
+        with self.during("same_tree", lambda: (self.models.state / "whisper/config.json").write_bytes(b"mine, my own")):
+            with self.assertRaises(voice.Pause):
+                self.models.remove()
+        self.assertEqual(file.read_bytes(), b"mine, my own")
+
+    def test_two_kills_and_new_pins_do_not_turn_our_files_into_the_persons(self):
+        self.staged()
+        # First kill: right after an exchange, the marked predecessor lies in staging.
+        self.marked()
+        self.active.rename(self.models.state / "whisper")
+        # Second kill: our new file is moved in, its receipt is not written yet.
+        a, b, c, d = self.fetch_here()
+        with a, b, c, d, patch.object(voice, "mark", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.models.install("", "", "")
+        self.assertEqual((self.models.state / "whisper/config.json").read_bytes(), DATA)
+        # Then a release with another file: Download and Remove both go on.
+        self.index.write_text(f"{'0' * 64} 7 whisper/config.json https://invalid.invalid/file\n")
+        later = voice.Models(self.root, self.index)
+        voice.check_discard(later.state / "whisper", later.groups["whisper"], staged=True)
+        later.remove()
+        self.assertFalse((later.state / "whisper").exists())
+
     def test_unsafe_parts_and_progress_are_refused(self):
         self.serve()
         self.models.prepare()
