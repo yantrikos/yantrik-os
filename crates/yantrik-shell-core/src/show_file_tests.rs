@@ -145,3 +145,24 @@ fn the_page_types_are_the_types_of_the_one_table_the_three_readers_share() {
     let types: Vec<String> = PAGE_TYPES.iter().map(|t| format!("\"{t}\"")).collect();
     assert!(table.contains(&format!("\"types\": [{}]", types.join(", "))), "{table}");
 }
+
+#[test]
+fn a_percent_dot_or_an_invisible_character_makes_an_odd_name_and_a_plain_one_does_not() {
+    for odd in ["a%2e.html", "a%2E.html", "index%2ehtml", "a\u{200b}.html", "a\u{202e}lmth.x", "a\u{feff}.html", "a\u{7}.html", "a\u{0}b.html", "~/site/a\u{200d}/x.html"] {
+        assert!(odd_name(odd).is_some(), "{odd:?}");
+    }
+    for plain in ["new-year-countdown.html", "caf\u{e9}.html", "100% done.html", "a%20b.html", "a.b.c.svg", "~/site/index.html", "\u{65e5}\u{672c}.html"] {
+        assert_eq!(odd_name(plain), None, "{plain:?}");
+    }
+}
+
+#[test]
+fn the_cards_line_and_the_answer_say_what_a_served_page_is() {
+    assert_eq!(PAGE_CARD_LINE, "Opens in your browser. The page can show the pictures beside it and can take you to another address by itself.");
+    let a = apps();
+    let page = open("site.html", PLAIN, Handler::Browser, &a).unwrap();
+    assert!(page.answer.contains("The address lives until the desktop restarts, or until 16 newer pages were shown; then show it again."), "{}", page.answer);
+    for (name, handler) in [("shot.png", Handler::ImageViewer), ("notes.md", Handler::TextEditor)] {
+        assert!(!open(name, PLAIN, handler, &a).unwrap().answer.contains("address"), "{name} has no address");
+    }
+}

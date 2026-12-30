@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 yantrik-address-place = { path = "../yantrik-address-place" }
+yantrik-local-peer = { workspace = true }
 tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "macros"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn fresh_dir() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
@@ -96,10 +96,10 @@ fn a_page_and_what_is_beside_it_are_served_with_the_safe_headers() {
     assert_eq!(page.body, b"<h1>hi</h1>");
     assert_eq!(page.header("content-type").unwrap().split(';').next().unwrap(), "text/html");
     for (name, value) in [
-        ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'"),
+        ("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; sandbox allow-scripts"),
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "no-referrer"),
-        ("Cross-Origin-Resource-Policy", "same-origin"),
+        ("Cross-Origin-Resource-Policy", "cross-origin"),
         ("X-DNS-Prefetch-Control", "off"),
         ("Cache-Control", "no-store"),
     ] {
@@ -264,4 +264,183 @@ fn a_head_that_does_not_come_is_dropped_and_eight_at_once_is_the_limit() {
     let n = slow[0].read(&mut buf).unwrap_or(0);
     assert!(n == 0 || String::from_utf8_lossy(&buf[..n]).contains(" 408"), "a head that never comes ends the connection");
     assert_eq!(get_path(port, &path_of(&url)).status, 200, "and the places are free again");
+}
+
+fn me() -> u32 {
+    unsafe { libc::getuid() }
+}
+
+/// What a connection gets when it is let go with no answer: nothing at all.
+fn silence(port: u16, path: &str) -> usize {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let _ = s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes());
+    let mut all = Vec::new();
+    let _ = s.read_to_end(&mut all);
+    all.len()
+}
+
+fn big_file(dir: &Path, name: &str) {
+    std::fs::write(dir.join(name), vec![7u8; 64 << 20]).unwrap();
+}
+
+#[test]
+fn only_a_page_is_shown_and_a_pdf_does_not_put_the_folder_behind_an_address() {
+    let dir = fresh_dir();
+    for name in ["bill.pdf", "pic.png", "notes.txt", "song.mp3", "data.json", "page.xml"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    std::fs::write(dir.join("tax.txt"), "secret").unwrap();
+    let place = PagePlace::new();
+    for name in ["bill.pdf", "pic.png", "notes.txt", "song.mp3", "data.json", "page.xml"] {
+        assert!(place.show(&dir, name, allow()).is_err(), "{name} is not a page");
+    }
+    assert_eq!(place.port(), None, "no listener, no address, for a file that is not a page");
+    for name in ["a.html", "b.HTM", "c.svg"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+        assert!(place.show(&dir, name, allow()).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn a_named_pipe_in_the_folder_does_not_stop_the_server() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("index.html"), "x").unwrap();
+    let fifo = std::ffi::CString::new(dir.join("pipe").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let place = PagePlace::new();
+    let url = place.show(&dir, "index.html", allow()).unwrap();
+    let port = place.port().unwrap();
+    let d = base(&path_of(&url));
+    let started = Instant::now();
+    let askers: Vec<_> = (0..8).map(|_| { let d = d.clone(); std::thread::spawn(move || send(port, &format!("GET {d}/pipe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).status) }).collect();
+    for a in askers {
+        assert_eq!(a.join().expect("the pipe is answered"), 404, "not a regular file");
+    }
+    assert_eq!(get_path(port, &path_of(&url)).status, 200, "and the page itself still gets its answer");
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn showing_a_pipe_as_the_page_is_refused_at_once_and_does_not_wait_for_a_writer() {
+    let dir = fresh_dir();
+    let fifo = std::ffi::CString::new(dir.join("pipe.html").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let folder = dir.clone();
+    std::thread::spawn(move || drop(tx.send(PagePlace::new().show(&folder, "pipe.html", allow()))));
+    let said = rx.recv_timeout(Duration::from_secs(3)).expect("the show does not wait on a pipe");
+    assert!(said.is_err());
+}
+
+#[test]
+fn the_place_among_the_eight_is_given_back_also_after_a_panic() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("index.html"), "x").unwrap();
+    std::fs::write(dir.join("boom.png"), "x").unwrap();
+    let place = PagePlace::new();
+    let may: MayServe = Arc::new(|p: &Path| if p.ends_with("boom.png") { panic!("the caller's rule fell over") } else { Ok(()) });
+    let url = place.show(&dir, "index.html", may).unwrap();
+    let port = place.port().unwrap();
+    let d = base(&path_of(&url));
+    for _ in 0..10 {
+        silence(port, &format!("{d}/boom.png"));
+    }
+    assert_eq!(get_path(port, &path_of(&url)).status, 200, "ten panics did not use up the eight places");
+}
+
+#[test]
+fn only_a_connection_of_the_same_account_is_answered() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("a.html"), "x").unwrap();
+    for (name, owner) in [("another account", (|_, _| Some(unsafe { libc::getuid() } + 1)) as OwnerOf), ("an owner that cannot be found", |_, _| None)] {
+        let place = PagePlace::new().with_owner(owner);
+        let url = place.show(&dir, "a.html", allow()).unwrap();
+        assert_eq!(silence(place.port().unwrap(), &path_of(&url)), 0, "{name}: no answer, not even a refusal");
+    }
+    let same = PagePlace::new().with_owner(|_, _| Some(unsafe { libc::getuid() }));
+    let url = same.show(&dir, "a.html", allow()).unwrap();
+    assert_eq!(get_path(same.port().unwrap(), &path_of(&url)).status, 200);
+}
+
+#[test]
+fn the_real_lookup_finds_this_account_on_this_machine() {
+    let (_p, _d, url, port) = shown(&[("a.html", "x")], "a.html");
+    assert_eq!(get_path(port, &path_of(&url)).status, 200, "a connection of ours is answered by the kernel's own table");
+    let _ = me();
+}
+
+#[test]
+fn eight_readers_that_take_nothing_do_not_hold_the_place() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("index.html"), "x").unwrap();
+    big_file(&dir, "big.mp4");
+    let place = PagePlace::with_limits(Limits { head: Duration::from_secs(10), stall: Duration::from_millis(300), total: Duration::from_secs(60) });
+    let url = place.show(&dir, "index.html", allow()).unwrap();
+    let port = place.port().unwrap();
+    let d = base(&path_of(&url));
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET {d}/big.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+        held.push(s);
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(get_path(port, &path_of(&url)).status, 200, "a write that makes no progress ends, and the page is answered");
+    drop(held);
+}
+
+#[test]
+fn one_connection_may_take_only_so_long_in_all() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("index.html"), "x").unwrap();
+    big_file(&dir, "big.mp4");
+    let place = PagePlace::with_limits(Limits { head: Duration::from_secs(10), stall: Duration::from_secs(5), total: Duration::from_millis(600) });
+    let url = place.show(&dir, "index.html", allow()).unwrap();
+    let port = place.port().unwrap();
+    let d = base(&path_of(&url));
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.write_all(format!("GET {d}/big.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).unwrap();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut got = 0usize;
+    let slow_until = Instant::now() + Duration::from_millis(1400);
+    while Instant::now() < slow_until {
+        got += s.read(&mut chunk).unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    loop {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    assert!(got < 64 << 20, "the connection was ended after its time, with {got} of 67108864 bytes read");
+}
+
+#[test]
+fn nothing_is_answered_while_private_mode_or_the_lock_shuts_the_place() {
+    let dir = fresh_dir();
+    std::fs::write(dir.join("a.html"), "x").unwrap();
+    let place = PagePlace::new();
+    let url = place.show(&dir, "a.html", allow()).unwrap();
+    let port = place.port().unwrap();
+    let shut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = shut.clone();
+    place.shut_when(Arc::new(move || flag.load(Ordering::SeqCst)));
+    assert_eq!(get_path(port, &path_of(&url)).status, 200);
+    shut.store(true, Ordering::SeqCst);
+    assert_eq!(silence(port, &path_of(&url)), 0, "shut: no answer at all");
+    shut.store(false, Ordering::SeqCst);
+    assert_eq!(get_path(port, &path_of(&url)).status, 200, "and it goes on after");
+}
+
+#[test]
+fn a_name_with_an_invisible_character_or_a_percent_dot_is_not_shown_or_served() {
+    let dir = fresh_dir();
+    let place = PagePlace::new();
+    for name in ["a%2e.html", "a%2E.html", "a\u{200b}.html", "a\u{202e}lmth.x", "a\u{7}.html"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+        assert!(place.show(&dir, name, allow()).is_err(), "{name:?}");
+    }
 }

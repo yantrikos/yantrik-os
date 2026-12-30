@@ -47,6 +47,20 @@ struct Page {
     may: MayServe,
 }
 
+/// Whether the place answers nothing now (Private mode, the lock).
+pub type Shut = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Who owns the other end of a connection, as `(peer, ours)`.
+pub type OwnerOf = fn(SocketAddr, SocketAddr) -> Option<u32>;
+
+/// How long a connection may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub head: Duration,
+    pub stall: Duration,
+    pub total: Duration,
+}
+
 struct Listening {
     port: u16,
     pages: Mutex<VecDeque<Page>>,
@@ -57,6 +71,9 @@ struct Listening {
 /// The one small server of a shell.
 pub struct PagePlace {
     head_time: Duration,
+    limits: Limits,
+    owner: OwnerOf,
+    shut: Arc<Mutex<Option<Shut>>>,
     listening: Mutex<Option<Arc<Listening>>>,
 }
 
@@ -79,7 +96,24 @@ impl PagePlace {
 
     /// As [`PagePlace::new`], waiting `head_time` for a request head.
     pub fn with_head_time(head_time: Duration) -> Self {
-        PagePlace { head_time, listening: Mutex::new(None) }
+        PagePlace { head_time, limits: Limits { head: head_time, stall: Duration::from_secs(30), total: Duration::from_secs(3600) }, owner: |_, _| Some(unsafe { libc::getuid() }), shut: Arc::new(Mutex::new(None)), listening: Mutex::new(None) }
+    }
+
+    /// As [`PagePlace::new`], with these limits.
+    pub fn with_limits(limits: Limits) -> Self {
+        PagePlace { limits, ..Self::with_head_time(limits.head) }
+    }
+
+    /// As [`PagePlace::new`], asking `owner` who is on the other end.
+    pub fn with_owner(self, owner: OwnerOf) -> Self {
+        PagePlace { owner, ..self }
+    }
+
+    /// Answer nothing while `shut` says so.
+    pub fn shut_when(&self, shut: Shut) {
+        if let Ok(mut slot) = self.shut.lock() {
+            *slot = Some(shut);
+        }
     }
 
     /// The port it listens on, once a page has been shown.

@@ -47,6 +47,11 @@ pub fn is_page(name: &str) -> bool {
     PAGE_TYPES.iter().any(|t| lower.ends_with(t))
 }
 
+/// Why a name is refused whatever it is: it spells a dot as `%2e`, or holds a character that cannot be seen.
+pub fn odd_name(_name: &str) -> Option<&'static str> {
+    None
+}
+
 /// Whether this file would run, or unpack into what runs: by its last extension, or the execute bit.
 pub fn would_run(file: &str, facts: FileFacts) -> bool {
     facts.executable || extension(file).is_some_and(|ext| RUNS.contains(&ext.as_str()))

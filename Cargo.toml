@@ -62,6 +62,8 @@ members = [
     "crates/yantrik-mind-view-title",
     # The one way out for the mind account: a CONNECT proxy by the person's policy.
     "crates/yantrik-address-place",
+    # Who owns the other end of a loopback connection: the egress proxy and the shell's page server (#2153).
+    "crates/yantrik-local-peer",
     "crates/yantrik-egress",
     "crates/yantrik-web-search",
     # The one checked way to fetch an address for somebody else: companion, Studio, Downloads (#2049).
@@ -252,6 +254,7 @@ yantrik-service-sdk = { path = "crates/yantrik-service-sdk" }
 yantrik-surface = { path = "crates/yantrik-surface" }
 yantrik-app-runtime = { path = "crates/yantrik-app-runtime" }
 yantrik-shown-address = { path = "crates/yantrik-shown-address" }
+yantrik-local-peer = { path = "crates/yantrik-local-peer" }
 yantrik-offline = { path = "crates/yantrik-offline" }
 yantrik-browser-ports = { path = "crates/yantrik-browser-ports" }
 yantrik-app-build = { path = "frameworks/yantrik-app-build" }

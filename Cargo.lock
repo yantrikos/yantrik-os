@@ -11538,6 +11538,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yantrik-address-place",
+ "yantrik-local-peer",
 ]
 
 [[package]]
@@ -11758,6 +11759,13 @@ dependencies = [
  "yantrik-brain",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
+]
+
+[[package]]
+name = "yantrik-local-peer"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -12134,7 +12142,9 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "tracing",
+ "yantrik-invisible",
  "yantrik-ipc-contracts",
+ "yantrik-local-peer",
 ]
 
 [[package]]
