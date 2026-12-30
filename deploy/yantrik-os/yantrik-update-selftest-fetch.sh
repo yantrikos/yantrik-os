@@ -33,7 +33,8 @@ class H(http.server.BaseHTTPRequestHandler):
         nth = len(open(f"{d}/{name}.count").readlines())
         if name == "changes" and nth > 1:
             body = whole[::-1]
-        if name == "lost" and at and not os.path.exists(d + "/online"):
+        if ((name == "lost" and at and not os.path.exists(d + "/online"))
+                or (name == "ignores" and os.path.exists(d + "/offline"))):
             self.send_error(503)
             return
         if name == "gone" or (name == "norange" and at) or at >= len(body):
@@ -41,6 +42,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if name == "ignores":
+            at = 0  # HTTP 200 with the whole body despite Range gives curl 33
         self.send_response(206 if at else 200)
         if at:
             self.send_header("Content-Range", f"bytes {at}-{len(body) - 1}/{len(body)}")
@@ -112,6 +115,18 @@ selftest_fetch() {
   is "only a complete bad file starts over" "0 whole" "$(get bad 1 "$d/whole" 3000000)"
   is "a completed file needs no network" "0 whole" "$(get bad 1 "$d/whole" 3000000)"
   is "... downloaded just once" "1" "$(wc -l < "$d/bad.count")"
+  head -c 2000 "$d/whole" > "$d/ignores.out"
+  is "first ignored Range preserves a partial" "33 not" "$(get ignores 1 "$d/whole" 3000000)"
+  is "... still has the same bytes" "2000" "$(stat -c %s "$d/ignores.out")"
+  is "second ignored Range starts from zero" "0 whole" "$(get ignores 1 "$d/whole" 3000000)"
+  is "... once per Resume before the fresh request" "2000 2000 0" "$(paste -sd ' ' "$d/ignores.count")"
+  is "... clears the refusal" "gone" "$([ -e "$d/ignores.out.refused" ] || echo gone)"
+  head -c 2000 "$d/whole" > "$d/ignores.out"
+  get ignores 1 "$d/whole" 3000000 >/dev/null
+  touch "$d/offline"
+  is "network failure between refusals" "22 not" "$(get ignores 1 "$d/whole" 3000000)"
+  rm "$d/offline"
+  is "... resets the count" "33 not" "$(get ignores 1 "$d/whole" 3000000)"
   # The harness setup's own.
   common="$(dirname "$SELF_PATH")/../../harnesses/lib/install/common.sh"
   if [ -f "$common" ]; then

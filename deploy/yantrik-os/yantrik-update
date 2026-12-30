@@ -1236,8 +1236,9 @@ cmd_verify_pending() {
   return "$rc"
 }
 
-# With an expected size (voice), keep incomplete files across invocations, even
-# if the server refuses Range. Only discard a complete file with a bad hash.
+# With an expected size (voice), keep partial files across invocations. Only
+# restart after two consecutive Resume actions get CURLE_RANGE_ERROR (33)
+# or a complete file has the wrong hash. A disconnect never counts as 33.
 # fetch_whole <url> <file> <sha256> [size]: without size, from zero. A connection that crawls
 # (under 100 KB/s for 20 seconds: some stay so to their end while the next one is fast, #2161) or breaks off is
 # given up for a new one, which goes on where it stopped. After four of them, or when one brought nothing, once
@@ -1246,10 +1247,17 @@ cmd_verify_pending() {
 # may call a success) is fetched once more from zero. The caller judges the sum.
 fetch_whole() {
   local url="$1" out="$2" sum="$3" size="${4:-}" actual had=0 has rc=0 _
+  local saved=0 refused=0
   local -a retry=(--retry 2)
   if [ -n "$size" ]; then
     retry=() # curl's internal retries can rewind the output on a transient error
     had="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    if [ -e "$out.refused" ] || [ -L "$out.refused" ]; then
+      [ -f "$out.refused" ] && [ ! -L "$out.refused" ] || return 1
+      refused=1
+      rm -f "$out.refused" || return 1
+    fi
+    saved="$had"
     [ "$had" -le "$size" ] || return 65
     if [ "$had" -eq "$size" ]; then
       actual="$(sha256sum < "$out")" || return 1
@@ -1263,6 +1271,17 @@ fetch_whole() {
   for _ in 1 2 3 4; do
     rc=0
     curl -fL --connect-timeout 15 --speed-limit 100000 --speed-time "${FETCH_PATIENCE:-20}" -C - -o "$out" "$url" || rc=$?
+    if [ -n "$size" ] && [ "$rc" = 33 ] && [ "$saved" -gt 0 ] && [ "$saved" = "$had" ]; then
+      # Count separate invocations, never two internal curl attempts.
+      if [ "$refused" = 0 ]; then
+        ( set -C; : > "$out.refused" ) || return 1
+        return 33
+      fi
+      rm -f "$out" || return 1
+      had=0
+      saved=0
+      continue
+    fi
     case "$rc" in 0|23) break ;; esac
     has="$(stat -c %s "$out" 2>/dev/null || echo 0)"
     [ "$has" -gt "$had" ] || break

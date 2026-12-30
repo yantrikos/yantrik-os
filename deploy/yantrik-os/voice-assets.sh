@@ -42,6 +42,9 @@ sdk() {
 case "${1:-}" in
     sdk) sdk ;;
     image|base|publish|stage)
+        # Whole seconds survive both squashfs and release tar archives.
+        stamp="$(date +%s)"
+        declare -A records=()
         while read -r digest size path url; do
             if [[ "$1" == base && "$path" != whisper/* ]]; then continue; fi
             [[ "$digest" =~ ^[a-f0-9]{64}$ && "$size" =~ ^[0-9]{1,9}$ &&
@@ -51,7 +54,11 @@ case "${1:-}" in
             checked "$digest" "$url"
             test "$(stat -c %s "$cache/$digest")" = "$size"
             case "$1" in
-                base|image) install -Dm0644 "$cache/$digest" "$2/$path" ;;
+                base|image)
+                    install -Dm0644 "$cache/$digest" "$2/$path"
+                    touch -d "@$stamp" "$2/$path"
+                    group="${path%%/*}"
+                    records[$group]+="$digest ${path#*/} ${stamp}000000000"$'\n' ;;
                 stage) install -m0644 "$cache/$digest" "$2/voice-$digest" ;;
                 publish)
                     if [[ "$(curl -q -fsS --max-time 15 "https://releases.yantrikos.com/$2/voice-$digest.sha256" | cut -d' ' -f1 || :)" != "$digest" ]]; then
@@ -59,6 +66,14 @@ case "${1:-}" in
                         "$here/publish.sh" voice "$2" "$work/voice-$digest" </dev/null
                     fi ;;
             esac
-        done < "$here/voice-models.list" ;;
+        done < "$here/voice-models.list"
+        # Same record as voice-models.py:receipt. Mark only after all the
+        # selected inputs have been verified and installed.
+        for group in "${!records[@]}"; do
+            tmp="$(mktemp "$2/$group/.receipt.XXXXXXXX")"
+            printf 'yantrik-voice-v1 %s\n%s' "$group" "${records[$group]}" > "$tmp"
+            chmod 0644 "$tmp"
+            mv -fT "$tmp" "$2/$group/.yantrik-voice"
+        done ;;
     *) echo "usage: $0 sdk | image MODELS | base MODELS | stage DIR | publish CHANNEL" >&2; exit 2 ;;
 esac

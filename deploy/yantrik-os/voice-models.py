@@ -14,6 +14,23 @@ import tempfile
 from contextlib import contextmanager
 
 INDEX = Path(__file__).with_name("voice-models.list")
+MANAGED = ".yantrik-voice"
+# Append each pin here before changing voice-models.list (see voice-models.md).
+# A known old digest permits replacement at that path only. It never authorizes
+# a download, which still needs the current signed index and exact hash.
+PREDECESSORS = (
+    ("parakeet/decoder.int8.onnx", "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+    ("parakeet/encoder.int8.onnx", "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
+    ("parakeet/joiner.int8.onnx", "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+    ("parakeet/tokens.txt", "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+    ("whisper/config.json", "a153c53883a6799b6f056b4a8d1a515c9926d03994682ba88a7616618d7da0c1"),
+    ("whisper/model.safetensors", "07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b"),
+    ("whisper/tokenizer.json", "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+    ("kokoro/model_uint8.onnx", "6607a397d77b8514065420b7c1e7320117f7aabfdb45ce15f0050c5b0fe75aea"),
+    ("kokoro/voices/af_heart.bin", "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b"),
+    ("whisper/config.json", "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98"),
+    ("whisper/model.safetensors", "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"),
+)
 RESERVE = 3_000_000_000
 NAMES = {"parakeet": "Parakeet", "whisper": "Whisper base", "kokoro": "Kokoro"}
 
@@ -90,10 +107,36 @@ def matches(path, digest, size):
             and path.stat().st_size == size and sha(path) == digest)
 
 
+def is_part(path):
+    return re.fullmatch(r"[a-f0-9]{64}(?:\.refused)?", path.name)
+
+
+def receipt(group, root, files):
+    # An inexpensive change detector for About. Only install decides whether
+    # the bytes are good, by comparing hashes against the signed index.
+    lines = [f"yantrik-voice-v1 {group}\n"]
+    for name, (digest, _) in files.items():
+        lines.append(f"{digest} {name} {(root / name).stat().st_mtime_ns}\n")
+    return "".join(lines).encode("ascii")
+
+
+def mark(group, root, files, state):
+    previous = check_tree(root, files)
+    record = receipt(group, root, files)
+    if record == previous:
+        return
+    with tempfile.NamedTemporaryFile(dir=state, delete=False) as tmp:
+        tmp.write(record)
+        os.fchmod(tmp.fileno(), 0o644)
+    os.replace(tmp.name, root / MANAGED)
+    sync(root / MANAGED)
+    sync(root)
+
+
 def check_tree(root, files):
     # Refuse custom directories, unexpected entries and symlinks, including
     # intermediate components. Only replace or remove an OS model directory.
-    expected = {root / f for f in files}
+    expected = {root / f for f in files} | {root / MANAGED}
     dirs = {p.parent for p in expected} | {root}
     safe(root, True)
     for directory_path in dirs:
@@ -105,6 +148,18 @@ def check_tree(root, files):
             if p not in expected and p not in dirs:
                 raise Pause("Keeping custom voice files in " + root.name + ".")
             safe(p, p in dirs)
+    marker = root / MANAGED
+    if not marker.exists():
+        return None
+    with marker.open("rb") as source:
+        record = source.read(8193)
+    lines = record.splitlines(keepends=True)
+    if (len(record) > 8192 or len(lines) < 2
+            or lines[0] != f"yantrik-voice-v1 {root.name}\n".encode()
+            or not all(re.fullmatch(rb"[0-9a-f]{64} (?:voices/)?[a-z][a-z0-9_.-]* -?[0-9]{1,20}\n", line)
+                       for line in lines[1:])):
+        raise Pause("Unrecognised voice marker in " + root.name + ".")
+    return record
 
 
 class Models:
@@ -144,7 +199,7 @@ class Models:
                 needed[group] = files
                 continue
             try:
-                check_tree(active, files)
+                managed = check_tree(active, files)
             except Pause:
                 kept.append(group)
                 continue
@@ -159,24 +214,22 @@ class Models:
                     meta = path.stat()
                     stamp.update(f"{name}:{meta.st_ino}:{meta.st_size}:{meta.st_ctime_ns};".encode())
                     present[name] = meta.st_size
-            if not verify and os.path.lexists(marker):
+            if not verify and not managed and os.path.lexists(marker):
                 safe(marker)
                 with marker.open("rb") as source:
                     if source.read(33) == stamp.digest():
                         kept.append(group)
                         continue
             complete = all(present.get(f) == size for f, (_, size) in files.items())
+            if not verify and complete:
+                complete = managed == receipt(group, active, files)
             if verify:
-                legacy = {
-                    "config.json": "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98",
-                    "model.safetensors": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
-                } if group == "whisper" else {}
                 custom = False
                 for name, size in present.items():
                     digest = sha(active / name) if size <= 700_000_000 else None
                     if digest != files[name][0]:
                         complete = False
-                        if not digest or digest != legacy.get(name):
+                        if not managed and (f"{group}/{name}", digest) not in PREDECESSORS:
                             custom = True
                             break
                 if custom:
@@ -354,9 +407,37 @@ fetch_whole "$@" </dev/null
         # No active path changes until every file is complete and checked.
         for part, (dest, _, _) in tasks.items():
             part.replace(dest)
-        for group, files in needed.items():
-            swap(self.state / group, self.root / group, files)
+        for group, files in self.groups.items():
+            if group in kept:
+                continue
+            if group in needed:
+                stage = self.state / group
+                mark(group, stage, files, self.state)
+                swap(stage, self.root / group, files)
+            else:
+                # Adopt an unmarked set only after verifying every file.
+                mark(group, self.root / group, files, self.state)
+        self.cleanup(kept)
         self.ready(kept)
+
+    def cleanup(self, kept):
+        # A kill between exchange and deletion leaves the predecessor in
+        # private staging. Recheck the active set first, even on a no-op run.
+        for group, files in self.groups.items():
+            stage = self.state / group
+            if group in kept or not os.path.lexists(stage):
+                continue
+            check_tree(stage, files)
+            sync(self.root)
+            sync(self.state)
+            shutil.rmtree(stage)
+        # A custom group might be temporary. Keep any resumable bytes for
+        # its current pins, even when another group installed successfully.
+        reserved = {digest for group in kept for digest, _ in self.groups[group].values()}
+        for part in self.parts.iterdir():
+            if is_part(part) and part.stem not in reserved and stat.S_ISREG(part.lstat().st_mode):
+                safe(part)
+                part.unlink()
 
     def remove(self):
         # Preflight the entire operation. Never remove the first group before
@@ -369,8 +450,8 @@ fetch_whole "$@" </dev/null
                 if os.path.lexists(stage):
                     check_tree(stage, files)
                 if os.path.lexists(active):
-                    check_tree(active, files)
-                    if not all(matches(active / f, *spec) for f, spec in files.items()):
+                    managed = check_tree(active, files)
+                    if not managed and not all(matches(active / f, *spec) for f, spec in files.items()):
                         kept.append(group)
                 plan.append((active, stage))
             except Pause:
@@ -379,7 +460,7 @@ fetch_whole "$@" </dev/null
             safe(self.parts, True)
             for part in self.parts.iterdir():
                 safe(part)
-                if not re.fullmatch("[a-f0-9]{64}", part.name):
+                if not is_part(part):
                     raise Pause("Nothing removed. Unrecognised staged voice files.")
         if kept:
             raise Pause("Nothing removed. Custom, unsafe or damaged files in " + ", ".join(kept) + ".")

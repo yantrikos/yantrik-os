@@ -35,6 +35,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         offset = int(self.headers.get("Range", "bytes=0-")[6:-1])
+        if getattr(self.server, "ignore_range", False):
+            offset = 0
         self.send_response(206 if offset else 200)
         self.send_header("Content-Length", str(len(data) - offset))
         if offset:
@@ -241,6 +243,91 @@ class Tests(unittest.TestCase):
         self.assertIn("ready=", self.command("install"))
         self.assertEqual(self.http.requests[-1][1], "bytes=32768-")
 
+    def test_two_separate_resume_refusals_restart_the_signed_transfer(self):
+        self.serve()
+        self.models.prepare()
+        self.part.parent.mkdir()
+        self.part.write_bytes(DATA[:5000])
+        self.http.ignore_range = True
+        self.assertIn("interrupted", self.command("install", False))
+        self.assertEqual(self.part.read_bytes(), DATA[:5000])
+        self.assertIn("ready=", self.command("install"))
+        self.assertEqual([r for url, r in self.http.requests if url.endswith(SHA)],
+                         ["bytes=5000-", "bytes=5000-", None])
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
+        self.assertFalse(list(self.part.parent.iterdir()))
+
+    def test_marked_damage_offers_repair_and_can_be_removed(self):
+        self.serve()
+        self.command("install")
+        file = self.active / "config.json"
+        damaged = b"!" + DATA[1:]
+        file.write_bytes(damaged)
+        self.assertIn("offer=", self.command("status"))
+        self.http.model = damaged
+        self.assertIn("verification", self.command("install", False))
+        self.assertEqual(file.read_bytes(), damaged)
+        self.http.model = DATA
+        self.assertIn("ready=", self.command("install"))
+        self.assertEqual(file.read_bytes(), DATA)
+        self.assertIn("ready=", self.command("status"))
+        file.write_bytes(b"cut short")
+        self.command("remove")
+        self.assertFalse(self.active.exists())
+
+    def test_marker_does_not_authorize_unexpected_files_or_links(self):
+        self.serve()
+        self.command("install")
+        foreign = self.active / "mine"
+        foreign.touch()
+        self.assertIn("custom", self.command("install"))
+        self.assertIn("Nothing removed", self.command("remove", False))
+        foreign.unlink()
+        file = self.active / "config.json"
+        file.unlink()
+        file.symlink_to(self.index)
+        self.assertIn("custom", self.command("install"))
+        self.assertTrue(file.is_symlink())
+        self.assertIn("Nothing removed", self.command("remove", False))
+
+    def test_incomplete_or_linked_marker_does_not_claim_a_custom_directory(self):
+        self.serve()
+        file = self.active / "config.json"
+        file.write_bytes(b"personal")
+        marker = self.active / ".yantrik-voice"
+        marker.write_bytes(b"yantrik-voice-v1 whisper\ninvalid\n")
+        self.assertIn("custom", self.command("install"))
+        marker.unlink()
+        marker.symlink_to(self.index)
+        self.assertIn("Nothing removed", self.command("remove", False))
+        self.assertEqual(file.read_bytes(), b"personal")
+        self.assertEqual(voice.sha(self.index), self.models.index)
+
+    def test_recovery_cleans_exchanged_tree_and_stale_parts_only_on_success(self):
+        self.serve()
+        self.command("install")
+        old = self.models.state / "whisper"
+        shutil.copytree(self.active, old)
+        (old / "config.json").write_bytes(b"predecessor")
+        stale = self.part.parent / ("b" * 64)
+        stale.write_bytes(b"partial")
+        stale.with_suffix(".refused").touch()
+        other = self.part.parent / "unrelated"
+        other.touch()
+        link = self.part.parent / ("c" * 64)
+        link.symlink_to(self.index)
+        signed = self.http.manifest
+        self.http.manifest = b"invalid"
+        self.command("install", False)
+        self.assertTrue(old.exists() and stale.exists())
+        self.http.manifest = signed
+        self.assertIn("ready=", self.command("install"))
+        self.assertFalse(old.exists())
+        self.assertEqual(set(self.part.parent.iterdir()), {other, link})
+        self.assertEqual(voice.sha(self.index), self.models.index)
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
+        self.assertEqual(sum(url.endswith(SHA) for url, _ in self.http.requests), 1)
+
     def test_old_partial_never_supplies_new_digest(self):
         self.serve()
         self.models.prepare()
@@ -251,6 +338,7 @@ class Tests(unittest.TestCase):
         (previous / "config.json").write_bytes(b"old")
         self.assertIn("ready=", self.command("install"))
         self.assertEqual(self.http.requests[-1], ("/nightly/voice-" + SHA, None))
+        self.assertFalse(list(self.part.parent.iterdir()))
 
     def test_status_uses_metadata_install_checks_hashes(self):
         (self.active / "config.json").write_bytes(b"x" * len(DATA))
@@ -269,7 +357,12 @@ class Tests(unittest.TestCase):
             file.parent.mkdir()
             file.write_bytes(b"my model")
         self.serve()
+        self.models.prepare()
+        self.part.parent.mkdir()
+        saved = self.part.parent / ("b" * 64)
+        saved.write_bytes(b"partial")
         self.assertIn("custom", self.command("install"))
+        self.assertEqual(saved.read_bytes(), b"partial")
         self.assertEqual((self.active / "config.json").read_bytes(), DATA)
         self.assertIn("ready=Kept custom", self.command("status"))
         (self.active.parent / "parakeet/encoder").unlink()
@@ -368,6 +461,8 @@ class Tests(unittest.TestCase):
             args = ["bash", script, action, self.root / "models"]
             (cache / SHA).write_bytes(DATA)
             subprocess.run(args, env=env, check=True)
+            models = voice.Models(self.root, self.index)
+            self.assertEqual(models.inspect(), ({}, []))
             (cache / SHA).write_bytes(b"x" * len(DATA))
             self.assertNotEqual(subprocess.run(args, env=env).returncode, 0)
             self.assertEqual((self.active / "config.json").read_bytes(), DATA)
@@ -403,6 +498,32 @@ class Tests(unittest.TestCase):
         self.assertLess(iso.index("publish.sh release"), iso.index("publish.sh manifest"))
         self.assertLess(local.index('fail "voice upload"'), local.index('scp $SSH_OPTS "$TARBALL"'))
         self.assertLess(local.index('scp $SSH_OPTS "$TARBALL"'), local.index('scp $SSH_OPTS "$SIGNED_MANIFEST"'))
+
+    def test_pin_history_keeps_current_and_original_path_hash_pairs(self):
+        current = voice.Models(self.root)
+        for group, files in current.groups.items():
+            for name, (digest, _) in files.items():
+                self.assertIn((f"{group}/{name}", digest), voice.PREDECESSORS)
+        # First nine release pins plus both tiny predecessors. Append only.
+        original = "".join(sorted(f"{p} {h}\n" for p, h in voice.PREDECESSORS[:11]))
+        self.assertEqual(hashlib.sha256(original.encode()).hexdigest(),
+                         "4047ab8421abce310f02c605a75b3c48f872bd83258b7c52cb35281ca7913b41")
+
+    def test_same_size_pin_change_accepts_only_the_right_predecessor_path(self):
+        self.models.prepare()
+        old = b"!" + DATA[1:]
+        (self.active / "config.json").write_bytes(old)
+        digest = hashlib.sha256(old).hexdigest()
+        with patch.object(voice, "PREDECESSORS", (("other/config.json", digest),)):
+            self.assertEqual(self.models.inspect(verify=True), ({}, ["whisper"]))
+        with patch.object(voice, "PREDECESSORS", (("whisper/config.json", digest),)):
+            self.assertEqual(self.models.inspect(verify=True), (self.models.groups, []))
+        self.serve()
+        (self.active / "config.json").write_bytes(DATA)
+        self.command("install")
+        self.assertEqual(self.http.requests, [("/nightly/release.signed", None)])
+        self.index.write_text(self.index.read_text().replace(SHA, digest))
+        self.assertIn("offer=", self.command("status"))
 
     def test_real_index_is_complete(self):
         models = voice.Models(self.root)
