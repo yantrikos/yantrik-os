@@ -75,6 +75,13 @@ pub fn wire(ui: &App) {
     // The speaker sign beside an answer being read aloud: a press ends it. Esc ends it before it closes the chat.
     actions.on_stop_aloud(|| crate::aloud_shell::quiet());
     actions.on_aloud_escape(|| crate::aloud_shell::escape());
+    // "New chat" beside the line that says why the chat is on the screen: the person's own press, as the + is (#2179).
+    let new_chat = ui.as_weak();
+    actions.on_aloud_new_chat(move || {
+        if let Some(ui) = new_chat.upgrade() {
+            crate::control_chat::start_new_chat(&ui, true); // the person's press under an answer
+        }
+    });
     // A code block's Copy: the result goes back to the block that asked, by its id.
     actions.on_copy_text(move |text, id| {
         let ui_weak = ui_weak.clone();

@@ -75,3 +75,10 @@ fn nothing_the_bridge_writes_is_let_through_that_no_list_names() {
         assert!(name.contains(' ') || bridge.contains(action) || bridge.contains(app), "{name}");
     }
 }
+
+#[test]
+fn the_bridge_tells_the_desktop_which_app_a_describe_was_about() {
+    let bridge = include_str!("../../../deploy/yantrik-os/yos-mcp");
+    assert!(bridge.contains("saw_private(tool[\"name\"], surface_name(args.get(\"app\")) if tool[\"name\"] == \"os_describe\" else None)"));
+    assert!(bridge.contains("{\"app\": app} if app else {}"));
+}

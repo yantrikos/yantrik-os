@@ -2316,8 +2316,9 @@ def sync_scope():
     _CALL.allowed = isinstance(result, dict) and result.get("conversation_allowed") is True
 
 
-def saw_private(what):
-    """This conversation has read something private: held here first, then kept by the desktop."""
+def saw_private(what, app=None):
+    """This conversation has read something private: held here first, then kept by the desktop. `app` is the app a describe was about:
+    only the desktop's voice reads it, and only after the desktop has resolved it to an app it knows (#2179)."""
     with _SCOPE_LOCK:
         _SAW_PRIVATE.append(what)
         if outside_mark(what) and what not in _OUTSIDE:
@@ -2326,7 +2327,7 @@ def saw_private(what):
             _UNMARKED.append(what)
     if TAINT_OFF:
         return
-    result, err = shell_call("taint_mark", mark_payload(what), timeout=SCOPE_CALL_TIMEOUT)
+    result, err = shell_call("taint_mark", dict(mark_payload(what), **({"app": app} if app else {})), timeout=SCOPE_CALL_TIMEOUT)
     if result is None or (err is not None and not NO_SCOPE_FOR_CALLER.search(err)):
         # Not written, as far as can be told: it may or may not be held. The conversation counts as having read outside text.
         with _SCOPE_LOCK:
@@ -4589,7 +4590,7 @@ def run_tool_once(tool, args, present=None):
             and not (tool["name"] == "os_describe" and not describe_is_private(args, p.stdout))):
         # Recorded after the call, not before: a read that failed saw nothing. A describe whose
         # answer holds no state, or of an app that holds none of the person's, is not a read of it.
-        saw_private(tool["name"])
+        saw_private(tool["name"], surface_name(args.get("app")) if tool["name"] == "os_describe" else None)
     if tool["name"] == "os_act" and p.returncode == 0:
         surface, action = surface_name(app), args.get("action")
         mark_act(surface, action)

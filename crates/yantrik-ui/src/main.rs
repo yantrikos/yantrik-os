@@ -331,6 +331,9 @@ mod surfaces;
 mod system_context;
 // The taint's scope: one per mind's conversation in the Lens, begun only by the person's +.
 mod taint_scope;
+mod voice_kind;
+mod voice_marks;
+mod voice_turns;
 mod telegram;
 mod terminal;
 mod terminal_window;

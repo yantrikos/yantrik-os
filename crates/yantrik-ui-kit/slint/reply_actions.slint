@@ -19,4 +19,8 @@ export global ReplyActions {
     callback stop-aloud();
     // Esc, before it closes the chat: true when it only ended what was being said, so the chat stays open.
     callback aloud-escape() -> bool;
+    // Under an answer that was asked for aloud and not read: why, in a quiet line, and for a whole chat a New chat press beside it.
+    in-out property <string> aloud-note: "";
+    in-out property <bool> aloud-note-new-chat: false;
+    callback aloud-new-chat();
 }
