@@ -712,6 +712,7 @@ calls `a11y.act`.
 | email | `email.list_messages` | read | — | |
 | email | `email.get_message` | read | — | |
 | email | `email.search` | read | — | |
+| email | `email.import_password` | change | none | shell only, verifies a legacy companion password account by signing in from the vault without sending mail. A conflicting account is left alone |
 | email | `email.save_account` | change | none | writes the account configuration and keeps its password in the credential vault (never in the file). The app's settings screen calls it |
 | email | `email.remove_account` | change | none | forgets an account and its password in the credential vault; a shut vault refuses, so nothing is left behind |
 | email | `email.vault_opened` | change | none | answers the shell only: the credential vault has opened, so the service retries what it was waiting for. Changes nothing a caller can choose |

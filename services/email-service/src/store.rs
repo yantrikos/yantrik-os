@@ -18,6 +18,9 @@
 //!
 //! No error here carries a secret, and none quotes the vault's own words.
 
+#[path = "import.rs"]
+mod import;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +53,8 @@ pub enum StoreError {
     Missing { email: String, google: bool },
     /// The accounts file could not be read or written.
     File(String),
+    /// No proof that the old credential may be removed.
+    Import,
 }
 
 impl StoreError {
@@ -93,6 +98,7 @@ impl StoreError {
                 format!("The password for {email} is no longer in the credential vault. Enter it again in the account settings."),
             ),
             StoreError::File(message) => (-32000, message),
+            StoreError::Import => (-32000, "Mail could not verify this account. Keep its original settings.".into()),
         };
         ServiceError { code, message }
     }

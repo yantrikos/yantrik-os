@@ -75,3 +75,25 @@ pub(crate) fn smtp_try(settings: &AccountSettings) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     }
 }
+
+/// A successful reply lets the shell clear the old password. Check both servers
+/// with the credential the store read back. No message is sent, even on SMTP.
+pub(crate) fn import_password(
+    store: &crate::store::AccountStore,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, ServiceError> {
+    // Deserialisation and server errors can quote the password.
+    let form: AccountSettings = serde_json::from_value(params).map_err(|_| ServiceError {
+        code: -32602,
+        message: "Mail needs the original password account settings.".into(),
+    })?;
+    let saved = store
+        .import_password(&form, |account| {
+            let Ok(mut session) = imap_session(account) else { return false };
+            let _ = session.logout();
+            smtp_transport(&account.email, &account.password, &account.smtp_server, account.smtp_port, false)
+                .is_ok_and(|client| client.test_connection().unwrap_or(false))
+        })
+        .map_err(crate::store::StoreError::into_service_error)?;
+    Ok(serde_json::to_value(saved).unwrap())
+}

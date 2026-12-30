@@ -7,6 +7,7 @@
 //!   email.accounts        { }                                      → AccountsResult
 //!   email.test_account    AccountSettings                          → TestAccountResult
 //!   email.save_account    AccountSettings                          → EmailAccountSummary
+//!   email.import_password AccountSettings                          → EmailAccountSummary
 //!   email.remove_account  { account_id }                           → { removed }
 //!   email.vault_opened    { }                                      → { migrating }   (the shell only)
 //!   email.oauth_begin     { provider }                             → OAuthBeginResult
@@ -322,7 +323,11 @@ impl ServiceHandler for EmailHandler {
         ) {
             yantrik_service_sdk::desktop_programs_only(peer, method)?;
         }
-        // The mail adapter reads for the shell and nobody else, a mind's token included.
+        // Only the shell may migrate a companion credential or read through the adapter.
+        if method == method::IMPORT_PASSWORD {
+            mail_index::shell_only(peer, method)?;
+            return setup::import_password(&self.store, params);
+        }
         if mail_index::is_adapter_method(method) {
             mail_index::shell_only(peer, method)?;
             imap_text::check_params(&params)?;
@@ -353,7 +358,7 @@ impl ServiceHandler for EmailHandler {
         // IMAP command unchecked (`imap_text`).
         imap_text::check_params(&params)?;
         // Not reachable without a peer the shell check could look at.
-        if mail_index::is_adapter_method(method) {
+        if method == method::IMPORT_PASSWORD || mail_index::is_adapter_method(method) {
             return Err(ServiceError { code: -32001, message: format!("{method} answers the shell only.") });
         }
         let account_id = params["account_id"]
@@ -1230,6 +1235,18 @@ fn imap_search(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_requires_the_shell_even_with_no_peer_or_a_mind_token() {
+        use yantrik_service_sdk::ServiceHandler as _;
+        let handler = super::EmailHandler::new();
+        let method = super::method::IMPORT_PASSWORD;
+        let mind = yantrik_service_sdk::PeerCred { pid: std::process::id() as i32, uid: 0, gid: 0, the_mind: true };
+        for peer in [None, Some(mind)] {
+            assert_eq!(handler.handle_from(method, serde_json::json!({}), peer).unwrap_err().code, -32001);
+        }
+        assert_eq!(handler.handle(method, serde_json::json!({})).unwrap_err().code, -32001);
+    }
+
     /// #161: sending mail through the raw method answers only the desktop's own programs. This
     /// test binary is none of them: refused, before any account or server is touched.
     #[cfg(target_os = "linux")]
