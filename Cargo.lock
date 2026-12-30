@@ -12457,6 +12457,7 @@ dependencies = [
  "yantrik-shell-core",
  "yantrik-speaking",
  "yantrik-surface",
+ "yantrik-talk",
  "yantrik-trip",
  "yantrik-ui-kit",
  "yantrik-ui-slint",

@@ -43,6 +43,7 @@ struct Open {
     /// Which turn of the shell this is: a number that is new for every [`begin`], so that what is kept for one turn is not
     /// read in the next (`web_turn`).
     number: u64,
+    origin: yantrik_talk::Origin,
     turn: Option<Turn>,
     since: Instant,
     last_event: Instant,
@@ -51,7 +52,7 @@ struct Open {
 
 impl Open {
     fn new(harness: &str, at: Instant) -> Open {
-        Open { number: NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst), turn: Some(shared().open_turn(harness)), since: at, last_event: at, harness: harness.to_string() }
+        Open { origin: crate::turn_source::request_origin(), number: NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst), turn: Some(shared().open_turn(harness)), since: at, last_event: at, harness: harness.to_string() }
     }
 
     /// When the turn stops counting as working if nothing more comes from it.
@@ -162,6 +163,23 @@ pub fn persons_turn_number_for(agent: &str) -> Option<u64> {
 /// This alone does not check that the person started the turn or that it is still active.
 pub(crate) fn turn_snapshot(agent: &str) -> Option<(u64, Instant)> {
     OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).map(|o| (o.number, o.since))
+}
+
+/// Two requests sharing a busy agent cannot be told apart at its app door.
+/// Only a new, separate turn may start with fresh evidence of a press.
+pub(crate) fn join_request(agent: &str) {
+    let incoming = crate::turn_source::request_origin();
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(turn) = open.as_mut().and_then(|m| m.get_mut(agent)) {
+        turn.origin = turn.origin.inherit(incoming);
+    }
+}
+
+/// Read the mark from this request, not a preference on the Mind.
+pub(crate) fn origin_for(agent: &str) -> Option<yantrik_talk::Origin> {
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = open.as_ref()?.get(agent)?;
+    (turn.turn.is_some() && turn.working(Instant::now())).then_some(turn.origin)
 }
 
 /// The turn of `agent` ended (answered, stopped, or the agent was removed).

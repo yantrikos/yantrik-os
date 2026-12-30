@@ -1038,6 +1038,8 @@ impl Store {
                 && r.action == action
                 && r.canonical == canonical
                 && r.verified.agent == verified.agent
+                && r.wording.once_only == wording.once_only
+                && (!wording.once_only || (r.verified.turn == verified.turn && r.verified.caller == verified.caller && r.wording == wording))
         }) {
             return Ok(Requested {
                 id: existing.id.clone(),
@@ -1158,6 +1160,9 @@ impl Store {
         now: Instant,
         at: &str,
     ) -> Result<(), String> {
+        if self.records.iter().any(|r| r.id == id && r.wording.once_only) {
+            return Err("This question needs a single press.".into());
+        }
         self.decide(id, Status::Granted, now, at)?;
         if let Some(record) = self.records.iter_mut().find(|r| r.id == id) {
             record.session = true;
@@ -1426,12 +1431,14 @@ pub fn request_moving(
     asked: Asked<'_>,
     args: serde_json::Value,
     was: Option<crate::plain_move::Was>,
+    heard: bool,
 ) -> Result<Requested, String> {
     if let Some(why) = crate::never_ask::refusal() {
         return Err(why);
     }
     let mut store = locked();
-    let requested = store.raise(requester, verified, asked, args, Instant::now(), &hhmm())?;
+    let wording = Wording { once_only: heard, ..Wording::default() };
+    let requested = store.raise_worded(requester, verified, asked, args, wording, Instant::now(), &hhmm())?;
     if requested.fresh {
         if let Some(record) = store.records.iter_mut().find(|record| record.id == requested.id) {
             record.was = was;
@@ -2490,6 +2497,8 @@ mod approvals_tests {
             .id;
         let card = store.pending(now).into_iter().find(|c| c.id == id).unwrap();
         assert!(!card.can_session, "a one-time question offers no standing yes");
+        assert!(store.grant_for_session(&id, now, "12:01").is_err());
+        assert_eq!(store.status(&id, now), Some(Status::Pending));
         assert_eq!(card.wording, words);
 
         // Bounded: a label that would not fit a button, and a line that would not fit the row.

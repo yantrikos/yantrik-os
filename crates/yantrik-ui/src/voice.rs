@@ -188,10 +188,10 @@ fn send_spoken<T>(text: String, send: impl FnOnce(String) -> T) -> T {
 /// A press of the key's transcript: `Some` only when it is sure (`heard::judge`), and then the lane may take it.
 /// Anything else is spoken as before and goes to the mind.
 fn send_pressed<T>(text: String, sure: Option<yantrik_say::heard::Sure>, send: impl FnOnce(String) -> T) -> T {
-    match sure {
+    crate::turn_source::mic_press(|| match sure {
         Some(sure) => crate::turn_source::spoken_from_press(sure, || send(text)),
         None => send_spoken(text, send),
-    }
+    })
 }
 
 /// When the last press's speech ended: only a time, in process memory, like `LAST_MIC_USE`. The shell logs how long it

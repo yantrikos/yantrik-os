@@ -371,6 +371,7 @@ mod aloud_shell_tests;
 // What protects the credential vault on this machine, and the honest answer when nothing does.
 mod vault_lane;
 mod vault_unlock;
+mod talk_request;
 mod turn_now;
 mod turn_source;
 mod when_words;

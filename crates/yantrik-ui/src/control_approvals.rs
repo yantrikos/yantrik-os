@@ -144,8 +144,8 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // act its reach refuses — its door would refuse it whatever the person pressed.
         // Held on the arguments the card would be bound to, since one act is decided by
         // them: a role may open an app its reach names (#195).
-        if let Some(Ok(agent)) = caller {
-            crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
+        if let Some(Ok(ref agent)) = caller {
+            crate::control_agents::within_reach(agent, &app, &action, &grade, &parsed)?;
         }
         // `files_open` that would be refused, outside the person's turn or for a file it will not show, is refused before
         // any card: nobody is asked a question whose answer cannot matter (#2153).
@@ -243,6 +243,12 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
             other => other,
         };
         let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), folded_for_rules(&app), &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
+        // Only the shell knows the input source. The caller cannot supply a
+        // mark or say its own operation is a read. A refusal always stands.
+        let heard = caller.as_ref().and_then(|c| c.as_ref().ok()).is_some_and(|agent| {
+            crate::talk_request::needs_card(crate::talk_request::for_agent(agent), declared.kind)
+        });
+        let decision = crate::talk_request::require_once(decision, heard);
         match decision {
             // The same sentence the bridge relays, from the same function, so a mind
             // that reached the shell directly and one that came through the bridge hear
@@ -317,6 +323,12 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         };
         // And the app's sentence about this one call (#137): display only, like the naming
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
+        // Explain the extra press without replacing the verified identity.
+        let explained = if heard {
+            format!("You said this without pressing a key. {explained}").trim_end().to_owned()
+        } else {
+            explained
+        };
         let asked = approvals::request_moving(
             &requester,
             verified,
@@ -331,10 +343,11 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
             },
             parsed,
             was,
+            heard,
         )?;
 
         // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
-        if asked.fresh {
+        if asked.fresh && !heard {
             crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
             crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
         }

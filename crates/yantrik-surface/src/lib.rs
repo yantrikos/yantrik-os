@@ -218,9 +218,10 @@ mod over_a_socket {
             std::env::set_var("HOME", root.join("home"));
             // One agent with a role: it may count, and read who it is, and nothing above
             // `standard`. Installed as the shell installs its own registry.
+            yantrik_ipc_transport::reach::read_heard_with(|agent| agent != "pi:c-count1");
             yantrik_ipc_transport::reach::read_reach_with(|token| {
-                (token == "tok-counter-role").then(|| yantrik_ipc_transport::reach::Reach {
-                    agent: "pi:c-count1".into(),
+                matches!(token, "tok-counter-role" | "tok-heard").then(|| yantrik_ipc_transport::reach::Reach {
+                    agent: if token == "tok-heard" { "pi:c-heard".into() } else { "pi:c-count1".into() },
                     role: "counter".into(),
                     name: "Counter".into(),
                     surfaces: vec!["counter.increment".into(), "counter.who".into()],
@@ -464,6 +465,9 @@ mod over_a_socket {
             call("app.act", params)
         };
 
+        // Same permission and role, but only the first agent has press evidence.
+        let (_, reason) = refused(&with("increment", "tok-heard", None));
+        assert!(reason.starts_with("GRANT:"), "{reason}");
         let reply = with("increment", "tok-counter-role", None);
         assert_eq!(reply["result"]["accepted"], true, "on its surfaces it runs: {reply}");
         let reply = with("who", "tok-counter-role", None);

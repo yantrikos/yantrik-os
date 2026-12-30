@@ -100,10 +100,51 @@ pub fn from_the_socket<R>(f: impl FnOnce() -> R) -> R {
 /// How the turn that is being sent now began, to be taken to where it is sent later: a message held for the vault or for a change of
 /// model is still a spoken one when it is sent (`Carried::run`).
 #[derive(Clone, Copy)]
-pub struct Carried(Source);
+pub struct Carried(Source, Origin);
+
+// Input method (including the default Typed) describes presentation. A
+// physical press is separate evidence. Never infer one from the spoken bit,
+// recognition confidence or the fact that a turn is visible in the Lens.
+use yantrik_talk::Origin;
+
+thread_local! {
+    static WITNESS: Cell<Option<Origin>> = const { Cell::new(None) };
+}
+
+pub(crate) fn request_origin() -> Origin {
+    if source() == Source::Program {
+        return Origin::Heard;
+    }
+    WITNESS.get().unwrap_or_else(|| {
+        if source() == Source::Typed && FROM_COMPOSER.get() {
+            Origin::Pressed
+        } else {
+            Origin::Heard
+        }
+    })
+}
+
+fn witnessed<R>(mark: Origin, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<Origin>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WITNESS.set(self.0);
+        }
+    }
+    let previous = WITNESS.get();
+    let _reset = Reset(previous);
+    WITNESS.set(Some(previous.map_or(mark, |parent| parent.inherit(mark))));
+    f()
+}
+
+/// Called at delivery of the local key or chat microphone transcript only.
+/// This grants no permission to use the direct-command lane.
+pub(crate) fn mic_press<R>(f: impl FnOnce() -> R) -> R {
+    witnessed(Origin::Pressed, f)
+}
 
 pub fn carried() -> Carried {
-    Carried(source())
+    Carried(source(), request_origin())
 }
 
 impl Carried {
@@ -112,7 +153,7 @@ impl Carried {
         if source() == Source::Program {
             f()
         } else {
-            scoped(self.0, f)
+            witnessed(self.1, || scoped(self.0, f))
         }
     }
 }
@@ -122,7 +163,7 @@ pub fn spoken<R>(f: impl FnOnce() -> R) -> R {
     if source() == Source::Program {
         f()
     } else {
-        scoped(Source::Spoken, f)
+        witnessed(WITNESS.get().unwrap_or_default(), || scoped(Source::Spoken, f))
     }
 }
 
@@ -212,6 +253,24 @@ mod origin_tests {
             assert_eq!(source(), Source::Spoken);
         });
         assert_eq!(source(), Source::Typed);
+    }
+
+    #[test]
+    fn a_request_keeps_the_press_and_never_the_lane_shortcut() {
+        use yantrik_talk::Origin::{Heard, Pressed};
+        assert_eq!(request_origin(), Heard);
+        let typed = from_the_composer(carried);
+        let key = mic_press(|| spoken(carried));
+        let heard = spoken(carried);
+        assert_eq!(typed.run(request_origin), Pressed);
+        assert_eq!(key.run(request_origin), Pressed);
+        assert_eq!(key.run(lane_origin), yantrik_say::lane::Origin::Spoken);
+        assert_eq!(heard.run(request_origin), Heard);
+        assert_eq!(from_the_socket(|| typed.run(request_origin)), Heard);
+        assert_eq!(heard.run(|| typed.run(request_origin)), Heard);
+        assert_eq!(spoken(|| typed.run(request_origin)), Heard);
+        assert_eq!(from_the_composer(|| heard.run(request_origin)), Heard);
+        assert_eq!(request_origin(), Heard);
     }
 
     fn a_sure_press() -> yantrik_say::heard::Sure {

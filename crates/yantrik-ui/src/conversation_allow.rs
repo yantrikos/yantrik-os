@@ -598,8 +598,11 @@ mod tests {
         assert!(allowed_in(Mode::Bypass, "hermes:main@aa"), "the conversation the card was raised in");
         assert!(!allowed_in(Mode::Bypass, "hermes:main@bb"));
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control_approvals.rs")).unwrap();
-        let at = src.find("conversation_allow::note_card(").unwrap();
-        assert!(src[..at].rsplit("if asked.fresh {").next().is_some_and(|between| !between.contains('}')), "note_card only for a fresh card");
+        for call in ["conversation_allow::note_card(", "channels::card_raised("] {
+            let at = src.find(call).unwrap();
+            let (_, between) = src[..at].rsplit_once("if asked.fresh && !heard {").expect("only a fresh card with no hands-free hold");
+            assert!(!between.contains('}'), "{call} must stay inside the guard");
+        }
         clear();
     }
 
