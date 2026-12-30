@@ -29,8 +29,6 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 yantrik-testing = { workspace = true }
-# The log, captured, so a test can say the account file's password never reaches it.
-tracing-subscriber = { workspace = true }
 # What a test hears of the log, line by line (#2174).
 yantrik-log-catch = { workspace = true }
 

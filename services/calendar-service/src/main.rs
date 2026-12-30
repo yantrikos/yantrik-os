@@ -157,7 +157,7 @@ impl ServiceHandler for CalendarHandler {
             method::CREATE_EVENT => {
                 let p: CreateEventParams = params_for(method_name, params)?;
                 let event = self.store.create(&p)?;
-                tracing::info!(id = %event.id, title = %event.title, "Created event");
+                tracing::info!(id = %event.id, "Created event");
                 Ok(serde_json::to_value(event).unwrap())
             }
             method::UPDATE_EVENT => {
@@ -416,7 +416,7 @@ fn add_event(
     // exactly the announcements this caller can make (#332).
     burst.hit(&burst_key())?;
     let event = store.create(&params).map_err(|e| e.message)?;
-    tracing::info!(id = %event.id, title = %event.title, "Created event");
+    tracing::info!(id = %event.id, "Created event");
     serde_json::to_value(event).map_err(|e| e.to_string())
 }
 
@@ -757,6 +757,8 @@ fn describe_view(store: &EventStore) -> View {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    mod log;
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
