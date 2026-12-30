@@ -137,8 +137,8 @@ def build(driver=None, **surface_options):
 
     @s.action(grade="standard", expected_seconds=4)
     def go(url: str, new_tab: bool = False, tab: Tab = "") -> dict:
-        """Open a web page (http, https) or a local file under the home (~/site/index.html,
-        or its whole path), and wait for it to load; answers with what is on it"""
+        """Open a page in your own browser, unseen by the person. A URL or a file under the home
+        (~/site/index.html); answers with what is on it. To show the person a page, use files_open"""
         return later(lambda: d.go(url, tab or None, new_tab))
 
     @s.action(grade="standard", expected_seconds=3)

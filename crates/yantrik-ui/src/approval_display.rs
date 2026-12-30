@@ -23,15 +23,7 @@ fn field(row: &str, name: &str) -> Option<String> {
 }
 
 fn quoted_words(text: &str) -> String {
-    let mut out = String::new();
-    for c in visible(text).chars() {
-        if crate::approval_wording::is_quote(c) {
-            out.push_str(&format!("\\u{:04x}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    crate::plain_ask::quoted(text)
 }
 
 fn web_question(card: &Card) -> Option<(String, String)> {
@@ -72,6 +64,40 @@ fn web_question(card: &Card) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+// Showing a file, the mind's own browser and moving an event ask in plain words (#2166), only for a call
+// understood whole; the grant is bound to the same call, and the card keeps its rows and its explanation.
+fn plain_question(card: &Card, destructive: bool) -> Option<crate::plain_ask::Plain> {
+    if destructive || card.session || card.open_ended || !card.wording.asker.is_empty() || !card.wording.confirm.is_empty() {
+        return None;
+    }
+    match (card.app.as_str(), card.action.as_str()) {
+        ("shell", "files_open") => crate::plain_ask::open_file(&card.args, &opens_in_browser),
+        ("browser", "go") => crate::plain_ask::browse(&card.args),
+        // What the calendar said when the request came in, born with this card, never asked here.
+        ("calendar", "update_event") => crate::plain_move::move_event(&card.args, &|_| card.was.clone(), chrono::Local::now().date_naive()),
+        _ => None,
+    }
+}
+
+/// Whether the person's own choice for a file of this name is the browser (`mime_dispatch::classify_with`, the rule `files_open` opens by).
+#[cfg(not(test))]
+fn opens_in_browser(name: &str) -> bool {
+    let installed = crate::apps::Catalogue::shared().get();
+    let defaults = crate::mime_dispatch::MimeDefaults::read();
+    matches!(crate::mime_dispatch::classify_with(name, &defaults, &installed), crate::mime_dispatch::FileAction::Browser)
+}
+
+/// A test's machine: the browser opens pages, unless the test says the person chose another app.
+#[cfg(test)]
+thread_local! {
+    static CHOSEN_OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn opens_in_browser(_: &str) -> bool {
+    !CHOSEN_OTHER.with(std::cell::Cell::get)
 }
 
 // Use only canonical surface ids compiled into the desktop. Aliases and the
@@ -155,6 +181,11 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
             compact: trusted,
             web: true,
         };
+    }
+    if let Some(plain) = plain_question(card, destructive) {
+        // The path or the address stands on a line of its own under the asker, whole.
+        let context = if trusted { format!("{asker}\n{}", plain.facts) } else { plain.facts };
+        return Display { title: plain.title, context, action, compact: trusted, web: false };
     }
     // A published first sentence can lead, but cannot stand in for a binding.
     // Keep the original facts, warning, command and exact rows on every other card.

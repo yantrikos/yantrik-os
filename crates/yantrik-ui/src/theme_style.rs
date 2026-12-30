@@ -23,6 +23,20 @@ pub fn reading(dark_on: bool) -> Value {
     })
 }
 
+/// The guide's places for the two choices: Settings' Dark (2) and Light (3).
+const DARK: i32 = 2;
+const LIGHT: i32 = 3;
+
+/// What the guide says instead of "choose Dark to switch", when the place asked for is the one
+/// already on: where the choice is, and no "Do it" to press (nothing would change).
+pub fn already(target: i32, dark_on: bool) -> Option<&'static str> {
+    match (target, dark_on) {
+        (DARK, true) => Some("Dark mode is on already. This is where you change it."),
+        (LIGHT, false) => Some("Light mode is on already. This is where you change it."),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +60,21 @@ mod tests {
         assert_eq!(r["change_with"], "shell.set_dark_style");
         assert!(include_str!("control_theme.rs").contains("\"set_dark_style\""), "the act this names is registered");
         assert!(r["note"].as_str().unwrap().contains("shell.set_dark_style"));
+    }
+
+    #[test]
+    fn dark_asked_for_while_dark_is_on_says_so_and_offers_nothing_to_press() {
+        assert_eq!(already(DARK, true), Some("Dark mode is on already. This is where you change it."));
+        assert_eq!(already(LIGHT, false), Some("Light mode is on already. This is where you change it."));
+    }
+
+    #[test]
+    fn the_other_choice_and_other_places_keep_the_guide_as_it_was() {
+        assert_eq!(already(DARK, false), None, "Dark is off: choosing it changes something");
+        assert_eq!(already(LIGHT, true), None);
+        for other in [0, 1, 4, 5, 6, 7, 11, 31] {
+            assert_eq!(already(other, true), None);
+            assert_eq!(already(other, false), None);
+        }
     }
 }

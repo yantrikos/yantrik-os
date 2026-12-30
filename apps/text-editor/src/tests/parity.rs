@@ -30,7 +30,7 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "open",
         risk: "standard",
-        description: r#"Open the UTF-8 text file at this path in a tab and make it active; a file already open is brought forward instead of opened twice. The file is not changed."#,
+        description: r#"Open the UTF-8 text file at this path in a tab and make it active; a web page opens as its source text, for editing; a file already open is brought forward. The file is not changed."#,
         params: &[
             ("path", "string", true, r#"Absolute path to the file, or one starting `~/`. Up to 1 MiB of UTF-8 text; a binary or larger file is refused and nothing is opened."#),
         ],

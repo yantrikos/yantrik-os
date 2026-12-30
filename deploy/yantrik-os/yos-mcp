@@ -45,6 +45,7 @@ sys.dont_write_bytecode = True
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_BYTES  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
+from yos_mcp_show import answer_for as show_answer, wanted as show_wanted  # noqa: E402
 from yos_mcp_kind import facts, by_kind, raised, raised_level, raised_purpose  # noqa: E402
 from yos_web import _fenced_text  # noqa: E402
 from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, show_hint, web_ref  # noqa: E402
@@ -4373,6 +4374,14 @@ def run_tool_once(tool, args, present=None):
             # zero, and 1 is the person's): nothing else is folded, graded, asked about or sent.
             return policy_answer(WINDOW_NAME_REFUSED), False
         args["app"] = surface_name(args.get("app"))
+        # A file of the person's opened for the mind itself, which the person does not see: told once, before the gate is asked and
+        # before a card, that `files_open` is what shows it (#2166). Nothing is run, asked or marked; the same call again goes on.
+        # The conversation is read only for a call that opens such a file: every other act costs the desktop what it did.
+        if show_wanted(args["app"], args["action"], browser_args(args)) is not None:
+            sync_scope()
+            said = show_answer(_SCOPE["id"], args["app"], args["action"], browser_args(args))
+            if said is not None:
+                return said, False
         if (args["app"], args["action"]) in SCREEN_READS or (args["app"], args["action"]) == ("shell", "files_look"):
             # Before the call, not after it: a read whose answer arrives with a failure after it
             # (a state line that did not print) has still put the screen in front of the mind.
