@@ -83,6 +83,11 @@ fn modified_nanos(path: &Path) -> u64 {
 const MAX_EVENT_FILES: usize = 20_000;
 const MAX_EVENT_BYTES: u64 = 1024 * 1024;
 
+/// Files that Yantrik itself keeps beside the events, and that are no events: which entries a mind made (`own_record.rs` in Calendar) and
+/// which reminders were shown (`reminders.rs` in the notifications service). By their whole names: any other `.json` that cannot be
+/// read still counts as an entry that could not be read.
+const NOT_EVENTS: &[&str] = &["own-record.json", ".reminded.json"];
+
 /// The files of the store that will be read, and how many were left out.
 struct Files {
     paths: Vec<PathBuf>,
@@ -138,6 +143,9 @@ impl EventStore {
             };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if path.file_name().and_then(|n| n.to_str()).is_some_and(|name| NOT_EVENTS.contains(&name)) {
                 continue;
             }
             if files.paths.len() < MAX_EVENT_FILES {
@@ -555,6 +563,30 @@ mod bounds_tests {
         assert_eq!(store.list(&range()).unwrap().len(), 1);
         assert_eq!(store.gaps().unwrap(), CalendarGaps::default());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Seen on a test machine: every appointment was listed, and the answer ended "Some entries could not be read.", from the first
+    /// reminder on, or from the first event a mind made.
+    #[test]
+    fn what_yantrik_keeps_beside_the_events_is_no_event_that_could_not_be_read() {
+        let d = dir("own-files");
+        std::fs::write(d.join("e.json"), EVENT).unwrap();
+        std::fs::write(d.join("own-record.json"), r#"{"made":[],"steps":[]}"#).unwrap();
+        std::fs::write(d.join(".reminded.json"), r#"{"e":"2026-03-18T09:05:00"}"#).unwrap();
+        let store = EventStore::new(d.clone());
+        assert_eq!(store.list(&range()).unwrap().len(), 1);
+        assert_eq!(store.gaps().unwrap(), CalendarGaps::default());
+        // Any other file that cannot be read is still said.
+        for name in ["broken.json", ".other.json", "own-record2.json"] {
+            std::fs::write(d.join(name), "not json").unwrap();
+        }
+        assert_eq!(store.gaps().unwrap(), CalendarGaps { unreadable: 3, repeating: 0 });
+        let _ = std::fs::remove_dir_all(d);
+        // The names are the ones that their owners write.
+        let owners = [include_str!("../../../apps/calendar/src/own_record.rs"), include_str!("../../notifications-service/src/reminders.rs")];
+        for (name, owner) in NOT_EVENTS.iter().zip(owners) {
+            assert!(owner.contains(&format!("join(\"{name}\")")), "{name}");
+        }
     }
 
     /// A named pipe called x.json blocks whoever opens it for reading, so listing and counting hung on it.
