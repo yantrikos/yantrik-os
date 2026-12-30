@@ -44,11 +44,20 @@ offer or a link saying so. **This offer is not yet written — see the publish c
 | Artifact | Source | Licence |
 |---|---|---|
 | `all-MiniLM-L6-v2` (embedder, `/opt/yantrik/models/embedder`) | `huggingface.co/sentence-transformers/all-MiniLM-L6-v2` | Apache-2.0 |
-| `whisper-tiny` (speech to text, `/opt/yantrik/models/whisper`) | `huggingface.co/openai/whisper-tiny` | Apache-2.0 |
+| Whisper base (fallback and Telegram, `/opt/yantrik/models/whisper`) | [OpenAI](https://huggingface.co/openai/whisper-base/tree/e37978b90ca9030d5170a5c07aadb050351a65bb) | Apache-2.0 |
+| Parakeet TDT 0.6B v3 (`/opt/yantrik/models/parakeet`) | [NVIDIA](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [ONNX conversion and int8 quantization by csukuangfj](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tree/1b9656b62082e659d631466eedad15e7fa75b2e0), redistributed unchanged | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Kokoro 82M v1.0, uint8 model and af_heart (`/opt/yantrik/models/kokoro`) | [hexgrad](https://huggingface.co/hexgrad/Kokoro-82M), [ONNX Community conversion](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231) | Apache-2.0 |
+| sherpa-onnx C API (`/opt/yantrik/lib/hearing`) | [k2-fsa 2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4), Linux x64 shared no-TTS build | Apache-2.0 |
+| ONNX Runtime 1.28.2 (shared by both workers) | [Microsoft](https://github.com/microsoft/onnxruntime/tree/v1.28.2), from the same archive | MIT, see `/opt/yantrik/share/voice/ONNX-LICENSE` and `ONNX-ThirdPartyNotices.txt` |
+| espeak-ng (separate Debian executable for phonemes) | Debian package `espeak-ng` | GPL-3.0 or later, see `/usr/share/doc/espeak-ng/copyright` |
 | Piper (`/opt/yantrik/models/tts/piper`) | `github.com/rhasspy/piper` release 2023.11.14-2 | MIT |
 | espeak-ng data bundled inside the Piper release | `github.com/espeak-ng/espeak-ng` | GPL-3.0 — **NEEDS VERIFICATION**: GPL data shipped beside Piper's MIT binary has its own source-offer obligation |
 | `en_US-ljspeech-medium` voice (`/opt/yantrik/models/tts`, the OS speech voice) | `huggingface.co/rhasspy/piper-voices` at commit `e7229f7d33a10e145e109b886d661984201ac3c4`, `en/en_US/ljspeech/medium/` (sha256 of the `.onnx` `6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22`, pinned in `fetch-piper-voice.sh`) | Public domain. The model card (`MODEL_CARD` beside the `.onnx`, [link](https://huggingface.co/rhasspy/piper-voices/blob/e7229f7d33a10e145e109b886d661984201ac3c4/en/en_US/ljspeech/medium/MODEL_CARD)) reads `* URL: https://keithito.com/LJ-Speech-Dataset/` and `* License: public domain`, and `US English female voice. Single speaker. Trained from scratch for 1000 epochs on medium quality settings using the LJ Speech dataset.` It replaces `en_US-lessac-medium` (Blizzard 2013 Lessac licence), which is no longer shipped. |
 | Offline LLM (`--with-llm` builds only) | Whatever `LOCAL_GGUF` pointed at, or `unsloth/Qwen3.5-4B-GGUF` | **NEEDS VERIFICATION** — a `--with-llm` image must name the exact model and its licence. Qwen models ship under their own community licence, not Apache-2.0, and a locally fine-tuned GGUF inherits the base model's terms |
+
+For the offline voice files the exact inputs and SHA-256 hashes are in
+`/opt/yantrik/bin/voice-models.list`. Apache-2.0 is installed at
+`/usr/share/common-licenses/Apache-2.0`.
 
 An image built **without** `--with-llm` ships no LLM weights. The default build is that one.
 

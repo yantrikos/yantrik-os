@@ -27,13 +27,14 @@ set -euo pipefail
 fail() { echo "sign-manifest.sh: $*" >&2; exit 1; }
 
 CHANNEL=""; VERSION=""; GIT=""; ARTIFACT=""; SHA=""; BINARIES=""; KEY_ENV=""; KEY_FILE=""
-OUT=""; SERIAL=""; DAYS=60; NOW=""
+VOICE=""; OUT=""; SERIAL=""; DAYS=60; NOW=""
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || fail "$1 needs a value"
   case "$1" in
     --channel) CHANNEL="$2" ;;   --version) VERSION="$2" ;;   --git) GIT="$2" ;;
     --artifact) ARTIFACT="$2" ;; --sha256) SHA="$2" ;;        --binaries) BINARIES="$2" ;;
     --key-env) KEY_ENV="$2" ;;   --key-file) KEY_FILE="$2" ;; --out) OUT="$2" ;;
+    --voice-index) VOICE="$(sha256sum < "$2" | cut -d' ' -f1)" ;;
     --serial) SERIAL="$2" ;;     --valid-days) DAYS="$2" ;;   --now) NOW="$2" ;;
     *) fail "unknown argument $1" ;;
   esac
@@ -74,9 +75,9 @@ openssl pkey -in "$KEY" -text -noout 2>/dev/null | head -n 1 | grep -qi 'ED25519
   || fail "that is not an ed25519 private key"
 
 # The manifest, as bytes. Built once, signed as written, and never touched again.
-python3 -I - "$WORK/body" "$CHANNEL" "$SERIAL" "$NOW" "$DAYS" "$VERSION" "$GIT" "$ARTIFACT" "$SHA" "$BINARIES" <<'PY'
+python3 -I - "$WORK/body" "$CHANNEL" "$SERIAL" "$NOW" "$DAYS" "$VERSION" "$GIT" "$ARTIFACT" "$SHA" "$BINARIES" "$VOICE" <<'PY'
 import json, sys, time
-out, channel, serial, now, days, version, git, artifact, sha, binaries = sys.argv[1:]
+out, channel, serial, now, days, version, git, artifact, sha, binaries, voice = sys.argv[1:]
 now, days = int(now), int(days)
 stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 m = {
@@ -85,6 +86,8 @@ m = {
     "version": version, "git": git, "artifact": artifact, "sha256": sha,
     "date": time.strftime("%Y-%m-%d", time.gmtime(now)),
 }
+if voice:
+    m["voice_sha256"] = voice
 if binaries:
     m["binaries"] = int(binaries)
 open(out, "w", newline="\n").write(json.dumps(m, indent=2) + "\n")

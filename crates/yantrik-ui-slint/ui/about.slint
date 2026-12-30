@@ -121,6 +121,15 @@ export component AboutScreen inherits Rectangle {
     in property <string> ai-capability-summary: "";
 
     callback back-pressed();
+    in property <string> voice-state;
+    in property <string> voice-text;
+    callback voice-action(string);
+    init => { root.voice-action("status"); }
+    Timer {
+        running: root.voice-state == "running" || root.voice-state == "stopping";
+        interval: 1000ms;
+        triggered => { root.voice-action("status"); }
+    }
     callback check-updates();
     callback install-update();
     // The channel name to switch to. Goes to `yantrik-update set-channel`, which validates it
@@ -845,6 +854,33 @@ export component AboutScreen inherits Rectangle {
                                 x: 4px;
                                 y: 10px;
                                 width: parent.width - 8px;
+                            }
+                        }
+
+                        if root.voice-text != "" : Rectangle {
+                            height: max(26px, voice-message.preferred-height) + 16px;
+                            voice-message := Text {
+                                x: 4px;
+                                width: parent.width - 8px - (voice-button.visible ? voice-button.width + 8px : 0px);
+                                height: parent.height;
+                                text: root.voice-text;
+                                font-size: Theme.font-small;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                            voice-button := ChannelChip {
+                                x: parent.width - self.width - 4px;
+                                y: (parent.height - self.height) / 2;
+                                visible: root.voice-state == "offer" || root.voice-state == "retry"
+                                    || root.voice-state == "running" || root.voice-state == "stopping";
+                                label: root.voice-state == "offer" ? "Download"
+                                    : root.voice-state == "retry" ? "Resume"
+                                    : root.voice-state == "stopping" ? "Stopping…" : "Stop";
+                                enabled: root.voice-state != "stopping";
+                                picked => {
+                                    root.voice-action(root.voice-state == "running" ? "stop" : "install");
+                                }
                             }
                         }
 

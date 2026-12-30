@@ -23,7 +23,7 @@
 # Usage:
 #   ./build-debian-iso.sh                     # default (Ollama backend)
 #   ./build-debian-iso.sh --with-llm          # include offline LLM (~2.5GB)
-#   ./build-debian-iso.sh --skip-models       # skip model downloads
+#   ./build-debian-iso.sh --with-models       # compatibility flag, offline voice is included
 #   YANTRIK_BINARY=/path/to/bin ./build-debian-iso.sh
 #
 # Test:
@@ -85,7 +85,7 @@ RELEASE_TARBALL="${RELEASE_TARBALL:-}"
 MIND_TARBALL="${MIND_TARBALL:-}"
 
 INCLUDE_LLM=false
-INCLUDE_WHISPER=false
+INCLUDE_WHISPER=true
 # Embedder is ALWAYS included — essential for CognitiveRouter (Core Mode)
 # Without it, 80% of functionality is lost. Only 22MB.
 
@@ -98,7 +98,7 @@ for arg in "$@"; do
         --help|-h)
             echo "Usage: $0 [--with-models] [--with-llm]"
             echo "  (default)      Include embedder for Core Mode (~22MB, always)"
-            echo "  --with-models  Also include whisper voice model (+146MB)"
+            echo "  --with-models  Offline voice is always included"
             echo "  --with-llm    Include all models + offline LLM (+2.7GB)"
             echo ""
             echo "Embedder is always included (essential for CognitiveRouter)."
@@ -1042,16 +1042,14 @@ fi
 sudo bash "$SCRIPT_DIR/fetch-piper-voice.sh" "$TTS_DIR" "$WORK_DIR" || fail "Piper voice model"
 ok "Piper voice model"
 
-# ── Whisper STT (~75MB) — ALWAYS included for voice ──
-WHISPER_DIR="$ROOTFS/opt/yantrik/models/whisper"
-HF_WHISPER="https://huggingface.co/openai/whisper-tiny/resolve/main"
-info "Whisper STT model (~75MB)..."
-for f in config.json tokenizer.json model.safetensors; do
-    if [ ! -f "$WHISPER_DIR/$f" ]; then
-        sudo wget -q -O "$WHISPER_DIR/$f" "$HF_WHISPER/$f"
-    fi
-done
-ok "Whisper STT model"
+# Offline voice. Verify the build inputs as the builder, before copying into the image.
+info "Parakeet, Whisper base and Kokoro (1,142 MB)..."
+VOICE_STAGE="$(mktemp -d)"
+bash "$SCRIPT_DIR/voice-assets.sh" image "$VOICE_STAGE" || fail "voice models"
+sudo cp -r --preserve=timestamps "$VOICE_STAGE/." "$ROOTFS/opt/yantrik/models/"
+rm -rf "$VOICE_STAGE"
+sudo bash "$SCRIPT_DIR/voice-runtime.sh" "$ROOTFS/opt/yantrik" || fail "voice workers"
+ok "Offline voice"
 
 # ── Offline LLM (~2.6GB) — optional, for Enhanced Mode ──
 if $INCLUDE_LLM; then
@@ -1199,6 +1197,7 @@ sudo chown -R 1000:1000 "$ROOTFS/home/yantrik"
 # (crates/yantrik-ui/src/wire/installer_ownership.rs; yantrik-lockdown for yantrik-install.sh).
 # Change this line and that migration together.
 sudo chown -R 1000:1000 "$ROOTFS/opt/yantrik"
+sudo chown -R root:root "$ROOTFS/opt/yantrik/lib" "$ROOTFS/opt/yantrik/models"
 
 # perception-service's two capabilities (why: where bin/ is put into the image, above).
 sudo setcap cap_sys_admin,cap_net_admin=ep "$ROOTFS/opt/yantrik/bin/perception-service" \

@@ -10,6 +10,7 @@
 # external servers. Single Rust binary with Candle LLM.
 #
 # Usage:
+#   Keep voice-assets.sh and voice-models.list beside this script.
 #   chmod +x deploy-stack.sh
 #   ./deploy-stack.sh          (run as root)
 #
@@ -22,6 +23,7 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 YANTRIK_HOME="/opt/yantrik"
 YANTRIK_USER="yantrik"
 BIN_DIR="$YANTRIK_HOME/bin"
@@ -251,24 +253,8 @@ else
     echo "  Embedder already present"
 fi
 
-# Whisper tiny (~146MB) — speech-to-text model
-if [ ! -f "$MODEL_DIR/whisper/model.safetensors" ]; then
-    echo "  Downloading Whisper tiny (~146MB)..."
-    if $CACHE_OK && curl -sf --connect-timeout 3 "$MODEL_CACHE/whisper/model.safetensors" -o /dev/null; then
-        for f in config.json tokenizer.json model.safetensors; do
-            wget -q -O "$MODEL_DIR/whisper/$f" "$MODEL_CACHE/whisper/$f"
-        done
-        echo "  Whisper downloaded (from LAN cache)"
-    else
-        HF_WHISPER="https://huggingface.co/openai/whisper-tiny/resolve/main"
-        for f in config.json tokenizer.json model.safetensors; do
-            wget -q -O "$MODEL_DIR/whisper/$f" "$HF_WHISPER/$f"
-        done
-        echo "  Whisper downloaded (from HuggingFace)"
-    fi
-else
-    echo "  Whisper already present"
-fi
+# The Alpine stack uses the same pinned fallback as the Debian image.
+bash "$SCRIPT_DIR/voice-assets.sh" base "$MODEL_DIR"
 
 # Qwen2.5-3B-Instruct GGUF (~1.7GB) — desktop-grade model (local LLM fallback)
 if [ ! -f "$MODEL_DIR/llm/qwen2.5-3b-instruct-q4_k_m.gguf" ]; then
@@ -360,7 +346,7 @@ bond:
 
 voice:
   enabled: true
-  whisper_model: "openai/whisper-tiny"
+  whisper_model: "openai/whisper-base"
   piper_voice: "en_US-lessac-medium"
   silence_threshold: 0.01
   silence_duration_ms: 800

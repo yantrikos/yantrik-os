@@ -6,6 +6,7 @@
 #   publish.sh iso       <channel> <file.iso>
 #   publish.sh release   <channel> <bundle.tar.zst> <version> <git> <binaries>
 #   publish.sh changelog <channel> <yantrik-os-<version>.changelog.md>
+#   publish.sh voice     <channel> <voice-sha256>
 #   publish.sh manifest  <channel> <release.signed>   (made by sign-manifest.sh, #537)
 #
 # The other end is deploy/yantrik-os/server/yantrik-publish, installed as the forced command
@@ -53,7 +54,7 @@ ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
 case "$KIND" in
   iso)       URL="https://iso.yantrikos.com/$CHANNEL/$NAME.sha256" ;;
   changelog) URL="https://iso.yantrikos.com/$CHANNEL/$NAME.sha256" ;;
-  release)   URL="https://releases.yantrikos.com/$CHANNEL/$NAME.sha256" ;;
+  release|voice) URL="https://releases.yantrikos.com/$CHANNEL/$NAME.sha256" ;;
   manifest)  URL="https://releases.yantrikos.com/$CHANNEL/release.signed" ;;
 esac
 if [ "$KIND" = manifest ]; then

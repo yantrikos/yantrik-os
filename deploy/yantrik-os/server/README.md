@@ -58,6 +58,19 @@ pipeline run that publishes a manifest, or that step fails.
 
 ## Installing or updating the receiver
 
+The voice files are immutable objects named `voice-<sha256>` within a release channel.
+Publish the voice objects first, then the bundle, then its signed manifest. Publishing
+a bundle rotates old releases. If a voice upload fails, stop before that rotation.
+The next voice or bundle upload in that channel removes unfinished receiver
+temporary files older than a day.
+
+Before the first voice publish or a change of pins, install the reviewed allowlist
+alongside the receiver. Only files matching an entry are accepted. They are
+independent of the three-build rotation. Keep older objects while a supported
+channel still references them.
+
+    scp deploy/yantrik-os/voice-models.list ubuntu@HOST:/tmp/
+    ssh ubuntu@HOST 'sudo install -m 644 -o root -g root /tmp/voice-models.list /usr/local/bin/'
     scp deploy/yantrik-os/server/yantrik-publish ubuntu@HOST:/tmp/
     ssh ubuntu@HOST 'sudo install -m 755 -o root -g root /tmp/yantrik-publish /usr/local/bin/'
 

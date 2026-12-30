@@ -740,7 +740,7 @@ cmd_migrate_ownership() {
   [ -n "$owner" ] || fail "cannot tell whose desktop this is (no owner on $LOG_DIR or $PREFIX); nothing changed"
   say "Making $PREFIX root's; $owner keeps logs/ and data/"
   chown root:root "$PREFIX" && chmod 0755 "$PREFIX"
-  for d in "$BIN_DIR" "$SHARE_DIR" "$UPDATES_DIR" "$BACKUP_DIR" "$PREFIX/models" "$PREFIX/skills" \
+  for d in "$BIN_DIR" "$SHARE_DIR" "$UPDATES_DIR" "$BACKUP_DIR" "$PREFIX/models" "$PREFIX/lib" "$PREFIX/skills" \
            "$PREFIX/i18n" "$PREFIX/ui-deployments" "$PREFIX/memory" "$UPDATE_STATE_DIR"; do
     [ -e "$d" ] || continue
     chown -R root:root "$d"
@@ -1236,18 +1236,52 @@ cmd_verify_pending() {
   return "$rc"
 }
 
-# fetch_whole <url> <file> <sha256>: the whole of it, from zero; returns curl's status. A connection that crawls
+# With an expected size (voice), keep partial files across invocations. Only
+# restart after two consecutive Resume actions get CURLE_RANGE_ERROR (33)
+# or a complete file has the wrong hash. A disconnect never counts as 33.
+# fetch_whole <url> <file> <sha256> [size]: without size, from zero. A connection that crawls
 # (under 100 KB/s for 20 seconds: some stay so to their end while the next one is fast, #2161) or breaks off is
 # given up for a new one, which goes on where it stopped. After four of them, or when one brought nothing, once
 # more as it always was, with no limit on how slow: the line itself may be. What was put together from several
 # connections and has not the sum (the file changed on the server, or it cannot go on in the middle, which curl
 # may call a success) is fetched once more from zero. The caller judges the sum.
 fetch_whole() {
-  local url="$1" out="$2" sum="$3" had=0 has rc=0 _
-  rm -f "$out"
+  local url="$1" out="$2" sum="$3" size="${4:-}" actual had=0 has rc=0 _
+  local saved=0 refused=0
+  local -a retry=(--retry 2)
+  if [ -n "$size" ]; then
+    retry=() # curl's internal retries can rewind the output on a transient error
+    had="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    if [ -e "$out.refused" ] || [ -L "$out.refused" ]; then
+      [ -f "$out.refused" ] && [ ! -L "$out.refused" ] || return 1
+      refused=1
+      rm -f "$out.refused" || return 1
+    fi
+    saved="$had"
+    [ "$had" -le "$size" ] || return 65
+    if [ "$had" -eq "$size" ]; then
+      actual="$(sha256sum < "$out")" || return 1
+      [ "${actual%% *}" != "$sum" ] || return 0
+      rm -f "$out" || return 1
+      had=0
+    fi
+  else
+    rm -f "$out"
+  fi
   for _ in 1 2 3 4; do
     rc=0
     curl -fL --connect-timeout 15 --speed-limit 100000 --speed-time "${FETCH_PATIENCE:-20}" -C - -o "$out" "$url" || rc=$?
+    if [ -n "$size" ] && [ "$rc" = 33 ] && [ "$saved" -gt 0 ] && [ "$saved" = "$had" ]; then
+      # Count separate invocations, never two internal curl attempts.
+      if [ "$refused" = 0 ]; then
+        ( set -C; : > "$out.refused" ) || return 1
+        return 33
+      fi
+      rm -f "$out" || return 1
+      had=0
+      saved=0
+      continue
+    fi
     case "$rc" in 0|23) break ;; esac
     has="$(stat -c %s "$out" 2>/dev/null || echo 0)"
     [ "$has" -gt "$had" ] || break
@@ -1256,8 +1290,19 @@ fetch_whole() {
   done
   case "$rc" in
     0|23) ;;
-    *) rc=0; curl -fL --retry 2 --connect-timeout 15 -C - -o "$out" "$url" || rc=$? ;;
+    *) rc=0; curl -fL "${retry[@]}" --connect-timeout 15 -C - -o "$out" "$url" || rc=$? ;;
   esac
+  if [ -n "$size" ]; then
+    has="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    if [ "$has" -ne "$size" ]; then
+      [ "$rc" -eq 0 ] || return "$rc"
+      return 18
+    fi
+    actual="$(sha256sum < "$out")" || return 1
+    [ "${actual%% *}" != "$sum" ] || return 0
+    rm -f "$out" || return 1
+    return 65
+  fi
   [ "$had" -gt 0 ] && [ "$rc" != 23 ] || return "$rc"
   [ "$(sha256sum "$out" 2>/dev/null | awk '{print $1}')" != "$sum" ] || return 0
   info "what came in parts is not the whole file; once more from the start"
@@ -1344,6 +1389,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_subids || true
     reconcile_polkit || true
     reconcile_helpers || true
+    reconcile_voice || true
     reconcile_sysctl || true
     reconcile_chromium_policy || true
     reconcile_chromium_flags || true
@@ -2354,6 +2400,26 @@ cmd_rollback() {
   end_stale_switcher
   restart_old_mind
   hi_note_rollback || true
+}
+
+# The desktop offers these separately. An ordinary apply, a boot and a
+# microphone press must all work with no voice download or network probe.
+cmd_voice() {
+  local helper="$BIN_DIR/voice-models.py" probe
+  case "$1" in
+    status) python3 -I "$helper" status "$PREFIX" ;;
+    probe)
+      probe="$(channel_probe "$CHANNEL")" || return $?
+      probe_field "$probe" voice_sha256 ;;
+    install)
+      elevate "$@"
+      declare -F fetch_whole >/dev/null || fail "update the system before downloading voice files"
+      exec python3 -I "$helper" install "$PREFIX" "$SCHEME://$HOST/$CHANNEL" "$SELF_PATH" "$(declare -f fetch_whole)" ;;
+    stop|remove)
+      elevate "$@"
+      python3 -I "$helper" "$1" "$PREFIX" ;;
+    *) fail "unknown voice action" ;;
+  esac
 }
 
 # ── status ──────────────────────────────────────────────────────────────────────────────
@@ -6068,6 +6134,12 @@ cmd_migrate_minds() {
   else warn "harness-isolation.sh is not beside the updater: the Mind's unit was left as it is"; fi
 }
 
+reconcile_voice() {
+  [ "$PREFIX" = /opt/yantrik ] && tree_is_roots && [ "$(id -u)" = 0 ] || return 0
+  [ -f "$BIN_DIR/voice-runtime.sh" ] || return 0
+  bash "$BIN_DIR/voice-runtime.sh" "$PREFIX" || warn "Could not install the offline voice workers"
+}
+
 cmd_reconcile() {
   migrate_if_needed
   elevate
@@ -6083,6 +6155,7 @@ cmd_reconcile() {
   reconcile_subids
   reconcile_polkit
   reconcile_helpers
+  reconcile_voice
   reconcile_sysctl
   reconcile_chromium_policy
   reconcile_chromium_flags
@@ -9881,6 +9954,7 @@ fi
 CMD="${1:-check}"; shift || true
 args_check "$CMD" "$@"
 case "$CMD" in
+  voice) cmd_voice "$@" ;;
   check)    cmd_check "$@" ;;
   apply)    cmd_apply "$@" ;;
   rollback) cmd_rollback "$@" ;;
