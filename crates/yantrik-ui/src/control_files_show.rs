@@ -111,7 +111,7 @@ pub(crate) fn launch(approved: &Approved, whole: &Whole) {
 }
 
 #[cfg(test)]
-#[path = "control_files_show_asks_tests.rs"]
+#[path = "show_asks_tests.rs"]
 mod asks_tests;
 
 #[cfg(test)]
