@@ -73,13 +73,31 @@ fn plain_question(card: &Card, destructive: bool) -> Option<crate::plain_ask::Pl
         return None;
     }
     match (card.app.as_str(), card.action.as_str()) {
-        ("shell", "files_open") => crate::plain_ask::open_file(&card.args),
+        ("shell", "files_open") => crate::plain_ask::open_file(&card.args, &opens_in_browser),
         ("browser", "go") => crate::plain_ask::browse(&card.args),
-        ("calendar", "update_event") => {
-            crate::plain_move::move_event(&card.args, &crate::plain_calendar::was, chrono::Local::now().date_naive())
-        }
+        // What the calendar said when the request came in, kept with this card (`plain_event`), never asked here.
+        ("calendar", "update_event") => crate::plain_move::move_event(&card.args, &|_| crate::plain_event::kept(&card.id), chrono::Local::now().date_naive()),
         _ => None,
     }
+}
+
+/// Whether the person's own choice for a file of this name is the browser (`mime_dispatch::classify_with`, the rule `files_open` opens by).
+#[cfg(not(test))]
+fn opens_in_browser(name: &str) -> bool {
+    let installed = crate::apps::Catalogue::shared().get();
+    let defaults = crate::mime_dispatch::MimeDefaults::read();
+    matches!(crate::mime_dispatch::classify_with(name, &defaults, &installed), crate::mime_dispatch::FileAction::Browser)
+}
+
+/// A test's machine: the browser opens pages, unless the test says the person chose another app.
+#[cfg(test)]
+thread_local! {
+    static CHOSEN_OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn opens_in_browser(_: &str) -> bool {
+    !CHOSEN_OTHER.with(std::cell::Cell::get)
 }
 
 // Use only canonical surface ids compiled into the desktop. Aliases and the
@@ -139,6 +157,16 @@ fn deletion(card: &Card, app: &str) -> Option<String> {
 }
 
 pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly: &str) -> Display {
+    let mut display = drawn(card, confirmed, destructive, exactly);
+    // A move whose press found the event changed since it was asked: the card it had, and it says why Allow did nothing.
+    if card.app == "calendar" && card.action == "update_event" && crate::plain_event::changed(&card.id) {
+        let said = crate::plain_event::CHANGED;
+        display.context = if display.context.is_empty() { said.into() } else { format!("{}\n{said}", display.context) };
+    }
+    display
+}
+
+fn drawn(card: &Card, confirmed: bool, destructive: bool, exactly: &str) -> Display {
     let asker = asker(card, confirmed);
     let trusted = asker.is_some();
     let asker = asker.unwrap_or_default();
@@ -165,12 +193,8 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
         };
     }
     if let Some(plain) = plain_question(card, destructive) {
-        let context = match (trusted, card.app.as_str()) {
-            (false, _) => plain.facts,
-            // An address stands on a line of its own, whole.
-            (true, "browser") if plain.title.starts_with("Let it open this page") => format!("{asker}\n{}", plain.facts),
-            (true, _) => format!("{asker} {}", plain.facts),
-        };
+        // The path or the address stands on a line of its own under the asker, whole.
+        let context = if trusted { format!("{asker}\n{}", plain.facts) } else { plain.facts };
         return Display { title: plain.title, context, action, compact: trusted, web: false };
     }
     // A published first sentence can lead, but cannot stand in for a binding.

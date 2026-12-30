@@ -308,6 +308,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // the store exactly as the caller sent it, because the grant is bound to those
         // bytes and this line must never become one more thing approved beside them.
         let target = target_line(&parsed, &naming);
+        let event = parsed["id"].as_str().unwrap_or_default().to_string();
         // And the app's sentence about this one call (#137): display only, like the naming
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
         let asked = approvals::request(
@@ -327,6 +328,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
 
         // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
         if asked.fresh {
+            crate::plain_press::asked(&asked.id, &app, &action, &event);
             crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
             crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
         }
@@ -1567,6 +1569,16 @@ pub fn machine_ceiling() -> String {
 
 // ── What only a person may do ───────────────────────────────────────
 
+/// An Allow, once the card's question was compared with the calendar (`plain_press`): the grant only where the event is as it was asked.
+fn allowed_once(ui: &App, id: &str, same: bool) {
+    match same.then(|| approvals::grant(id)) {
+        Some(Ok(())) => tracing::info!(request = %id, "a person allowed one action, once"),
+        Some(Err(e)) => tracing::info!(request = %id, reason = %e, "Allow did not apply"),
+        None => tracing::info!(request = %id, "Allow did nothing: the event changed since it was asked"),
+    }
+    sync(ui);
+}
+
 /// Wire the Allow and Deny buttons, and the tick that lets an expiry reach the screen.
 ///
 /// This is the whole of the granting path. Two callbacks, each one line, each reachable only
@@ -1592,6 +1604,10 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             tracing::info!(request = %id, "ignored Allow pressed right after the shell came forward");
             return;
         }
+        // A move asked in plain words is compared with the calendar first, off this thread; the press goes on from there (`plain_press`).
+        if crate::plain_press::held(&allow_ui, &id, allowed_once) {
+            return;
+        }
         match approvals::grant(&id) {
             Ok(()) => tracing::info!(request = %id, "a person allowed one action, once"),
             // Not fatal and not silent: the usual cause is a double click, or a card that
@@ -1614,6 +1630,10 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         let id = id.to_string();
         if crate::card_watch::just_raised() {
             tracing::info!(request = %id, "ignored Allow for this session pressed right after the shell came forward");
+            return;
+        }
+        // The same check for a move asked in plain words; its press is one action, no rule.
+        if crate::plain_press::held(&session_ui, &id, allowed_once) {
             return;
         }
         let card = approvals::card(&id);

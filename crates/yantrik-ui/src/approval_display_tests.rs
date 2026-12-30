@@ -303,16 +303,13 @@ fn of(app: &str, action: &str, args: serde_json::Value) -> Card {
 fn showing_a_page_asks_in_plain_words_and_keeps_the_binding_in_view() {
     let row = row_for(of("shell", "files_open", json!({"path": "~/lisbon.html"})));
     assert_eq!(row.question, "Open “lisbon.html” in your browser?");
-    assert_eq!(
-        row.question_context,
-        "Yantrik Mind asks. The page is ~/lisbon.html. A web page can load things and send what is written in it."
-    );
+    assert_eq!(row.question_context, format!("Yantrik Mind asks.\n~/lisbon.html\n{}", yantrik_shell_core::show_file::PAGE_CARD_LINE));
     assert!(row.compact_source && row.exactly.contains("~/lisbon.html"));
     assert_eq!(row.confirm_label, "Allow once");
     assert!(!row.destructive && !row.question.contains("Whatever"));
     let row = row_for(of("shell", "files_open", json!({"path": "~/photo.jpg"})));
     assert_eq!(row.question, "Open “photo.jpg”?");
-    assert_eq!(row.question_context, "Yantrik Mind asks. The file is ~/photo.jpg.");
+    assert_eq!(row.question_context, "Yantrik Mind asks.\n~/photo.jpg");
 }
 
 #[test]
@@ -321,7 +318,7 @@ fn a_caller_that_could_not_be_confirmed_gets_the_facts_and_no_name() {
     card.verified.mind_by_pid = false;
     let row = row_for(card);
     assert_eq!(row.question, "Open “lisbon.html” in your browser?");
-    assert!(row.question_context.starts_with("The page is ~/lisbon.html."), "{}", row.question_context);
+    assert!(row.question_context.starts_with("~/lisbon.html\n"), "{}", row.question_context);
     assert!(!row.question_context.contains("asks"));
     assert!(!row.compact_source, "the long form stays under it");
 }
@@ -338,32 +335,107 @@ fn a_call_not_understood_whole_keeps_the_card_it_had() {
 fn the_minds_own_browser_asks_for_a_file_and_for_an_address() {
     let row = row_for(of("browser", "go", json!({"url": "~/lisbon.html"})));
     assert_eq!(row.question, "Let it look at “lisbon.html” in its own browser?");
-    assert_eq!(row.question_context, "Yantrik Mind asks. The file is ~/lisbon.html.");
+    assert_eq!(row.question_context, "Yantrik Mind asks.\n~/lisbon.html");
     let row = row_for(of("browser", "go", json!({"url": "https://example.org/a"})));
-    assert_eq!(row.question, "Let it open this page in its own browser?");
+    assert_eq!(row.question, "Let it open a page of example.org in its own browser?");
     assert_eq!(row.question_context, "Yantrik Mind asks.\nhttps://example.org/a");
     assert!(row.exactly.contains("https://example.org/a"));
     // Another app's `go` is not the browser's.
     let row = row_for(of("third_party", "go", json!({"url": "https://example.org/a"})));
-    assert_ne!(row.question, "Let it open this page in its own browser?");
+    assert!(!row.question.starts_with("Let it open a page of"), "{}", row.question);
 }
 
 #[test]
-fn moving_an_event_names_it_by_what_the_calendar_says_of_the_id() {
-    let was = |title: &str| crate::plain_move::Was {
-        title: title.into(),
-        start: chrono::NaiveDate::from_ymd_opt(2030, 12, 30).unwrap().and_hms_opt(12, 0, 0).unwrap(),
-        all_day: false,
-    };
-    crate::plain_calendar::know("e1", was("Lunch with Asha"));
+fn an_address_with_a_user_part_keeps_the_old_card_and_a_host_is_named_by_the_one_rule() {
+    let row = row_for(of("browser", "go", json!({"url": "https://bank.example@evil.example/login"})));
+    assert!(!row.question.starts_with("Let it open a page of"), "{}", row.question);
+    assert!(row.exactly.contains("bank.example@evil.example"), "the old card shows the address whole: {}", row.exactly);
+    let row = row_for(of("browser", "go", json!({"url": "https://bank.example/login"})));
+    assert_eq!(row.question, "Let it open a page of bank.example in its own browser?");
+}
+
+#[test]
+fn a_page_the_person_opens_in_another_app_is_not_said_to_open_in_a_browser() {
+    CHOSEN_OTHER.with(|c| c.set(true));
+    let row = row_for(of("shell", "files_open", json!({"path": "~/lisbon.html"})));
+    CHOSEN_OTHER.with(|c| c.set(false));
+    assert_eq!(row.question, "Open “lisbon.html”?");
+    assert!(!row.question_context.contains("browser"), "{}", row.question_context);
+    let row = row_for(of("shell", "files_open", json!({"path": "~/drawing.svg"})));
+    assert_eq!(row.question, "Open “drawing.svg” in your browser?", "an SVG opens in the browser, and the card says so");
+    let row = row_for(of("shell", "files_open", json!({"path": "~/x.xhtml"})));
+    assert_eq!(row.question, "Open “x.xhtml”?", "an XHTML opens in the Editor");
+}
+
+fn event(title: &str) -> crate::plain_move::Was {
+    let start = chrono::NaiveDate::from_ymd_opt(2030, 12, 30).unwrap().and_hms_opt(12, 0, 0).unwrap();
+    crate::plain_move::Was { title: title.into(), start, end: start + chrono::Duration::hours(1), all_day: false, repeats: false }
+}
+
+/// A card of its own: every test store counts its ids from 1, and what the calendar said is kept by the card's id.
+fn move_card(args: serde_json::Value) -> Card {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let mut card = of("calendar", "update_event", args);
+    card.id = format!("move-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    crate::plain_calendar::ask(&card.id, "e1");
+    card
+}
+
+#[test]
+fn moving_an_event_names_it_by_what_the_calendar_says_of_the_id_kept_with_the_card() {
     let args = json!({"id": "e1", "date": "2030-12-31", "time": "13:00", "title": "Caller's own words"});
-    let row = row_for(of("calendar", "update_event", args));
+    let card = move_card(args);
+    crate::plain_event::settle(&card.id, Some(event("Lunch with Asha")));
+    let row = row_for(card);
     assert!(row.question.starts_with("Move “Lunch with Asha” to 13:00 on "), "{}", row.question);
     assert!(row.question.ends_with("31 December 2030?") || row.question.ends_with("31 December?"), "{}", row.question);
     assert!(row.question_context.contains("It is moved from 12:00 on "), "{}", row.question_context);
     assert!(row.question_context.contains("its title to “Caller's own words”"), "{}", row.question_context);
     assert!(!row.question.contains("Caller"), "the caller's title is not the event's");
     // An id the calendar does not know: the card it had.
-    let row = row_for(of("calendar", "update_event", json!({"id": "nobody", "date": "2030-12-31"})));
+    let card = move_card(json!({"id": "nobody", "date": "2030-12-31"}));
+    crate::plain_event::settle(&card.id, None);
+    assert!(!row_for(card).question.starts_with("Move “"));
+}
+
+#[test]
+fn until_the_calendar_answers_the_old_card_stands_and_a_late_answer_does_not_change_it() {
+    let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
+    let before = row_for(card.clone());
+    assert!(!before.question.starts_with("Move “"), "{}", before.question);
+    crate::plain_event::settle(&card.id, Some(event("Lunch with Asha")));
+    let after = row_for(card);
+    assert_eq!(after.question, before.question, "the card does not jump while the person is about to press");
+}
+
+#[test]
+fn a_move_that_the_calendar_does_more_with_keeps_the_card_it_had() {
+    for (what, was) in [("repeats", { let mut e = event("Lunch"); e.repeats = true; e }), ("runs over days", { let mut e = event("Lunch"); e.end += chrono::Duration::days(1); e })] {
+        let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
+        crate::plain_event::settle(&card.id, Some(was));
+        assert!(!row_for(card).question.starts_with("Move “"), "{what}");
+    }
+}
+
+#[test]
+fn a_press_that_finds_the_event_changed_does_nothing_and_the_card_says_so() {
+    let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
+    crate::plain_event::settle(&card.id, Some(event("Lunch")));
+    assert!(row_for(card.clone()).question.starts_with("Move “Lunch”"));
+    assert!(!crate::plain_event::same_at_press(&card.id, Some(event("Brunch"))));
+    let row = row_for(card);
     assert!(!row.question.starts_with("Move “"), "{}", row.question);
+    assert!(row.question_context.contains("changed in the calendar"), "{}", row.question_context);
+}
+
+#[test]
+fn a_card_for_a_move_of_an_event_asks_the_calendar_once_when_it_is_raised() {
+    let src = include_str!("control_approvals.rs");
+    let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+    let raise = &src[src.find("let asked = approvals::request(").unwrap()..];
+    let fresh = &raise[raise.find("if asked.fresh {").unwrap()..];
+    assert!(fresh[..fresh.find("\n        }\n").unwrap()].contains("crate::plain_press::asked("), "asked when the card is raised, not when it is drawn");
+    let draw = include_str!("approval_display.rs");
+    let draw = &draw[..draw.find("#[cfg(test)]").unwrap()];
+    assert!(!draw.contains("plain_calendar::"), "nothing that draws asks the calendar");
 }

@@ -1,6 +1,6 @@
-//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked;
-//! nothing from the card's own arguments but the id goes into the call, and a service that is slow or does
-//! not know the id gives `None`, so the card stays as it was.
+//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked, off the thread that
+//! draws; nothing from the card's own arguments but the id goes into the call, and a service that is slow or does not know the id
+//! gives `None`, so the card stays as it was.
 use crate::plain_move::Was;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 
@@ -14,55 +14,28 @@ pub(super) fn start_of(text: &str) -> Option<NaiveDateTime> {
         .or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().and_then(|day| day.and_hms_opt(0, 0, 0)))
 }
 
-#[cfg(test)]
-thread_local! {
-    static KNOWN: std::cell::RefCell<Vec<(String, Was)>> = const { std::cell::RefCell::new(Vec::new()) };
+/// The event as the calendar service says it, or `None` when it is slow, does not know the id, or says what cannot be read.
+/// Blocks on a local socket: never called from the thread that draws.
+pub(super) fn fetch(id: &str) -> Option<Was> {
+    use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
+    let event = ServiceCalendar.get(id).ok()?;
+    let (start, end) = (start_of(&event.start)?, start_of(&event.end)?);
+    (!event.title.trim().is_empty()).then_some(Was { title: event.title, start, end, all_day: event.is_all_day, repeats: event.recurrence.is_some() })
 }
 
-/// A test's calendar: the id is known with this event, on this thread only.
-#[cfg(test)]
-pub(super) fn know(id: &str, was: Was) {
-    KNOWN.with(|known| known.borrow_mut().push((id.to_string(), was)));
-}
-
-#[cfg(test)]
-pub(super) fn was(id: &str) -> Option<Was> {
-    KNOWN.with(|known| known.borrow().iter().rev().find(|(known, _)| known == id).map(|(_, was)| was.clone()))
+/// A move of this event is asked: the calendar is asked about it once, on a thread of its own, and the answer is kept with the card.
+pub(super) fn ask(card: &str, event: &str) {
+    #[cfg(test)]
+    crate::plain_event::expect(card, event);
+    #[cfg(not(test))]
+    spawn(card, event);
 }
 
 #[cfg(not(test))]
-pub(super) fn was(id: &str) -> Option<Was> {
-    use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
-    static CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, Option<Was>)>> = std::sync::Mutex::new(Vec::new());
-    const KEEP: std::time::Duration = std::time::Duration::from_secs(5);
-    const WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
-    let now = std::time::Instant::now();
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|(_, at, _)| now.duration_since(*at) < KEEP);
-        if let Some((_, _, found)) = cache.iter().find(|(known, ..)| known == id) {
-            return found.clone();
-        }
-    }
-    let (tx, rx) = std::sync::mpsc::channel();
-    let asked = id.to_string();
-    std::thread::Builder::new()
-        .name("yos-approval-event".into())
-        .spawn(move || {
-            let _ = tx.send(ServiceCalendar.get(&asked));
-        })
-        .ok()?;
-    let found = match rx.recv_timeout(WAIT) {
-        Ok(Ok(event)) => start_of(&event.start)
-            .filter(|_| !event.title.trim().is_empty())
-            .map(|start| Was { title: event.title, start, all_day: event.is_all_day }),
-        Ok(Err(_)) => None,
-        // Slow: not cached, so the next draw asks again.
-        Err(_) => return None,
-    };
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.push((id.to_string(), now, found.clone()));
-    }
-    found
+fn spawn(card: &str, event: &str) {
+    crate::plain_event::expect(card, event);
+    let (card, event) = (card.to_string(), event.to_string());
+    let _ = std::thread::Builder::new().name("yos-approval-event".into()).spawn(move || crate::plain_event::settle(&card, fetch(&event)));
 }
 
 #[cfg(test)]
