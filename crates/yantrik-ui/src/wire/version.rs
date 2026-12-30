@@ -137,8 +137,126 @@ fn check_off_thread(weak: slint::Weak<App>) {
     });
 }
 
+/// A poll can finish after Stop or the installer. Only the installer has
+/// the final reason for a pause. A second desktop has only the poll result.
+fn voice_poll_applies(expected: &str, current: &str, observed: &str, installing: bool) -> bool {
+    expected == current
+        && if observed == "running" {
+            current != "stopping"
+        } else {
+            !installing
+        }
+}
+
+#[test]
+fn voice_poll_follows_a_restarted_desktop_without_undoing_stop_or_completion() {
+    assert!(voice_poll_applies("checking", "checking", "running", false));
+    assert!(voice_poll_applies("running", "running", "running", true));
+    assert!(voice_poll_applies("stopping", "stopping", "offer", false));
+    assert!(!voice_poll_applies("stopping", "stopping", "running", true));
+    assert!(!voice_poll_applies("running", "running", "offer", true));
+    assert!(!voice_poll_applies("running", "retry", "running", false));
+    assert!(!voice_poll_applies("running", "ready", "running", false));
+}
+
+/// A fresh desktop can also follow a transfer started by an earlier session.
+/// Poll only while About is showing a transfer, with at most one read in flight.
+fn wire_voice(ui: &App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let weak = ui.as_weak();
+    let polling = Arc::new(AtomicBool::new(false));
+    let installing = Arc::new(AtomicBool::new(false));
+    ui.on_about_voice_action(move |action| {
+        let Some(ui) = weak.upgrade() else { return };
+        let current = ui.get_about_voice_state();
+        let command = match (action.as_str(), current.as_str()) {
+            ("status", _) if !polling.swap(true, Ordering::Relaxed) => "status",
+            ("install", "offer" | "retry") => "install",
+            ("stop", "running") => "stop",
+            _ => return,
+        };
+        match command {
+            "install" => {
+                installing.store(true, Ordering::Relaxed);
+                ui.set_about_voice_state("running".into());
+                ui.set_about_voice_text("Checking offline voice files…".into());
+            }
+            "stop" => ui.set_about_voice_state("stopping".into()),
+            _ if !matches!(current.as_str(), "running" | "stopping") => {
+                ui.set_about_voice_state("checking".into());
+            }
+            _ => {}
+        }
+        let weak = weak.clone();
+        let polling = polling.clone();
+        let installing = installing.clone();
+        let expected = ui.get_about_voice_state().to_string();
+        std::thread::spawn(move || {
+            let mut result = control_update::run_updater(&["voice", command]);
+            // Stop can win the race with elevation and lock acquisition. Never
+            // leave a stop request on disk for a future, unrelated transfer.
+            if command == "stop" {
+                for _ in 0..10 {
+                    if !installing.load(Ordering::Relaxed)
+                        || matches!(result, Ok(ref r) if r.code == 0)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    result = control_update::run_updater(&["voice", "stop"]);
+                }
+            }
+            let _ =
+                crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
+                    if command == "status" {
+                        polling.store(false, Ordering::Relaxed);
+                    }
+                    if command == "install" {
+                        installing.store(false, Ordering::Relaxed);
+                    }
+                    if command == "stop" {
+                        if ui.get_about_voice_state() != "stopping" {
+                            return;
+                        }
+                        if !matches!(result, Ok(ref run) if run.code == 0) {
+                            ui.set_about_voice_state("running".into());
+                            ui.set_about_voice_text(
+                                "Could not stop the download. Try again.".into(),
+                            );
+                        }
+                        return;
+                    }
+                    let output = result.as_ref().map(|r| r.stdout.trim()).unwrap_or("");
+                    let (state, text) = match output.split_once('=') {
+                        Some((
+                            state @ ("offer" | "ready" | "skip" | "retry" | "running"),
+                            text,
+                        )) => (state, text),
+                        _ if command == "status" => ("", ""),
+                        _ => ("retry", "Could not install offline voice. Try again."),
+                    };
+                    if command == "status"
+                        && !voice_poll_applies(
+                            &expected,
+                            ui.get_about_voice_state().as_str(),
+                            state,
+                            installing.load(Ordering::Relaxed),
+                        )
+                    {
+                        return;
+                    }
+                    ui.set_about_voice_state(state.into());
+                    ui.set_about_voice_text(text.into());
+                });
+        });
+    });
+}
+
 /// Wire the About screen's version and update panel.
 pub fn wire(ui: &App, _ctx: &AppContext) {
+    wire_voice(ui);
     // The installed component table, immediately and from nothing but this binary.
     let items: Vec<ComponentVersionData> = embedded_components()
         .iter()

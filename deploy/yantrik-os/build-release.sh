@@ -15,7 +15,7 @@
 #
 #   ./build-release.sh [--out DIR] [--models] [--no-build]
 #
-# --models includes the embedder and whisper weights (~235 MB). Without it the tarball is
+# --models includes the embedder and offline voice weights (~1.24 GB). Without it the tarball is
 # just code, which is what a machine that already has the models wants.
 
 set -euo pipefail
@@ -60,6 +60,10 @@ done
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 fail() { printf '\033[31mFAIL: %s\033[0m\n' "$*" >&2; exit 1; }
+
+if [ "$WITH_MODELS" = 1 ] && [ -n "${PUBLISH_CHANNEL:-}" ]; then
+  fail "publish without --models so voice transfers stay optional and resumable"
+fi
 
 # The version, computed once here and handed to everything downstream.
 #
@@ -106,6 +110,8 @@ if [ "$DO_BUILD" = 1 ]; then
   # `git describe` again for itself. The binaries read the installed BUILD marker first, so the
   # baked value only shows up where there is no marker to read — but a fallback that disagrees
   # with the release it was cut from is a fourth answer waiting to be found.
+  YANTRIK_SHERPA_DIR="$(bash "$SCRIPT_DIR/voice-assets.sh" sdk)" || fail "voice SDK"
+  export YANTRIK_SHERPA_DIR
   ( cd "$PROJECT_ROOT" && YANTRIK_VERSION="$VERSION" RUSTFLAGS="-A warnings" cargo build --release --workspace ) \
     || fail "cargo build failed"
 fi
@@ -160,6 +166,15 @@ mkdir -p "$ROOT/bin" "$ROOT/config" "$ROOT/models"
 say "Staging"
 for b in "${BINS[@]}"; do cp "$TARGET_DIR/$b" "$ROOT/bin/$b"; done
 cp "$TARGET_DIR/libyantrik_mind_view_title.so" "$ROOT/bin/libyantrik_mind_view_title.so"
+
+# --no-build must never package the CI stand-in as a recogniser.
+LC_ALL=C readelf -d "$ROOT/bin/yantrik-hearing" | grep -F 'Shared library: [libsherpa-onnx-c-api.so]' >/dev/null ||
+  fail 'build with YANTRIK_SHERPA_DIR="$(bash deploy/yantrik-os/voice-assets.sh sdk)"'
+sdk="$(bash "$SCRIPT_DIR/voice-assets.sh" sdk)" || fail "voice SDK"
+install -m0644 "$sdk/lib/"{libonnxruntime,libsherpa-onnx-c-api}.so "$ROOT/bin/"
+install -m0644 "$SCRIPT_DIR"/voice-{runtime.sh,models.py,models.list} "$ROOT/bin/"
+install -d "$ROOT/share/voice"
+install -m0644 "$sdk"/ONNX-{LICENSE,ThirdPartyNotices.txt} "$SCRIPT_DIR/THIRD-PARTY-NOTICES.md" "$ROOT/share/voice/"
 
 # The agent surface is not compiled, so binary discovery cannot find it. Without these the
 # machine boots a desktop that no agent can see or drive — the exact failure the old ISO had.
@@ -624,7 +639,8 @@ fi
 
 if [ "$WITH_MODELS" = 1 ]; then
   say "Including models"
-  for m in embedder whisper; do
+  bash "$SCRIPT_DIR/voice-assets.sh" image "$ROOT/models"
+  for m in embedder; do
     if [ -d "/opt/yantrik/models/$m" ]; then
       cp -r "/opt/yantrik/models/$m" "$ROOT/models/$m"
       echo "   $m ($(du -sh "$ROOT/models/$m" | cut -f1))"
@@ -758,14 +774,6 @@ if [ -n "${PUBLISH_CHANNEL:-}" ]; then
 
   ssh $SSH_OPTS "root@$RELEASES_IP" "mkdir -p $REMOTE" || fail "cannot reach $RELEASES_IP"
 
-  # Upload under the dated name first, then move the -latest pointer. A reader that catches
-  # the window sees the old build rather than a half-written one.
-  scp $SSH_OPTS "$TARBALL" "$TARBALL.sha256" "root@$RELEASES_IP:$REMOTE/" \
-    || fail "upload failed"
-  ssh $SSH_OPTS "root@$RELEASES_IP" \
-    "cd $REMOTE && ln -sf '$BASE' 'yantrik-os-latest-linux-amd64.$EXT' && ln -sf '$BASE.sha256' 'yantrik-os-latest-linux-amd64.$EXT.sha256'" \
-    || fail "could not update the latest pointer"
-
   # The signed manifest (#537), which is the one a current updater believes. It is signed
   # here, with a key from the environment, and stored beside the bundle; the unsigned manifest
   # below stays for the machines whose updater predates the signature and reads nothing else.
@@ -778,10 +786,28 @@ if [ -n "${PUBLISH_CHANNEL:-}" ]; then
   else
     fail "no signing key for $PUBLISH_CHANNEL: set UPDATE_SIGNING_KEY_FILE to the key's path (nightly may use UPDATE_SIGNING_KEY_NIGHTLY). Nothing was published unsigned."
   fi
+  mkdir "$STAGE/voice"
+  bash "$SCRIPT_DIR/voice-assets.sh" stage "$STAGE/voice"
+  for file in "$STAGE"/voice/voice-*; do
+    name="$(basename "$file")"
+    ssh $SSH_OPTS "root@$RELEASES_IP" "cd '$REMOTE' && echo '${name#voice-}  $name' | sha256sum -c --status -" && continue
+    scp $SSH_OPTS "$file" "root@$RELEASES_IP:$REMOTE/.$name.part" &&
+      ssh $SSH_OPTS "root@$RELEASES_IP" "cd '$REMOTE' && echo '${name#voice-}  .$name.part' | sha256sum -c --status - && chmod 644 '.$name.part' && mv '.$name.part' '$name'" ||
+      fail "voice upload"
+  done
+
+  # Upload under the dated name first, then move the -latest pointer. A reader that catches
+  # the window sees the old build rather than a half-written one.
+  scp $SSH_OPTS "$TARBALL" "$TARBALL.sha256" "root@$RELEASES_IP:$REMOTE/" \
+    || fail "upload failed"
+  ssh $SSH_OPTS "root@$RELEASES_IP" \
+    "cd $REMOTE && ln -sf '$BASE' 'yantrik-os-latest-linux-amd64.$EXT' && ln -sf '$BASE.sha256' 'yantrik-os-latest-linux-amd64.$EXT.sha256'" \
+    || fail "could not update the latest pointer"
+
   SIGNED_MANIFEST="$(mktemp)"
   "$SCRIPT_DIR/sign-manifest.sh" --channel "$PUBLISH_CHANNEL" --version "$VERSION" --git "$GITREV" \
     --artifact "$BASE" --sha256 "$(cut -d' ' -f1 < "$TARBALL.sha256")" --binaries "${#BINS[@]}" \
-    "${SIGN_KEY_ARGS[@]}" --out "$SIGNED_MANIFEST" || { rm -f "$SIGNED_MANIFEST"; fail "could not sign the manifest"; }
+    --voice-index "$SCRIPT_DIR/voice-models.list" "${SIGN_KEY_ARGS[@]}" --out "$SIGNED_MANIFEST" || { rm -f "$SIGNED_MANIFEST"; fail "could not sign the manifest"; }
   scp $SSH_OPTS "$SIGNED_MANIFEST" "root@$RELEASES_IP:$REMOTE/release.signed.new" \
     && ssh $SSH_OPTS "root@$RELEASES_IP" "mv '$REMOTE/release.signed.new' '$REMOTE/release.signed'" \
     || { rm -f "$SIGNED_MANIFEST"; fail "could not upload the signed manifest"; }

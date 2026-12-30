@@ -155,7 +155,7 @@ echo "  Binary uploaded to /tmp/yantrik-ui"
 # ── Step 4: Upload deploy-stack.sh + config ──
 echo
 echo "[4/6] Uploading deploy script and config..."
-$SCP_CMD "$SCRIPT_DIR/deploy-stack.sh" "$SSH_HOST:/tmp/deploy-stack.sh"
+$SCP_CMD "$SCRIPT_DIR/deploy-stack.sh" "$SCRIPT_DIR/voice-assets.sh" "$SCRIPT_DIR/voice-models.list" "$SSH_HOST:/tmp/"
 $SSH_CMD "chmod +x /tmp/deploy-stack.sh"
 # The compositor's keys and rules: deploy-stack.sh installs this file, it keeps no copy of its own.
 $SCP_CMD "$CONFIG_DIR/labwc/rc.xml" "$SSH_HOST:/tmp/labwc-rc.xml"
@@ -164,7 +164,7 @@ echo "  deploy-stack.sh and labwc-rc.xml uploaded."
 # ── Step 5: Run deploy-stack.sh on VM ──
 echo
 echo "[5/6] Running deploy-stack.sh on VM..."
-echo "  This will install packages, download models (~1.8GB), and configure the desktop."
+echo "  This will install packages, download models (~2.1GB), and configure the desktop."
 echo "  This takes 5-15 minutes depending on internet speed."
 echo
 $SSH_CMD "cd /tmp && ./deploy-stack.sh" 2>&1 | while IFS= read -r line; do

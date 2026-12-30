@@ -296,7 +296,10 @@ jobs:
       - name: Build the workspace (release)
         env:
           CARGO_BUILD_PIPELINING: "false"
-        run: .github/heavy-build.sh cargo build --release --workspace --locked -j 2
+        run: |
+          YANTRIK_SHERPA_DIR="$(bash deploy/yantrik-os/voice-assets.sh sdk)"
+          export YANTRIK_SHERPA_DIR
+          .github/heavy-build.sh cargo build --release --workspace --locked -j 2
 
       # labwc with the window switcher renderer (#872): the reviewed patch on the labwc trixie
       # has today (its security updates included), so a Debian fix reaches Yantrik's build at the
@@ -453,7 +456,7 @@ jobs:
           deploy/yantrik-os/sign-manifest.sh --channel nightly \
             --version "$BUNDLE_VERSION" --git "$BUNDLE_GIT" \
             --artifact "$(basename "$BUNDLE")" --sha256 "$(sha256sum "$BUNDLE" | cut -d' ' -f1)" \
-            --binaries "$BUNDLE_BINARIES" \
+            --binaries "$BUNDLE_BINARIES" --voice-index deploy/yantrik-os/voice-models.list \
             --key-env UPDATE_SIGNING_KEY_NIGHTLY --out "$SIGNED"
 
       - name: Publish
@@ -468,15 +471,16 @@ jobs:
           printf '%s\n' "$ISO_PUBLISH_KEY" > ~/.ssh/yantrik_publish
           chmod 600 ~/.ssh/yantrik_publish
           trap 'rm -f ~/.ssh/yantrik_publish' EXIT
-          # The bundle first: an image that says "update from nightly" should find, on that
-          # channel, a build at least as new as itself.
+          # Publishing a bundle rotates older builds. Leave the signed build
+          # in place if even one voice object cannot be published.
+          bash deploy/yantrik-os/voice-assets.sh publish "$ch"
           deploy/yantrik-os/publish.sh release "$ch" "${{ steps.bundle.outputs.path }}" \
             "${{ steps.bundle.outputs.version }}" "${{ steps.bundle.outputs.git }}" "${{ steps.bundle.outputs.binaries }}"
           # Then the signed manifest naming it, so it never points at a bundle that is not there.
           if [ "$ch" = nightly ]; then
             deploy/yantrik-os/publish.sh manifest "$ch" "$signed"
           else
-            echo "::warning::$ch published WITHOUT a signed manifest: updaters will not offer it until the owner signs one. Sign with the offline release key: deploy/yantrik-os/sign-manifest.sh --channel $ch --version ${{ steps.bundle.outputs.version }} --git ${{ steps.bundle.outputs.git }} --artifact $(basename "${{ steps.bundle.outputs.path }}") --sha256 <bundle sha256> --key-file <release key> --out release.signed, then deploy/yantrik-os/publish.sh manifest $ch release.signed"
+            echo "::warning::$ch published WITHOUT a signed manifest: updaters will not offer it until the owner signs one. Sign with the offline release key: deploy/yantrik-os/sign-manifest.sh --channel $ch --version ${{ steps.bundle.outputs.version }} --git ${{ steps.bundle.outputs.git }} --artifact $(basename "${{ steps.bundle.outputs.path }}") --sha256 <bundle sha256> --voice-index deploy/yantrik-os/voice-models.list --key-file <release key> --out release.signed, then deploy/yantrik-os/publish.sh manifest $ch release.signed"
           fi
           deploy/yantrik-os/publish.sh iso "$ch" "${{ steps.iso.outputs.path }}"
           # The image's changelog, beside it under the image's own stem, so a page that links

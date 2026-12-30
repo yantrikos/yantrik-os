@@ -10,6 +10,7 @@ leaks the day somebody prints the wrong variable; this is what it is worth when 
 
     ssh publish@host  iso      <channel> <filename> <sha256>                       < file
     ssh publish@host  release  <channel> <filename> <sha256> <version> <git> <n>   < file
+    ssh publish@host  voice    <channel> voice-<sha256> <sha256>                  < file
     ssh publish@host  manifest <channel> release.signed <sha256>                   < file
 
 What it does with the bytes on stdin:
@@ -50,12 +51,14 @@ ROOTS = {
     # what changed in it by string substitution and nothing else.
     "changelog": "/var/www/iso.yantrikos.com",
     "manifest": "/var/www/releases.yantrikos.com",
+    "voice": "/var/www/releases.yantrikos.com",
 }
 CHANNELS = ("nightly", "beta", "stable")
-MAX_BYTES = {"iso": 6 * 1024**3, "release": 1 * 1024**3, "changelog": 1 * 1024**2, "manifest": 64 * 1024}
+MAX_BYTES = {"voice": 700_000_000, "iso": 6 * 1024**3, "release": 1 * 1024**3, "changelog": 1 * 1024**2, "manifest": 64 * 1024}
 # Names this script will create. Anchored, no slashes, no leading dot: the filename is the
 # one piece of client text that reaches the filesystem.
 NAME = {
+    "voice": re.compile(r"^voice-[a-f0-9]{64}$"),
     "iso": re.compile(r"^yantrik-os-[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.iso$"),
     "release": re.compile(r"^yantrik-os-[A-Za-z0-9][A-Za-z0-9._-]{0,120}-linux-amd64\.tar\.(zst|gz)$"),
     "changelog": re.compile(r"^yantrik-os-[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.changelog\.md$"),
@@ -161,7 +164,7 @@ def main():
         die("this key publishes builds and does nothing else; no command was given")
     kind = argv[0]
     if kind not in ROOTS:
-        die("unknown kind %r (iso | release | changelog | manifest)" % kind)
+        die("unknown kind %r (iso | release | changelog | manifest | voice)" % kind)
     want = 7 if kind == "release" else 4
     if len(argv) != want:
         die("%s takes %d arguments, got %d" % (kind, want - 1, len(argv) - 1))
@@ -174,14 +177,39 @@ def main():
         die("refusing the filename %r" % name)
     if not SHA.match(sha):
         die("that is not a sha256")
+    if kind == "voice":
+        # Immutable objects with a finite allowlist. A publish key cannot
+        # fill the server by inventing new names or evict older releases.
+        index = os.path.join(os.path.dirname(__file__), "voice-models.list")
+        with open(index) as f:
+            allowed = {line.split()[0] for line in f}
+        if sha not in allowed or name != "voice-" + sha:
+            die("unlisted voice file")
     extra = argv[4:]
     if any(not WORD.match(w) for w in extra):
         die("refusing a version/git/count field")
 
     directory = os.path.join(ROOTS[kind], channel)
     os.makedirs(directory, exist_ok=True)
+    # A killed receiver cannot run its error cleanup. Reap only our own
+    # mkstemp names on the next publish, including a release without voice.
+    if kind in ("release", "voice"):
+        cutoff = time.time() - 86400
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if re.fullmatch(r"\.voice-[a-z0-9_]{8}", entry.name):
+                    try:
+                        if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            os.unlink(entry.path)
+                    except FileNotFoundError:
+                        pass  # Another publisher finished first.
     final = os.path.join(directory, name)
     part = os.path.join(directory, "." + name + ".part")
+    if kind == "voice":
+        # A second publish of the same model must not share a writable
+        # descriptor with the file another stream has just verified.
+        fd, part = tempfile.mkstemp(dir=directory, prefix=".voice-")
+        os.close(fd)
 
     digest = hashlib.sha256()
     size = 0
@@ -208,6 +236,10 @@ def main():
     os.chmod(part, 0o644)
     os.replace(part, final)
     atomic_write(final + ".sha256", "%s  %s\n" % (sha, name))
+
+    if kind == "voice":
+        print("published voice/%s/%s (%d bytes)" % (channel, name, size))
+        return
 
     latest = LATEST[kind](name)
     point(os.path.join(directory, latest), name)
