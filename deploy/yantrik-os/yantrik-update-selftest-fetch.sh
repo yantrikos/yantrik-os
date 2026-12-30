@@ -6,7 +6,8 @@
 # The server: 3 MB of known bytes under the name of what it does. It counts requests in <dir>/<name>.count and
 # notes where each began. `crawl` sends 1 MB, then 1000 bytes every 100 ms, on the first two connections;
 # `breaks` hangs up after 1 MB each time; `slow` is always 40 KB/s, over 200 KB; `norange` crawls once and
-# answers a range with 416; `gone` is 404.
+# answers a range with 416; `changes` crawls once and is another file after that; `ends` sends all of it and then
+# promises one byte more; `gone` is 404.
 selftest_fetch_server() { # <dir>
   cat > "$1/server.py" <<'PY'
 import http.server, os, sys, time
@@ -14,6 +15,7 @@ d = sys.argv[1]
 whole = bytes(i * 7 % 251 for i in range(3_000_000))
 open(d + "/whole", "wb").write(whole)
 open(d + "/little", "wb").write(whole[:200_000])
+open(d + "/changed", "wb").write(whole[::-1])
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -24,11 +26,14 @@ class H(http.server.BaseHTTPRequestHandler):
         name = self.path.strip("/")
         body = whole[:200_000] if name == "slow" else whole
         rng = self.headers.get("Range", "")
+        more = 1 if name == "ends" else 0
         at = int(rng[6:].split("-")[0]) if rng.startswith("bytes=") else 0
         with open(f"{d}/{name}.count", "a") as f:
             f.write(f"{at}\n")
         nth = len(open(f"{d}/{name}.count").readlines())
-        if name == "gone" or (name == "norange" and at):
+        if name == "changes" and nth > 1:
+            body = whole[::-1]
+        if name == "gone" or (name == "norange" and at) or at >= len(body):
             self.send_response(404 if name == "gone" else 416)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -36,7 +41,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(206 if at else 200)
         if at:
             self.send_header("Content-Range", f"bytes {at}-{len(body) - 1}/{len(body)}")
-        self.send_header("Content-Length", str(len(body) - at))
+        self.send_header("Content-Length", str(len(body) - at + more))
         self.end_headers()
         rest = body[at:]
         try:
@@ -45,7 +50,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(rest[:4000]); rest = rest[4000:]; time.sleep(0.1)
             elif name == "breaks" and len(rest) > 1_000_000:
                 self.wfile.write(rest[:1_000_000]); self.wfile.flush(); self.connection.close()
-            elif (name == "crawl" and nth <= 2) or (name == "norange" and nth == 1):
+            elif (name == "crawl" and nth <= 2) or (name in ("norange", "changes") and nth == 1):
                 self.wfile.write(rest[:1_000_000]); rest = rest[1_000_000:]
                 while rest:
                     self.wfile.write(rest[:1000]); rest = rest[1000:]; time.sleep(0.1)
@@ -70,7 +75,7 @@ selftest_fetch() {
   port="$(cat "$d/port" 2>/dev/null)"
   # get <name> <patience>: the status, and whether the file is the whole one
   get() {
-    ( info() { :; }; FETCH_PATIENCE="$2" fetch_whole "http://127.0.0.1:$port/$1" "$d/$1.out" >/dev/null 2>&1; echo "$?" ) | tr '\n' ' '
+    ( info() { :; }; FETCH_PATIENCE="$2" fetch_whole "http://127.0.0.1:$port/$1" "$d/$1.out" "$(sha256sum < "${3:-$d/whole}" | cut -c1-64)" >/dev/null 2>&1; echo "$?" ) | tr '\n' ' '
     cmp -s "$d/$1.out" "${3:-$d/whole}" && echo whole || echo not
   }
   echo old > "$d/crawl.out"
@@ -81,6 +86,9 @@ selftest_fetch() {
   is "a download that breaks off each time goes on" "0 whole" "$(get breaks 20)"
   is "a line that is slow for everything still brings it" "0 whole" "$(get slow 1 "$d/little")"
   is "a server that cannot go on in the middle: from zero" "0 whole" "$(get norange 1)"
+  is "a file that changes on the server in between: from zero, not half of each" "0 whole" "$(get changes 1 "$d/changed")"
+  is "all of it came and the connection ended badly: it is not fetched again" "0 whole" "$(get ends 20)"
+  is "... the second connection asked only for what comes after it" "0 3000000" "$(tr '\n' ' ' < "$d/ends.count" | sed 's/ $//')"
   is "a file that is not there: refused as before (22)" "22 not" "$(get gone 20)"
   is "... asked twice, not five times" "2" "$(wc -l < "$d/gone.count" | tr -d ' ')"
   # The harness setup's own.

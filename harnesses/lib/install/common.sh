@@ -114,11 +114,18 @@ wire_model() {
 
 # fetch URL FILE — a download that does not hang on a connection that crawls. Seen from GitHub's file servers:
 # about one connection in six runs at 20 to 40 KB/s to its end, and the next one is fast (#2161). So one
-# that stays under 50 KB/s for 20 seconds is given up for a new one, up to four times; then once more
-# with no such limit, because the line itself may be slow.
+# that stays under 50 KB/s for 20 seconds is given up for a new one, which goes on where it stopped, up to four
+# times; then once more with no such limit, because the line itself may be slow. The caller checks the sum.
 fetch() {
-    curl -fsSL --connect-timeout 15 --speed-limit 50000 --speed-time "${YANTRIK_FETCH_PATIENCE:-20}" --retry 3 -o "$2" "$1" \
-        || curl -fsSL --connect-timeout 15 --retry 3 -o "$2" "$1"
+    rm -f "$2"
+    for _ in 1 2 3 4; do
+        fetched=0
+        curl -fsSL --connect-timeout 15 --speed-limit 50000 --speed-time "${YANTRIK_FETCH_PATIENCE:-20}" -C - -o "$2" "$1" || fetched=$?
+        # 28 is "too slow", and also "no connection": then nothing came, and a new one is no better.
+        { [ "$fetched" = 28 ] && [ -s "$2" ]; } || break
+    done
+    [ "$fetched" != 0 ] || return 0
+    curl -fsSL --connect-timeout 15 --retry 2 -C - -o "$2" "$1"
 }
 
 # Node, pinned. Updated by hand with the checksums nodejs.org publishes in SHASUMS256.txt for
@@ -214,9 +221,14 @@ start_unit() {
 # prove HARNESS [WAIT] — the three proofs (lib/proofs.py): "Can it answer?", "Can it remember?",
 # "Can it reach the desktop?". An install is not finished until all three pass; the rows it
 # prints are the ones Settings shows, each failure with its one-press fix.
+# Under the mind account (YANTRIK_HARNESS_ISOLATED=prove) it ends with 4 when the first two passed and the
+# desktop is locked: that move runs by itself after an update, before anybody has signed in (#2161).
 prove() {
     rm -f "$(harness_state "$1")/installed"
-    python3 "$HARNESS_LIB/proofs.py" "$1" --wait "${2:-90}" \
+    proved=0
+    python3 "$HARNESS_LIB/proofs.py" "$1" --wait "${2:-90}" || proved=$?
+    [ "$proved" != 4 ] || [ "${YANTRIK_HARNESS_ISOLATED:-}" != prove ] || exit 4
+    [ "$proved" = 0 ] \
         || fail "$1 is not installed yet: not every proof passed, and the rows above say what to press"
     mkdir -p "$(harness_state "$1")" && date -u +%Y-%m-%dT%H:%M:%SZ > "$(harness_state "$1")/installed" \
         || fail "could not record that $1 passed its proofs"

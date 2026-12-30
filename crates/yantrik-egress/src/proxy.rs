@@ -32,7 +32,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
-use crate::crawl::{hands_out_files, Downloads, Meter};
+use crate::crawl::{hands_out_files, Downloads, Meter, Second};
 use crate::door::Door;
 use crate::ledger::Outcome;
 use crate::policy::{Place, Verdict};
@@ -385,7 +385,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
             if !rest.is_empty() {
                 upstream.write_all(&rest).await.map_err(|_| "write failed")?;
             }
-            let downloads = hands_out_files(&host).then_some(&*proxy.downloads);
+            let downloads = hands_out_files(&host).then(|| (&*proxy.downloads, Meter::new(&host)));
             if splice(stream, &mut upstream, downloads).await == Ended::Crawled {
                 tracing::info!(door = proxy.door.name(), host, "a download that crawled was dropped, for a new connection to fetch the rest");
             }
@@ -509,12 +509,12 @@ pub(crate) enum Ended {
 /// Bytes both ways — each direction on its own, so neither waits on the other, and a side that
 /// finishes sending leaves the other still answering — until both are done or nothing has moved
 /// either way for [`IDLE`]; or, for a server that hands out files, until it crawls (`crate::crawl`).
-pub(crate) async fn splice(client: &mut TcpStream, upstream: &mut TcpStream, downloads: Option<&Downloads>) -> Ended {
+pub(crate) async fn splice(client: &mut TcpStream, upstream: &mut TcpStream, downloads: Option<(&Downloads, Meter)>) -> Ended {
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0));
     let mut c = Watched::new(client, &last, start);
     let mut u = Watched::new(upstream, &last, start);
-    let (came, held) = (u.came.clone(), c.held.clone());
+    let (came, sent, held) = (u.came.clone(), c.came.clone(), c.held.clone());
     let watchdog = async {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -525,11 +525,15 @@ pub(crate) async fn splice(client: &mut TcpStream, upstream: &mut TcpStream, dow
         }
     };
     let crawls = async {
-        let Some(downloads) = downloads else { return std::future::pending().await };
-        let mut meter = Meter::default();
+        let Some((downloads, mut meter)) = downloads else { return std::future::pending().await };
         loop {
             tokio::time::sleep(downloads.pace.second).await;
-            if meter.second(came.swap(0, Ordering::Relaxed), held.swap(false, Ordering::Relaxed), downloads, Instant::now()) {
+            let second = Second {
+                came: came.swap(0, Ordering::Relaxed),
+                asked: sent.swap(0, Ordering::Relaxed) > 0,
+                held: held.swap(false, Ordering::Relaxed),
+            };
+            if meter.second(second, downloads, Instant::now()) {
                 return;
             }
         }

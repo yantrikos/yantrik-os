@@ -353,6 +353,13 @@ hi_person_gateway_back() { # <name> <owner> <home>
 # already moved: then its working gateway is left alone), the unfinished copy removed (before the
 # gateway is started, which needs the room), the failure noted, the person's gateway started again if
 # it was running, and the sentence about it true.
+# The proofs. They end with 4 when it answers and remembers and the desktop is locked, which says nothing about
+# it: a move that runs by itself after an update meets exactly that, and was undone each time (#2161).
+hi_prove() { # <name>
+  local proved=0; hi_run_installer "$1" prove 200 || proved=$?
+  [ "$proved" != 4 ] || { info "$1 answers and remembers. The desktop is locked, so whether it reaches it shows in Settings, under Minds, once you have signed in"; proved=0; }
+  return "$proved"
+}
 hi_abort() { # <name> <was-active: active|idle|none> <owner> <reason>
   local unit why free owner_home; unit="$(hi_unit "$1")"
   trap - TERM INT HUP

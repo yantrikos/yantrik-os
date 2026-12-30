@@ -337,6 +337,17 @@ class ProofTests(MemoryCase):
         self.assertFalse(row["ok"])
         self.assertIn("the desktop is locked", row["says"])
         self.assertNotIn("not listed", row["says"])
+        self.assertIsNone(row["fix"], "a restart does not unlock a desktop")
+
+    def test_only_a_locked_desktop_beside_two_passes_ends_with_4(self):
+        def code(*rows):
+            proofs_ = [proofs.row("x", "x?", ok, status, "") for ok, status in rows]
+            return proofs.exit_code({"passed": all(p["ok"] for p in proofs_), "proofs": proofs_})
+        good, locked, bad = (True, "recalled"), (False, "locked"), (False, "failed")
+        self.assertEqual(code(good, good, good), 0)
+        self.assertEqual(code(good, good, locked), 4)
+        self.assertEqual(code(good, bad, locked), 1)
+        self.assertEqual(code(good, good, bad), 1)
 
     def test_the_rows_use_the_experience_words(self):
         self.assertEqual((proofs.ANSWER, proofs.REMEMBER, proofs.DESKTOP),

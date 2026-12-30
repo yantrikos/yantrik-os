@@ -1236,28 +1236,33 @@ cmd_verify_pending() {
   return "$rc"
 }
 
-# fetch_whole <url> <file>: the whole of it, from zero; returns curl's status. A connection that crawls (under
-# 100 KB/s for 20 seconds: some stay so to their end while the next one is fast, #2161) or breaks off is given
-# up for a new one, which goes on where it stopped. After four of them, or when one brought nothing, once more
-# as it always was, with no limit on how slow: the line itself may be. The caller's checksum judges the whole.
+# fetch_whole <url> <file> <sha256>: the whole of it, from zero; returns curl's status. A connection that crawls
+# (under 100 KB/s for 20 seconds: some stay so to their end while the next one is fast, #2161) or breaks off is
+# given up for a new one, which goes on where it stopped. After four of them, or when one brought nothing, once
+# more as it always was, with no limit on how slow: the line itself may be. What was put together from several
+# connections and has not the sum (the file changed on the server, or it cannot go on in the middle, which curl
+# may call a success) is fetched once more from zero. The caller judges the sum.
 fetch_whole() {
-  local url="$1" out="$2" had=0 has rc=0 _
+  local url="$1" out="$2" sum="$3" had=0 has rc=0 _
   rm -f "$out"
   for _ in 1 2 3 4; do
     rc=0
     curl -fL --connect-timeout 15 --speed-limit 100000 --speed-time "${FETCH_PATIENCE:-20}" -C - -o "$out" "$url" || rc=$?
+    case "$rc" in 0|23) break ;; esac
     has="$(stat -c %s "$out" 2>/dev/null || echo 0)"
-    # curl calls "nothing after that" (416) a success, with the half that is there.
-    [ "$rc" = 0 ] && [ "$had" -gt 0 ] && [ "$has" = "$had" ] && rc=33
-    case "$rc" in 0|23) return "$rc" ;; esac
     [ "$has" -gt "$had" ] || break
     had="$has"
     info "the connection was too slow or broke off (curl exit $rc); going on with a new one"
   done
-  # Refused (22), or a server that cannot go on in the middle (33, 36): from zero.
-  case "$rc" in 22|33|36) rm -f "$out" ;; esac
-  rc=0
-  curl -fL --retry 3 --connect-timeout 15 -C - -o "$out" "$url" || rc=$?
+  case "$rc" in
+    0|23) ;;
+    *) rc=0; curl -fL --retry 2 --connect-timeout 15 -C - -o "$out" "$url" || rc=$? ;;
+  esac
+  [ "$had" -gt 0 ] && [ "$rc" != 23 ] || return "$rc"
+  [ "$(sha256sum "$out" 2>/dev/null | awk '{print $1}')" != "$sum" ] || return 0
+  info "what came in parts is not the whole file; once more from the start"
+  rm -f "$out"; rc=0
+  curl -fL --retry 2 --connect-timeout 15 -o "$out" "$url" || rc=$?
   return "$rc"
 }
 
@@ -1400,7 +1405,7 @@ done by accident — to do it on purpose: yantrik-update apply --allow-downgrade
   # address when $HOST did not answer — so the way to get this machine to install your
   # tarball was to make its usual server unreachable and answer at that address instead.
   local curl_rc=0
-  fetch_whole "$url" "$dl" || curl_rc=$?
+  fetch_whole "$url" "$dl" "$remote_sha" || curl_rc=$?
   # curl's 23 is "could not write what I received". It was reported as "could not download the
   # update bundle from <url>", which sent the first person to see it looking at a server that
   # had answered perfectly.

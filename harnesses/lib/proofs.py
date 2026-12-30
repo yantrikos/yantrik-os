@@ -14,14 +14,15 @@ Settings → Minds row and the onboarding summary call the same thing:
 
     python3 /opt/yantrik/share/harnesses/lib/proofs.py hermes --json
 
-which prints one JSON document and exits 0 only when every proof passed:
+which prints one JSON document and exits 0 only when every proof passed, and 4 when all that is
+missing is the third one because the desktop is locked (a locked desktop says nothing about anybody):
 
     {"harness": "hermes", "passed": true,
      "proofs": [{"id": "answer", "question": "Can it answer?", "ok": true,
                  "status": "connected", "says": "connected · deepseek-v4-pro",
                  "fix": null}, ...]}
 
-`status` is the word a program matches on (connected, own, recalled, paired, failed); `says` is
+`status` is the word a program matches on (connected, own, recalled, paired, locked, failed); `says` is
 the line a person reads; `fix`, on a failure, is the one press that puts it right: {"label",
 "action"} where action is `install` (run the row's Install again), `configure` (the row's own
 setup), `ai_accounts` (Settings → AI accounts, where the person chooses what is shared with an
@@ -439,8 +440,9 @@ def prove_desktop(harness: str, wait: float,
     if seen in ("attached", "answering"):
         return row("desktop", DESKTOP, True, "paired", "paired")
     if seen == "locked":
-        return row("desktop", DESKTOP, False, "failed",
-                   "not checked: the desktop is locked; unlock it, then check again", restart_fix(harness))
+        # Nothing to press: a restart would not unlock it.
+        return row("desktop", DESKTOP, False, "locked",
+                   "not checked: the desktop is locked; unlock it, then check again")
     return row("desktop", DESKTOP, False, "failed",
                "not paired: the desktop has not seen it attach (%s)" % one_line(seen, 60),
                restart_fix(harness))
@@ -459,6 +461,17 @@ def prove(harness: str, wait: float = 0.0, only: Optional[List[str]] = None) -> 
     if "desktop" in wanted:
         proofs.append(prove_desktop(harness, wait))
     return {"harness": harness, "passed": all(p["ok"] for p in proofs), "proofs": proofs}
+
+
+# What a move that runs by itself reads (harness-isolation.sh): after an update the desktop is locked
+# until somebody signs in, which is when it runs.
+LOCKED = 4
+
+
+def exit_code(result: Dict[str, Any]) -> int:
+    if result["passed"]:
+        return 0
+    return LOCKED if all(p["ok"] or p["status"] == "locked" for p in result["proofs"]) else 1
 
 
 def render(result: Dict[str, Any]) -> str:
@@ -519,7 +532,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     only = [w for w in args.only.split(",") if w] or None
     result = prove(args.harness, args.wait, only)
     print(json.dumps(result) if args.json else render(result), flush=True)
-    return 0 if result["passed"] else 1
+    return exit_code(result)
 
 
 if __name__ == "__main__":
