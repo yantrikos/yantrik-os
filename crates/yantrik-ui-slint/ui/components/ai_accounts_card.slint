@@ -26,6 +26,7 @@ export struct AiAccountRow {
     switchable: bool,      // the three choices are offered: not local
     offers-share: bool,    // Share is one of them: not a free tier that may train on prompts
     lane-model: string,    // a local account: the model it would keep personal things on
+    search-choice: string, // Empty for accounts without paid search.
     is-lane: bool,         // a local account that keeps personal things now
 }
 
@@ -81,6 +82,8 @@ export global AiAccountsState {
     // The person's choice for an account: "share", "lane" or "off".
     callback passes-on(string, bool);
     callback set-sharing(string, string);
+    callback set-search-choice(string, string);
+    in-out property <string> search-error;
     // Keep personal things on this local model (`<account>/<model>`).
     callback use-as-lane(string);
 }
@@ -141,6 +144,37 @@ component Row inherits Rectangle {
             color: Theme.text-secondary;
             font-size: Theme.fs-caption;
             wrap: word-wrap;
+        }
+        if root.expanded && root.item.search-choice != "" : VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "Web search with this Claude account";
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
+            }
+            Choice {
+                text: "Ask before the next paid search";
+                chosen: root.item.search-choice == "ask";
+                pressed => { AiAccountsState.set-search-choice(root.item.id, "ask"); }
+            }
+            Choice {
+                text: "Use free engines instead";
+                chosen: root.item.search-choice == "never";
+                pressed => { AiAccountsState.set-search-choice(root.item.id, "never"); }
+            }
+            if root.item.search-choice == "always" : Text {
+                text: "Paid web searches are allowed. Choose an option above to change this.";
+                font-size: Theme.fs-caption;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            if AiAccountsState.search-error != "" : Text {
+                text: AiAccountsState.search-error;
+                color: Theme.color-danger;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
         }
         if root.expanded && root.item.local : HorizontalLayout {
             alignment: start;

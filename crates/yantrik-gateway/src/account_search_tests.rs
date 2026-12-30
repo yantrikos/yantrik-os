@@ -29,6 +29,17 @@ pub(crate) struct Seen {
     body: Value,
 }
 
+impl Seen {
+    /// The request line and the headers, as they arrived.
+    pub(crate) fn head(&self) -> &str {
+        &self.head
+    }
+    /// The body, as JSON.
+    pub(crate) fn body(&self) -> &Value {
+        &self.body
+    }
+}
+
 /// A stand-in for the account's server: answers every request with `reply` (status, body bytes), after `delay`.
 pub(crate) struct Groq {
     port: u16,
@@ -96,6 +107,11 @@ impl Groq {
 
     pub(crate) fn base(&self) -> String {
         format!("http://127.0.0.1:{}/openai/v1", self.port)
+    }
+
+    /// The stand-in's address with `path` after the port (Anthropic's native API is at `/v1`).
+    pub(crate) fn base_at(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
     }
 }
 
@@ -481,7 +497,7 @@ fn the_shells_client_gets_results_through_the_real_listener_and_a_mind_gets_the_
     let d = desk(Shop::at(&groq));
     let addr = served(&d);
     let hits = crate::account_search_client::ask_at(&addr, &d.shell, "next full moon", Duration::from_secs(10), &|| false).unwrap();
-    assert_eq!(hits, [crate::account_search::Hit { title: "Moon".into(), address: "https://moon.example/".into(), extract: "A full moon".into() }]);
+    assert_eq!(hits, [crate::account_search::Hit { title: "Moon".into(), address: "https://moon.example/".into(), extract: "A full moon".into(), page_age: None }]);
     assert_eq!(groq.seen().len(), 1);
     let refused = crate::account_search_client::ask_at(&addr, &d.mind, "next full moon", Duration::from_secs(10), &|| false).unwrap_err();
     assert!(refused.contains("Only the desktop's own shell"), "{refused}");

@@ -25,6 +25,7 @@ pub mod keys;
 pub mod marks;
 pub mod models;
 pub mod onboarding;
+pub mod search_paid;
 pub mod shared;
 pub mod store;
 pub mod tight;

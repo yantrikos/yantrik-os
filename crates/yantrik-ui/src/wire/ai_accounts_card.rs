@@ -10,6 +10,8 @@ use crate::ai_accounts::{self, account::{Account, Source}, consent::{self, Conse
 use crate::app_context::AppContext;
 use crate::ai_accounts::forwarded;
 use crate::gateway::forwards;
+use yantrik_gateway::{account_search_claude::is_claude, account_search_price::Consent as SearchConsent};
+use crate::ai_accounts::search_paid;
 use crate::{AiAccountRow, AiAccountsState, App, AutoSwitchRow};
 
 /// One row, as words.
@@ -218,10 +220,16 @@ pub(crate) fn render(ui: &App) {
     let unreadable = forwarded::load(&forwarded::path()).unreadable;
     g.set_unreadable(unreadable && ai_accounts::read());
     if !unreadable { g.set_confirming_reset(false); }
-    SHOWN.with(|s| s.replace(accounts));
     let items: Vec<AiAccountRow> = rows
         .into_iter()
         .map(|r| AiAccountRow {
+            search_choice: if accounts.iter().any(|a| a.id == r.id && is_claude(&a.base_url)) {
+                match search_paid::answer(&search_paid::path(), &r.id) {
+                    SearchConsent::Always => "always",
+                    SearchConsent::Never => "never",
+                    SearchConsent::Unasked => "ask",
+                }
+            } else { "" }.into(),
             sharing: if !r.local && r.sharing == "off" && consent.default.is_none() && !consent.sharing.contains_key(&r.id) {
                 "unasked".into()
             } else {
@@ -244,6 +252,7 @@ pub(crate) fn render(ui: &App) {
             is_lane: r.is_lane,
         })
         .collect();
+    SHOWN.with(|s| s.replace(accounts));
     g.set_rows(ModelRc::new(VecModel::from(items)));
     let minds: Vec<(String, String)> = crate::picker::minds_on_gateway();
     let auto: Vec<AutoSwitchRow> = crate::gateway::auto::rows(&minds).into_iter().map(|(mind, name, on)| AutoSwitchRow { mind: mind.into(), name: name.into(), on }).collect();
@@ -272,6 +281,24 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     });
     let weak = ui.as_weak();
     let b = bridge.clone();
+    g.on_set_search_choice({
+        let weak = ui.as_weak();
+        move |id, choice| {
+            let Some(ui) = weak.upgrade() else { return };
+            if crate::session_lock::lock_asked_or_up() || crate::vault_unlock::screen_locked() { return; }
+            let Some(account) = shown(id.as_str()).filter(|a| is_claude(&a.base_url)) else { return };
+            // A charge can only be enabled on the priced card.
+            let consent = match choice.as_str() {
+                "ask" => SearchConsent::Unasked,
+                "never" => SearchConsent::Never,
+                _ => return,
+            };
+            let saved = search_paid::set_answer(&search_paid::path(), &account.id, consent);
+            ui.global::<AiAccountsState>().set_search_error(if saved.is_ok() { "" } else { "Could not save the search choice." }.into());
+            crate::gateway::search::look_up();
+            render(&ui);
+        }
+    });
     g.on_refresh(move || {
         if let Some(ui) = weak.upgrade() {
             ui.global::<AiAccountsState>().set_refreshing(true);

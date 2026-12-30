@@ -69,6 +69,18 @@ fn a_search_through_the_account_names_it_and_the_engines_that_may_follow() {
 }
 
 #[test]
+fn a_search_through_claude_says_what_it_costs_beside_the_name() {
+    let mut card = search("debian stable release");
+    card.args[0] = r#"goes_to: "Claude (about 1 cent a search), or DuckDuckGo and Google if that fails""#.into();
+    let row = row_for(card.clone());
+    assert!(row.compact_source, "a place the shell itself wrote");
+    assert_eq!(row.question_context, "Yantrik Mind asks. The words go to Claude (about 1 cent a search), or to DuckDuckGo and Google if that fails.");
+    // The same name with another price is not one the card knows.
+    card.args[0] = r#"goes_to: "Claude (about 0 cents a search), or DuckDuckGo and Google if that fails""#.into();
+    assert!(row_for(card).show_source);
+}
+
+#[test]
 fn a_private_search_names_only_its_own_destination() {
     let mut card = search("example");
     card.args[0] = r#"goes_to: "your SearXNG""#.into();
