@@ -169,7 +169,7 @@ impl Turn {
             return;
         }
         let kept = self.prose.kept();
-        if !ended && self.prose.spoken().chars().rev().find(|c| c.is_alphanumeric()).is_some_and(|c| !c.is_alphabetic()) {
+        if !ended && self.prose.in_a_number() {
             return;
         }
         let whole = if ended || !kept.ends_with(char::is_alphanumeric) { kept } else { kept.trim_end_matches(char::is_alphanumeric) };

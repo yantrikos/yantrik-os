@@ -40,8 +40,9 @@ pub struct Prose {
     pending: String,
     /// Everything that was handed to the cutter, and the lines that were skipped (see `end_line`).
     kept: String,
-    /// The same without the lines that were skipped.
+    /// The same without the lines that were skipped, and its last letter or digit.
     spoken: String,
+    last: Option<char>,
     /// Every character of the line so far, and whether it may be kept if the line is skipped: not when a call that went over more than
     /// one line is in it.
     raw: String,
@@ -61,7 +62,7 @@ fn is_name_char(c: char) -> bool {
 
 impl Default for Prose {
     fn default() -> Self {
-        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false, pending: String::new(), kept: String::new(), spoken: String::new(), raw: String::new(), raw_ok: true, probe: None, probe_closed: false, called: false }
+        Prose { think: Think::default(), line: String::new(), lead: 0, lead_tab: false, kind: Kind::Undecided, fence: false, cut: Sentencer::default(), block: None, opens_block: false, pending: String::new(), kept: String::new(), spoken: String::new(), last: None, raw: String::new(), raw_ok: true, probe: None, probe_closed: false, called: false }
     }
 }
 
@@ -141,7 +142,8 @@ impl Prose {
                 if let Some(held) = self.probe.as_mut() {
                     held.push(ch);
                     if self.probe_closed && !ch.is_whitespace() {
-                        if !matches!(ch, ',' | ')' | ']' | '}' | ':' | '+' | '%') {
+                        // `web_search("a" AND "b")` is a call too.
+                        if !(matches!(ch, ',' | ')' | ']' | '}' | ':' | '+' | '%') || ch.is_ascii_uppercase()) {
                             self.abort_probe(&mut out);
                             continue;
                         }
@@ -269,9 +271,17 @@ impl Prose {
         &self.spoken
     }
 
+    /// Whether the last letter or digit of what is spoken is a digit: a number may go on.
+    pub fn in_a_number(&self) -> bool {
+        self.last.is_some_and(|c| !c.is_alphabetic())
+    }
+
     fn emit(&mut self, c: char, out: &mut Vec<String>) {
         self.kept.push(c);
         self.spoken.push(c);
+        if c.is_alphanumeric() {
+            self.last = Some(c);
+        }
         out.extend(self.cut.push(c.encode_utf8(&mut [0; 4])));
     }
 
@@ -289,8 +299,8 @@ impl Prose {
         let call = match open {
             None => false,
             Some(_) if ident.is_empty() => matches!(ch, '"' | '\'' | '{' | '['),
-            // `U.S.(West: big)` is words: a name with a capital takes no colon.
-            Some(at) => (ch == '=' || ch == ':' && !self.pending[..at].contains(|c: char| c.is_ascii_uppercase())) && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            // `U.S.(West: big)` is words: a name with a dot and a capital takes no colon.
+            Some(at) => (ch == '=' || ch == ':' && !(self.pending[..at].contains('.') && self.pending[..at].contains(|c: char| c.is_ascii_uppercase()))) && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
         };
         if call {
             let mut block = Block { depth: 1, parens: true, ..Block::default() };

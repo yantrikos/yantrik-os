@@ -29,11 +29,18 @@ pub fn speak(sentence: &str) -> (Option<String>, bool) {
     (None, left || sentence.chars().any(|c| c.is_alphanumeric()) && !is_only_code(sentence))
 }
 
-/// A figure that stands alone and is read: a time, a price, a year, up to three digits. Four digits or more in one piece with no word
-/// beside them could be anybody's code: they stay on the screen.
+/// A figure that stands alone and is read: a time, a price, a year, up to three digits. Four digits or more in one piece (or in pieces with
+/// only a space or a dash between them) with no word beside them could be anybody's code: they stay on the screen.
 fn is_a_short_figure(text: &str) -> bool {
+    if text.contains(['$', '\u{20ac}', '\u{a3}', '\u{a5}', '\u{20b9}']) {
+        return text.contains(|c: char| c.is_ascii_digit());
+    }
+    let year = |r: &str| r.len() == 4 && matches!(r.get(..2), Some("19" | "20"));
+    if text.split([' ', '-']).filter(|r| !r.is_empty()).count() > 1 && text.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-')) {
+        return text.split([' ', '-']).filter(|r| !r.is_empty()).all(year) || text.chars().filter(char::is_ascii_digit).count() <= 3;
+    }
     let mut runs = text.split(|c: char| !c.is_ascii_digit()).filter(|r| !r.is_empty()).peekable();
-    runs.peek().is_some() && runs.all(|r| r.len() <= 3 || r.len() == 4 && matches!(r.get(..2), Some("19" | "20")))
+    runs.peek().is_some() && runs.all(|r| r.len() <= 3 || year(r))
 }
 
 /// A text as the voice would have it, before its words are changed: tags, code and links taken out, no marks, no emoji. The judge of

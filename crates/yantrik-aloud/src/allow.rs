@@ -17,9 +17,10 @@ const SUBJECTS: &[&str] = &["they", "he", "she", "we", "i", "people", "who", "wh
 const ASKS: &[&str] = &["asks", "asking", "asked", "ask", "requests", "requesting"];
 
 /// "The desktop needs your permission", "Yantrik OS waits for your yes": a need or a wait is an ask only when it is for leave
-/// or for the person to do something ("The desktop needs a restart." is not). The same for "says".
+/// or for the person to do something ("The desktop needs a restart." is not). For "says" the word itself must stand there ("Yantrik says you
+/// have mail." is read).
 const NEEDS: &[&str] = &["needs", "wants", "waits", "waiting", "requires", "like"];
-const LEAVE: &[&str] = &["you", "your", "confirm", "accept", "yes", "ok", "okay", "permission", "leave", "approval", "consent", "access", "allow"];
+const LEAVE: &[&str] = &["confirm", "accept", "yes", "ok", "okay", "permission", "leave", "approval", "consent", "access", "allow"];
 
 fn bare(token: &str) -> &str {
     token.trim_matches(|c: char| !c.is_alphanumeric())
@@ -56,6 +57,6 @@ fn speaks_as_the_desktop(w: &[String]) -> bool {
         matches!(word.as_str(), "desktop" | "yantrik")
             && (after().any(|n| ASKS.contains(&n.as_str()))
                 || after().any(|n| n == "says") && (of(LEAVE) || of(ORDERS))
-                || after().any(|n| NEEDS.contains(&n.as_str())) && of(LEAVE))
+                || after().any(|n| NEEDS.contains(&n.as_str())) && (of(LEAVE) || of(&["you", "your"])))
     })
 }
