@@ -76,6 +76,8 @@ members = [
     # files_find: the walk that finds names by words, judged at every folder (#1907).
     "crates/yantrik-file-find",
     "crates/yantrik-say",
+    # An answer to a spoken request, read aloud (#2111, 1a): no UI, no sound card.
+    "crates/yantrik-aloud",
     "crates/yantrik-river",
     # A trip out of the person's own calendar, notes and files: pure (#1985).
     "crates/yantrik-trip",
@@ -262,6 +264,7 @@ yantrik-foundation = { path = "frameworks/yantrik-foundation" }
 yantrik-file-follow = { path = "crates/yantrik-file-follow" }
 yantrik-file-find = { path = "crates/yantrik-file-find" }
 yantrik-say = { path = "crates/yantrik-say" }
+yantrik-aloud = { path = "crates/yantrik-aloud" }
 yantrik-resident-wire = { path = "crates/yantrik-resident-wire" }
 yantrik-river = { path = "crates/yantrik-river" }
 yantrik-install-light = { path = "crates/yantrik-install-light" }

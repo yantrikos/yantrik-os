@@ -258,7 +258,7 @@ fn turn_with(key: &str, what: Option<&str>) -> Scope {
     let at = match s.turns.iter().position(|(k, _)| k == key) {
         Some(at) => at,
         None => {
-            let scope = Scope { id: taint_scope::fresh_id(), begun: Begun::Person, read: Vec::new(), outside: Vec::new() };
+            let scope = Scope { id: taint_scope::fresh_id(), begun: Begun::Person, read: Vec::new(), outside: Vec::new(), unmarked: false };
             s.turns.push_back((key.to_string(), scope));
             while s.turns.len() > KEPT {
                 s.turns.pop_front();

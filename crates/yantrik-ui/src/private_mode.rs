@@ -100,6 +100,7 @@ pub fn enforce(on: bool, bridge: &Arc<CompanionBridge>) {
     // build the app serving there runs (an app opened before an update runs the old code).
     set_door(on);
     if on {
+        crate::aloud_shell::quiet();
         // A "Prepare for me" job running or paused stops now; it does not resume into Private mode.
         crate::prepare_work::request_stop_if_running();
     }

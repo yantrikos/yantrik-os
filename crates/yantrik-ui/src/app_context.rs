@@ -92,6 +92,8 @@ impl AppContext {
         // one line is what makes "held until I say otherwise" mean anything across a reboot.
         ui.set_dnd_mode(user_settings.dnd_mode);
         ui.set_plain_commands(user_settings.plain_commands);
+        ui.set_answer_aloud(crate::aloud_shell::enabled());
+        crate::aloud_shell::say_why_in_settings(ui.as_weak());
         ui.set_resident_on(user_settings.resident_on);
 
         // Accent color (persisted)

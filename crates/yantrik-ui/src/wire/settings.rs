@@ -52,6 +52,9 @@ pub struct UserSettings {
     pub dnd_mode: bool,
     /// Plain commands typed in the Lens are done with no AI (#1931). On unless the person turns it off.
     pub plain_commands: bool,
+    /// The answer to a request made by voice is read aloud (#2111, "Answer aloud when I ask aloud"). On unless the person turns it
+    /// off; a settings file that cannot be read counts as off (`load_file`).
+    pub answer_aloud: bool,
     /// Resident (experimental, #1946): the day as a river of light. Off until the person turns it on; the one thing of it
     /// that is written to disk.
     pub resident_on: bool,
@@ -119,6 +122,7 @@ impl Default for UserSettings {
             auto_lock_secs: 300,
             dnd_mode: false,
             plain_commands: true,
+            answer_aloud: true,
             resident_on: false,
             // Named rather than empty: an empty wallpaper draws the flat fallback gradient,
             // which is the one backdrop that makes the translucent surfaces above it pointless.
@@ -272,6 +276,35 @@ pub fn plain_commands() -> bool {
         Some(settings) => settings.plain_commands,
         None => load().plain_commands,
     }
+}
+
+/// Whether the answer to a request made by voice is read aloud (Settings: "Answer aloud when I ask aloud"). If the settings cannot be
+/// read, it counts as off.
+pub fn answer_aloud() -> bool {
+    match LIVE.get().and_then(|s| s.lock().ok()) {
+        Some(settings) => settings.answer_aloud,
+        None => load().answer_aloud,
+    }
+}
+
+/// Switch it, and say whether the file was written: where it was not, the setting is what it was.
+pub fn set_answer_aloud(on: bool) -> Result<(), String> {
+    if let Some(shared) = LIVE.get() {
+        let before = {
+            let mut settings = shared.lock().map_err(|_| "Preference store unavailable".to_string())?;
+            std::mem::replace(&mut settings.answer_aloud, on)
+        };
+        let saved = persist(shared);
+        if saved.is_err() {
+            if let Ok(mut settings) = shared.lock() {
+                settings.answer_aloud = before;
+            }
+        }
+        return saved;
+    }
+    let mut settings = load();
+    settings.answer_aloud = on;
+    save(&settings)
 }
 
 /// Whether Resident (experimental) is on (Settings: "Resident (experimental)"). Off unless the person turned it on.
@@ -501,15 +534,18 @@ fn offered_choices(mut settings: UserSettings) -> UserSettings {
 
 fn load_file() -> UserSettings {
     let path = settings_path();
-    match crate::config_store::load(&path).and_then(|v| v.ok_or_else(|| "No settings file".into()))
+    let read = crate::config_store::load(&path);
+    // A file that is there and cannot be read counts as "off" for what is read aloud: nothing is spoken on a guess.
+    let unreadable = read.is_err();
+    match read.and_then(|v| v.ok_or_else(|| "No settings file".into()))
     {
         Ok(content) => serde_yaml::from_str(&content).unwrap_or_else(|e| {
             tracing::warn!("Corrupt settings.yaml, using defaults; original file preserved");
-            UserSettings::default()
+            UserSettings { answer_aloud: false, ..UserSettings::default() }
         }),
         Err(_) => {
             // Migrate from old theme.yaml if it exists
-            let mut settings = UserSettings::default();
+            let mut settings = UserSettings { answer_aloud: !unreadable, ..UserSettings::default() };
             let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
             let old_theme = format!("{}/.config/yantrik/theme.yaml", home);
             if let Ok(content) = std::fs::read_to_string(&old_theme) {
@@ -748,6 +784,25 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
         tracing::info!(plain_commands = new_val, "Plain commands without AI toggled");
     });
+
+    // Answer aloud when I ask aloud (#2111): off, and nothing the person asks by voice is answered by voice. The reason it cannot
+    // be (no voice, no sound output) is in the row.
+    let ui_weak = ui.as_weak();
+    ui.on_toggle_answer_aloud(move || {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        // From the setting itself and not from the row; and the row shows what the setting is afterwards, whatever came of the press
+        // (a note about the voice or the sound output stands beside it and never stands in for it).
+        let new_val = !crate::aloud_shell::enabled();
+        if let Err(e) = crate::aloud_shell::set_enabled(new_val) {
+            tracing::warn!(error = %e, "Answer aloud: the setting was not saved");
+        }
+        ui.set_answer_aloud(crate::aloud_shell::enabled());
+        tracing::info!(answer_aloud = crate::aloud_shell::enabled(), "Answer aloud toggled");
+    });
+
+    // The row is shown: the sound output is asked again, and the reason it cannot speak (if it cannot) is put in the row.
+    let ui_weak = ui.as_weak();
+    ui.on_aloud_shown(move || crate::aloud_shell::say_why_in_settings(ui_weak.clone()));
 
     // Resident (experimental, #1946): off, and it is not listed, not started and nothing of it runs.
     let ui_weak = ui.as_weak();

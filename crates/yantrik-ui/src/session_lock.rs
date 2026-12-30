@@ -113,6 +113,8 @@ pub fn screen_up() {
     crate::control_web::forget_all();
     crate::resident_host::guard_changed();
     crate::voice::disarm();
+    // Whatever is being read aloud ends with the lock, and nothing more is said until it is unlocked and asked again.
+    crate::aloud_shell::quiet();
     // The attention snapshot is gated at once, so nothing a mind reads says what waits behind the lock.
     crate::attention::refresh_gate();
 }

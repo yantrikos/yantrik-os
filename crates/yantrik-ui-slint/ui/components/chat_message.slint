@@ -192,6 +192,34 @@ export component ChatMessage inherits Rectangle {
                 }
                 if root.group-start : Rectangle { height: Theme.sp-1; }
 
+                // The speaker sign: this answer is being read aloud. A press on it ends the reading (and so does Esc, the
+                // voice key and a new message).
+                if root.is-last && !root.is-desktop && ReplyActions.aloud-speaking : Rectangle {
+                    height: 22px;
+                    accessible-role: button;
+                    accessible-label: "Reading aloud. Press to stop.";
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        Text {
+                            text: "\u{1F50A}";
+                            color: Theme.role-y;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Reading aloud \u{00B7} Stop";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ReplyActions.stop-aloud(); }
+                    }
+                }
+
                 // The timeline while the reply arrives, above the words still coming in: what the
                 // mind has done. What it is doing now goes under the words (below).
                 if root.data.is-streaming && root.live.length > 0 : VerticalLayout {
