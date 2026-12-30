@@ -196,7 +196,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // point; the result says where it went so a caller is not surprised the next describe
             // is not the file browser. A web page, an SVG or a PDF leaves it for the browser
             // window instead (#233), so the description names that too.
-            files_show::declare(Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser); in any other turn it is refused, with the act of its own that opens that one")
+            files_show::declare(Action::new("files_open", "Open a file in the person's window (image, text, audio; a web page, SVG or PDF in the browser): by its whole path, like ~/site/index.html, or by a name in the folder Files shows. In a turn the person started, a mind's open shows the file to the person (a web page it made, in the person's browser: it is shown from this machine only, so put its pictures, styles and scripts beside the page, in its folder; pictures from the internet do not load there, and it cannot show the person's other files); in any other turn it is refused, with the act of its own that opens that one")
                 .arg(Param::text("path").describe("The file's whole path: ~/site/index.html or /home/<user>/site/index.html. Touches nobody's screen").optional())
                 .arg(Param::text("name").describe("A whole path as above, or a file name shown in the current listing").optional())
                 .arg(Param::text("parent").describe("The folder `name` is in").optional())
@@ -233,7 +233,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     let app = crate::mime_dispatch::app_name(&action);
                     crate::running::clear_launch_failure(&app);
                     let answer = if let Some(approved) = &shown {
-                        files_show::launch(approved, &whole);
+                        files_show::launch(approved, &whole, &home)?;
                         let mut said = files_open::answered(&whole, &app, true, String::new);
                         said["receipt"] = approved.opened.receipt.clone().into();
                         said["answer"] = approved.opened.answer.clone().into();

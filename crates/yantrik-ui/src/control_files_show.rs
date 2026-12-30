@@ -7,44 +7,41 @@
 //! of it, no second name for the file). Anyone else, and any other turn, gets the refusal that was always given.
 //!
 //! Who is asked: a picture, a text, a PDF or a file of our own apps is shown with no card. A page for the
-//! browser (HTML, SVG, XML: `page_reach::PAGE_TYPES`) can load things from the internet and send what is written in it,
-//! so `declare` grades a call that names one `sensitive` (a card in Ask, by `Action::raised_for_types`), and declares that
-//! the act's input may leave the machine, so a conversation that has read private state is asked about every call, in every
-//! mode but Bypass, which writes it down.
+//! browser (`show_file::PAGE_TYPES`: HTML, HTM, SVG) can load things from the internet and send what is written in it,
+//! so `declare` grades a call that names one `sensitive` (a card in Ask, by `Action::raised_for_types`, in any argument,
+//! however the file is spelled), and only such a call says that what it is given may leave the machine: a conversation that
+//! has read private state is asked about it in every mode but Bypass, which writes it down.
 //!
-//! What such a page can reach once it is open: it runs in the person's browser as a plain local file, with the browser's own
-//! rules. It can load from the internet and send what it holds; what a `file:` page may read of other local files is the
-//! browser's own rule, which nothing here changes, and the person's signed-in pages are other origins. Before the launch the page is read
-//! (`page_reach`) and refused if it names `file:` or a path of the person's in an address; script can still build such an
-//! address, so that is a check of what the page says, not a wall. A viewer of our own that keeps a page off the network and off
-//! the person's files is #2162.
+//! What such a page can reach once it is open: it is not opened as a `file:` page but served by the shell's small server
+//! (`yantrik_shell_core::page_place`) on 127.0.0.1, one folder (the page's own) at a random address, with a policy that keeps
+//! its own loads on that address. The browser itself then keeps it from drawing or reading `file:` addresses; pictures, styles
+//! and script beside the page work, pictures from the internet do not. A page can still send the person's browser to another
+//! address by itself (`location = …`) and carry something out that way, so the card and `leaves_machine` stay. A viewer of
+//! our own that keeps a page off the network altogether is #2162.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use yantrik_shell_core::apps::DesktopEntry;
 use yantrik_shell_core::show_app::{gate, Situation};
-use yantrik_shell_core::page_reach;
-use yantrik_shell_core::show_file::{decide as may_show, FileFacts, Opened};
+use yantrik_shell_core::page_place::{self, MayServe};
+use yantrik_shell_core::show_file::{decide as may_show, FileFacts, Opened, PAGE_CARD_LINE, PAGE_TYPES};
 
 use crate::control_files_mind as mind;
 use crate::control_files_open::Whole;
 use crate::mime_dispatch::{classify_with, FileAction, MimeDefaults};
 
-/// The parameters of `files_open` that name a file.
-const NAMING: &[&str] = &["path", "name"];
+/// The calls of `files_open` that name a page: the one declaration the grade, the card line and the bridge read.
+const PAGES: yantrik_ipc_contracts::raised_for::RaisedFor = yantrik_ipc_contracts::raised_for::RaisedFor { types: PAGE_TYPES, to: "sensitive" };
 
-/// What `files_open` says of itself beyond its words (#2153): a page for the browser is graded `sensitive`, so Ask puts a
-/// card up for it; what it is given may leave the machine, so a conversation that has read private state is asked about
-/// every call; and the card says in one line what such a page can do. A picture, a text or a PDF is none of that.
+/// What `files_open` says of itself beyond its words (#2153): a call that names a page for the browser is graded `sensitive`,
+/// so Ask puts a card up for it, and says that what it is given may leave the machine, so a conversation that has read private
+/// state is asked about it; and the card says in one line what such a page can do. A picture, a text or a PDF is none of that.
 pub(crate) fn declare(action: yantrik_app_runtime::control::Action) -> yantrik_app_runtime::control::Action {
-    action
-        .raised_for_types(NAMING, page_reach::PAGE_TYPES, "sensitive")
-        .leaves_machine()
-        .explain(|args| match NAMING.iter().find_map(|p| args[*p].as_str()).is_some_and(page_reach::is_page) {
-            true => page_reach::PAGE_CARD_LINE.to_string(),
-            false => "Opens in the person's own app.".to_string(),
-        })
+    action.raised_for_types(PAGE_TYPES, "sensitive").explain(|args| match PAGES.applies(args) {
+        true => PAGE_CARD_LINE.to_string(),
+        false => "Opens in the person's own app.".to_string(),
+    })
 }
 
 /// A file the shell has decided to show, and what to say of it.
@@ -53,6 +50,18 @@ pub(crate) struct Approved {
     pub opened: Opened,
     /// The attached mind the show is counted for, if the caller is one.
     pub attached: Option<crate::agents::AgentId>,
+}
+
+/// What a mind may name, asked of every file of a page's folder when the browser asks for it: the same checks as the page
+/// itself (`here_verdict`, `entry_verdict`), so nothing is served that a mind could not have named.
+fn may_serve(home: &Path) -> MayServe {
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    std::sync::Arc::new(move |real: &Path| -> Result<(), String> {
+        let (dir, name) = (real.parent().ok_or("not a file")?, real.file_name().and_then(|n| n.to_str()).ok_or("not a name")?);
+        let below = dir.strip_prefix(&home).map_err(|_| "outside the person's home".to_string())?;
+        let label = if below.as_os_str().is_empty() { "~".to_string() } else { format!("~/{}", below.display()) };
+        mind::entry_verdict(&label, name, &home)
+    })
 }
 
 /// What the file system says of the file at `whole`, or the sentence that says it is not one.
@@ -78,12 +87,36 @@ pub(crate) fn approve(
     let facts = facts_of(whole)?;
     let action = classify_with(&whole.name, defaults, installed);
     let opened = may_show(&whole.name, facts, mind::handler_of(&action), situation)?;
-    // A page for the browser is read before it is launched: it may not name a file of the person's (script can still build
-    // such an address; this is a check of what the page says, not a wall around the browser).
-    if page_reach::is_page(&whole.name) {
-        page_reach::check_file(&whole.name, &whole.full)?;
-    }
     Ok((action, opened))
+}
+
+/// The refusal the act itself would give, before a card is put up for it: a card for a call that is refused after the
+/// person says yes is a question about nothing. In the person's turn the show's own checks; anywhere else the refusal
+/// `files_open` always gave, word for word.
+pub(crate) fn refusal_first(
+    whole: &Whole,
+    home: &Path,
+    installed: &[DesktopEntry],
+    defaults: &MimeDefaults,
+    situation: &Situation,
+) -> Result<(), String> {
+    match crate::show_turn::in_persons_turn(situation) {
+        true => approve(whole, home, installed, defaults, situation).map(|_| ()),
+        false => crate::control_files_open::check(whole, true, home, installed, defaults).map(|_| ()),
+    }
+}
+
+/// [`refusal_first`] for a call of `files_open` from a mind, as the shell's card path asks it. A bare name (the Files
+/// screen's own folder) and any caller but a mind are left to the act.
+pub(crate) fn refused_first(ui: &crate::App, args: &serde_json::Value) -> Result<(), String> {
+    if !mind::a_mind_is_calling() {
+        return Ok(());
+    }
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let Some(whole) = crate::control_files_open::whole_of(args, &home)? else { return Ok(()) };
+    let installed = crate::apps::Catalogue::shared().get();
+    let (_, situation) = crate::show_turn::place(ui, &installed);
+    refusal_first(&whole, &home, &installed, &MimeDefaults::read(), &situation)
 }
 
 /// `None` when this caller is not a mind in a turn the person started: the caller is then judged
@@ -103,11 +136,23 @@ pub(crate) fn decide(
 }
 
 /// The one launch of a shown file: counted as a show of the turn, the receipt kept, and opened
-/// as the person's own launch, on their desktop and never in Mind View. Only after `decide`.
-pub(crate) fn launch(approved: &Approved, whole: &Whole) {
+/// as the person's own launch, on their desktop and never in Mind View. Only after `decide`. What the
+/// browser opens is served by the shell's small server and opened by its address, never as a `file:` page.
+pub(crate) fn launch(approved: &Approved, whole: &Whole, home: &Path) -> Result<(), String> {
+    let url = match approved.action {
+        FileAction::Browser => {
+            let folder = whole.full.parent().ok_or_else(|| format!("{} has no folder", whole.name))?;
+            Some(page_place::shared().show(folder, &whole.name, may_serve(home))?)
+        }
+        _ => None,
+    };
     crate::turn_source::note_shown(approved.attached.as_ref());
     tracing::info!(file = %whole.name, "{}", approved.opened.receipt);
-    crate::mind_view::as_persons_launch(|| crate::wire::open_with::launch(&approved.action, &whole.name, &whole.full, None));
+    crate::mind_view::as_persons_launch(|| match &url {
+        Some(url) => crate::wire::open_with::open_in_browser(url),
+        None => crate::wire::open_with::launch(&approved.action, &whole.name, &whole.full, None),
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -143,18 +188,52 @@ mod tests {
         assert!(facts_of(&whole_in(dir.path(), "b.html")).unwrap().linked);
     }
 
-    /// The page is read after the show is decided and before anything is launched, for every page type.
+    /// A page is served and opened by its address: nothing here reads a page's text, and the browser is never handed a path.
     #[test]
-    fn a_page_is_read_before_the_launch() {
+    fn a_page_is_served_and_opened_by_its_address() {
         let src = include_str!("control_files_show.rs");
         let src = &src[..src.find("#[cfg(test)]").unwrap()];
-        let approve = &src[src.find("pub(crate) fn approve(").unwrap()..];
-        let approve = &approve[..approve.find("\n}\n").unwrap()];
-        let decided = approve.find("may_show(").unwrap();
-        let read = approve.find("page_reach::check_file(").expect("a page is read");
-        assert!(decided < read, "the type is judged first");
-        assert!(approve.contains("page_reach::is_page("));
-        assert!(!approve.contains("as_persons_launch("));
+        assert!(!src.contains("check_file") && !src.contains("page_reach") && !src.contains("read_to_string"));
+        let launch = &src[src.find("pub(crate) fn launch(").unwrap()..];
+        let launch = &launch[..launch.find("\n}\n").unwrap()];
+        let served = launch.find("page_place::shared().show(").expect("a page is served");
+        let counted = launch.find("note_shown(").unwrap();
+        assert!(served < counted, "a show that was refused is not counted");
+        assert!(launch.contains("open_in_browser(&url)"));
+    }
+
+    fn situation(persons_turn: bool, installed: &[DesktopEntry]) -> Situation<'_> {
+        use yantrik_shell_core::show_app::Caller;
+        Situation { caller: Caller::AttachedMind, persons_turn, shown_this_turn: 0, locked: false, private: false, installed }
+    }
+
+    /// Outside the person's turn and for a file that is refused, the refusal comes first, so no card is asked for.
+    #[test]
+    fn a_call_that_would_be_refused_is_refused_before_any_card() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("site")).unwrap();
+        for (name, body) in [("index.html", "x"), ("run.sh", "x"), ("a.zzz", "x")] {
+            std::fs::write(home.path().join("site").join(name), body).unwrap();
+        }
+        let whole = |name: &str| Whole { label: "~/site".into(), name: name.into(), full: home.path().join("site").join(name) };
+        let (installed, defaults) = (Vec::new(), MimeDefaults::default());
+        let outside = situation(false, &installed);
+        let old = crate::control_files_open::check(&whole("index.html"), true, home.path(), &installed, &defaults).unwrap_err();
+        assert_eq!(refusal_first(&whole("index.html"), home.path(), &installed, &defaults, &outside).unwrap_err(), old, "the old refusal, word for word");
+        let inside = situation(true, &installed);
+        assert!(refusal_first(&whole("run.sh"), home.path(), &installed, &defaults, &inside).unwrap_err().contains("would run"));
+        assert!(refusal_first(&whole("a.zzz"), home.path(), &installed, &defaults, &inside).is_err());
+        assert!(refusal_first(&whole("missing.html"), home.path(), &installed, &defaults, &inside).is_err());
+        assert!(refusal_first(&whole("index.html"), home.path(), &installed, &defaults, &inside).is_ok(), "a good page goes on to its card");
+    }
+
+    /// The card path asks before it builds a card.
+    #[test]
+    fn the_card_path_asks_for_the_refusal_first() {
+        let src = include_str!("control_approvals.rs");
+        let body = &src[src.find("fn decide_request(").unwrap()..];
+        let first = body.find("control_files_show::refused_first(").expect("files_open is judged before its card");
+        assert!(first < body.find("let decision = crate::taint_ask::resolve_in(").unwrap());
     }
 
     #[test]

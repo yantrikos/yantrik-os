@@ -121,3 +121,27 @@ fn a_file_with_a_second_name_is_not_shown() {
     assert!(err.contains("another name") && err.contains("nothing was opened"), "{err}");
     assert!(open("site.html", PLAIN, Handler::Browser, &a).is_ok());
 }
+
+#[test]
+fn the_page_types_are_those_the_browser_opens_and_xml_is_not_one() {
+    for t in PAGE_TYPES {
+        assert!(BROWSER_GO_TYPES.contains(t), "{t} is opened by the browser");
+        assert!(is_page(&format!("a{t}")) && is_page(&format!("A{}", t.to_uppercase())));
+    }
+    assert!(!is_page("a.xml") && !is_page("a.xhtml"), "they open in the editor, with no card");
+    assert!(!is_page("a.png") && !is_page("a.pdf") && !is_page("a.txt"));
+}
+
+#[test]
+fn what_would_run_is_judged_by_the_last_extension_and_the_execute_bit() {
+    assert!(would_run("a.sh", PLAIN) && would_run("a.tar.gz", PLAIN) && would_run("A.DESKTOP", PLAIN));
+    assert!(would_run("a.png", FileFacts { executable: true, ..PLAIN }));
+    assert!(!would_run("a.html", PLAIN) && !would_run("LICENSE", PLAIN));
+}
+
+#[test]
+fn the_page_types_are_the_types_of_the_one_table_the_three_readers_share() {
+    let table = include_str!("../../yantrik-ipc-contracts/src/raised_calls.json");
+    let types: Vec<String> = PAGE_TYPES.iter().map(|t| format!("\"{t}\"")).collect();
+    assert!(table.contains(&format!("\"types\": [{}]", types.join(", "))), "{table}");
+}

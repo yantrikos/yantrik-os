@@ -34,6 +34,24 @@ const OTHER_TYPES: &[&str] = &[
     "tif", "tiff",
 ];
 
+/// The types the browser runs or loads from, which can send what is written in them (#2153): the one list the
+/// card, the grade and the browser's own opening go by. `.xml` and `.xhtml` open in the editor and are not here.
+pub const PAGE_TYPES: &[&str] = &[".html", ".htm", ".svg"];
+
+/// The one line the card says of such a page.
+pub const PAGE_CARD_LINE: &str = "Opens in your browser. A web page can load things from the internet and send what is written in it.";
+
+/// Whether a file of this name is a page for the browser.
+pub fn is_page(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    PAGE_TYPES.iter().any(|t| lower.ends_with(t))
+}
+
+/// Whether this file would run, or unpack into what runs: by its last extension, or the execute bit.
+pub fn would_run(file: &str, facts: FileFacts) -> bool {
+    facts.executable || extension(file).is_some_and(|ext| RUNS.contains(&ext.as_str()))
+}
+
 fn extension(file: &str) -> Option<String> {
     let (stem, ext) = file.trim().rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_lowercase())
@@ -62,7 +80,7 @@ pub fn decide(file: &str, facts: FileFacts, handler: Handler, s: &Situation) -> 
     let Some(ext) = extension(file) else {
         return Err(refused(file, "This file has no type a mind may open for the person,"));
     };
-    if RUNS.contains(&ext.as_str()) || facts.executable {
+    if would_run(file, facts) {
         return Err(refused(file, "This file would run, and nothing that runs is opened for the person,"));
     }
     if !known(&ext) {

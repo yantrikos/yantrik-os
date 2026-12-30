@@ -69,23 +69,7 @@ pub fn launch(action: &FileAction, name: &str, full: &Path, ui: Option<&App>) {
                 &["--player-operation-mode=pseudo-gui", "--", target.as_str()],
             );
         }
-        FileAction::Browser => {
-            // The browser the Browser pin opens, with the file as its argument: the same
-            // launcher, so the registry and the reaper see the window, and Chromium gets the
-            // DevTools flags that let `yos web` drive the page a person just double-clicked.
-            match super::browser_launch::find_browser() {
-                Some((bin, flags)) => {
-                    let target = full.to_string_lossy().to_string();
-                    let mut argv: Vec<&str> = flags.to_vec();
-                    argv.push(&target);
-                    super::dock::spawn_app_with_args("browser", bin, &argv);
-                }
-                None => tracing::error!(
-                    path = %full.display(),
-                    "Cannot open the file in a browser: none is installed"
-                ),
-            }
-        }
+        FileAction::Browser => open_in_browser(&full.to_string_lossy()),
         FileAction::DesktopApp(id) => {
             // An app the person chose, found in the same catalogue the choice was listed
             // from and launched through the one launcher, adapter included (#233).
@@ -107,6 +91,20 @@ pub fn launch(action: &FileAction, name: &str, full: &Path, ui: Option<&App>) {
                 ),
             }
         }
+    }
+}
+
+/// The browser the Browser pin opens, with `target` (a file's path, or the address of a page the shell serves) as its
+/// argument: the same launcher, so the registry and the reaper see the window, and Chromium gets the DevTools flags that let
+/// `yos web` drive the page a person just opened.
+pub fn open_in_browser(target: &str) {
+    match super::browser_launch::find_browser() {
+        Some((bin, flags)) => {
+            let mut argv: Vec<&str> = flags.to_vec();
+            argv.push(target);
+            super::dock::spawn_app_with_args("browser", bin, &argv);
+        }
+        None => tracing::error!(target, "Cannot open it in a browser: none is installed"),
     }
 }
 
