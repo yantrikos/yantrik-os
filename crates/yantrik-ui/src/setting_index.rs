@@ -45,7 +45,7 @@ index! {
         14 "ai.history" "Interaction history" ["interaction history","conversation history","chat history","history"] "open Interaction history." "navigate-to(4)";
         15 "ai.personality" "Personality" ["personality","assistant personality","companion personality","your personality"] "open Personality." "navigate-to(5)";
         16 "ai.memory" "Memory Browser" ["memory browser","memories","saved memories","memory","memory retention","what you remember","browsing memory"] "open Memory Browser." "navigate-to(6)";
-        17 "ai.accounts" "AI accounts" ["ai accounts","ai account","automatic switching","auto switch","sharing settings","privacy and sharing","cloud accounts","account limits","usage","budget","usage limits","routing","sharing","share data","private lane","data sharing","model sharing"] "review AI accounts and the sharing choices there." "set-auto-switch set-sharing passes-on start-again use-as-lane refresh";
+        17 "ai.accounts" "AI accounts" ["ai accounts","ai account","automatic switching","auto switch","sharing settings","privacy and sharing","cloud accounts","account limits","usage","budget","usage limits","routing","sharing","share data","private lane","data sharing","model sharing","paid search","paid web search","claude search","claude web search","use free engines instead"] "review AI accounts and the sharing choices there." "set-auto-switch set-sharing set-search-choice passes-on start-again use-as-lane refresh";
         18 "ai.free" "Free AI accounts" ["free ai","free ai accounts","free accounts","free tier"] "look under Free AI accounts." "cancel-remove confirm-remove have-key open-keys paste remove replace set-expanded skip start toggle unskip";
         19 "ai.setup" "Built-in companion" ["built-in companion","built in companion","companion model","companion setup","use this computer's setup"] "review the model and setup for Built-in companion." "";
         20 "ai.tools" "Tool permission" ["tool permission","tool permissions","companion tools"] "review Tool permission in Built-in companion." "cycle-tool-permission";
@@ -250,6 +250,14 @@ mod coverage {
                 );
             }
         }
+    }
+
+    #[test]
+    fn paid_search_is_an_account_choice_and_web_search_keeps_its_network_page() {
+        for term in ["paid search", "Claude web search", "Use free engines instead"] {
+            assert_eq!(search(term), vec![1], "{term}");
+        }
+        assert_eq!(search("web search"), vec![3]);
     }
 
     #[test]
