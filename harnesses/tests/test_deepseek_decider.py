@@ -287,31 +287,6 @@ class DeciderLoopTests(unittest.TestCase):
                                      "args": {"title": "Dentist", "date": "2026-09-25"}}))
         self.assertIn("Put it on the calendar.", said(recorder))
 
-    def test_a_pinned_step_answered_in_words_goes_on_once_as_an_ordinary_step_with_all_tools(self):
-        mind = self.mind("words-first")
-        turn, recorder = recording_turn("put dentist on friday at 3")
-        mind.answer(turn)
-        sent = self.chat_requests("words-first")
-        # The pinned step, the same step with every tool; then the step after the act (the decider still says "act", so it is pinned,
-        # and its words end the turn only after the one try with every tool).
-        self.assertEqual(len(sent), 4)
-        self.assertEqual(sent[0]["tool_choice"], {"type": "function", "function": {"name": "os_act"}})
-        self.assertEqual([t["function"]["name"] for t in sent[1]["tools"]], ["os_apps", "os_describe", "os_act"])
-        self.assertNotIn("tool_choice", sent[1])
-        self.assertNotIn("I will put it", json.dumps(sent[1]["messages"][-1]), "the words that were no action are not carried on")
-        self.assertEqual(mind.tools.calls[0][0], "os_act", "the action was made")
-        self.assertIn("Done, it is on the calendar.", said(recorder))
-        self.assertIn("answered in words", self.log())
-
-    def test_a_pinned_step_that_answers_in_words_again_ends_the_turn_no_second_attempt_beyond_that(self):
-        mind = self.mind("words-always")
-        turn, recorder = recording_turn("put dentist on friday at 3")
-        mind.answer(turn)
-        sent = self.chat_requests("words-always")
-        self.assertEqual(len(sent), 2, "one more send for the step, and no more")
-        self.assertNotIn("tool_choice", sent[1])
-        self.assertEqual(mind.tools.calls, [])
-
     def test_a_generator_that_writes_its_own_app_is_overruled_and_the_log_says_so(self):
         mind = self.mind("fills")
         turn, _ = recording_turn("put dentist on friday at 3")

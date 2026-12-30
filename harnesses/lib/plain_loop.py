@@ -603,13 +603,6 @@ class PlainLoop(Handler):
             self._tally.add("steps")
             decision, step_schemas, tool_choice = self.pick(step, schemas)
             content, calls = self._stream_that_fits(turn, step_schemas, tool_choice)
-            if tool_choice and not calls and not turn.cancelled.is_set():
-                # A pinned step answered in words (a model that thinks may, whatever `tool_choice` says): it goes on once as an
-                # ordinary step with every tool, and no second attempt beyond that.
-                self.log("step %d: the pinned step answered in words; sent again with every tool" % (step + 1))
-                if decision is not None:
-                    decision.route = "generate"
-                content, calls = self._stream_that_fits(turn, schemas, None)
             self.stepped(step, decision, calls)
             finishing: set = set()
             if self.closes:

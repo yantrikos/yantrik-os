@@ -1,5 +1,6 @@
-//! Which way an account is spoken to (#2110): its own Messages API (the default), or the old `chat/completions`. The way is a value
-//! of the account's entry; the environment variable `YANTRIK_CLAUDE_OLD_WAY` is above it, in both directions.
+//! Which way an account is spoken to (#2110): its own Messages API, or the old `chat/completions`. The way is a value
+//! of the account's entry (the shell says the old one until the new one was measured with a real key); the environment variable
+//! `YANTRIK_CLAUDE_OLD_WAY` is above it, in both directions.
 
 /// The account entry's value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

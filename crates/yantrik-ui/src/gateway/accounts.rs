@@ -10,6 +10,10 @@ use crate::ai_accounts::{self, account::Account, consent, keys};
 use crate::bridge::CompanionBridge;
 use crate::wire::settings::ProviderStore;
 
+/// How an account at `api.anthropic.com` is spoken to: the old way until the new one (Claude's own Messages API with its cache, #2110) was
+/// measured with a real key. `YANTRIK_CLAUDE_OLD_WAY=0` in the shell's environment turns the new one on. Other accounts never look at it.
+const CLAUDE_WAY: yantrik_gateway::Way = yantrik_gateway::Way::ChatCompletions;
+
 pub(super) struct ShellAccounts {
     pub keys: Keys,
 }
@@ -190,7 +194,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             unasked: judged.unasked,
             provider: a.name.clone(),
             tight: a.tight(model),
-            way: Default::default(),
+            way: CLAUDE_WAY,
         })
     }
 

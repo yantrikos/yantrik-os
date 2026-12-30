@@ -169,5 +169,6 @@ pub fn base_url() -> String {
 pub use policy::{Decision, Refusal, Sharing, Target};
 pub use day::DayLine;
 pub use fit::Room;
+pub use messages::Way;
 pub use server::{Accounts, Gateway, ModelInfo};
 pub use tokens::{Grant, Tokens};
