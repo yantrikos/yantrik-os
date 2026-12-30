@@ -9,19 +9,20 @@ use std::process::Command;
 use crate::app_context::AppContext;
 use crate::control_installer::step;
 use crate::installer_rules;
-use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider_preset};
 use crate::wire::installer_boot;
 use crate::wire::installer_disk;
+use crate::wire::installer_home;
 use crate::wire::installer_light;
 use crate::wire::installer_locale;
-use crate::wire::installer_home;
 use crate::wire::installer_ownership;
 use crate::wire::installer_partition;
 use crate::wire::installer_unlock;
 use crate::wire::installer_unpack;
+use crate::wire::provider_catalogue::{auth_type_for, default_model_for, provider_preset};
 use crate::wire::settings::{ProviderStore, ProviderStoreEntry};
 use crate::{App, CityChoice, InstallerDisk, KeyboardChoice};
 
+mod provider_file;
 mod subids;
 
 /// Wire the installer callbacks.
@@ -216,7 +217,10 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             // Force reboot to avoid squashfs unmount loop
             let _ = Command::new("sudo")
                 .args(["reboot", "-f"])
-                .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+                .env(
+                    "PATH",
+                    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                )
                 .status();
         });
     });
@@ -236,18 +240,26 @@ fn wire_rules(ui: &App) {
         problem(installer_rules::password_problem(&pw, &confirm))
     });
     ui.on_installer_check_timezone(move |tz| {
-        problem(installer_rules::timezone_problem(&tz, std::path::Path::new("/usr/share/zoneinfo")))
+        problem(installer_rules::timezone_problem(
+            &tz,
+            std::path::Path::new("/usr/share/zoneinfo"),
+        ))
     });
     // A city, a big city or a country typed into the Review's timezone row (#1989), and what the
     // row shows for the zone chosen. What is stored stays the IANA name.
     ui.on_installer_city_matches(|typed| {
         let found: Vec<CityChoice> = crate::installer_cities::find_on_system(&typed)
             .into_iter()
-            .map(|c| CityChoice { zone: c.zone.into(), label: c.label.into() })
+            .map(|c| CityChoice {
+                zone: c.zone.into(),
+                label: c.label.into(),
+            })
             .collect();
         slint::ModelRc::new(slint::VecModel::from(found))
     });
-    ui.on_installer_zone_display(|zone, label| crate::installer_cities::describe_on_system(&zone, &label).into());
+    ui.on_installer_zone_display(|zone, label| {
+        crate::installer_cities::describe_on_system(&zone, &label).into()
+    });
     ui.on_installer_layout_short(|label| installer_rules::layout_short(&label).into());
     ui.on_installer_is_macos_disk(|disk, list| installer_rules::disk_in_list(&disk, &list));
     ui.on_installer_target_listed(|target, list| installer_rules::disk_in_list(&target, &list));
@@ -265,7 +277,10 @@ fn prepare(ui: &App) {
     let detected = installer_locale::detect_layout();
     let choices: Vec<KeyboardChoice> = installer_rules::layout_choices(&detected)
         .into_iter()
-        .map(|(code, label)| KeyboardChoice { code: code.into(), label: label.into() })
+        .map(|(code, label)| KeyboardChoice {
+            code: code.into(),
+            label: label.into(),
+        })
         .collect();
     ui.set_onboard_keyboards(ModelRc::new(VecModel::from(choices)));
     ui.set_onboard_keyboard(detected.clone().into());
@@ -278,7 +293,8 @@ fn prepare(ui: &App) {
         let live = live_disk();
         let medium = crate::installer_medium::medium(
             live.as_deref(),
-            live.as_deref().is_some_and(|d| disk_is_external(&format!("/dev/{d}"))),
+            live.as_deref()
+                .is_some_and(|d| disk_is_external(&format!("/dev/{d}"))),
         );
         tracing::info!(?medium, live = ?live, "Installer: running from");
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
@@ -293,8 +309,11 @@ fn prepare(ui: &App) {
                     ui.set_onboard_selected_disk(first.name.clone().into());
                 }
             }
-            let macos: Vec<&str> =
-                disks.iter().filter(|d| d.holds_macos).map(|d| d.name.as_str()).collect();
+            let macos: Vec<&str> = disks
+                .iter()
+                .filter(|d| d.holds_macos)
+                .map(|d| d.name.as_str())
+                .collect();
             ui.set_onboard_macos_disks(macos.join(" ").into());
             let rows: Vec<InstallerDisk> = disks
                 .iter()
@@ -340,7 +359,7 @@ pub struct InstallerState {
     pub keyboard: String,
     /// IANA zone from the Review screen, e.g. "Europe/Berlin". Empty means UTC.
     pub timezone: String,
-    pub target_disk: String,      // e.g. "sda"
+    pub target_disk: String, // e.g. "sda"
     /// The disk the person confirmed may be erased although it holds macOS. Empty: none.
     pub erase_macos_disk: String,
     /// Erase `target_disk`, or install beside what is on a disk into `install_into`. Carried
@@ -357,7 +376,7 @@ pub struct InstallerState {
     pub boot_first: bool,
     /// LUKS2 on the root with the password as its passphrase (#400 step b).
     pub encrypt: bool,
-    pub partition_scheme: String,  // "auto" or "manual"
+    pub partition_scheme: String, // "auto" or "manual"
     pub ai_provider: String,
     /// The live entry's name. The account id is made from it (`onboarding::account_id`), and
     /// the carried picker.json names that id, so the installed entry keeps it.
@@ -427,8 +446,10 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
 
     // Validate block device exists
     if !std::path::Path::new(&disk).exists() {
-        return Err(format!("{disk} does not exist. Available devices:\n{}",
-            list_block_devices()));
+        return Err(format!(
+            "{disk} does not exist. Available devices:\n{}",
+            list_block_devices()
+        ));
     }
 
     tracing::info!(disk = %disk, "Installer: target disk resolved");
@@ -437,7 +458,9 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
     // was asked for: the screens, the control surface, or anything that went round both. Read
     // off the disk itself, now, not off a listing made minutes ago.
     if disk_holds_macos(&disk) {
-        if let Some(why) = installer_rules::disk_problem(&disk_name, &disk_name, &state.erase_macos_disk) {
+        if let Some(why) =
+            installer_rules::disk_problem(&disk_name, &disk_name, &state.erase_macos_disk)
+        {
             return Err(why);
         }
         tracing::warn!(disk = %disk, "Installer: erasing a disk that holds macOS, as confirmed");
@@ -448,7 +471,8 @@ pub fn run_install(state: &InstallerState, progress: ProgressFn) -> Result<Optio
     tracing::info!(efi = is_efi, "Installer: boot mode detected");
 
     // ── Steps 1-3: partition, encrypt if asked, format, mount (installer_disk.rs) ──
-    let layout = installer_disk::prepare(&disk, is_efi, state.encrypt, &state.password, &*progress)?;
+    let layout =
+        installer_disk::prepare(&disk, is_efi, state.encrypt, &state.password, &*progress)?;
     install_onto(state, &disk, layout, is_efi, progress)
 }
 
@@ -530,7 +554,10 @@ fn install_to_target(
     } else {
         &state.hostname
     };
-    sudo_write(&format!("{mount_dir}/etc/hostname"), &format!("{hostname}\n"))?;
+    sudo_write(
+        &format!("{mount_dir}/etc/hostname"),
+        &format!("{hostname}\n"),
+    )?;
     sudo_write(
         &format!("{mount_dir}/etc/hosts"),
         &format!("127.0.0.1\tlocalhost\n127.0.1.1\t{hostname}\n"),
@@ -541,7 +568,11 @@ fn install_to_target(
     progress(61, "Setting the timezone...");
     let zone = installer_locale::configure_target_timezone(
         mount_dir,
-        if state.timezone.is_empty() { installer_locale::FALLBACK_TIMEZONE } else { &state.timezone },
+        if state.timezone.is_empty() {
+            installer_locale::FALLBACK_TIMEZONE
+        } else {
+            &state.timezone
+        },
     )?;
     tracing::info!(timezone = %zone, "Installer: timezone set");
 
@@ -569,7 +600,14 @@ fn install_to_target(
     // Encrypted, the disk's password is this account's: typed once at boot, it signs them in
     // (installer_unlock.rs). Only once the password is set, since what is enrolled is its digest.
     if layout.encrypted() && !state.password.is_empty() {
-        installer_unlock::enrol(mount_dir, if state.username.is_empty() { "yantrik" } else { &state.username });
+        installer_unlock::enrol(
+            mount_dir,
+            if state.username.is_empty() {
+                "yantrik"
+            } else {
+                &state.username
+            },
+        );
     }
 
     // The OS's own code is root's on an installed machine (#397): the shell, the updater and every
@@ -580,7 +618,11 @@ fn install_to_target(
     // the tree down itself (and says so when the updater failed), and when that fails too the
     // install does, before the bootloader (security reviews of #614 and #616, 4 October 2026: it
     // used to warn and carry on, leaving the blanket rule and a tree the person could write).
-    let owner = if state.username.is_empty() { "yantrik" } else { &state.username };
+    let owner = if state.username.is_empty() {
+        "yantrik"
+    } else {
+        &state.username
+    };
     let ownership_note = installer_ownership::secure_target(mount_dir, owner)?;
     if let Some(note) = &ownership_note {
         progress(66, note);
@@ -608,26 +650,39 @@ fn install_to_target(
     // The keyboard, from the Welcome screen: the console's here, the desktop's in the person's
     // labwc environment (create_user). A failure costs the console its layout, not the install.
     progress(69, "Configuring the keyboard...");
-    if let Err(e) = installer_locale::configure_target_keyboard(mount_dir, installed_layout(state)) {
+    if let Err(e) = installer_locale::configure_target_keyboard(mount_dir, installed_layout(state))
+    {
         // On an encrypted disk the layout is how the passphrase is read at every start; a wrong
         // one is a disk nobody can open, so it fails the install rather than warning.
         if layout.encrypted() {
-            return Err(format!("could not set the keyboard the disk's passphrase is typed on: {e}"));
+            return Err(format!(
+                "could not set the keyboard the disk's passphrase is typed on: {e}"
+            ));
         }
         tracing::warn!(error = %e, "Could not write the installed keyboard layout");
     }
 
     // ── Step 10: Configure AI provider ───────────────────────────
     progress(70, "Configuring AI provider...");
-    configure_ai(mount_dir, state);
+    configure_ai(mount_dir, state)?;
 
     // ── Step 11: Remove live-boot packages (not needed on installed system) ──
     progress(73, "Removing live-boot packages...");
     // Each removal would make the start-up image again, and the last step makes it once more, with
     // everything in it: about 40 s of waiting for images nobody starts from. Held back here.
     let held = installer_unpack::hold_initramfs(mount_dir)?;
-    let _ = chroot_cmd(mount_dir, &["apt-get", "remove", "-y", "--purge",
-        "live-boot", "live-config", "live-config-systemd"]);
+    let _ = chroot_cmd(
+        mount_dir,
+        &[
+            "apt-get",
+            "remove",
+            "-y",
+            "--purge",
+            "live-boot",
+            "live-config",
+            "live-config-systemd",
+        ],
+    );
     let _ = chroot_cmd(mount_dir, &["apt-get", "autoremove", "-y"]);
     // Not given back, the last step would make nothing and the machine might not start.
     held.release()?;
@@ -638,13 +693,16 @@ fn install_to_target(
     // installer_boot.rs.
     // A USB disk gets no NVRAM entry (it moves between ports and machines), and a Mac never does.
     let boot_note = if is_efi {
-        installer_boot::install_efi(mount_dir, disk, layout, disk_is_external(disk), state.boot_first)?
+        installer_boot::install_efi(
+            mount_dir,
+            disk,
+            layout,
+            disk_is_external(disk),
+            state.boot_first,
+        )?
     } else {
         tracing::info!("Installer: installing GRUB for BIOS on {disk}");
-        chroot_cmd(
-            mount_dir,
-            &["grub-install", "--target=i386-pc", disk],
-        )?;
+        chroot_cmd(mount_dir, &["grub-install", "--target=i386-pc", disk])?;
         None
     };
 
@@ -671,7 +729,14 @@ fn install_to_target(
 
     // Configure GRUB defaults. The kernel's line is installer_unlock's: the pre-boot screen on an
     // encrypted install, and the quiet that keeps kernel lines off the password prompt.
-    let _ = sudo_write(&format!("{mount_dir}/etc/default/grub"), &grub_defaults(layout.encrypted(), themed, layout.in_partition || layout.keeps_macos));
+    let _ = sudo_write(
+        &format!("{mount_dir}/etc/default/grub"),
+        &grub_defaults(
+            layout.encrypted(),
+            themed,
+            layout.in_partition || layout.keeps_macos,
+        ),
+    );
 
     progress(85, "Updating GRUB configuration...");
     // grub-mkconfig names the root by UUID only once udev has made its /dev/disk/by-uuid link,
@@ -718,7 +783,11 @@ fn install_to_target(
     progress(93, "Preparing the system to start...");
     // Without encryption it is just as much the install's failure: an image that did not come out leaves a disk that does not start,
     // and the person is told so now, in plain words, not at the first boot (the detail is for the log).
-    let args: &[&str] = if layout.encrypted() { &["update-initramfs", "-u", "-k", "all"] } else { &["update-initramfs", "-u"] };
+    let args: &[&str] = if layout.encrypted() {
+        &["update-initramfs", "-u", "-k", "all"]
+    } else {
+        &["update-initramfs", "-u"]
+    };
     chroot_cmd(mount_dir, args).map_err(|why| {
         tracing::error!(%why, "Installer: update-initramfs failed");
         installer_disk::INITRAMFS_FAILED.to_string()
@@ -730,7 +799,10 @@ fn install_to_target(
     // What the installer's own disc looks for, to start this system instead of itself again. The last
     // thing written: an install that failed on the way leaves no mark, or the disc would start a
     // system that is not whole (Codex's review of #1996).
-    if let Err(e) = sudo_write(&format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK), "Yantrik OS\n") {
+    if let Err(e) = sudo_write(
+        &format!("{mount_dir}/boot/{}", installer_unpack::ON_THIS_DISK),
+        "Yantrik OS\n",
+    ) {
         tracing::warn!(error = %e, "Installer: the disk is not marked; with the disc left in, the installer starts again");
     }
     // Not 100: `release` writes everything to the disk after this, which on a slow one takes longer than the Installed screen
@@ -760,8 +832,10 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
         &[
             "useradd",
             "-m",
-            "-s", "/bin/bash",
-            "-G", "sudo,video,audio,input",
+            "-s",
+            "/bin/bash",
+            "-G",
+            "sudo,video,audio,input",
             username,
         ],
     );
@@ -824,8 +898,15 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     // layout chosen on the Welcome screen, and decides the keys at that lock screen.
     let layout_arg = format!("XKB_DEFAULT_LAYOUT={}", installed_layout(state));
     let mut session_args = vec![
-        "/opt/yantrik/bin/yantrik-session-install", "--root", mount_dir, "--user", username,
-        "--src", "/opt/yantrik/share/session", "--labwc-src", "/opt/yantrik/share/labwc",
+        "/opt/yantrik/bin/yantrik-session-install",
+        "--root",
+        mount_dir,
+        "--user",
+        username,
+        "--src",
+        "/opt/yantrik/share/session",
+        "--labwc-src",
+        "/opt/yantrik/share/labwc",
     ];
     let mut settings: Vec<&str> = SESSION_ENV_DEFAULTS.to_vec();
     settings.push(&layout_arg);
@@ -842,7 +923,10 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     let _ = run_cmd("mkdir", &["-p", &format!("{dst_home}/.yantrik")]);
     // Kept as `yantrik`, the account is the live user's copied home, which carries the live
     // session's marker if someone finished or skipped the onboarding there.
-    let _ = run_cmd("rm", &["-f", &format!("{dst_home}/.yantrik/.onboarding_complete")]);
+    let _ = run_cmd(
+        "rm",
+        &["-f", &format!("{dst_home}/.yantrik/.onboarding_complete")],
+    );
     sudo_write(
         &format!("{dst_home}/{}", crate::onboarding::AFTER_INSTALL_MARKER),
         "installed\n",
@@ -853,10 +937,19 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     sudo_write(&format!("{dst_home}/.hushlogin"), "")?;
 
     // Fix ownership of everything in home
-    let _ = chroot_cmd(mount_dir, &["chown", "-R", &format!("{username}:{username}"), &format!("/home/{username}")]);
+    let _ = chroot_cmd(
+        mount_dir,
+        &[
+            "chown",
+            "-R",
+            &format!("{username}:{username}"),
+            &format!("/home/{username}"),
+        ],
+    );
 
     // Update XDG runtime dir tmpfiles for the new user's UID
-    let uid_output = chroot_cmd(mount_dir, &["id", "-u", username]).unwrap_or_else(|_| "1000".into());
+    let uid_output =
+        chroot_cmd(mount_dir, &["id", "-u", username]).unwrap_or_else(|_| "1000".into());
     let uid = uid_output.trim();
     let _ = sudo_write(
         &format!("{mount_dir}/etc/tmpfiles.d/yantrik-xdg.conf"),
@@ -869,17 +962,48 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
         &format!("{mount_dir}/etc/tmpfiles.d/yantrik-workshops.conf"),
         "d /var/lib/yantrik 0755 root root -\nd /var/lib/yantrik/workshops 0755 root root -\n",
     );
-    let _ = chroot_cmd(mount_dir, &["install", "-d", "-o", "root", "-g", "root", "-m", "0755", "/var/lib/yantrik", "/var/lib/yantrik/workshops"]);
     let _ = chroot_cmd(
         mount_dir,
-        &["install", "-d", "-o", username, "-g", username, "-m", "0700", &format!("/var/lib/yantrik/workshops/{uid}")],
+        &[
+            "install",
+            "-d",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            "-m",
+            "0755",
+            "/var/lib/yantrik",
+            "/var/lib/yantrik/workshops",
+        ],
+    );
+    let _ = chroot_cmd(
+        mount_dir,
+        &[
+            "install",
+            "-d",
+            "-o",
+            username,
+            "-g",
+            username,
+            "-m",
+            "0700",
+            &format!("/var/lib/yantrik/workshops/{uid}"),
+        ],
     );
 
     // Root stays locked on an installed machine. The live image once shipped `root:root` with SSH
     // root login allowed, and copying the live system carried both onto every install; the image
     // no longer does, and this holds for any image that still might.
     let _ = chroot_cmd(mount_dir, &["passwd", "-l", "root"]);
-    let _ = run_cmd("sed", &["-i", "/^PermitRootLogin/d", &format!("{mount_dir}/etc/ssh/sshd_config.d/yantrik.conf")]);
+    let _ = run_cmd(
+        "sed",
+        &[
+            "-i",
+            "/^PermitRootLogin/d",
+            &format!("{mount_dir}/etc/ssh/sshd_config.d/yantrik.conf"),
+        ],
+    );
 
     // /opt/yantrik is made root's right after this returns (installer_ownership.rs, #397).
 
@@ -889,7 +1013,12 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
 /// The first run's choices, carried from the live session to the new home: the sharing choice
 /// (ai-accounts.json), the text size (first-run.json) and the one model pick for every mind
 /// (picker.json). Choices only: no key in any of them.
-pub(crate) const CARRIED_CHOICES: [&str; 4] = ["ai-accounts.json", "ai-forwarded.json", "first-run.json", "picker.json"];
+pub(crate) const CARRIED_CHOICES: [&str; 4] = [
+    "ai-accounts.json",
+    "ai-forwarded.json",
+    "first-run.json",
+    "picker.json",
+];
 
 /// Whether a choices file is free of anything key-like: a field named like a secret with a value,
 /// or a value shaped like a provider key. A file that is not JSON is not carried either.
@@ -900,14 +1029,21 @@ pub(crate) fn holds_no_key(text: &str) -> bool {
                 let k = k.to_ascii_lowercase();
                 let secret_name = ["key", "token", "secret", "password", "authorization"]
                     .iter()
-                    .any(|w| k == *w || k.ends_with(&format!("_{w}")) || k.ends_with(&format!("-{w}")) || k == "apikey");
+                    .any(|w| {
+                        k == *w
+                            || k.ends_with(&format!("_{w}"))
+                            || k.ends_with(&format!("-{w}"))
+                            || k == "apikey"
+                    });
                 let empty = v.is_null() || v.as_str().is_some_and(|s| s.is_empty());
                 (!secret_name || empty) && clean(v)
             }),
             serde_json::Value::Array(a) => a.iter().all(clean),
             serde_json::Value::String(s) => {
                 let s = s.trim();
-                !["sk-", "nvapi-", "gsk_", "hf_", "AIza", "Bearer "].iter().any(|p| s.starts_with(p))
+                !["sk-", "nvapi-", "gsk_", "hf_", "AIza", "Bearer "]
+                    .iter()
+                    .any(|p| s.starts_with(p))
             }
             _ => true,
         }
@@ -917,14 +1053,18 @@ pub(crate) fn holds_no_key(text: &str) -> bool {
 
 /// Write AI provider config and user_name into the installed system's config.yaml,
 /// and the provider entry — key included — into the new user's providers.yaml.
-fn configure_ai(mount_dir: &str, state: &InstallerState) {
+fn configure_ai(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     let config_path = format!("{mount_dir}/opt/yantrik/config.yaml");
     if let Ok(content) = std::fs::read_to_string(&config_path) {
         let _ = sudo_write(&config_path, &installed_config_yaml(&content, state));
     }
 
     let display_name = installed_display_name(state);
-    let username = if state.username.is_empty() { "yantrik" } else { &state.username };
+    let username = if state.username.is_empty() {
+        "yantrik"
+    } else {
+        &state.username
+    };
     let settings_dir = format!("{mount_dir}/home/{username}/.config/yantrik");
     let settings_path = format!("{settings_dir}/settings.yaml");
     let _ = run_cmd("mkdir", &["-p", &settings_dir]);
@@ -939,11 +1079,7 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     // than the live user's, create_user deleted that home with `userdel -r` and
     // the store went with it.
     if let Some(yaml) = installed_providers_yaml(state) {
-        let providers_path = format!("{settings_dir}/providers.yaml");
-        if sudo_write(&providers_path, &yaml).is_ok() {
-            // sudo tee creates the file world-readable; it holds a secret.
-            let _ = run_cmd("chmod", &["600", &providers_path]);
-        }
+        provider_file::save(mount_dir, username, &yaml)?;
     }
 
     // ── The sharing choice, the text size and the model the person picked with the provider,
@@ -953,7 +1089,10 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     for file in CARRIED_CHOICES {
         if let Ok(text) = std::fs::read_to_string(format!("{home}/.config/yantrik/{file}")) {
             if !holds_no_key(&text) {
-                tracing::warn!(file, "installer: a choices file holds something like a key; not carried");
+                tracing::warn!(
+                    file,
+                    "installer: a choices file holds something like a key; not carried"
+                );
                 continue;
             }
             if let Err(e) = sudo_write(&format!("{settings_dir}/{file}"), &text) {
@@ -980,9 +1119,16 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
 
     let _ = sudo_write(&settings_path, &settings_content);
     // Fix ownership so the user can read/write their settings
-    let _ = chroot_cmd(mount_dir, &["chown", "-R",
-        &format!("{username}:{username}"),
-        &format!("/home/{username}/.config/yantrik")]);
+    let _ = chroot_cmd(
+        mount_dir,
+        &[
+            "chown",
+            "-R",
+            &format!("{username}:{username}"),
+            &format!("/home/{username}/.config/yantrik"),
+        ],
+    );
+    Ok(())
 }
 
 /// The layout to install: the chosen one if it is a layout at all, US otherwise. Checked here
@@ -1020,7 +1166,11 @@ fn installed_config_yaml(content: &str, state: &InstallerState) -> String {
     let mut out = content.to_string();
 
     let display_name = installed_display_name(state);
-    if !replace_yaml_line(&mut out, "user_name:", &format!("user_name: \"{display_name}\"")) {
+    if !replace_yaml_line(
+        &mut out,
+        "user_name:",
+        &format!("user_name: \"{display_name}\""),
+    ) {
         // No user_name line exists — insert at the top of the file
         out.insert_str(0, &format!("user_name: \"{display_name}\"\n"));
     }
@@ -1041,7 +1191,11 @@ fn installed_config_yaml(content: &str, state: &InstallerState) -> String {
         } else {
             state.ai_model.as_str()
         };
-        replace_yaml_line(&mut out, "api_base_url:", &format!("api_base_url: \"{base_url}\""));
+        replace_yaml_line(
+            &mut out,
+            "api_base_url:",
+            &format!("api_base_url: \"{base_url}\""),
+        );
         replace_yaml_line(&mut out, "api_model:", &format!("api_model: \"{model}\""));
     }
 
@@ -1051,8 +1205,12 @@ fn installed_config_yaml(content: &str, state: &InstallerState) -> String {
 /// Replace the first line containing `key` with `line`, keeping the indentation
 /// before it. Reports whether anything was replaced.
 fn replace_yaml_line(content: &mut String, key: &str, line: &str) -> bool {
-    let Some(start) = content.find(key) else { return false };
-    let Some(end) = content[start..].find('\n') else { return false };
+    let Some(start) = content.find(key) else {
+        return false;
+    };
+    let Some(end) = content[start..].find('\n') else {
+        return false;
+    };
     content.replace_range(start..start + end, line);
     true
 }
@@ -1066,7 +1224,11 @@ fn installed_providers_yaml(state: &InstallerState) -> Option<String> {
         return None;
     }
     let (preset_name, preset_url) = provider_preset(&state.ai_provider);
-    let name = if state.ai_name.is_empty() { preset_name } else { state.ai_name.as_str() };
+    let name = if state.ai_name.is_empty() {
+        preset_name
+    } else {
+        state.ai_name.as_str()
+    };
     let base_url = if !state.ai_base_url.is_empty() {
         state.ai_base_url.as_str()
     } else {
@@ -1089,7 +1251,9 @@ fn installed_providers_yaml(state: &InstallerState) -> Option<String> {
         is_fallback: false,
         model: state.ai_model.clone(),
     };
-    let store = ProviderStore { entries: vec![entry] };
+    let store = ProviderStore {
+        entries: vec![entry],
+    };
     serde_yaml::to_string(&store).ok()
 }
 
@@ -1102,7 +1266,10 @@ fn installed_providers_yaml(state: &InstallerState) -> Option<String> {
 fn erase_target(state: &InstallerState) -> Result<String, String> {
     let name = state.target_disk.trim().trim_start_matches("/dev/");
     if name.is_empty() {
-        return Err("no disk was chosen to erase; nothing was written. Choose one on the Disk screen.".into());
+        return Err(
+            "no disk was chosen to erase; nothing was written. Choose one on the Disk screen."
+                .into(),
+        );
     }
     Ok(name.to_string())
 }
@@ -1130,7 +1297,10 @@ fn live_disk() -> Option<String> {
     let run = |cmd: &str, args: &[&str]| {
         Command::new(cmd)
             .args(args)
-            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -1138,7 +1308,8 @@ fn live_disk() -> Option<String> {
             .filter(|s| !s.is_empty())
     };
     let source = run("findmnt", &["-n", "-o", "SOURCE", "/run/live/medium"])?;
-    let parent = run("lsblk", &["-no", "PKNAME", &source]).and_then(|p| p.lines().next().map(str::to_string));
+    let parent = run("lsblk", &["-no", "PKNAME", &source])
+        .and_then(|p| p.lines().next().map(str::to_string));
     Some(parent.unwrap_or_else(|| source.trim_start_matches("/dev/").to_string()))
 }
 
@@ -1148,7 +1319,10 @@ fn live_disk() -> Option<String> {
 fn disk_holds_macos(disk: &str) -> bool {
     let by_lsblk = Command::new("lsblk")
         .args(["-nro", "FSTYPE", disk])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output()
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -1165,7 +1339,10 @@ fn disk_holds_macos(disk: &str) -> bool {
 fn disk_is_external(disk: &str) -> bool {
     let answer = Command::new("lsblk")
         .args(["-dno", "TRAN,RM", disk])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output()
         .ok()
         .filter(|o| o.status.success())
@@ -1194,7 +1371,10 @@ pub(super) fn sudo_write(path: &str, content: &str) -> Result<(), String> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .spawn()
         .map_err(|e| format!("sudo tee {path}: {e}"))?;
 
@@ -1203,11 +1383,16 @@ pub(super) fn sudo_write(path: &str, content: &str) -> Result<(), String> {
         let _ = stdin.write_all(content.as_bytes());
     }
 
-    let output = child.wait_with_output().map_err(|e| format!("sudo tee wait: {e}"))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("sudo tee wait: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {
-        Err(format!("sudo tee {path}: {}", String::from_utf8_lossy(&output.stderr)))
+        Err(format!(
+            "sudo tee {path}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
     }
 }
 
@@ -1239,14 +1424,20 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
     // The image itself, unpacked by every core at once (installer_unpack.rs). The copy below then
     // finds nearly everything there already and only makes it equal to the running system.
     let unpacked = installer_unpack::unpack_image(mount_dir, &|percent| {
-        progress(START + percent * (END - 5 - START) / 100, "Copying system files...");
+        progress(
+            START + percent * (END - 5 - START) / 100,
+            "Copying system files...",
+        );
     });
 
     let target = format!("{mount_dir}/");
     let mut child = Command::new("sudo")
         .args(installer_unpack::rsync(unpacked))
         .args(["/", &target])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1262,11 +1453,18 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
         })
     });
 
-    let mut out = child.stdout.take().ok_or("rsync gave us no output to read")?;
+    let mut out = child
+        .stdout
+        .take()
+        .ok_or("rsync gave us no output to read")?;
     let mut buf = [0u8; 4096];
     let mut field = String::new();
     // Where the copy's own part of the bar begins: only its end when the image is all there.
-    let from = if unpacked == installer_unpack::Unpacked::All { END - 5 } else { START };
+    let from = if unpacked == installer_unpack::Unpacked::All {
+        END - 5
+    } else {
+        START
+    };
     let mut last = from;
     loop {
         let read = match out.read(&mut buf) {
@@ -1294,7 +1492,9 @@ fn copy_system(mount_dir: &str, progress: &ProgressFn) -> Result<(), String> {
         }
     }
 
-    let status = child.wait().map_err(|e| format!("waiting for rsync: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("waiting for rsync: {e}"))?;
     let stderr = errors.and_then(|h| h.join().ok()).unwrap_or_default();
     if !status.success() {
         let detail = stderr.trim();
@@ -1330,7 +1530,10 @@ pub(super) fn run_cmd(cmd: &str, args: &[&str]) -> Result<String, String> {
 
     let output = Command::new("sudo")
         .args(&sudo_args)
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output()
         .map_err(|e| format!("failed to run sudo {cmd}: {e}"))?;
 
@@ -1351,7 +1554,10 @@ pub(super) fn chroot_cmd(mount_dir: &str, args: &[&str]) -> Result<String, Strin
 
     let output = Command::new("sudo")
         .args(&full_args)
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output()
         .map_err(|e| format!("failed to run sudo chroot: {e}"))?;
 
@@ -1367,7 +1573,10 @@ pub(super) fn chroot_cmd(mount_dir: &str, args: &[&str]) -> Result<String, Strin
 fn list_block_devices() -> String {
     Command::new("lsblk")
         .args(["-o", "NAME,SIZE,TYPE,MODEL"])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_else(|_| "lsblk unavailable".into())
@@ -1399,8 +1608,17 @@ pub(crate) fn detect_disks() -> Vec<DiskInfo> {
     // Not `-d`: the partitions under each disk are what say whether it holds anything, and
     // "this disk has a Windows partition on it" is the one thing worth knowing before erasing it.
     let output = Command::new("lsblk")
-        .args(["-J", "-o", "NAME,SIZE,MODEL,TYPE,RO,RM,FSTYPE,TRAN,MOUNTPOINT", "-e", "7,11"])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .args([
+            "-J",
+            "-o",
+            "NAME,SIZE,MODEL,TYPE,RO,RM,FSTYPE,TRAN,MOUNTPOINT",
+            "-e",
+            "7,11",
+        ])
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output();
 
     let Ok(output) = output else {
@@ -1434,8 +1652,12 @@ pub(crate) fn detect_disks() -> Vec<DiskInfo> {
 /// installer's own medium — anything carrying an ISO 9660 filesystem, or mounted where live-boot
 /// mounts it — which is what "not removable" used to stand in for.
 fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
-    let Some(devices) = json["blockdevices"].as_array() else { return Vec::new() };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(devices) = json["blockdevices"].as_array() else {
+        return Vec::new();
+    };
 
     // util-linux wrote these flags as "0"/"1" before it wrote them as booleans; reading only
     // one form turned every disk read-only on the other, and the installer found nothing.
@@ -1452,7 +1674,11 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
             continue;
         }
         let name = dev["name"].as_str().unwrap_or("").to_string();
-        if name.is_empty() || name.starts_with("loop") || name.starts_with("sr") || name.starts_with("fd") {
+        if name.is_empty()
+            || name.starts_with("loop")
+            || name.starts_with("sr")
+            || name.starts_with("fd")
+        {
             continue;
         }
         let size = dev["size"].as_str().unwrap_or("?").to_string();
@@ -1461,13 +1687,25 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
             continue;
         }
         let model = dev["model"].as_str().unwrap_or("").trim().to_string();
-        let model = if model.is_empty() { "Disk".to_string() } else { model };
+        let model = if model.is_empty() {
+            "Disk".to_string()
+        } else {
+            model
+        };
         // Said, so the external disk is told apart from the internal one at a glance.
-        let model = if dev["tran"].as_str() == Some("usb") { format!("USB · {model}") } else { model };
+        let model = if dev["tran"].as_str() == Some("usb") {
+            format!("USB · {model}")
+        } else {
+            model
+        };
 
         let parts: Vec<&serde_json::Value> = dev["children"]
             .as_array()
-            .map(|c| c.iter().filter(|p| p["type"].as_str() == Some("part")).collect())
+            .map(|c| {
+                c.iter()
+                    .filter(|p| p["type"].as_str() == Some("part"))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut on_disk = std::iter::once(dev).chain(parts.iter().copied());
         let install_medium = on_disk.any(|v| {
@@ -1477,9 +1715,11 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
         if install_medium {
             continue;
         }
-        let holds_macos = std::iter::once(dev)
-            .chain(parts.iter().copied())
-            .any(|v| v["fstype"].as_str().is_some_and(installer_rules::is_macos_fstype));
+        let holds_macos = std::iter::once(dev).chain(parts.iter().copied()).any(|v| {
+            v["fstype"]
+                .as_str()
+                .is_some_and(installer_rules::is_macos_fstype)
+        });
         let mut kinds: Vec<String> = Vec::new();
         for p in &parts {
             if let Some(fs) = p["fstype"].as_str().filter(|f| !f.is_empty()) {
@@ -1493,7 +1733,11 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
             (0, Some(fs)) => (format!("A whole-disk filesystem ({fs})"), true),
             (0, None) => ("Empty".to_string(), false),
             (n, _) => {
-                let count = if n == 1 { "1 partition".to_string() } else { format!("{n} partitions") };
+                let count = if n == 1 {
+                    "1 partition".to_string()
+                } else {
+                    format!("{n} partitions")
+                };
                 if kinds.is_empty() {
                     (count, true)
                 } else {
@@ -1501,12 +1745,25 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
                 }
             }
         };
-        let contents = if holds_macos { format!("macOS · {contents}") } else { contents };
+        let contents = if holds_macos {
+            format!("macOS · {contents}")
+        } else {
+            contents
+        };
         // A removable flag that cannot be read counts as removable: it only keeps the disk from
         // being chosen for anyone.
         let external = dev["tran"].as_str() == Some("usb") || flag(&dev["rm"]);
         // The disk the installer runs from was left out above.
-        disks.push(DiskInfo { name, size, model, contents, has_data, holds_macos, external, runs_installer: false });
+        disks.push(DiskInfo {
+            name,
+            size,
+            model,
+            contents,
+            has_data,
+            holds_macos,
+            external,
+            runs_installer: false,
+        });
     }
     disks
 }
@@ -1515,19 +1772,28 @@ fn disks_from_lsblk(json: &str) -> Vec<DiskInfo> {
 fn detect_disks_fallback() -> Vec<DiskInfo> {
     let output = Command::new("lsblk")
         .args(["-dn", "-o", "NAME,SIZE,TYPE,RO,RM", "-e", "7,11"])
-        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         .output();
 
     let mut disks = Vec::new();
-    let Ok(output) = output else { return disks; };
+    let Ok(output) = output else {
+        return disks;
+    };
 
     let text = String::from_utf8_lossy(&output.stdout);
     let live = live_disk();
     for line in text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 5 { continue; }
+        if parts.len() < 5 {
+            continue;
+        }
         let (name, size, dtype, ro, rm) = (parts[0], parts[1], parts[2], parts[3], parts[4]);
-        if !fallback_candidate(name, dtype, ro, rm, live.as_deref()) { continue; }
+        if !fallback_candidate(name, dtype, ro, rm, live.as_deref()) {
+            continue;
+        }
 
         disks.push(DiskInfo {
             name: name.to_string(),
@@ -1560,8 +1826,13 @@ fn fallback_candidate(name: &str, dtype: &str, ro: &str, rm: &str, live: Option<
 /// /etc/yantrik/session.env, the only place the session's environment comes from; the
 /// installer's layout is added to them.
 const SESSION_ENV_DEFAULTS: [&str; 7] = [
-    "WLR_RENDERER=pixman", "WLR_RENDERER_ALLOW_SOFTWARE=1", "XDG_SESSION_TYPE=wayland",
-    "QT_QPA_PLATFORM=wayland", "MOZ_ENABLE_WAYLAND=1", "SLINT_BACKEND=winit", "LIBGL_ALWAYS_SOFTWARE=1",
+    "WLR_RENDERER=pixman",
+    "WLR_RENDERER_ALLOW_SOFTWARE=1",
+    "XDG_SESSION_TYPE=wayland",
+    "QT_QPA_PLATFORM=wayland",
+    "MOZ_ENABLE_WAYLAND=1",
+    "SLINT_BACKEND=winit",
+    "LIBGL_ALWAYS_SOFTWARE=1",
 ];
 
 /// Where the image keeps the boot menu's theme, and where the installed machine's GRUB reads it.
@@ -1627,8 +1898,16 @@ fn install_grub_theme(mount_dir: &str) -> bool {
 /// and there was nothing to choose. Esc in the first second brings it up. Beside another system
 /// (`shares_the_disk`) the menu is the way to that system, and shows for three seconds as before.
 fn grub_defaults(encrypted: bool, themed: bool, shares_the_disk: bool) -> String {
-    let menu = if shares_the_disk { "GRUB_TIMEOUT=3" } else { "GRUB_TIMEOUT=1\nGRUB_TIMEOUT_STYLE=hidden" };
-    let theme = if themed { format!("GRUB_THEME=\"{GRUB_THEME_DIR}/theme.txt\"\n") } else { String::new() };
+    let menu = if shares_the_disk {
+        "GRUB_TIMEOUT=3"
+    } else {
+        "GRUB_TIMEOUT=1\nGRUB_TIMEOUT_STYLE=hidden"
+    };
+    let theme = if themed {
+        format!("GRUB_THEME=\"{GRUB_THEME_DIR}/theme.txt\"\n")
+    } else {
+        String::new()
+    };
     format!(
         "GRUB_DEFAULT=0\n{menu}\nGRUB_DISTRIBUTOR=\"Yantrik OS\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"{}\"\nGRUB_CMDLINE_LINUX=\"console=tty1\"\nGRUB_TERMINAL_INPUT=\"console\"\nGRUB_TERMINAL_OUTPUT=\"gfxterm\"\nGRUB_GFXMODE=auto\nGRUB_GFXPAYLOAD_LINUX=keep\n{theme}",
         installer_unlock::cmdline_default(encrypted)
@@ -1641,15 +1920,29 @@ mod tests {
 
     #[test]
     fn the_install_carries_the_pick_with_the_other_choices_and_no_key() {
-        assert!(CARRIED_CHOICES.contains(&"picker.json"), "the person's model pick reaches the new home");
-        assert!(CARRIED_CHOICES.contains(&"ai-accounts.json") && CARRIED_CHOICES.contains(&"first-run.json"));
-        assert!(CARRIED_CHOICES.contains(&"ai-forwarded.json"), "the answer of the first run is not lost (#1938)");
+        assert!(
+            CARRIED_CHOICES.contains(&"picker.json"),
+            "the person's model pick reaches the new home"
+        );
+        assert!(
+            CARRIED_CHOICES.contains(&"ai-accounts.json")
+                && CARRIED_CHOICES.contains(&"first-run.json")
+        );
+        assert!(
+            CARRIED_CHOICES.contains(&"ai-forwarded.json"),
+            "the answer of the first run is not lost (#1938)"
+        );
         // Each file as its own module writes it, with a choice in it: no key.
         let mut picks = crate::picker::choices::Choices::default();
         picks.pick_model("", "anthropic/claude-sonnet-4-5");
         let picker = serde_json::to_string(&picks).unwrap();
         assert!(picker.contains("anthropic/claude-sonnet-4-5"));
-        let first_run = serde_json::to_string(&crate::wire::onboarding::Saved { text_scale: 1.25, sharing: "share".into(), ..Default::default() }).unwrap();
+        let first_run = serde_json::to_string(&crate::wire::onboarding::Saved {
+            text_scale: 1.25,
+            sharing: "share".into(),
+            ..Default::default()
+        })
+        .unwrap();
         let mut consent = crate::ai_accounts::consent::Consent::default();
         consent.lane = Some("on-this-computer/qwen".into());
         let accounts = serde_json::to_string(&consent).unwrap();
@@ -1658,9 +1951,14 @@ mod tests {
         }
         // And one that somehow held a key is not carried.
         assert!(!holds_no_key(r#"{"model":"a/b","api_key":"x"}"#));
-        assert!(!holds_no_key(r#"{"minds":{"m":{"model":"sk-ant-api03-abc"}}}"#));
+        assert!(!holds_no_key(
+            r#"{"minds":{"m":{"model":"sk-ant-api03-abc"}}}"#
+        ));
         assert!(!holds_no_key("not json"));
-        assert!(holds_no_key(r#"{"api_key":""}"#), "an empty field holds nothing");
+        assert!(
+            holds_no_key(r#"{"api_key":""}"#),
+            "an empty field holds nothing"
+        );
     }
 
     /// The image's own /opt/yantrik/config.yaml, as shipped: it names no model.
@@ -1684,16 +1982,30 @@ mod tests {
             &wizard_state("openai", "https://api.openai.com/v1", "sk-secret-123"),
         );
         assert!(out.contains("user_name: \"Ada Lovelace\""), "{out}");
-        assert!(out.contains("api_base_url: \"https://api.openai.com/v1\""), "{out}");
+        assert!(
+            out.contains("api_base_url: \"https://api.openai.com/v1\""),
+            "{out}"
+        );
         assert!(out.contains("api_model: \"gpt-4o-mini\""), "{out}");
-        assert_eq!(out.matches("api_model:").count(), 1, "one model line, and no fallback naming another: {out}");
+        assert_eq!(
+            out.matches("api_model:").count(),
+            1,
+            "one model line, and no fallback naming another: {out}"
+        );
     }
 
     #[test]
     fn the_image_names_no_model_until_one_is_chosen() {
-        let config: yantrik_companion::CompanionConfig = serde_yaml::from_str(IMAGE_CONFIG).expect("the image's config parses");
-        assert_eq!(yantrik_ml::not_set_up::chosen(config.llm.api_model.as_deref()), None);
-        assert!(config.llm.fallback.is_none(), "no fallback naming a model nothing serves");
+        let config: yantrik_companion::CompanionConfig =
+            serde_yaml::from_str(IMAGE_CONFIG).expect("the image's config parses");
+        assert_eq!(
+            yantrik_ml::not_set_up::chosen(config.llm.api_model.as_deref()),
+            None
+        );
+        assert!(
+            config.llm.fallback.is_none(),
+            "no fallback naming a model nothing serves"
+        );
         assert!(!IMAGE_CONFIG.contains("yantrik-4b"));
         // Skipping the AI step leaves it so.
         let out = installed_config_yaml(IMAGE_CONFIG, &wizard_state("", "", ""));
@@ -1703,8 +2015,14 @@ mod tests {
     #[test]
     fn the_catalogue_supplies_url_and_model_when_none_was_saved() {
         let out = installed_config_yaml(IMAGE_CONFIG, &wizard_state("nvidia-nim", "", "nvapi-1"));
-        assert!(out.contains("api_base_url: \"https://integrate.api.nvidia.com/v1\""), "{out}");
-        assert!(out.contains("api_model: \"nvidia/nemotron-3-super-120b-a12b\""), "{out}");
+        assert!(
+            out.contains("api_base_url: \"https://integrate.api.nvidia.com/v1\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("api_model: \"nvidia/nemotron-3-super-120b-a12b\""),
+            "{out}"
+        );
         // A provider the catalogue does not know, with no endpoint saved, leaves
         // the image's own (none) rather than guessing one.
         let out = installed_config_yaml(IMAGE_CONFIG, &wizard_state("nonesuch", "", ""));
@@ -1716,10 +2034,16 @@ mod tests {
         let mut state = wizard_state("openrouter", "https://openrouter.ai/api/v1", "sk-or-1");
         state.ai_model = "anthropic/claude-sonnet-5-5".into();
         let out = installed_config_yaml(IMAGE_CONFIG, &state);
-        assert!(out.contains("api_model: \"anthropic/claude-sonnet-5-5\""), "{out}");
+        assert!(
+            out.contains("api_model: \"anthropic/claude-sonnet-5-5\""),
+            "{out}"
+        );
         let yaml = installed_providers_yaml(&state).expect("a chosen provider produces a store");
         let store: ProviderStore = serde_yaml::from_str(&yaml).expect("valid YAML");
-        assert_eq!(store.primary().expect("primary").model, "anthropic/claude-sonnet-5-5");
+        assert_eq!(
+            store.primary().expect("primary").model,
+            "anthropic/claude-sonnet-5-5"
+        );
     }
 
     /// The carried picker.json names the live account by id, and the id is made from the
@@ -1758,7 +2082,10 @@ mod tests {
             IMAGE_CONFIG,
             &wizard_state("ollama", "http://192.168.4.35:11434/v1", ""),
         );
-        assert!(out.contains("api_base_url: \"http://192.168.4.35:11434/v1\""), "{out}");
+        assert!(
+            out.contains("api_base_url: \"http://192.168.4.35:11434/v1\""),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1768,13 +2095,19 @@ mod tests {
             &wizard_state("openai", "https://api.openai.com/v1", "sk-secret-123"),
         );
         assert!(!out.contains("sk-secret-123"), "{out}");
-        assert!(!out.lines().any(|l| l.trim_start().starts_with("api_key")), "no key line: {out}");
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with("api_key")),
+            "no key line: {out}"
+        );
     }
 
     #[test]
     fn skipped_ai_leaves_the_image_default() {
         let out = installed_config_yaml(IMAGE_CONFIG, &InstallerState::default());
-        assert!(out.contains("api_base_url: \"\"") && out.contains("api_model: \"\""), "nothing chosen stays nothing: {out}");
+        assert!(
+            out.contains("api_base_url: \"\"") && out.contains("api_model: \"\""),
+            "nothing chosen stays nothing: {out}"
+        );
         assert!(installed_providers_yaml(&InstallerState::default()).is_none());
     }
 
@@ -1827,13 +2160,20 @@ mod tests {
     fn the_disk_list_says_what_each_disk_holds() {
         let disks = disks_from_lsblk(LSBLK);
         let names: Vec<&str> = disks.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["sda", "nvme0n1"], "the installer's own stick and the CD are not candidates");
+        assert_eq!(
+            names,
+            ["sda", "nvme0n1"],
+            "the installer's own stick and the CD are not candidates"
+        );
 
         assert_eq!(disks[0].contents, "3 partitions (vfat, ntfs)");
         assert!(disks[0].has_data);
         assert_eq!(disks[1].contents, "Empty");
         assert!(!disks[1].has_data);
-        assert_eq!(disks[1].model, "Samsung SSD 980", "lsblk pads models with spaces");
+        assert_eq!(
+            disks[1].model, "Samsung SSD 980",
+            "lsblk pads models with spaces"
+        );
     }
 
     #[test]
@@ -1877,9 +2217,17 @@ mod tests {
     fn on_a_mac_the_external_disk_is_offered_but_neither_it_nor_macos_is_preselected() {
         let disks = disks_from_lsblk(MAC_MINI);
         let names: Vec<&str> = disks.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["sda", "sdb"], "the boot stick and an empty card reader are not candidates");
+        assert_eq!(
+            names,
+            ["sda", "sdb"],
+            "the boot stick and an empty card reader are not candidates"
+        );
         assert!(disks[0].holds_macos);
-        assert!(disks[0].contents.starts_with("macOS · "), "{}", disks[0].contents);
+        assert!(
+            disks[0].contents.starts_with("macOS · "),
+            "{}",
+            disks[0].contents
+        );
         assert!(!disks[1].holds_macos);
         assert_eq!(disks[1].model, "USB · Samsung PSSD T7");
         assert!(disks[1].external && !disks[0].external);
@@ -1909,15 +2257,28 @@ mod tests {
         ]}"#;
         let disks = disks_from_lsblk(json);
         let names: Vec<&str> = disks.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["sdb"], "the disk the installer runs from is not offered for erasing");
+        assert_eq!(
+            names,
+            ["sdb"],
+            "the disk the installer runs from is not offered for erasing"
+        );
         assert!(disks[0].external);
         assert_eq!(preselect(&disks).map(|d| d.name.as_str()), None);
         // The same stick reported by an older lsblk with no transport, removable only: still USB.
         let no_tran = json.replace(r#""tran":"usb","#, "");
-        assert_eq!(preselect(&disks_from_lsblk(&no_tran)).map(|d| d.name.as_str()), None);
+        assert_eq!(
+            preselect(&disks_from_lsblk(&no_tran)).map(|d| d.name.as_str()),
+            None
+        );
         // A flag lsblk did not write counts as removable.
-        let no_rm = json.replace(r#""rm":true,"fstype":null,"tran":"usb","#, r#""fstype":null,"#);
-        assert!(disks_from_lsblk(&no_rm).iter().all(|d| d.external), "{no_rm}");
+        let no_rm = json.replace(
+            r#""rm":true,"fstype":null,"tran":"usb","#,
+            r#""fstype":null,"#,
+        );
+        assert!(
+            disks_from_lsblk(&no_rm).iter().all(|d| d.external),
+            "{no_rm}"
+        );
     }
 
     #[test]
@@ -1926,32 +2287,60 @@ mod tests {
             {"name":"nvme0n1","size":"476.9G","model":"Samsung SSD 980","type":"disk","ro":false,"rm":false,"fstype":null,"tran":"nvme"},
             {"name":"sdb","size":"58G","model":"Backup","type":"disk","ro":false,"rm":true,"fstype":null,"tran":"usb"}
         ]}"#;
-        assert_eq!(preselect(&disks_from_lsblk(one)).map(|d| d.name.as_str()), Some("nvme0n1"));
-        assert_eq!(preselect(&disks_from_lsblk(LSBLK)).map(|d| d.name.as_str()), None, "two internal disks: a guess");
+        assert_eq!(
+            preselect(&disks_from_lsblk(one)).map(|d| d.name.as_str()),
+            Some("nvme0n1")
+        );
+        assert_eq!(
+            preselect(&disks_from_lsblk(LSBLK)).map(|d| d.name.as_str()),
+            None,
+            "two internal disks: a guess"
+        );
     }
 
     #[test]
     fn a_usb_or_removable_disk_is_external() {
         assert!(external_from_lsblk("usb 0\n"));
         assert!(external_from_lsblk("usb 1"));
-        assert!(external_from_lsblk("1"), "a removable disk with no transport named");
+        assert!(
+            external_from_lsblk("1"),
+            "a removable disk with no transport named"
+        );
         assert!(!external_from_lsblk("sata 0"));
         assert!(!external_from_lsblk("nvme 0"));
         assert!(!external_from_lsblk("0"));
         // No answer, or one that cannot be read, is external: never preselected, no NVRAM entry.
         assert!(external_from_lsblk(""), "lsblk said nothing");
-        assert!(external_from_lsblk("sata ?"), "a removable flag that is not 0");
-        assert!(external_from_lsblk("sata 0 extra"), "an answer of another shape");
-        assert!(disk_is_external("/dev/yantrik-no-such-disk"), "an lsblk that fails");
+        assert!(
+            external_from_lsblk("sata ?"),
+            "a removable flag that is not 0"
+        );
+        assert!(
+            external_from_lsblk("sata 0 extra"),
+            "an answer of another shape"
+        );
+        assert!(
+            disk_is_external("/dev/yantrik-no-such-disk"),
+            "an lsblk that fails"
+        );
     }
 
     #[test]
     fn the_fallback_listing_never_offers_the_installers_own_disk() {
         assert!(fallback_candidate("sda", "disk", "0", "0", None));
-        assert!(!fallback_candidate("sda", "disk", "0", "0", Some("sda")), "the disk the installer runs from");
+        assert!(
+            !fallback_candidate("sda", "disk", "0", "0", Some("sda")),
+            "the disk the installer runs from"
+        );
         assert!(fallback_candidate("sdb", "disk", "0", "0", Some("sda")));
-        assert!(!fallback_candidate("sdb", "disk", "0", "1", None), "removable");
-        assert!(!fallback_candidate("sdb", "disk", "1", "0", None), "read-only");
+        assert!(
+            !fallback_candidate("sdb", "disk", "0", "1", None),
+            "removable"
+        );
+        assert!(
+            !fallback_candidate("sdb", "disk", "1", "0", None),
+            "read-only"
+        );
         assert!(!fallback_candidate("sdb1", "part", "0", "0", None));
         assert!(!fallback_candidate("loop0", "disk", "0", "0", None));
     }
@@ -1960,18 +2349,45 @@ mod tests {
     #[test]
     fn erasing_with_no_disk_chosen_is_refused_and_nothing_is_found_in_its_place() {
         for target_disk in ["", "  ", "/dev/"] {
-            let state = InstallerState { mode: InstallMode::Erase, target_disk: target_disk.into(), ..InstallerState::default() };
+            let state = InstallerState {
+                mode: InstallMode::Erase,
+                target_disk: target_disk.into(),
+                ..InstallerState::default()
+            };
             let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let s = said.clone();
-            let e = run_install(&state, Box::new(move |_, m| s.lock().unwrap().push(m.to_string()))).unwrap_err();
-            assert!(e.starts_with("no disk was chosen to erase; nothing was written"), "{target_disk:?}: {e}");
-            assert!(said.lock().unwrap().iter().all(|m| m == "Detecting target disk..."), "nothing ran past the check");
+            let e = run_install(
+                &state,
+                Box::new(move |_, m| s.lock().unwrap().push(m.to_string())),
+            )
+            .unwrap_err();
+            assert!(
+                e.starts_with("no disk was chosen to erase; nothing was written"),
+                "{target_disk:?}: {e}"
+            );
+            assert!(
+                said.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|m| m == "Detecting target disk..."),
+                "nothing ran past the check"
+            );
         }
-        let named = InstallerState { mode: InstallMode::Erase, target_disk: "/dev/sdb".into(), ..InstallerState::default() };
+        let named = InstallerState {
+            mode: InstallMode::Erase,
+            target_disk: "/dev/sdb".into(),
+            ..InstallerState::default()
+        };
         assert_eq!(erase_target(&named), Ok("sdb".to_string()));
-        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wire/installer.rs")).unwrap();
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wire/installer.rs"),
+        )
+        .unwrap();
         let code = src.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("fn auto_detect_disk"), "no disk is found for an install that named none");
+        assert!(
+            !code.contains("fn auto_detect_disk"),
+            "no disk is found for an install that named none"
+        );
     }
 
     #[test]
@@ -1983,7 +2399,10 @@ mod tests {
 
     #[test]
     fn an_unusable_layout_installs_as_us() {
-        let mut state = InstallerState { keyboard: "de".into(), ..InstallerState::default() };
+        let mut state = InstallerState {
+            keyboard: "de".into(),
+            ..InstallerState::default()
+        };
         assert_eq!(installed_layout(&state), "de");
         state.keyboard = "de\nXKB_DEFAULT_OPTIONS=x".into();
         assert_eq!(installed_layout(&state), "us");
@@ -1998,20 +2417,40 @@ mod tests {
         let progress_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let seen = progress_seen.clone();
         for target_disk in ["", "sda"] {
-            let state = InstallerState { mode: InstallMode::Beside, target_disk: target_disk.into(), ..InstallerState::default() };
+            let state = InstallerState {
+                mode: InstallMode::Beside,
+                target_disk: target_disk.into(),
+                ..InstallerState::default()
+            };
             let seen = seen.clone();
-            let e = run_install(&state, Box::new(move |_, s| seen.lock().unwrap().push(s.to_string()))).unwrap_err();
-            assert!(e.contains("no partition or free space was") && e.contains("no disk is erased"), "{e}");
+            let e = run_install(
+                &state,
+                Box::new(move |_, s| seen.lock().unwrap().push(s.to_string())),
+            )
+            .unwrap_err();
+            assert!(
+                e.contains("no partition or free space was") && e.contains("no disk is erased"),
+                "{e}"
+            );
         }
         // Only the first word was said; nothing was detected, partitioned or erased.
-        assert!(progress_seen.lock().unwrap().iter().all(|s| s == "Detecting target disk..."));
+        assert!(progress_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|s| s == "Detecting target disk..."));
         let unscanned = InstallerState {
             mode: InstallMode::Beside,
             install_into: "sda4".into(),
             ..InstallerState::default()
         };
-        assert!(beside_problem(&unscanned).unwrap().contains("never scanned"));
-        let ready = InstallerState { table_fingerprint: "a7df3a2a0968d199".into(), ..unscanned };
+        assert!(beside_problem(&unscanned)
+            .unwrap()
+            .contains("never scanned"));
+        let ready = InstallerState {
+            table_fingerprint: "a7df3a2a0968d199".into(),
+            ..unscanned
+        };
         assert_eq!(beside_problem(&ready), None);
         assert_eq!(InstallerState::default().mode, InstallMode::Erase);
     }
@@ -2024,9 +2463,15 @@ mod grub_defaults_tests {
     #[test]
     fn the_menu_shows_only_where_there_is_something_to_choose() {
         let alone = grub_defaults(true, true, false);
-        assert!(alone.contains("GRUB_TIMEOUT_STYLE=hidden\n") && alone.contains("GRUB_TIMEOUT=1\n"), "{alone}");
+        assert!(
+            alone.contains("GRUB_TIMEOUT_STYLE=hidden\n") && alone.contains("GRUB_TIMEOUT=1\n"),
+            "{alone}"
+        );
         let shared = grub_defaults(true, true, true);
-        assert!(shared.contains("GRUB_TIMEOUT=3\n") && !shared.contains("hidden"), "{shared}");
+        assert!(
+            shared.contains("GRUB_TIMEOUT=3\n") && !shared.contains("hidden"),
+            "{shared}"
+        );
     }
 
     /// No serial console on the kernel's line of an installed machine: without a port, systemd's
@@ -2035,10 +2480,16 @@ mod grub_defaults_tests {
     fn an_installed_machine_has_no_serial_console_on_its_kernel_line() {
         for encrypted in [false, true] {
             let text = grub_defaults(encrypted, true, false);
-            let line = text.lines().find(|l| l.starts_with("GRUB_CMDLINE_LINUX=")).expect("the line");
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("GRUB_CMDLINE_LINUX="))
+                .expect("the line");
             assert_eq!(line, "GRUB_CMDLINE_LINUX=\"console=tty1\"", "{text}");
             assert!(!text.contains("ttyS0"), "{text}");
-            assert!(text.contains("GRUB_CMDLINE_LINUX_DEFAULT=\""), "the unlock screen's own line is still there");
+            assert!(
+                text.contains("GRUB_CMDLINE_LINUX_DEFAULT=\""),
+                "the unlock screen's own line is still there"
+            );
         }
     }
 
@@ -2047,20 +2498,35 @@ mod grub_defaults_tests {
     #[test]
     fn an_installed_machine_draws_its_boot_menu_in_the_theme_when_it_has_one() {
         let themed = grub_defaults(true, true, false);
-        assert!(themed.lines().any(|l| l == "GRUB_THEME=\"/boot/grub/themes/yantrik/theme.txt\""), "{themed}");
+        assert!(
+            themed
+                .lines()
+                .any(|l| l == "GRUB_THEME=\"/boot/grub/themes/yantrik/theme.txt\""),
+            "{themed}"
+        );
         let plain = grub_defaults(true, false, false);
         assert!(!plain.contains("GRUB_THEME"), "{plain}");
         for text in [themed, plain] {
             // gfxterm alone: a second output (serial) makes GRUB draw its text menu, not the theme.
-            assert!(text.lines().any(|l| l == "GRUB_TERMINAL_OUTPUT=\"gfxterm\""), "{text}");
-            assert!(text.lines().any(|l| l == "GRUB_TERMINAL_INPUT=\"console\""), "{text}");
+            assert!(
+                text.lines()
+                    .any(|l| l == "GRUB_TERMINAL_OUTPUT=\"gfxterm\""),
+                "{text}"
+            );
+            assert!(
+                text.lines().any(|l| l == "GRUB_TERMINAL_INPUT=\"console\""),
+                "{text}"
+            );
             // The kernel line keeps plymouth.ignore-serial-consoles; GRUB's own terminals name no serial.
             assert!(
                 !text.lines().any(|l| l.starts_with("GRUB_SERIAL_COMMAND")
                     || (l.starts_with("GRUB_TERMINAL") && l.contains("serial"))),
                 "no serial terminal and no serial command: {text}"
             );
-            assert!(!text.lines().any(|l| l.starts_with("GRUB_TERMINAL=")), "GRUB_TERMINAL would override both: {text}");
+            assert!(
+                !text.lines().any(|l| l.starts_with("GRUB_TERMINAL=")),
+                "GRUB_TERMINAL would override both: {text}"
+            );
             assert!(text.is_ascii(), "{text}");
         }
     }
@@ -2071,13 +2537,25 @@ mod grub_defaults_tests {
     fn an_installed_machine_keeps_grubs_graphics_into_the_splash() {
         for (encrypted, themed) in [(false, false), (false, true), (true, false), (true, true)] {
             let text = grub_defaults(encrypted, themed, false);
-            assert!(text.lines().any(|l| l == "GRUB_GFXPAYLOAD_LINUX=keep"), "{text}");
-            let wanted = format!("GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"", super::installer_unlock::cmdline_default(encrypted));
+            assert!(
+                text.lines().any(|l| l == "GRUB_GFXPAYLOAD_LINUX=keep"),
+                "{text}"
+            );
+            let wanted = format!(
+                "GRUB_CMDLINE_LINUX_DEFAULT=\"{}\"",
+                super::installer_unlock::cmdline_default(encrypted)
+            );
             assert!(text.lines().any(|l| l == wanted), "{text}");
         }
         // The text installer writes the same.
-        let script = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/yantrik-os/yantrik-install.sh"));
-        assert!(script.contains("GRUB_GFXPAYLOAD_LINUX=keep"), "yantrik-install.sh");
+        let script = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/yantrik-os/yantrik-install.sh"
+        ));
+        assert!(
+            script.contains("GRUB_GFXPAYLOAD_LINUX=keep"),
+            "yantrik-install.sh"
+        );
     }
 
     /// The theme is a UEFI menu's only: on a legacy BIOS GRUB stopped at "unaligned pointer" in the
@@ -2086,25 +2564,57 @@ mod grub_defaults_tests {
     #[test]
     fn the_boot_menu_theme_is_for_uefi_only() {
         let mut copied = false;
-        assert!(!theme_for_boot(false, || { copied = true; true }), "a BIOS install is not themed");
+        assert!(
+            !theme_for_boot(false, || {
+                copied = true;
+                true
+            }),
+            "a BIOS install is not themed"
+        );
         assert!(!copied, "and nothing is copied for it");
-        assert!(theme_for_boot(true, || true), "a UEFI install is, when the copy works");
-        assert!(!theme_for_boot(true, || false), "and is not when it does not");
+        assert!(
+            theme_for_boot(true, || true),
+            "a UEFI install is, when the copy works"
+        );
+        assert!(
+            !theme_for_boot(true, || false),
+            "and is not when it does not"
+        );
         assert!(!grub_defaults(false, theme_for_boot(false, || true), false).contains("GRUB_THEME"));
 
-        let iso = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/yantrik-os/build-debian-iso.sh"));
-        let guard = iso.find("if [ \"${grub_platform}\" = \"efi\" ]; then").expect("the theme's UEFI guard");
-        let set = iso.find("set theme=/boot/grub/themes/yantrik/theme.txt").expect("the theme");
+        let iso = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/yantrik-os/build-debian-iso.sh"
+        ));
+        let guard = iso
+            .find("if [ \"${grub_platform}\" = \"efi\" ]; then")
+            .expect("the theme's UEFI guard");
+        let set = iso
+            .find("set theme=/boot/grub/themes/yantrik/theme.txt")
+            .expect("the theme");
         let end = guard + iso[guard..].find("\nfi\n").expect("the guard's end");
-        assert!(guard < set && set < end, "the theme is set only inside the UEFI guard");
+        assert!(
+            guard < set && set < end,
+            "the theme is set only inside the UEFI guard"
+        );
         assert_eq!(iso.matches("set theme=").count(), 1, "and nowhere else");
 
         // The text installer too (review of #820 at a6c728c5): it themed a BIOS install whatever
         // `$IS_EFI` said, and grub-ground then wrote its block for that menu as well.
-        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/yantrik-os/yantrik-install.sh"));
-        let theme = text.find("GRUB_THEME=").expect("the text installer's theme line");
-        let guard = text[..theme].rfind("if $IS_EFI && ").expect("the text installer copies the theme under $IS_EFI");
-        assert!(!text[guard..theme].contains("\nfi\n"), "and the theme line is inside that branch");
+        let text = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/yantrik-os/yantrik-install.sh"
+        ));
+        let theme = text
+            .find("GRUB_THEME=")
+            .expect("the text installer's theme line");
+        let guard = text[..theme]
+            .rfind("if $IS_EFI && ")
+            .expect("the text installer copies the theme under $IS_EFI");
+        assert!(
+            !text[guard..theme].contains("\nfi\n"),
+            "and the theme line is inside that branch"
+        );
         assert_eq!(text.matches("GRUB_THEME=").count(), 1, "and nowhere else");
     }
 
@@ -2115,15 +2625,41 @@ mod grub_defaults_tests {
     fn every_writer_starts_the_desktop_from_the_same_unit() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/yantrik-os");
         let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).expect(f);
-        let (unit, fallback, pam) =
-            (read("session/yantrik-session.service"), read("session/yantrik-session-fallback.service"), read("session/yantrik-session.pam"));
-        assert!(unit.contains("User=@USER@") && unit.contains("PAMName=yantrik-session"), "{unit}");
-        assert!(unit.contains("EnvironmentFile=/etc/yantrik/session.env") && unit.contains("Restart=always"), "{unit}");
-        assert!(unit.contains("OnFailure=yantrik-session-fallback.service") && unit.contains("StartLimitBurst=3"), "{unit}");
-        assert!(!unit.contains("/bin/bash") && !unit.contains("--autologin"), "no shell and no autologin: {unit}");
-        let exec: Vec<&str> = fallback.lines().filter(|l| l.starts_with("ExecStart=")).collect();
-        assert!(exec.len() == 1 && exec[0].contains("agetty") && !exec[0].contains("--autologin"), "{exec:?}");
-        assert!(pam.contains("pam_env.so user_readenv=0") && !pam.contains("user_readenv=1"), "{pam}");
+        let (unit, fallback, pam) = (
+            read("session/yantrik-session.service"),
+            read("session/yantrik-session-fallback.service"),
+            read("session/yantrik-session.pam"),
+        );
+        assert!(
+            unit.contains("User=@USER@") && unit.contains("PAMName=yantrik-session"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("EnvironmentFile=/etc/yantrik/session.env")
+                && unit.contains("Restart=always"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("OnFailure=yantrik-session-fallback.service")
+                && unit.contains("StartLimitBurst=3"),
+            "{unit}"
+        );
+        assert!(
+            !unit.contains("/bin/bash") && !unit.contains("--autologin"),
+            "no shell and no autologin: {unit}"
+        );
+        let exec: Vec<&str> = fallback
+            .lines()
+            .filter(|l| l.starts_with("ExecStart="))
+            .collect();
+        assert!(
+            exec.len() == 1 && exec[0].contains("agetty") && !exec[0].contains("--autologin"),
+            "{exec:?}"
+        );
+        assert!(
+            pam.contains("pam_env.so user_readenv=0") && !pam.contains("user_readenv=1"),
+            "{pam}"
+        );
         let installer = include_str!("installer.rs");
         for (name, script) in [
             ("build-debian-iso.sh", read("build-debian-iso.sh")),
@@ -2131,13 +2667,25 @@ mod grub_defaults_tests {
             ("build-image.sh", read("build-image.sh")),
             ("installer.rs", installer.to_string()),
         ] {
-            assert!(script.contains("yantrik-session-install"), "{name} does not write the session start through the one script");
+            assert!(
+                script.contains("yantrik-session-install"),
+                "{name} does not write the session start through the one script"
+            );
             // Split so this test's own text does not trip it.
-            assert!(!script.contains(concat!("agetty --auto", "login")), "{name} still writes an autologin");
-            assert!(!script.contains(concat!("yantrik-labwc-", "crash")), "{name} still keeps a crash stamp");
+            assert!(
+                !script.contains(concat!("agetty --auto", "login")),
+                "{name} still writes an autologin"
+            );
+            assert!(
+                !script.contains(concat!("yantrik-labwc-", "crash")),
+                "{name} still keeps a crash stamp"
+            );
         }
         for name in ["build-debian-iso.sh", "yantrik-install.sh"] {
-            assert!(read(name).contains(".hushlogin"), "{name} leaves login's motd and last login on the screen");
+            assert!(
+                read(name).contains(".hushlogin"),
+                "{name} leaves login's motd and last login on the screen"
+            );
         }
     }
 }
