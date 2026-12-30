@@ -1,21 +1,14 @@
 //! TTS engines — text-to-speech synthesis.
 //!
-//! Two backends:
 //! - `TTSEngine` — OS native (speech-dispatcher on Linux, SAPI on Windows)
-//! - `KokoroTTS` — Neural TTS via Kokoro 82M ONNX (88MB, natural voice)
+//! - `PiperTTS` — the Piper voice that is installed
+//!
+//! The natural voice (Kokoro 82M) is its own sealed worker, `yantrik-speaking` (#2111, 1b).
 //!
 //! ```rust,ignore
-//! // System TTS (robotic but always available)
 //! let engine = TTSEngine::new()?;
 //! engine.speak("Hello world!", None)?;
-//!
-//! // Neural TTS (natural, requires model download)
-//! let kokoro = KokoroTTS::from_dir("/opt/yantrik/models/tts")?;
-//! kokoro.speak("Hello world!", None)?;
 //! ```
-
-#[cfg(feature = "kokoro-neural-tts")]
-pub mod kokoro;
 
 pub mod piper;
 
@@ -24,9 +17,6 @@ use std::sync::Mutex;
 use anyhow::Result;
 
 pub use crate::types::VoiceParams;
-
-#[cfg(feature = "kokoro-neural-tts")]
-pub use kokoro::KokoroTTS;
 
 pub use piper::PiperTTS;
 

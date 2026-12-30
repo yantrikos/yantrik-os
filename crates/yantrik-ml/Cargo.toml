@@ -67,10 +67,6 @@ claude-cli = []
 # llama.cpp backend (CPU-only base)
 llamacpp = ["dep:llama-cpp-2"]
 
-# Kokoro neural TTS (88MB ONNX model, natural voice)
-# Kokoro neural TTS (direct ONNX inference, no third-party TTS crate)
-kokoro-neural-tts = ["dep:ort"]
-
 # Cognitive Kernel (ONNX-based cortical columns)
 cognitive-kernel = ["dep:ort", "dep:ndarray", "dep:tokenizers", "dep:regex-lite", "dep:chrono"]
 

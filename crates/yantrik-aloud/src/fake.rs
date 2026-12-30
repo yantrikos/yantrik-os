@@ -24,6 +24,10 @@ pub struct Fake {
     pub overlap: AtomicBool,
     /// The program that makes a sentence ends when `live()` says so.
     pub ends_with_live: AtomicBool,
+    /// The voice says it makes the first sentence in two parts.
+    pub short: AtomicBool,
+    /// What was asked as the first sentence (or its rest).
+    pub firsts: Mutex<Vec<String>>,
 }
 
 impl Voice for Fake {
@@ -61,6 +65,15 @@ impl Voice for Fake {
         if !cut {
             self.said.lock().unwrap().push(text);
         }
+    }
+
+    fn short_first(&self) -> bool {
+        self.short.load(Ordering::SeqCst)
+    }
+
+    fn make_first(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        self.firsts.lock().unwrap().push(sentence.to_string());
+        self.make(sentence, live)
     }
 
     fn stop(&self) {
