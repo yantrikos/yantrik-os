@@ -36,7 +36,36 @@ pub fn is_safe(read: &str) -> bool {
     }
 }
 
-/// Whether any read of the chat is not on the safe list, or the list is full (`kept` is how many marks the shell keeps for a chat).
-pub fn any_keeps_on_screen<S: AsRef<str>>(reads: &[S], kept: usize) -> bool {
-    reads.len() >= kept || reads.iter().any(|r| !is_safe(r.as_ref()))
+/// Acts that only show something and hand nothing back but what the mind itself gave and the shell's word about that very call
+/// (`shell.show_screen` answers `{showing, section, raised}`). Not `focus_window` (it answers with the window's title) and not
+/// `files_open` (it answers with the path): those are of this answer.
+pub const SAID_SHELL_SHOWS: &[&str] = &["show_screen"];
+
+/// Reads whose answer is the person's own text, a title, a path or a command's output: the answer of the turn that read them stays on the
+/// screen, the next one is read aloud again. By name; the reads that need a look at what is open (a screen, a describe) are in `looked`.
+pub const THIS_ANSWER_NAMES: &[&str] = &[
+    "a command's output", "memory_recall", "terminal.run", "shell.files_look", "browser.go", "shell.focus_window", "shell.files_open",
+    "notes.list", "notes.search", "notes.read", "files.read",
+];
+
+/// How long a read keeps the voice quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Nothing.
+    Said,
+    /// The answer of the turn in which it was read.
+    ThisAnswer,
+    /// Every answer of the chat, until New chat.
+    WholeChat,
+}
+
+/// The kind of a read known by its name alone. The lists name what is let through; a name on none of them is of the third kind.
+/// (`os_describe` and the reads of the whole screen are decided where the read happens, by `looked`: here they cannot be told.)
+pub fn kind_of(read: &str) -> Kind {
+    let name = read.trim().to_ascii_lowercase();
+    if THIS_ANSWER_NAMES.contains(&name.as_str()) {
+        return Kind::ThisAnswer;
+    }
+    let shows = name.split_once('.').is_some_and(|(app, action)| app == "shell" && SAID_SHELL_SHOWS.contains(&action));
+    if is_safe(&name) || shows { Kind::Said } else { Kind::WholeChat }
 }

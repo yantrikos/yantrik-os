@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::fake::{desk, until};
 use crate::turn::Origin;
-use crate::{CODE_ON_SCREEN, PRIVATE_CHAT, THE_REST};
+use crate::{Why, CODE_ON_SCREEN, THE_REST};
 
 fn said_all(voice: &crate::fake::Fake, aloud: &crate::Aloud) -> Vec<String> {
     assert!(aloud.wait_until_still(Duration::from_secs(3)));
@@ -112,7 +112,7 @@ fn a_turn_that_read_mail_says_only_that_it_is_on_the_screen() {
     t.chat_reads(&["email.search"], 64);
     t.push("It says the code is 482913. Your card number is 4111.");
     t.finish();
-    assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT]);
+    assert_eq!(said_all(&voice, &aloud), [Why::Mail.notice()]);
     assert!(!voice.made.lock().unwrap().iter().any(|s| s.contains("482913") || s.contains("4111")));
 }
 
@@ -125,7 +125,8 @@ fn a_mark_on_the_turn_before_its_first_word_keeps_every_word_off_the_speaker() {
         t.chat_reads(&[mark], 64);
         t.push("Here you go. All done.");
         t.finish();
-        assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT], "{mark}");
+        let why = if mark.starts_with("email") { Why::Mail } else if mark == "card.details" { Why::Private } else { Why::Password };
+        assert_eq!(said_all(&voice, &aloud), [why.notice()], "{mark}");
         voice.said.lock().unwrap().clear();
     }
 }
@@ -258,7 +259,7 @@ fn the_chat_counts_and_not_the_turn_so_a_second_look_at_the_mail_is_not_read() {
     one.chat_reads(&["email.search"], 64);
     one.push("Your first mail is from Priya.");
     assert!(one.finish(), "the chat is told once that it is private");
-    assert_eq!(said_all(&voice, &aloud), [PRIVATE_CHAT]);
+    assert_eq!(said_all(&voice, &aloud), [Why::Mail.notice()]);
     voice.said.lock().unwrap().clear();
     // Turn two reads nothing new: the chat still holds the read from turn one.
     let mut two = aloud.begin_turn(Origin::Spoken);
@@ -267,7 +268,7 @@ fn the_chat_counts_and_not_the_turn_so_a_second_look_at_the_mail_is_not_read() {
     two.push("The second mail says the lunch is at noon. It is from Dev.");
     assert!(!two.finish());
     std::thread::sleep(Duration::from_millis(60));
-    assert!(voice.made.lock().unwrap().iter().all(|s| s == PRIVATE_CHAT), "{:?}", voice.made.lock().unwrap());
+    assert!(voice.made.lock().unwrap().iter().all(|s| *s == Why::Mail.notice()), "{:?}", voice.made.lock().unwrap());
     assert!(voice.said.lock().unwrap().is_empty(), "told once per chat, then silent: {:?}", voice.said.lock().unwrap());
 }
 
@@ -387,7 +388,7 @@ fn the_marks_of_a_full_list_count_as_private() {
     t.push("You are free at noon.");
     t.finish();
     std::thread::sleep(Duration::from_millis(80));
-    assert!(voice.said.lock().unwrap().iter().all(|s| s == PRIVATE_CHAT), "{:?}", voice.said.lock().unwrap());
+    assert!(voice.said.lock().unwrap().iter().all(|s| *s == Why::Private.notice()), "{:?}", voice.said.lock().unwrap());
     let _ = aloud;
     let (aloud, voice, mut t) = desk_turn(Origin::Spoken);
     t.chat_reads(&reads[..63], 64);
