@@ -128,6 +128,8 @@ mod tests {
         config.tools.max_permission = "dangerous".into();
         let mut service = CompanionService::new(db, std::sync::Arc::new(CallsTheProbe(Mutex::new(false))), config);
         service.registry.register(Box::new(Probe));
+        service.use_native_tools = true;
+        service.skill_extra_tools = vec!["ceiling_probe".into()];
         service
     }
 
@@ -264,6 +266,8 @@ mod tests {
         config.tools.max_permission = "dangerous".into();
         let mut service = CompanionService::new(db, std::sync::Arc::new(AsksWho(Mutex::new(false))), config);
         service.registry.register(Box::new(WhoIsThere));
+        service.use_native_tools = true;
+        service.skill_extra_tools = vec!["who_is_there".into()];
         service
     }
 

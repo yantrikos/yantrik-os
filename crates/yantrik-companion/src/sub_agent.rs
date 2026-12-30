@@ -94,7 +94,14 @@ impl SubAgent {
 
         // Select tools relevant to the task
         let selected = crate::companion::select_tools_for_query(&self.task, &self.db, 8);
-        let native_tools = self.registry.definitions_for(&selected, max_perm);
+        let native_tools = if self.config.companion_config.tools.enabled {
+            self.registry.definitions_for(&selected, max_perm)
+        } else {
+            Vec::new()
+        };
+        let gate = crate::tool_markup::Gate::for_request(
+            &self.registry, Some(&native_tools), &[], &Default::default(), self.config.companion_config.tools.enabled,
+        );
 
         let mut messages = vec![
             ChatMessage::system(&system),
@@ -195,8 +202,12 @@ impl SubAgent {
             };
 
             for (idx, call) in tc.iter().enumerate() {
-                tool_calls_made.push(call.name.clone());
-                let result = self.registry.execute(&ctx, &call.name, &call.arguments);
+                let result = if gate.permits_call(&call.name) {
+                    tool_calls_made.push(call.name.clone());
+                    self.registry.execute(&ctx, &call.name, &call.arguments)
+                } else {
+                    "This tool was not offered in this request. It did not run.".to_string()
+                };
 
                 tracing::debug!(
                     agent = %self.agent_id,

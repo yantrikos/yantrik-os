@@ -458,7 +458,13 @@ fn generate_proactive_message(
                     incognito: service.incognito,
                     agent_spawner: None,
                 };
+                let gate = crate::tool_markup::Gate::for_request(
+                    &service.registry, tools_ref, &[], &Default::default(), tools_ref.is_some(),
+                );
                 for tc in &tool_calls {
+                    if !gate.permits_call(&tc.name) {
+                        continue;
+                    }
                     tracing::info!(tool = %tc.name, "Auto-executing tool from automation");
                     let result = service.registry.execute(&ctx, &tc.name, &tc.arguments);
                     tracing::debug!(tool = %tc.name, result_len = result.len(), "Tool result");
