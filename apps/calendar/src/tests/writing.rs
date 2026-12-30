@@ -715,3 +715,64 @@ fn every_write_of_the_app_runs_under_the_one_lock() {
     correct(&f, "mind:7", &id, json!({ "time": "16:30" })).unwrap();
     assert!(seen.load(Ordering::SeqCst), "a correction");
 }
+
+// ── A day made without a time, then given one: the record knows what the change took away (#2153, round 3) ──
+
+fn a_day_by(f: &super::Fixture, agent: &str) -> String {
+    let made = f.app.act_as(Call::new("add_event", json!({ "title": "Party errands", "date": "2026-09-28" })).as_agent(agent)).unwrap();
+    f.settled(made).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+/// A mind adds an event with no time, follows the answer ("change it with `time`") and corrects it: the change stands, and the
+/// next correction and the take-back work, as for any event it made.
+#[test]
+fn a_mind_that_follows_the_advice_can_correct_again_and_take_it_back() {
+    let f = open(a_week());
+    let id = a_day_by(&f, "mind:7");
+    let first = correct(&f, "mind:7", &id, json!({ "time": "16:30" })).expect("the advice can be followed");
+    assert_eq!(first["all_day"], json!(false), "{first}");
+    let stored = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    assert!(!stored.is_all_day);
+    assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-28T16:30:00", "2026-09-28T17:30:00"));
+    let second = correct(&f, "mind:7", &id, json!({ "time": "17:00" })).expect("a later correction is not refused");
+    assert_eq!(times(&f, &id).1, "2026-09-28T17:00:00");
+    let back = |a: &serde_json::Value| json!({ "id": a["take_back"]["args"]["id"], "key": a["take_back"]["args"]["key"] });
+    press(&f, "take_back_correction", back(&second)).unwrap();
+    press(&f, "take_back_correction", back(&first)).expect("the take-back brings the day back");
+    let day = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    assert!(day.is_all_day, "all day again: {day:?}");
+    assert_eq!((day.start.as_str(), day.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
+}
+
+/// An event over several days is not made into one hour on its first day without a word: the refusal says what to do.
+#[test]
+fn a_time_for_an_event_of_several_days_is_refused_and_says_what_to_do() {
+    let f = open(a_week());
+    let made = f.app.act_as(Call::new("add_event", json!({ "title": "Conference", "date": "2026-09-28", "all_day": true, "end_date": "2026-10-02" })).as_agent("mind:7")).unwrap();
+    let id = f.settled(made).unwrap()["id"].as_str().unwrap().to_string();
+    let refused = f.act("update_event", json!({ "id": id, "time": "09:00" })).unwrap_err();
+    assert!(refused.contains("it runs from 28 September to 2 October: say `date` too, or add a new event"), "{refused}");
+    let refused = correct(&f, "mind:7", &id, json!({ "time": "09:00" })).unwrap_err();
+    assert!(refused.contains("it runs from 28 September to 2 October: say `date` too, or add a new event"), "{refused}");
+    let stored = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    assert!(stored.is_all_day && stored.end.starts_with("2026-10-02"), "nothing changed: {stored:?}");
+    // With a `date` it is one hour on that day, as asked; a single day needs no date.
+    f.act("update_event", json!({ "id": id, "date": "2026-09-30", "time": "09:00" })).unwrap();
+    let one = f.store.stored().into_iter().find(|e| e.id == id).unwrap();
+    assert_eq!((one.start.as_str(), one.end.as_str()), ("2026-09-30T09:00:00", "2026-09-30T10:00:00"));
+}
+
+/// A repeated event changes in every one of its repeats, and the answer says so.
+#[test]
+fn the_answer_for_a_repeated_event_says_that_every_one_changes() {
+    let f = open(a_week());
+    let made = f.act("add_event", json!({ "title": "Standup", "date": "2026-09-28", "all_day": true })).unwrap();
+    let id = made["id"].as_str().unwrap().to_string();
+    f.store.edit(&id, |e| e.recurrence = Some("FREQ=WEEKLY".into()));
+    let changed = f.act("update_event", json!({ "id": id, "time": "09:00" })).unwrap();
+    let said = changed["note"].as_str().expect("the answer says it repeats");
+    assert!(said.contains("repeats") && said.contains("every one of them"), "{said}");
+    let plain = f.act("add_event", json!({ "title": "Once", "date": "2026-09-29", "time": "10:00" })).unwrap();
+    let again = f.act("update_event", json!({ "id": plain["id"], "time": "11:00" })).unwrap();
+    assert!(again.get("note").is_none(), "{again}");
+}

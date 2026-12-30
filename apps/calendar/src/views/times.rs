@@ -1,7 +1,7 @@
 //! The times an event gets: from the form or an `add_event` (a date, a clock and a length), for a
 //! whole day, and when an update moves it.
 
-use chrono::{Duration, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 
 use super::{parse_clock, parse_datetime};
 
@@ -71,6 +71,14 @@ pub fn added_clock(time: Option<&str>, all_day: bool) -> Result<String, String> 
 /// and an update that quietly reset it to the default hour would be changing something nobody
 /// asked about, which is the same mistake as dropping an argument, one size smaller.
 ///
+/// "28 September to 2 October" for an event that runs over more than one day, `None` for one that does not.
+fn several_days(start: &str, end: &str) -> Option<String> {
+    let day = |t: &str| NaiveDate::parse_from_str(t.get(..10)?, "%Y-%m-%d").ok();
+    let (first, last) = (day(start)?, day(end)?);
+    let said = |d: NaiveDate| format!("{} {}", d.day(), super::month_name(d.month()));
+    (last > first).then(|| format!("{} to {}", said(first), said(last)))
+}
+
 /// An all-day event has no time to move and no length to change. A `time` given for one turns it
 /// into a timed event, which the caller asked for and `update_through` says; a `duration_min`
 /// alone is refused, because there is no clock to hang it on.
@@ -86,6 +94,12 @@ pub fn rescheduled(
         // A `time` makes it a timed event, of the usual length unless one is given: what the answer to `add_event` without
         // a time advises ("change it with `time`") has to be possible to follow (#2153).
         if let Some(clock) = time {
+            // An event over several days is not made one hour on its first day without a word.
+            if date.is_none() {
+                if let Some(runs) = several_days(current_start, current_end) {
+                    return Err(format!("it runs from {runs}: say `date` too, or add a new event"));
+                }
+            }
             let day = date.map(|d| d.trim().to_string()).unwrap_or_else(|| current_start.get(..10).unwrap_or_default().to_string());
             let clock = clock.trim();
             return start_and_end(&day, clock, duration_min.unwrap_or(crate::model::DEFAULT_EVENT_MINUTES))

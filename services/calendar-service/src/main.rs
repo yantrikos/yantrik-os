@@ -1558,6 +1558,14 @@ mod tests {
         assert_eq!(stored["is_all_day"], false, "a refused update changed nothing");
         assert_eq!(stored["reminder_minutes"], 45);
 
+        // Said beside it, the lead is not silenced: the call knows it, and a take-back can put a day back (#2153).
+        handler
+            .act(
+                &act_params("update_event", serde_json::json!({ "id": id, "all_day": true, "reminder_minutes": 45 }), None),
+                at("sensitive", "auto"),
+            )
+            .expect("an all-day change that says the lead is not a silent one");
+
         // The other directions stay open: `all_day: false` on a timed event is the no-op it
         // says, and an all-day event may become timed — it gains a reminder, loses none.
         handler
