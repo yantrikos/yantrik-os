@@ -10,13 +10,18 @@ use yantrik_speaking::{Error, Pcm};
 
 /// One worker as the keeper uses it (the real one is `yantrik_speaking::Worker`).
 pub trait Speaker: Send + 'static {
-    fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool) -> Result<Pcm, Error>;
+    /// `first`: the first sentence of an answer, which has the shorter limit.
+    fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Pcm, Error>;
     fn alive(&self) -> bool;
 }
 
 impl Speaker for yantrik_speaking::Worker {
-    fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool) -> Result<Pcm, Error> {
-        yantrik_speaking::Worker::speak(self, text, valid)
+    fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Pcm, Error> {
+        if first {
+            yantrik_speaking::Worker::speak_first(self, text, valid)
+        } else {
+            yantrik_speaking::Worker::speak(self, text, valid)
+        }
     }
     fn alive(&self) -> bool {
         self.is_alive()
@@ -39,11 +44,13 @@ pub struct Timing {
     pub watch_every: Duration,
     /// How many times faster than the clock the worker's idleness counts (1; a test makes ten minutes pass in a moment).
     pub clock_speed: u32,
+    /// The memory is read at most this often (once a second).
+    pub memory_every: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { retry_after: aloud_pick::RETRY_AFTER, watch_every: Duration::from_millis(250), clock_speed: 1 }
+        Timing { retry_after: aloud_pick::RETRY_AFTER, watch_every: Duration::from_millis(250), clock_speed: 1, memory_every: Duration::from_secs(1) }
     }
 }
 
@@ -91,7 +98,7 @@ impl Keeper {
     /// For the choice of a sentence: the files, the memory and the failure, the same as for loading.
     pub fn facts(&self, english: bool) -> aloud_pick::Facts {
         let st = self.lock();
-        aloud_pick::Facts { files: (self.outside.files)(), available: (self.outside.memory)().available, english, retired: self.retired(&st) }
+        aloud_pick::Facts { held: false, files: (self.outside.files)(), available: (self.outside.memory)().available, english, retired: self.retired(&st) }
     }
 
     /// The person presses to speak (or asks to try the voice): load it now, beside the ears, on a thread of its own. Nothing happens
@@ -165,7 +172,7 @@ impl Keeper {
             }
             let idle = st.last_sound.map_or(Duration::ZERO, |t| t.elapsed()) * self.timing.clock_speed;
             let memory = (self.outside.memory)();
-            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, idle) {
+            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, false, idle, idle) {
                 let gone = st.worker.take();
                 st.watching = false;
                 drop(st);
@@ -200,7 +207,7 @@ impl Keeper {
 
     /// One sentence as sound. A failure retires the worker and keeps it from being tried for ten minutes (a stop that came from the
     /// lock or the end is no failure). `valid` is for the exchange: it does not end it when an answer is stopped, so that the worker lives on.
-    pub fn speak(&self, text: &str, valid: &dyn Fn() -> bool) -> Result<Pcm, Error> {
+    pub fn speak(self: &Arc<Self>, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Pcm, Error> {
         let mut worker = {
             let mut st = self.lock();
             let worker = st.worker.take().ok_or(Error::Unavailable)?;
@@ -208,7 +215,7 @@ impl Keeper {
             worker
         };
         let ticket = || (self.outside.allowed)() && !self.lock().closing && valid();
-        let result = worker.speak(text, &ticket);
+        let result = worker.speak(text, &ticket, first);
         let mut st = self.lock();
         st.busy = false;
         if let Err(error) = &result {
@@ -251,6 +258,15 @@ impl Keeper {
         while st.busy && Instant::now() < end {
             st = self.changed.wait_timeout(st, Duration::from_millis(10)).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+}
+
+/// A sound of the answer is playing: the worker is in use for as long as this lives, and is counted idle from the end of it.
+pub struct Playing(Arc<Keeper>);
+
+impl Keeper {
+    pub fn playing(self: &Arc<Self>) -> Playing {
+        Playing(self.clone())
     }
 }
 

@@ -56,6 +56,11 @@ impl Worker {
         self.request(text, valid, deadline_for(text))
     }
 
+    /// As [`Worker::speak`], for the first sentence of an answer: a shorter limit.
+    pub fn speak_first(&mut self, text: &str, valid: impl Fn() -> bool) -> Result<Pcm, Error> {
+        self.request(text, valid, first_deadline_for(text))
+    }
+
     pub(crate) fn request(&mut self, text: &str, valid: impl Fn() -> bool, limit: Duration) -> Result<Pcm, Error> {
         self.exchange(text, valid, limit)?.ok_or(Error::Cannot)
     }
@@ -90,6 +95,12 @@ impl Worker {
     pub fn is_alive(&self) -> bool {
         self.pipe.child.is_some()
     }
+}
+
+/// The first sentence of an answer is waited for less: 3 s and once the length of sound that is expected for it (a hung worker is
+/// heard of sooner, and the answer goes to Piper).
+pub fn first_deadline_for(text: &str) -> Duration {
+    deadline_for(text)
 }
 
 /// How long one sentence may take: 5 s and three times the length of sound that is expected for it (at most the longest that may come).

@@ -173,3 +173,22 @@ fn sealed_native_says_a_sentence_and_the_next_while_the_first_plays() {
         assert!(loud > 1000, "silence");
     }
 }
+
+#[test]
+fn the_first_sentence_has_a_limit_of_three_seconds_and_once_its_length_and_the_others_keep_theirs() {
+    // "It is nine." is 11 characters: 785 ms of sound is expected (14 characters to the second).
+    assert_eq!(first_deadline_for("It is nine."), Duration::from_secs(3) + Duration::from_millis(785));
+    assert_eq!(deadline_for("It is nine."), Duration::from_secs(5) + Duration::from_millis(3 * 785));
+    let long = "x".repeat(1000);
+    assert_eq!(first_deadline_for(&long), Duration::from_secs(3) + Duration::from_secs(40), "at most the longest sound that may come");
+    assert!(first_deadline_for("Hello") < deadline_for("Hello"));
+}
+
+#[test]
+fn a_first_sentence_that_hangs_is_given_up_at_its_own_limit_and_the_worker_is_retired() {
+    let mut w = worker("exec /bin/sleep 30");
+    let began = Instant::now();
+    assert_eq!(w.request("Hello", || true, Duration::from_millis(100)), Err(Error::Timeout));
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert!(!w.is_alive());
+}

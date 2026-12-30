@@ -15,7 +15,7 @@ pub mod speak;
 pub mod style;
 mod wire;
 
-pub use client::{deadline_for, Worker};
+pub use client::{deadline_for, first_deadline_for, Worker};
 pub use wire::{askable, ADDRESS_SPACE, MAX_SOUND, MAX_TEXT, RATE};
 pub use yantrik_sealed_pipe::Error;
 

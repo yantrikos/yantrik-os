@@ -12,13 +12,17 @@ struct FakePiper {
     made: AtomicUsize,
     stops: AtomicUsize,
     ended: AtomicUsize,
+    /// The data of every sound that was played, in order.
+    played: std::sync::Mutex<Vec<Vec<u8>>>,
 }
 impl Voice for FakePiper {
     fn make(&self, _: &str, _: &dyn Fn() -> bool) -> Result<Sound, String> {
         self.made.fetch_add(1, SeqCst);
         Ok(Sound { data: vec![9], rate: 22_050 })
     }
-    fn play(&self, _: &Sound, _: &dyn Fn() -> bool) {}
+    fn play(&self, sound: &Sound, _: &dyn Fn() -> bool) {
+        self.played.lock().unwrap().push(sound.data.clone());
+    }
     fn stop(&self) {
         self.stops.fetch_add(1, SeqCst);
     }
@@ -197,4 +201,149 @@ fn every_stop_reaches_piper_and_its_programs() {
     v.stop();
     v.stop();
     assert_eq!(piper.stops.load(SeqCst), 2);
+}
+
+fn asked(w: &Arc<World>) -> Vec<(String, bool)> {
+    w.asked.lock().unwrap().clone()
+}
+
+#[test]
+fn try_it_begins_a_new_answer_so_it_is_said_by_the_voice_that_the_row_names() {
+    let w = world();
+    w.files.store(false, SeqCst);
+    let (v, piper, k) = voice(&w, 200);
+    // An answer that was chosen when the files were not there is Piper's, and goes on being so until a stop or a new answer.
+    assert_eq!(v.make(ENGLISH, &live).unwrap().rate, 22_050);
+    w.files.store(true, SeqCst);
+    assert_eq!(v.make(ENGLISH, &live).unwrap().rate, 22_050, "the same answer");
+    v.trying();
+    let s = v.make("This is how I sound when I answer aloud.", &live).unwrap();
+    assert!(natural(&s), "Settings said Heart and Try it spoke as Lessac");
+    assert!(k.ready());
+    assert_eq!(piper.made.load(SeqCst), 2);
+}
+
+#[test]
+fn try_it_that_said_nothing_leaves_no_mark_for_the_next_real_answer() {
+    // In Private mode the line is dropped by the queue's gate: nothing was made. The next real answer must not wait for the worker as
+    // "Try it" does (up to 20 s), but only as long as any answer does.
+    let w = world();
+    w.start_takes.store(400, SeqCst);
+    let (v, piper, _k) = voice(&w, 60);
+    v.trying();
+    v.stop(); // the next real answer begins, as every one does
+    let began = Instant::now();
+    assert_eq!(v.make(ENGLISH, &live).unwrap().rate, 22_050, "Piper's: the worker is not ready");
+    assert!(began.elapsed() < Duration::from_millis(300), "{:?}", began.elapsed());
+    assert_eq!(piper.made.load(SeqCst), 1);
+}
+
+#[test]
+fn the_first_sentence_of_an_answer_is_asked_as_the_first_and_no_other() {
+    let w = world();
+    let (v, _piper, k) = voice(&w, 200);
+    k.prepare();
+    v.make("Done.", &live).unwrap();
+    v.make("Here is more.", &live).unwrap();
+    v.make("And the last.", &live).unwrap();
+    v.stop();
+    v.make("A new answer.", &live).unwrap();
+    assert_eq!(
+        asked(&w),
+        [("Done.".to_string(), true), ("Here is more.".to_string(), false), ("And the last.".to_string(), false), ("A new answer.".to_string(), true)]
+    );
+}
+
+#[test]
+fn a_sentence_that_cannot_be_made_is_read_by_piper_and_the_rest_of_the_answer_goes_on_with_the_natural_voice() {
+    let w = world();
+    let (v, piper, k) = voice(&w, 200);
+    k.prepare();
+    assert!(natural(&v.make(ENGLISH, &live).unwrap()));
+    w.speak_cannot.store(true, SeqCst);
+    assert_eq!(v.make("Sentence two.", &live).unwrap().rate, 22_050, "that sentence is not lost");
+    w.speak_cannot.store(false, SeqCst);
+    assert!(natural(&v.make("Sentence three.", &live).unwrap()), "the rest of the answer is the worker's");
+    assert_eq!(piper.made.load(SeqCst), 1);
+    assert!(k.ready() && k.eligible(), "the worker is well, and not rested ten minutes");
+}
+
+const FIRST: &str = "Your calendar for today has three meetings, the first one starts at nine and the last one ends at four.";
+const HEAD: &str = "Your calendar for today has three meetings,";
+const TAIL: &str = "the first one starts at nine and the last one ends at four.";
+
+#[test]
+fn a_long_first_sentence_is_made_in_two_parts_the_first_is_heard_while_the_second_is_made() {
+    let w = world();
+    w.speak_takes.store(40, SeqCst);
+    let (v, piper, k) = voice(&w, 200);
+    k.prepare();
+    let began = Instant::now();
+    let s = v.make(FIRST, &live).unwrap();
+    assert!(began.elapsed() < Duration::from_millis(75), "only the first part was made: {:?}", began.elapsed());
+    assert_eq!(s.data, [1, 0, HEAD.len() as u8, 0]);
+    assert_eq!(asked(&w), [(HEAD.to_string(), true)]);
+    v.play(&s, &live);
+    assert_eq!(asked(&w), [(HEAD.to_string(), true), (TAIL.to_string(), false)]);
+    assert_eq!(*piper.played.lock().unwrap(), [vec![1, 0, HEAD.len() as u8, 0], vec![1, 0, TAIL.len() as u8, 0]], "the first, then the second");
+    assert_eq!(piper.made.load(SeqCst), 0);
+}
+
+#[test]
+fn only_the_first_sentence_is_cut_a_short_one_is_not_and_a_piper_answer_never() {
+    let w = world();
+    let (v, piper, k) = voice(&w, 200);
+    k.prepare();
+    let first = v.make("Done.", &live).unwrap();
+    v.play(&first, &live);
+    let second = v.make(FIRST, &live).unwrap();
+    v.play(&second, &live);
+    assert_eq!(asked(&w), [("Done.".to_string(), true), (FIRST.to_string(), false)]);
+    assert_eq!(piper.played.lock().unwrap().len(), 2);
+    // Piper's answer: whole.
+    let w = world();
+    w.files.store(false, SeqCst);
+    let (v, piper, _k) = voice(&w, 200);
+    let s = v.make(FIRST, &live).unwrap();
+    v.play(&s, &live);
+    assert_eq!((piper.made.load(SeqCst), piper.played.lock().unwrap().len()), (1, 1));
+}
+
+#[test]
+fn the_second_part_that_cannot_be_made_is_read_by_piper_and_a_stop_leaves_it_unsaid() {
+    let w = world();
+    let (v, piper, k) = voice(&w, 200);
+    k.prepare();
+    let s = v.make(FIRST, &live).unwrap();
+    w.speak_cannot.store(true, SeqCst);
+    v.play(&s, &live);
+    assert_eq!(piper.made.load(SeqCst), 1, "the second part: Piper");
+    assert_eq!(piper.played.lock().unwrap().len(), 2, "both are heard");
+    // A stop before the first part is over: the second is not played.
+    w.speak_cannot.store(false, SeqCst);
+    v.stop();
+    let s = v.make(FIRST, &live).unwrap();
+    let stopped = std::sync::atomic::AtomicBool::new(false);
+    let before = piper.played.lock().unwrap().len();
+    v.play(&s, &|| !stopped.swap(true, SeqCst));
+    assert!(piper.played.lock().unwrap().len() <= before + 1);
+}
+
+#[test]
+fn a_second_part_that_waits_for_the_worker_does_not_send_the_next_sentence_to_piper() {
+    let w = world();
+    w.speak_takes.store(120, SeqCst);
+    let (v, piper, k) = voice(&w, 50);
+    k.prepare();
+    let v = Arc::new(v);
+    let s = v.make(FIRST, &live).unwrap();
+    let player = {
+        let v = v.clone();
+        std::thread::spawn(move || v.play(&s, &live))
+    };
+    std::thread::sleep(Duration::from_millis(30)); // the second part is out; the next sentence is made meanwhile
+    let next = v.make("Then it is lunch.", &live).unwrap();
+    player.join().unwrap();
+    assert!(natural(&next), "it waited for the worker and was not sent to Piper");
+    assert_eq!(piper.made.load(SeqCst), 0);
 }

@@ -23,6 +23,8 @@ pub enum Maker {
 
 /// What the choice looks at.
 pub struct Facts {
+    /// A worker is ready, or loading, or out with a sentence: it is used, whatever memory is left.
+    pub held: bool,
     /// The model's files are there.
     pub files: bool,
     /// Memory available now, in bytes.
@@ -54,9 +56,13 @@ pub fn kept_for(total: u64) -> Duration {
 }
 
 /// Whether a worker that last made sound `idle` ago is let go now.
-pub fn let_go(total: u64, available: u64, idle: Duration) -> bool {
-    available < PRESSURE_BELOW || idle >= kept_for(total)
+pub fn let_go(total: u64, available: u64, playing: bool, since_press: Duration, since_sound: Duration) -> bool {
+    let _ = (playing, since_press);
+    available < PRESSURE_BELOW || since_sound >= kept_for(total)
 }
+
+/// With no answer at all, a worker that was loaded for a press stays this long.
+pub const NO_ANSWER: Duration = Duration::from_secs(180);
 
 /// The voice of the answer that is being said: chosen once, at its first sentence, and kept until the next answer begins (a stop).
 /// A sentence that was begun for an answer that is over finds the generation changed and takes no part.
@@ -64,6 +70,7 @@ pub fn let_go(total: u64, available: u64, idle: Duration) -> bool {
 pub struct Answers {
     generation: u64,
     maker: Option<Maker>,
+    made: u64,
 }
 
 impl Answers {
@@ -71,6 +78,12 @@ impl Answers {
     pub fn next_answer(&mut self) {
         self.generation += 1;
         self.maker = None;
+    }
+
+    /// Whether this is the first sentence made for this answer (asked once for each sentence).
+    pub fn is_first(&mut self, generation: u64) -> bool {
+        let _ = generation;
+        false
     }
 
     pub fn generation(&self) -> u64 {

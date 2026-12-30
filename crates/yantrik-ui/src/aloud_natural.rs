@@ -83,7 +83,7 @@ impl<P: Voice + Ending> NaturalVoice<P> {
             });
             since.elapsed() < STOP_GRACE
         };
-        match self.keeper.speak(sentence, &valid) {
+        match self.keeper.speak(sentence, &valid, false) {
             // A stop came meanwhile: the sound is thrown away.
             Ok(_) if !live() => Some(Err("stopped".into())),
             Ok(pcm) if pcm.is_empty() => Some(Err("nothing to say".into())),
