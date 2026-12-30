@@ -96,12 +96,18 @@ selftest_fetch() {
   if [ -f "$common" ]; then
     rm -f "$d"/*.count
     mkdir -p "$d/home"
-    is "the setup's fetch leaves a crawl too" "0 whole" "$(
-      HOME="$d/home" YANTRIK_FETCH_PATIENCE=1 sh -c '. "$1"; fetch "$2" "$3"' "$common" "$common" "http://127.0.0.1:$port/crawl" "$d/setup.out" >/dev/null 2>&1
-      printf '%s ' "$?"; cmp -s "$d/setup.out" "$d/whole" && echo whole || echo not )"
-    is "... and brings a file over a slow line" "0 whole" "$(
-      HOME="$d/home" YANTRIK_FETCH_PATIENCE=1 sh -c '. "$1"; fetch "$2" "$3"' "$common" "$common" "http://127.0.0.1:$port/slow" "$d/setup2.out" >/dev/null 2>&1
-      printf '%s ' "$?"; cmp -s "$d/setup2.out" "$d/little" && echo whole || echo not )"
+    # setup <name> [<the whole one>]: the same answer as `get`, from the setup's own fetch.
+    setup() {
+      HOME="$d/home" YANTRIK_FETCH_PATIENCE=1 sh -c '. "$1"; fetch "$2" "$3" "$4"' "$common" "$common" "http://127.0.0.1:$port/$1" \
+        "$d/setup.out" "$(sha256sum < "${2:-$d/whole}" | cut -c1-64)" >/dev/null 2>&1
+      printf '%s ' "$?"; cmp -s "$d/setup.out" "${2:-$d/whole}" && echo whole || echo not
+    }
+    is "the setup's fetch leaves a crawl too" "0 whole" "$(setup crawl)"
+    is "... and brings a file over a slow line" "0 whole" "$(setup slow "$d/little")"
+    is "... and one that its server cannot go on with" "0 whole" "$(setup norange)"
+    is "... and one that changes in between" "0 whole" "$(setup changes "$d/changed")"
+    is "... and says when it is not there" "22 not" "$(setup gone)"
+    unset -f setup
   fi
   kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null
   rm -rf "$d"

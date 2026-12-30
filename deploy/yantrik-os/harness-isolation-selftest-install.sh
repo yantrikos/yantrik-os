@@ -41,6 +41,12 @@ is "... and the person's is still in place" "yes" "$([ -f "$P/.hermes/config.yam
 ( STAND_IN_FAILS=setup STAND_IN_CODE=4 hi_install hermes ) >/dev/null 2>&1; rc=$?
 is "a setup that ends with 4 is a failure" "1" "$rc"
 no "... and was never enabled for boot" grep -q '^enable ' "$work/log/systemctl"
+# A locked desktop says nothing about a gateway that dies every few seconds; systemd's count does.
+: > "$work/log/systemctl"
+( STAND_IN_CODE=4 FAKE_CRASHES=1 hi_install hermes ) >/dev/null 2>&1; rc=$?
+is "a gateway that keeps crashing is not kept because the desktop is locked" "1" "$rc"
+has "... and it is said" "did not stay up while it was checked" "$(cat "$work/said")"
+no "... and was never enabled for boot" grep -q '^enable ' "$work/log/systemctl"
 echo "-- stopped half way, a PID namespace that is not there, a systemd that cannot (L1, fail closed)"
 : > "$work/log/systemctl"; : > "$installer_calls"
 STAND_IN_FAILS=; STAND_IN_KILL=setup

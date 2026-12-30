@@ -433,8 +433,12 @@ def prove_desktop(harness: str, wait: float,
                   state: Callable[[str], str] = desktop_state,
                   sleep: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
     end = time.monotonic() + max(wait, 0.0)
-    seen = state(harness)
+    seen, locked = state(harness), 0
     while seen not in ("attached", "answering") and time.monotonic() < end:
+        # Nobody is there to unlock it: half a minute, in which a gateway that does not stay up shows.
+        locked = locked + 1 if seen == "locked" else 0
+        if locked > 15:
+            break
         sleep(2.0)
         seen = state(harness)
     if seen in ("attached", "answering"):

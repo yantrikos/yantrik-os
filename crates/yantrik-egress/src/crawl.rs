@@ -8,9 +8,11 @@
 //!
 //! What crawls is told from a line that is slow by other downloads: only when one of them was at least
 //! [`Pace::fast`] within [`LATELY`]. On a line that is slow for everything nothing is ever dropped. And from one
-//! server only [`MOST`] times in [`REST`], whatever else is fast, one less than the attempts Hermes makes: a
-//! line that has just become slow, or a file its server always hands out slowly, still ends in a slow download,
-//! not in none.
+//! server only [`MOST`] times in [`REST`], whatever else is fast, one less than the attempts Hermes makes. The
+//! connection that is spared by that is never judged again: a line that has just become slow, or a file its
+//! server always hands out slowly, still ends in a slow download, not in none. A program that never tries a
+//! second time (a plain `curl -O`) sees its download fail where it used to end slowly; run again, it is nearly
+//! always fast, and from the fourth on it is spared.
 //!
 //! Only servers that hand out files ([`hands_out_files`]): the answer of a model comes slowly for minutes and is
 //! no download. And only while the program asks for nothing and sends nothing: an upload, or many small files one
@@ -50,8 +52,13 @@ pub fn hands_out_files(host: &str) -> bool {
     ];
     // A model's files (huggingface.co itself answers with a redirect to one of these).
     const UNDER: [&str; 2] = [".cdn.hf.co", ".xethub.hf.co"];
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = plain(host);
     NAMES.contains(&host.as_str()) || UNDER.iter().any(|u| host.ends_with(u))
+}
+
+/// A server's name as it is compared and counted.
+fn plain(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Bytes a second that are a crawl, and that show the line to be fast; and how long a "second" is (shorter in a test).
@@ -92,12 +99,12 @@ impl Downloads {
         }
     }
 
-    /// Whether a connection to `host` that crawls may be dropped now, and counts it.
-    fn drop_one(&self, host: &str, now: Instant) -> bool {
-        let Ok(mut line) = self.line.lock() else { return false };
+    /// What becomes of a connection to `host` that crawls now; a drop is counted.
+    fn judge(&self, host: &str, now: Instant) -> Verdict {
+        let Ok(mut line) = self.line.lock() else { return Verdict::Later };
         let since = |at: &Instant| now.saturating_duration_since(*at);
         if line.fast.as_ref().is_none_or(|at| since(at) >= LATELY) {
-            return false;
+            return Verdict::Later;
         }
         line.dropped.retain(|_, at| {
             at.retain(|at| since(at) < REST);
@@ -105,14 +112,23 @@ impl Downloads {
         });
         let drops = line.dropped.entry(host.to_string()).or_default();
         if drops.last().is_some_and(|at| since(at) < TOGETHER) {
-            return true;
+            return Verdict::Drop;
         }
-        let may = drops.len() < MOST;
-        if may {
-            drops.push(now);
+        if drops.len() >= MOST {
+            return Verdict::Spare;
         }
-        may
+        drops.push(now);
+        Verdict::Drop
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Drop,
+    /// The server has had its share: this one goes on to its end.
+    Spare,
+    /// Nothing else is fast: asked again next second.
+    Later,
 }
 
 /// What went through a connection in one second.
@@ -130,17 +146,21 @@ pub struct Second {
 pub struct Meter {
     host: String,
     seconds: VecDeque<Second>,
+    spared: bool,
 }
 
 impl Meter {
     pub fn new(host: &str) -> Self {
-        Self { host: host.to_ascii_lowercase(), seconds: VecDeque::with_capacity(WINDOW + 1) }
+        Self { host: plain(host), seconds: VecDeque::with_capacity(WINDOW + 1), spared: false }
     }
 
     /// Another second is over. True when this connection is to be dropped.
     pub fn second(&mut self, second: Second, downloads: &Downloads, now: Instant) -> bool {
         if second.came >= downloads.pace.fast {
             downloads.was_fast(now);
+        }
+        if self.spared {
+            return false;
         }
         if second.held {
             self.seconds.clear();
@@ -151,11 +171,13 @@ impl Meter {
             self.seconds.pop_front();
         }
         let many = |of: fn(&Second) -> bool| self.seconds.iter().filter(|s| of(s)).count();
-        self.seconds.len() == WINDOW
+        let crawls = self.seconds.len() == WINDOW
             && many(|s| s.came > 0) >= BUSY
             && many(|s| s.asked) <= ASKS
-            && self.seconds.iter().map(|s| s.came).sum::<u64>() < downloads.pace.slow * WINDOW as u64
-            && downloads.drop_one(&self.host, now)
+            && self.seconds.iter().map(|s| s.came).sum::<u64>() < downloads.pace.slow * WINDOW as u64;
+        let verdict = if crawls { downloads.judge(&self.host, now) } else { Verdict::Later };
+        self.spared = verdict == Verdict::Spare;
+        verdict == Verdict::Drop
     }
 }
 
@@ -203,9 +225,14 @@ mod tests {
             assert_eq!(dropped_after(&d, now, 60, |_| SLOWLY), Some(20));
             now += Duration::from_secs(22);
         }
-        // Its fourth attempt goes on, with a fast download beside it all the time.
-        d.was_fast(now);
-        assert_eq!(dropped_after(&d, now, 230, |_| SLOWLY), None);
+        // Its fourth attempt goes on to its end, an hour, with a fast download beside it all the time.
+        let mut fourth = Meter::new("Release-Assets.githubusercontent.com.");
+        for s in 1..=3600 {
+            let at = now + Duration::from_secs(s);
+            d.was_fast(at);
+            assert!(!fourth.second(SLOWLY, &d, at), "dropped after {s} seconds");
+        }
+        let now = now + Duration::from_secs(3600);
         // Another server's connection is not held to that.
         let mut other = Meter::new("nodejs.org");
         assert_eq!((1..60).find(|s| other.second(SLOWLY, &d, now + Duration::from_secs(*s))), Some(20));

@@ -339,6 +339,13 @@ class ProofTests(MemoryCase):
         self.assertNotIn("not listed", row["says"])
         self.assertIsNone(row["fix"], "a restart does not unlock a desktop")
 
+    def test_a_locked_desktop_is_waited_for_half_a_minute_and_an_unlocked_one_to_the_end(self):
+        slept = []
+        row = proofs.prove_desktop("hermes", 600, state=lambda _h: "locked", sleep=slept.append)
+        self.assertEqual((row["status"], sum(slept)), ("locked", 30.0))
+        seen = iter(["locked"] * 5 + ["ready"] * 20 + ["locked"] * 5 + ["attached"])
+        self.assertTrue(proofs.prove_desktop("hermes", 600, state=lambda _h: next(seen), sleep=lambda _s: None)["ok"])
+
     def test_only_a_locked_desktop_beside_two_passes_ends_with_4(self):
         def code(*rows):
             proofs_ = [proofs.row("x", "x?", ok, status, "") for ok, status in rows]
