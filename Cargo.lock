@@ -11171,6 +11171,7 @@ dependencies = [
  "pty-process",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "vt100",
  "yantrik-harness",
