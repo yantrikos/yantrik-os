@@ -215,6 +215,11 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
         self.actions.iter().find(|(a, _)| a.name == name).map(|(a, _)| a.description.clone())
     }
 
+    /// [`Registry::published_description`] for one call: what this call is given may also leave the machine when it names a page.
+    pub fn published_description_for_call(&self, name: &str, args: &Value) -> Option<String> {
+        self.actions.iter().find(|(a, _)| a.name == name).map(|(a, _)| a.description_for_call(args))
+    }
+
     /// Re-declare the grade this surface publishes for one of its own actions, while it runs.
     ///
     /// A surface whose actions cost different amounts depending on how it is configured needs
@@ -278,6 +283,8 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
         self.state_allows(name)?;
         if let Some((spec, _)) = self.actions.iter().find(|(a, _)| a.name == name) {
             check_arguments(spec, args)?;
+            // What this call names may raise it above the grade the act is published at (#2153).
+            return Ok(spec.raised_for.as_ref().map_or(grade, |r| r.grade_for(args, grade)));
         }
         Ok(grade)
     }
@@ -436,7 +443,8 @@ where
         // this app says cannot be undone is asked about in every mode but full bypass, as the
         // shell and the bridge ask.
         let published = self.effective_grade(name, spec.permission);
-        decide_recorded_as(authority, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description, args)?;
+        let published = spec.raised_for.as_ref().map_or(published, |r| r.grade_for(args, published));
+        decide_recorded_as(authority, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description_for_call(args), args)?;
 
         // The guard. A caller that read state, decided, and asked for this action gets to say what
         // it was looking at; if the app has moved on, the action does not happen. Refusing is

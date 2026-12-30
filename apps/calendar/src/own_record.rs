@@ -47,6 +47,9 @@ pub struct Earlier {
     pub end: Option<String>,
     pub notes: Option<String>,
     pub reminder_minutes: Option<u32>,
+    /// Whether it was an all-day event, when the correction changed that (a `time` makes a day a timed event).
+    #[serde(default)]
+    pub all_day: Option<bool>,
 }
 
 impl Earlier {
@@ -60,13 +63,15 @@ impl Earlier {
             start: changed(&before.start, &after.start),
             end: changed(&before.end, &after.end),
             notes: changed(&before.description, &after.description),
-            reminder_minutes: changed(&before.reminder_minutes, &after.reminder_minutes),
+            // Putting a day back takes the lead along: the store takes an event to all-day only when the lead is said too.
+            reminder_minutes: changed(&before.reminder_minutes, &after.reminder_minutes).or((before.is_all_day != after.is_all_day).then_some(before.reminder_minutes)),
+            all_day: changed(&before.is_all_day, &after.is_all_day),
         }
     }
 
     /// The write that puts these values back.
     pub fn put_back(self, id: &str) -> UpdateEventParams {
-        UpdateEventParams { id: id.to_string(), title: self.title, start: self.start, end: self.end, description: self.notes, reminder_minutes: self.reminder_minutes, ..Default::default() }
+        UpdateEventParams { id: id.to_string(), title: self.title, start: self.start, end: self.end, description: self.notes, reminder_minutes: self.reminder_minutes, is_all_day: self.all_day, ..Default::default() }
     }
 }
 
@@ -88,6 +93,9 @@ fn applied(checked: &CalendarEvent, sent: &UpdateEventParams) -> CalendarEvent {
     }
     if let Some(minutes) = sent.reminder_minutes {
         want.reminder_minutes = minutes;
+    }
+    if let Some(all_day) = sent.is_all_day {
+        want.is_all_day = all_day;
     }
     want
 }
@@ -342,8 +350,9 @@ pub fn said(before: &CalendarEvent, after: &CalendarEvent) -> String {
     fn day(start: &str) -> &str {
         start.get(..10).unwrap_or(start)
     }
-    fn when(start: &str, other: &str) -> String {
-        if day(start) == day(other) { clock(start).to_string() } else { format!("{} {}", day(start), clock(start)) }
+    fn when(start: &str, other: &str, all_day: bool) -> String {
+        let at = if all_day { "all day" } else { clock(start) };
+        if day(start) == day(other) { at.to_string() } else { format!("{} {at}", day(start)) }
     }
     fn minutes(event: &CalendarEvent) -> Option<i64> {
         let parse = |t: &str| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S").ok();
@@ -355,7 +364,7 @@ pub fn said(before: &CalendarEvent, after: &CalendarEvent) -> String {
             parts.push(if detail { format!("renamed from {}", quoted(&before.title, 24)) } else { "renamed".to_string() });
         }
         if before.start != after.start {
-            parts.push(format!("moved from {} to {}", when(&before.start, &after.start), when(&after.start, &before.start)));
+            parts.push(format!("moved from {} to {}", when(&before.start, &after.start, before.is_all_day), when(&after.start, &before.start, after.is_all_day)));
         }
         if let (Some(was), Some(now)) = (minutes(before), minutes(after)) {
             if was != now {
@@ -590,7 +599,7 @@ mod tests {
         e1.end = "2026-09-30T17:30:00".into();
         let step = record.corrected("c-1", ME, &e0, &e1);
         let kept = record.step_back("c-1", &step.key, &e1).unwrap();
-        assert_eq!(kept, Earlier { title: None, start: Some("2026-09-30T15:00:00".into()), end: Some("2026-09-30T16:00:00".into()), notes: None, reminder_minutes: None });
+        assert_eq!(kept, Earlier { title: None, start: Some("2026-09-30T15:00:00".into()), end: Some("2026-09-30T16:00:00".into()), notes: None, reminder_minutes: None, all_day: None });
         let (record, e0) = made();
         let mut e1 = e0.clone();
         e1.title = "Dentist, Dr Rao".into();

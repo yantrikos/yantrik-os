@@ -145,6 +145,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                         "notes": event.description,
                         "reminder_minutes": event.reminder_minutes,
                     });
+                    // One of a series is all of it: the store keeps one event with the rule, and a change is made to every repeat.
+                    if event.recurrence.is_some() {
+                        answer["note"] = json!("This event repeats, so the change applies to every one of them.");
+                    }
                     match kind {
                         Moves::Plain => {}
                         // The receipt of a correction: what was there and what is there, and the one press that puts it

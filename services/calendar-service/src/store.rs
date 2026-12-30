@@ -456,12 +456,17 @@ impl EventStore {
             // other direction gains a reminder rather than losing one and stays allowed, and
             // `upsert_remote` — the sync's own door — sets the flag from the remote and is not
             // an update the caller chose.
-            if v && !event.is_all_day {
+            //
+            // Said, it is not silent: a call that carries `reminder_minutes` beside `all_day`
+            // knows the lead and means it to stay on file as it is. That is how a take-back puts
+            // a day back after a `time` had made it a timed event (#2153).
+            if v && !event.is_all_day && params.reminder_minutes.is_none() {
                 return Err(bad_request(format!(
                     "`{}` is a timed event announced {} minutes before it starts, and all-day \
                      events are never announced: making it all-day would silently stop the \
-                     reminder. Leave `all_day` out to keep the time, or delete the event and \
-                     add it again as an all-day one",
+                     reminder. Leave `all_day` out to keep the time, give `reminder_minutes` \
+                     too to say you know the reminder stops, or delete the event and add it \
+                     again as an all-day one",
                     event.title, event.reminder_minutes
                 )));
             }

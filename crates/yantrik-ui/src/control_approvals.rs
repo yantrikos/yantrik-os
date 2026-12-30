@@ -147,6 +147,13 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         if let Some(Ok(agent)) = caller {
             crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
         }
+        // `files_open` that would be refused, outside the person's turn or for a file it will not show, is refused before
+        // any card: nobody is asked a question whose answer cannot matter (#2153).
+        if app == "shell" && action == "files_open" {
+            if let Some(ui) = request_ui.upgrade() {
+                crate::control_files_show::refused_first(&ui, &parsed)?;
+            }
+        }
         // `web_go` to a search engine's results page is refused before any card, and names `web_search` (#2049, web 3b).
         if let Some(why) = crate::search_pages::refuse_go(&app, &action, &parsed) {
             return Err(why);
@@ -942,10 +949,12 @@ fn published_detail_full_in(
         if yantrik_app_runtime::control::published_grade(action).is_some() {
             yantrik_app_runtime::control::check_call(action, args).map_err(not_asked)?;
         }
-        return yantrik_app_runtime::control::published_grade(action)
+        // The grade of this call: a page for the browser is graded above a picture (#2153).
+        return yantrik_app_runtime::control::published_grade_for_call(action, args)
+            .or_else(|| yantrik_app_runtime::control::published_grade(action))
             .map(|grade| {
                 let purpose =
-                    yantrik_app_runtime::control::published_description(action).unwrap_or_default();
+                    yantrik_app_runtime::control::published_description_for_call(action, args).unwrap_or_default();
                 // An action that explains its calls (`workshop_create`) says so here too: the
                 // sentence was left empty for the shell's own surface, so its card named no
                 // folder, no Mind, and offered a session rule (#1124, N7).

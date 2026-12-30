@@ -64,7 +64,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                     fx.settle(Err(Refused::new("not_saved", e)));
                 }
                 Ok(new) => {
-                    create(m, fx, Door::Surface, new, &ask.date, &ask.time);
+                    create(m, fx, Door::Surface, new, &ask.date, &ask.time, ask.no_time_given);
                     fx.changed(NOTHING);
                 }
             }
@@ -118,7 +118,7 @@ fn save_form(m: &mut Model, fx: &mut Fx, title: String, date: String, time: Stri
         }
         Ok(new) => {
             m.form.saving = true;
-            create(m, fx, Door::Form, new, &date, &time);
+            create(m, fx, Door::Form, new, &date, &time, false);
             fx.changed(NOTHING);
         }
     }
@@ -202,7 +202,7 @@ fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEven
 /// Store the event in a job. Its result is the job's whole answer: the store is read back in a job
 /// of its own once the create has landed (`read_back`), so a read that fails cannot make a stored
 /// event look unsaved and invite saving it twice.
-fn create(m: &mut Model, fx: &mut Fx, door: Door, new: NewEvent, date: &str, time: &str) {
+fn create(m: &mut Model, fx: &mut Fx, door: Door, new: NewEvent, date: &str, time: &str, no_time_given: bool) {
     let api = m.machine.api.clone();
     let record = m.machine.own.clone();
     let (date, time, form) = (date.to_string(), time.to_string(), m.form.generation);
@@ -210,7 +210,7 @@ fn create(m: &mut Model, fx: &mut Fx, door: Door, new: NewEvent, date: &str, tim
     fx.spawn_or(Command::WorkFailed(Work::Save(door)), move |_| {
         let _one = record.exclusive();
         let result = work::create(api.as_ref(), &new);
-        Command::Saved(Box::new(Saved { door, title: new.title, date, time, all_day: new.all_day, creator: new.creator, result, form }))
+        Command::Saved(Box::new(Saved { door, title: new.title, date, time, all_day: new.all_day, no_time_given, creator: new.creator, result, form }))
     });
 }
 
@@ -255,6 +255,9 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             let CalendarEvent { id, reminder_minutes: reminder, description: notes, .. } = stored;
             // The notes as the store kept them, so a caller can see what it wrote (#1568).
             let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day, "notes": notes });
+            if saved.no_time_given {
+                answer["note"] = json!("No `time` was given, so this is an all-day event; to put it at an hour, change it with `time` (HH:MM).");
+            }
             if !saved.all_day {
                 // The lead the store recorded — what the caller asked for, or the default when it
                 // did not say. Not reported for an all-day event, which is never announced: a

@@ -36,7 +36,8 @@ mod door_tests;
 mod ledger;
 mod local;
 mod netlink;
-mod peer;
+// Who owns a loopback connection: shared with the shell's page server (#2153); the code is unchanged.
+use yantrik_local_peer as peer;
 mod policy;
 mod proxy;
 mod request;

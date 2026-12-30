@@ -301,6 +301,8 @@ mod now_line;
 mod say_folders;
 mod say_lane;
 mod setting_places;
+mod setting_words;
+mod theme_style;
 mod question_desk;
 // The short "Sent by … · verified" line on a notification card.
 mod notification_sender;
@@ -354,6 +356,9 @@ mod vault_lane;
 mod vault_unlock;
 mod turn_now;
 mod turn_source;
+mod when_words;
+mod show_turn;
+mod control_files_show;
 mod voice;
 mod dock_model;
 mod dock_rects;

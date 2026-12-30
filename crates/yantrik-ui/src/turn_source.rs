@@ -572,8 +572,10 @@ mod tests {
 
     #[test]
     fn the_show_reads_the_shells_record_and_the_lens_marks_only_typed_turns() {
-        let control = include_str!("control.rs");
-        assert!(control.contains("calling_attached_mind_in_persons_turn()"));
+        // The one place the shell places a caller for a show, `show_to_person` and `files_open` alike (#2153).
+        let placed = include_str!("show_turn.rs");
+        assert!(placed.contains("calling_attached_mind_in_persons_turn()"));
+        assert!(include_str!("control.rs").contains("show_turn::place("));
         let feed = include_str!("agents/feed.rs");
         assert_eq!(feed.matches("if typed {").count(), 2, "both places a Lens turn opens mark it only when typed");
         let chat = include_str!("wire/chat.rs");

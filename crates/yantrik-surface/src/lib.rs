@@ -94,6 +94,8 @@ mod no_window;
 mod private;
 #[cfg(test)]
 mod private_tests;
+#[cfg(test)]
+mod raised_tests;
 mod registry;
 mod shell_only;
 mod surface;

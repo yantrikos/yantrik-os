@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod action_kind;
 pub mod action_words;
 pub mod control_surface;
+pub mod raised_for;
 pub mod home_paths;
 pub mod framework_apps;
 pub mod mind_view;

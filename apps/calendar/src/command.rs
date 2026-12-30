@@ -45,6 +45,8 @@ pub struct Saved {
     pub date: String,
     pub time: String,
     pub all_day: bool,
+    /// It is all-day because no time was given (`add_event` without `time` or `all_day`).
+    pub no_time_given: bool,
     /// Who made it, as the store recorded ("agent mind:7"); `None` for the person's own form.
     pub creator: Option<String>,
     /// The event as the store kept it: its id, the reminder lead and the notes it recorded.

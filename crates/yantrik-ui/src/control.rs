@@ -80,36 +80,22 @@ fn shelved_refusal(
 /// the one place a Mind's call moves the person's view, on purpose, so `shell_view`'s mover test
 /// names it (#1774).
 fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<serde_json::Value, String> {
-    use yantrik_shell_core::show_app::{decide, Caller, Situation};
-    // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
-    // token it carries is believed, and it is the one issued for the person's turn in flight now.
-    let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
-    let caller = match crate::mind_view::requester_now() {
-        crate::mind_view::Requester::Person => Caller::Person,
-        crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
-        crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
-        crate::mind_view::Requester::Mind(_) => Caller::OtherMind,
-    };
-    let situation = Situation {
-        caller,
-        persons_turn: match caller {
-            Caller::AttachedMind => attached.is_some(),
-            _ => crate::turn_source::a_persons_turn_is_running(),
-        },
-        shown_this_turn: crate::turn_source::shown_this_turn(attached.as_ref()),
-        locked: locked_screen(ui.get_current_screen()) || crate::session_lock::lock_asked_or_up(),
-        private: crate::private_mode::is_on(),
-        installed: catalogue,
-    };
+    use yantrik_shell_core::show_app::decide;
+    // The browser is a route of the dock, not a catalogue entry: added so "browser" finds it (#2153).
+    let with_browser = yantrik_shell_core::show_browser::with_browser(catalogue, crate::wire::browser_launch::find_browser().is_some());
+    let (attached, situation) = crate::show_turn::place(ui, &with_browser);
     let shown = decide(name, &situation)?;
-    check_launchable(name, catalogue)?;
+    // The name the person's words were found under launches as it always did; only the browser, which is a route
+    // and no entry, is launched by the id it was found as (#2153).
+    let target = if shown.app_id == "browser" { "browser" } else { name };
+    check_launchable(target, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown(attached.as_ref());
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
-    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into())));
+    crate::wire::dock::chat::opening(|| crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(target.into())));
     Ok(serde_json::json!({
         "shown": shown.app_id,
         "receipt": shown.receipt,
@@ -1166,7 +1152,7 @@ pub fn publish(
                 // is refused before describe runs (`yantrik_ipc_transport::privacy`).
                 .with("private", crate::private_mode::is_on())
                 // The theme in use and the ones to choose from (`set_theme`).
-                .with("theme", crate::wire::theme::for_describe(ui.get_settings_theme().as_str()))
+                .with("theme", crate::wire::theme::for_describe(ui.get_settings_theme().as_str(), ui.get_settings_dark_mode()))
                 // The desktop's icons: names, kinds and places, never what is in a file (`desktop_place`,
                 // `desktop_archive`). See `bench::describe`.
                 .with("desktop", crate::bench::describe::for_describe())
@@ -1343,6 +1329,16 @@ pub fn publish(
                 // after this function has already reported the launch as under way — and a known
                 // app whose program is not installed used to be answered "launching" as well.
                 let catalogue = installed.get();
+                // "Open it in the browser", said in the person's turn, is for the person's own browser,
+                // the one the person has; not the mind's, which `web_*` drives (#2153).
+                // Only for a caller in a turn the person started with it (`show_turn::in_persons_turn`, as `files_open`
+                // asks): an agent while the person talks to another mind keeps the browser it always had.
+                if yantrik_shell_core::show_browser::names_the_browser(&name) && crate::control_files_mind::a_mind_is_calling() {
+                    let (_, situation) = crate::show_turn::place(&ui, &catalogue);
+                    if crate::show_turn::in_persons_turn(&situation) {
+                        return show_to_person(&ui, &name, &catalogue);
+                    }
+                }
                 check_launchable(&name, &catalogue)?;
                 // A screen of the shell is the person's view, and a Mind is never sent there: it
                 // reads it with `describe shell` and drives it with the shell's actions (#1033).
@@ -3543,6 +3539,18 @@ mod open_is_one_step_tests {
         assert!(helper.contains("show_to_person(ui, name, catalogue)"), "{helper}");
         assert!(helper.contains("Err(why)"), "outside the person's turn the refusal stands: {helper}");
         assert!(!helper.contains("invoke_launch_app"), "the helper moves no window itself");
+    }
+
+    /// `open_app browser` is the person's browser only for the caller whose own turn the person started: it asks the shell's
+    /// record of that caller (`place`, `in_persons_turn`), not whether some turn runs (#2153, round 2).
+    #[test]
+    fn the_browser_by_name_is_shown_only_in_the_callers_own_persons_turn() {
+        let h = handler("open_app");
+        let from = h.find("names_the_browser(").expect("the browser by its names");
+        let branch = &h[from..h.find("check_launchable(&name").unwrap()];
+        assert!(branch.contains("show_turn::place(") && branch.contains("show_turn::in_persons_turn("), "{branch}");
+        assert!(!branch.contains("a_persons_turn_is_running_for_caller"), "{branch}");
+        assert!(branch.find("in_persons_turn(").unwrap() < branch.find("show_to_person(").unwrap());
     }
 
     #[test]
