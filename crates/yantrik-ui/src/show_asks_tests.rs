@@ -1,7 +1,7 @@
 //! Who is asked about `files_open`, mode by mode, before and after a private read (#2153, round 2).
 //! A page for the browser can send what is written in it; a picture, a text or a PDF cannot.
 
-use super::declare;
+use super::{declare, PAGE_CARD_LINE};
 use crate::mind_mode::{Bypass, Declared, Decision, Mode, Modes};
 use crate::taint_ask::resolve_in;
 use serde_json::json;
@@ -75,7 +75,7 @@ fn every_way_of_naming_the_page_is_graded_the_same_by_the_act_the_card_and_the_b
         let (args, raised) = (&call["args"], call["raised"].as_bool().unwrap());
         assert_eq!(action.grade_for_call(args), if raised { "sensitive" } else { "standard" }, "{}", call["say"]);
         let line = action.explainer.as_ref().unwrap().sentence(args);
-        assert_eq!(line.contains("web page"), raised, "{}: the card's line is read by the same function", call["say"]);
+        assert_eq!(line == PAGE_CARD_LINE, raised, "{}: the card's line is read by the same function", call["say"]);
         assert_eq!(yantrik_ipc_transport::gate::leaves_machine(&action.description_for_call(args)), raised, "{}", call["say"]);
     }
 }
