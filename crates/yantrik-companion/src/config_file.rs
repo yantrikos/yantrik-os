@@ -6,7 +6,7 @@
 //! So a change to one section is written by reading the file as it is on disk and replacing
 //! that section's lines alone. The in-memory configuration is never serialised to disk.
 
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use yantrik_companion_core::judge_config::JudgeConfig;
@@ -48,14 +48,15 @@ pub fn write_background_research(path: &Path, on: bool) -> std::io::Result<()> {
 /// Replace the `key` section of the file with `section`, if the result still loads as a
 /// `CompanionConfig` for which `holds` is true.
 fn rewrite(path: &Path, key: &str, section: &str, holds: impl Fn(&CompanionConfig) -> bool, unplaceable: &str) -> std::io::Result<()> {
-    let current = std::fs::read_to_string(path)?;
-    let text = replace_section(&current, key, section);
-    let parsed: CompanionConfig = serde_yaml::from_str(&text)
-        .map_err(|e| invalid(format!("the config would no longer load ({e})")))?;
-    if !holds(&parsed) {
-        return Err(invalid(unplaceable));
-    }
-    write_in_place(path, text.as_bytes())
+    update_locked(path, |current| {
+        let text = replace_section(current, key, section);
+        let parsed: CompanionConfig = serde_yaml::from_str(&text)
+            .map_err(|_| invalid("the changed configuration could not be read"))?;
+        if !holds(&parsed) {
+            return Err(invalid(unplaceable));
+        }
+        Ok(text)
+    })
 }
 
 fn invalid(why: impl ToString) -> std::io::Error {
@@ -96,16 +97,31 @@ fn replace_section(text: &str, key: &str, section: &str) -> String {
     out
 }
 
-fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Share the inode lock with mail refreshes (#1005). Open without truncating,
+/// then read, validate and sync under one lock on the same file description.
+/// The installed directory can be read-only, so there is no sibling lock file.
+pub(crate) fn update_locked(
+    path: &Path,
+    edit: impl FnOnce(&str) -> std::io::Result<String>,
+) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).truncate(true);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(path)?;
-    file.write_all(bytes)?;
+    file.lock()?;
+    let mut current = String::new();
+    file.read_to_string(&mut current)?;
+    let next = edit(&current)?;
+    if next == current {
+        return Ok(());
+    }
+    file.rewind()?;
+    file.write_all(next.as_bytes())?;
+    file.set_len(next.len() as u64)?;
     file.sync_all()
 }
 
@@ -266,6 +282,22 @@ user_name: \"Ada\"
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "{name} changed the file");
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn the_editor_holds_the_lock_until_the_shorter_result_is_written() {
+        let d = dir("writer-lock");
+        let path = d.join("config.yaml");
+        std::fs::write(&path, "# previous longer text\n").unwrap();
+        update_locked(&path, |original| {
+            assert_eq!(original, "# previous longer text\n");
+            let other = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
+            assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+            Ok("# short\n".to_owned())
+        }).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# short\n");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(d).unwrap();
     }
 
     #[test]
