@@ -76,7 +76,7 @@ fn the_laptops_day_and_then_a_new_turn_that_reads_only_the_calendar_is_read_alou
         ("shell.files_look", None), ("os_perception", None),
     ];
     // What each of them keeps on the screen: its own answer (`true`) or nothing.
-    let own = [false, true, true, false, false, true, false, false, false, true, true, true, true, true];
+    let own = [false, true, false, false, false, true, false, false, false, false, true, true, false, true];
     for ((name, app), own) in day.into_iter().zip(own) {
         chat.next();
         chat.read(name, app);
@@ -86,6 +86,34 @@ fn the_laptops_day_and_then_a_new_turn_that_reads_only_the_calendar_is_read_alou
     chat.next();
     chat.read("calendar.events_between", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "You have a meeting at ten."), ["You have a meeting at ten."]);
+}
+
+#[test]
+fn notes_files_and_memory_are_read_to_the_person_who_asks_and_mail_and_secrets_are_not() {
+    for (name, app) in [("notes.read_notes", None), ("os_describe", Some("notes")), ("shell.files_look", None), ("editor.read", None), ("memory_recall", None)] {
+        let (aloud, voice, _) = desk();
+        let mut chat = Chat::default();
+        chat.next();
+        chat.read(name, app);
+        assert_eq!(spoken(&aloud, &voice, &chat, "Chicken, cilantro and garlic."), ["Chicken, cilantro and garlic."], "{name}");
+        // A secret in a note stays on the screen, as everywhere.
+        let secret = spoken(&aloud, &voice, &chat, "Your router password is bluehorse.");
+        assert!(!secret.is_empty() && !secret.concat().contains("bluehorse"), "{name}: {secret:?}");
+        chat.read("email.read", None);
+        assert!(!spoken(&aloud, &voice, &chat, "Priya writes that she is late.").concat().contains("Priya"), "{name}");
+    }
+}
+
+#[test]
+fn a_browser_that_is_open_all_day_does_not_silence_the_chat() {
+    let (aloud, voice, _) = desk();
+    let mut chat = Chat { open: vec!["browser".into()], ..Chat::default() };
+    chat.next();
+    chat.read("os_describe", Some("shell"));
+    assert_eq!(spoken(&aloud, &voice, &chat, "The browser is open."), [ON_SCREEN]);
+    chat.next();
+    chat.read("weather.refresh", None);
+    assert_eq!(spoken(&aloud, &voice, &chat, "It is 8 degrees and clear."), ["It is 8 degrees and clear."]);
 }
 
 #[test]
@@ -105,10 +133,10 @@ fn a_second_describe_in_a_later_turn_keeps_that_answer_on_the_screen() {
     let mut chat = Chat::default();
     chat.next();
     chat.read("os_perception", None);
-    chat.read("memory_recall", None);
-    assert_eq!(spoken(&aloud, &voice, &chat, "Here are your notes."), [ON_SCREEN]);
+    chat.read("terminal.run", None);
+    assert_eq!(spoken(&aloud, &voice, &chat, "Here is what is open."), [ON_SCREEN]);
     chat.next();
-    chat.read("memory_recall", None);
+    chat.read("terminal.run", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "And more."), [ON_SCREEN], "the chat had read it before; this turn read it again");
     chat.next();
     assert_eq!(spoken(&aloud, &voice, &chat, "Fine."), ["Fine."]);

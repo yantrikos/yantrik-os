@@ -2,8 +2,8 @@
 //!
 //! A chat's marks (`taint_scope`: `calendar.list`, `email.search`, `os_describe`, ...) are names of what it read, written by
 //! the bridge or the shell where the read happened. The list below is the safe reads, by name. Everything else keeps the
-//! chat's answers on the screen: mail, a vault, a card, a screen, notes, the mind's memory, another agent's session, a name
-//! nobody has met yet, and a name that cannot be read. The list names what is safe and never what is dangerous, so a read
+//! chat's answers on the screen: mail, a vault, a card, a screen, another agent's session, a name nobody has met yet, and a name
+//! that cannot be read. The person's own notes, files and memory are read to them when they ask aloud (the owner's word, 30 December). The list names what is safe and never what is dangerous, so a read
 //! added tomorrow is private until someone puts it here. A list of marks that is full counts as private: what came after
 //! the last one kept is not known. The marks are the only judge of a mind that writes them; the answer is never judged by
 //! its words (that is `codes`, a second and separate line), and step lines are never judged at all. Which minds write marks is not
@@ -20,7 +20,7 @@ pub const SAFE_SHELL: &[&str] = &[
 ];
 
 /// Reads known by their own name: web search and page, the weather, the list of apps, and remembering something
-/// (`memory_remember`, as `mind_memory.py` writes it). Recalling it is not here: what a memory holds is private.
+/// (`memory_remember`, as `mind_memory.py` writes it). Recalling it is in [`OWN_READS`].
 pub const SAFE_NAMES: &[&str] = &["web_search", "web_fetch", "get_weather", "os_apps", "memory_remember"];
 
 fn is_name(s: &str) -> bool {
@@ -37,16 +37,20 @@ pub fn is_safe(read: &str) -> bool {
 }
 
 /// Acts that only show something and hand nothing back but what the mind itself gave and the shell's word about that very call
-/// (`shell.show_screen` answers `{showing, section, raised}`). Not `focus_window` (it answers with the window's title) and not
-/// `files_open` (it answers with the path): those are of this answer.
+/// (`shell.show_screen` answers `{showing, section, raised}`). Not `focus_window`: it answers with the window's title.
 pub const SAID_SHELL_SHOWS: &[&str] = &["show_screen"];
 
-/// Reads whose answer is the person's own text, a title, a path or a command's output: the answer of the turn that read them stays on the
-/// screen, the next one is read aloud again. By name; the reads that need a look at what is open (a screen, a describe) are in `looked`.
-pub const THIS_ANSWER_NAMES: &[&str] = &[
-    "a command's output", "memory_recall", "terminal.run", "shell.files_look", "browser.go", "shell.focus_window", "shell.files_open",
-    "notes.list", "notes.search", "notes.read", "files.read",
-];
+/// The apps that hold what the person wrote or keeps: their notes and their files. What these answer is read to the person who asks aloud;
+/// secrets in it are for `codes`, as everywhere. Not the snippets (people keep keys there), and not mail, which is no file of theirs.
+pub const OWN_APPS: &[&str] = &["notes", "editor", "documents", "spreadsheet", "presentation", "image-viewer"];
+
+/// The other reads of the same: a file looked at or opened for the person, and what the mind remembers of them.
+pub const OWN_READS: &[&str] = &["shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain"];
+
+/// Reads whose answer may be anybody's text: a command's output, a page in the mind's browser, the title of a window (a mail's subject). The
+/// answer of the turn that read them stays on the screen, the next one is read aloud again. By name; the reads that need a look at what is
+/// open (a screen, a describe) are in `looked`.
+pub const THIS_ANSWER_NAMES: &[&str] = &["a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window"];
 
 /// How long a read keeps the voice quiet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +70,8 @@ pub fn kind_of(read: &str) -> Kind {
     if THIS_ANSWER_NAMES.contains(&name.as_str()) {
         return Kind::ThisAnswer;
     }
-    let shows = name.split_once('.').is_some_and(|(app, action)| app == "shell" && SAID_SHELL_SHOWS.contains(&action));
-    if is_safe(&name) || shows { Kind::Said } else { Kind::WholeChat }
+    let act = name.split_once('.').filter(|(app, action)| is_name(app) && is_name(action));
+    let shows = act.is_some_and(|(app, action)| app == "shell" && SAID_SHELL_SHOWS.contains(&action));
+    let own = act.is_some_and(|(app, _)| OWN_APPS.contains(&app)) || OWN_READS.contains(&name.as_str());
+    if is_safe(&name) || shows || own { Kind::Said } else { Kind::WholeChat }
 }

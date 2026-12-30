@@ -1,7 +1,7 @@
 //! A look at an app counts as that app, and a look at the screen counts as what is open (#2179). Decided when the read happens, by the shell,
 //! from what the shell knows (is the app one it knows, which windows are open), and kept with the mark. What cannot be told is of the third kind.
 
-use crate::marks::{is_safe, kind_of, Kind, SAFE_APPS};
+use crate::marks::{is_safe, kind_of, Kind, OWN_APPS, SAFE_APPS};
 
 /// Windows whose text must not be read aloud by a look at the screen: mail, the vault, a browser (by what the shell calls them, folded).
 const PRIVATE_WINDOWS: &[&str] = &[
@@ -32,11 +32,13 @@ pub fn describe_kind(app: Option<&str>, known: bool, open: Option<&[String]>) ->
     if !known {
         return Kind::WholeChat;
     }
-    if SAFE_APPS.contains(&app.as_str()) {
+    if SAFE_APPS.contains(&app.as_str()) || OWN_APPS.contains(&app.as_str()) {
         return Kind::Said;
     }
-    if app == "shell" && nothing_private_open(open) {
-        return Kind::Said;
+    // The desktop tells which windows there are, and their titles, and no text of theirs. A title can be a mail's subject: then this
+    // answer only. A browser is open nearly always: were it the whole chat, the voice would be gone for good after an hour.
+    if app == "shell" && open.is_some() {
+        return if nothing_private_open(open) { Kind::Said } else { Kind::ThisAnswer };
     }
     Kind::WholeChat
 }

@@ -13,11 +13,11 @@ fn describing_an_app_of_the_safe_list_is_said() {
 }
 
 #[test]
-fn describing_the_desktop_is_said_while_no_window_of_mail_the_vault_or_a_browser_is_open() {
+fn describing_the_desktop_is_said_and_with_mail_the_vault_or_a_browser_open_it_is_of_this_answer() {
     assert_eq!(describe_kind(Some("shell"), true, open(&[]).as_deref()), Kind::Said);
     assert_eq!(describe_kind(Some("shell"), true, open(&["notes", "terminal"]).as_deref()), Kind::Said);
     for window in ["email", "mail", "vault", "browser", "firefox", "Chromium", "app-email"] {
-        assert_eq!(describe_kind(Some("shell"), true, open(&["notes", window]).as_deref()), Kind::WholeChat, "{window}");
+        assert_eq!(describe_kind(Some("shell"), true, open(&["notes", window]).as_deref()), Kind::ThisAnswer, "{window}");
     }
 }
 
@@ -30,9 +30,17 @@ fn what_cannot_be_told_is_of_the_third_kind() {
     assert_eq!(describe_kind(Some("email"), true, open(&[]).as_deref()), Kind::WholeChat);
     assert_eq!(describe_kind(Some("mail"), true, open(&[]).as_deref()), Kind::WholeChat);
     assert_eq!(describe_kind(Some("vault"), true, open(&[]).as_deref()), Kind::WholeChat);
-    assert_eq!(describe_kind(Some("notes"), true, open(&[]).as_deref()), Kind::WholeChat, "an app nobody has named");
+    assert_eq!(describe_kind(Some("snippets"), true, open(&[]).as_deref()), Kind::WholeChat, "an app that is not on the list");
+    assert_eq!(describe_kind(Some("notes"), false, open(&[]).as_deref()), Kind::WholeChat, "not the one the shell knows");
     assert_eq!(describe_kind(Some("brand-new-app"), true, open(&[]).as_deref()), Kind::WholeChat);
     assert_eq!(describe_kind(Some("weather; email"), true, open(&[]).as_deref()), Kind::WholeChat);
+}
+
+#[test]
+fn describing_an_app_that_holds_the_persons_notes_or_files_is_said() {
+    for app in crate::marks::OWN_APPS {
+        assert_eq!(describe_kind(Some(app), true, open(&["email", "browser"]).as_deref()), Kind::Said, "{app}");
+    }
 }
 
 #[test]

@@ -1,17 +1,19 @@
-use crate::marks::{kind_of, Kind, SAFE_APPS};
+use crate::marks::{kind_of, Kind, OWN_APPS, SAFE_APPS};
 
 const SAID: &[&str] = &[
     "calendar.events_between", "calendar.add_event", "calendar.update_own_event", "weather.add_location", "weather.refresh", "clock.now",
     "music.play", "shell.show_screen", "shell.open_app", "shell.set_volume", "get_weather", "os_apps", "web_search", "memory_remember",
+    // The person's own: notes, files, memory.
+    "notes.read_notes", "notes.open_note", "editor.read", "documents.open", "spreadsheet.get_range", "presentation.show", "image-viewer.open",
+    "shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain",
 ];
 const THIS_ANSWER: &[&str] = &[
-    "a command's output", "terminal.run", "shell.files_look", "browser.go", "memory_recall", "shell.focus_window", "shell.files_open",
-    "notes.list", "notes.search", "files.read",
+    "a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window",
 ];
 const WHOLE_CHAT: &[&str] = &[
     "email.search", "email.read", "mail.read", "inbox", "vault.get", "browser.password_fill", "card.details", "read_agent", "shell.hand_off",
     "shell.agent_run", "contacts.list", "brand_new_tool", "some.new_thing", "", "an unreadable record of this conversation", "calendar",
-    "calendar.list; email.read", "shell.lock_everything", "memory_beliefs", "memory_forget",
+    "calendar.list; email.read", "shell.lock_everything", "memory_forget", "notes", "notes.", "snippets.list", "studio.open",
     // Without the app that was described, or the windows that were open, these cannot be told: whole chat.
     "os_describe", "os_perception", "os_screen", "shell.read_screen", "shell.read_mind_view", "shell.screenshot_screen",
 ];
@@ -42,7 +44,7 @@ fn a_read_that_no_list_names_is_of_the_third_kind() {
     for read in ["vault.unlock", "browser.history", "tomorrow.new_read", "xyz", "email", "shell.new_act_of_next_year"] {
         assert_eq!(kind_of(read), Kind::WholeChat, "{read}");
     }
-    for app in SAFE_APPS {
+    for app in SAFE_APPS.iter().chain(OWN_APPS) {
         assert_eq!(kind_of(&format!("{app}.anything")), Kind::Said);
         assert_eq!(kind_of(&format!("{app}.")), Kind::WholeChat, "no action");
     }
