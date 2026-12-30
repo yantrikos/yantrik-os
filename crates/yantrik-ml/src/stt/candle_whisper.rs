@@ -1,10 +1,10 @@
 //! Candle-based Whisper STT backend — speech-to-text via candle, in-process.
 //!
 //! Uses candle_transformers::models::whisper.
-//! Default model: openai/whisper-tiny (~75MB, safetensors).
+//! The model is a folder on this machine that the installer and the updater put there; nothing here downloads one.
 //!
 //! ```rust,ignore
-//! let stt = CandleWhisper::from_hub("openai/whisper-tiny")?;
+//! let stt = CandleWhisper::from_dir(Path::new("/opt/yantrik/models/whisper"))?;
 //! let text = stt.transcribe(&pcm_16khz_mono)?;
 //! ```
 
@@ -41,31 +41,6 @@ unsafe impl Send for CandleWhisper {}
 unsafe impl Sync for CandleWhisper {}
 
 impl CandleWhisper {
-    /// Load Whisper from HuggingFace Hub (downloads and caches).
-    ///
-    /// Example: `CandleWhisper::from_hub("openai/whisper-tiny")`
-    pub fn from_hub(model_id: &str) -> Result<Self> {
-        use hf_hub::api::sync::Api;
-        use hf_hub::Repo;
-
-        tracing::info!(model_id, "Downloading Whisper model from HuggingFace Hub");
-
-        let api = Api::new().context("Failed to create HF Hub API")?;
-        let repo = api.repo(Repo::model(model_id.to_string()));
-
-        let config_path = repo
-            .get("config.json")
-            .context("downloading config.json")?;
-        let weights_path = repo
-            .get("model.safetensors")
-            .context("downloading model.safetensors")?;
-        let tokenizer_path = repo
-            .get("tokenizer.json")
-            .context("downloading tokenizer.json")?;
-
-        Self::load(&config_path, &weights_path, &tokenizer_path)
-    }
-
     /// Load Whisper from a local directory.
     ///
     /// Expects: config.json, model.safetensors, tokenizer.json
