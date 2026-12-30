@@ -1,6 +1,7 @@
 //! The voice that is installed, behind `yantrik_aloud::Voice` (#2111, 1a): the Piper voice of `wire/onboarding.rs`'s
 //! `speak`, made one sentence at a time into sound and played through `aplay`, so that the sound can be cut at once.
-//! All of it stays on the machine. Parts 1b (Kokoro) and 1c (a server of one's own) add another maker beside this one.
+//! All of it stays on the machine. Part 1b's natural voice (Kokoro, in a sealed worker) is another maker beside this one, and
+//! `aloud_natural` chooses between them once per answer; part 1c (a server of one's own) adds another.
 //!
 //! Both programs are kept: Piper's process while it makes a sentence, `aplay`'s while it plays one. A stop (Esc, a new question, the
 //! lock, the end of the shell) ends both, so that the next answer never waits for an old sentence. The ending (`kill` and `wait`)
@@ -13,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::aloud_kokoro::{Keeper, Outside, Speaker, Timing};
+use crate::aloud_natural::{Ending, NaturalVoice};
 use yantrik_aloud::ending::{end_in_background, wait_for_endings};
 use yantrik_aloud::{Sound, Voice};
 
@@ -120,10 +123,64 @@ pub fn unavailable() -> Option<&'static str> {
     }
 }
 
-/// The one voice of the shell: the speaker and the end of the shell hold the same.
-pub fn voice() -> Arc<PiperVoice> {
-    static VOICE: OnceLock<Arc<PiperVoice>> = OnceLock::new();
-    VOICE.get_or_init(Default::default).clone()
+/// The files that the natural voice needs, all read-only on the machine: the model and its voice, the runtime that the hearing worker
+/// brings, the worker's own program and `espeak-ng`. Where one is missing nothing changes for anybody.
+const NATURAL_FILES: [&str; 5] = [
+    "/opt/yantrik/models/kokoro/model_quantized.onnx",
+    "/opt/yantrik/models/kokoro/voices/af_heart.bin",
+    "/opt/yantrik/lib/hearing/libonnxruntime.so",
+    "/usr/lib/yantrik/yantrik-speaking",
+    "/usr/bin/espeak-ng",
+];
+
+fn keeper() -> Arc<Keeper> {
+    Keeper::new(
+        Outside {
+            start: Box::new(|ticket| yantrik_speaking::Worker::start(ticket).map(|w| Box::new(w) as Box<dyn Speaker>)),
+            files: Box::new(|| NATURAL_FILES.iter().all(|f| Path::new(f).is_file())),
+            memory: Box::new(crate::aloud_memory::now),
+            // A lock that is asked for and not yet up counts, and so does Private mode: a load or a sentence ends then.
+            allowed: Box::new(|| !crate::session_lock::lock_asked_or_up() && !crate::private_mode::is_on()),
+        },
+        Timing::default(),
+    )
+}
+
+fn piper_voice() -> Arc<PiperVoice> {
+    static PIPER: OnceLock<Arc<PiperVoice>> = OnceLock::new();
+    PIPER.get_or_init(Default::default).clone()
+}
+
+/// The one voice of the shell: the speaker and the end of the shell hold the same. Two makers, chosen once per answer.
+pub fn voice() -> Arc<NaturalVoice<PiperVoice>> {
+    static VOICE: OnceLock<Arc<NaturalVoice<PiperVoice>>> = OnceLock::new();
+    VOICE.get_or_init(|| Arc::new(NaturalVoice::new(piper_voice(), keeper()))).clone()
+}
+
+/// The person presses to speak: the natural voice is loaded now, beside the ears, so that it is ready when the answer comes.
+/// Nothing is loaded at sign-in, and nothing where it cannot be used.
+pub fn prepare() {
+    voice().keeper().prepare();
+}
+
+/// The name of the voice that speaks, as Settings says it: "Heart" (Kokoro) where it could be loaded now, else "Lessac" (Piper).
+pub fn voice_name() -> &'static str {
+    if voice().keeper().eligible() {
+        "Heart"
+    } else {
+        "Lessac"
+    }
+}
+
+/// "Try it": the next sentence is said by the voice that Settings names, which is given time to load.
+pub fn try_it() {
+    voice().trying();
+}
+
+impl Ending for PiperVoice {
+    fn end_all(&self, limit: Duration) {
+        PiperVoice::end_all(self, limit)
+    }
 }
 
 #[derive(Default)]

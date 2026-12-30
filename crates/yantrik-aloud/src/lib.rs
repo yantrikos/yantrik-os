@@ -20,6 +20,8 @@ mod speech;
 pub mod turn;
 
 pub use queue::{Aloud, Gate, Sound, Voice};
+/// Whether a sentence is English: the natural voice speaks nothing else.
+pub use speech::english;
 pub use turn::{Origin, Turn};
 
 /// Said once, after the sentences that fit, when more was written.

@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod client;
+#[cfg(feature = "worker")]
 pub mod engine;
 pub mod espeak;
 pub mod ids;
@@ -37,3 +38,5 @@ mod speak_tests;
 mod style_tests;
 #[cfg(test)]
 mod client_tests;
+#[cfg(test)]
+mod quiet_tests;

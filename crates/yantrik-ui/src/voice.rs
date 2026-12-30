@@ -137,6 +137,8 @@ impl Voice {
         let chosen = mind();
         ui.set_voice_state(PREPARING);
         ui.set_voice_transcribed("".into());
+        // The natural voice loads beside the ears, so that it is ready when the answer comes (#2111, 1b).
+        crate::aloud_shell::prepare_voice();
         MIC_OPEN.store(true, Ordering::SeqCst);
         ui.set_voice_active(true);
         let config = config.clone();

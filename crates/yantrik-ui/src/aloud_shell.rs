@@ -33,6 +33,24 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
     crate::wire::settings::set_answer_aloud(on)
 }
 
+/// The person presses to speak (the key or the microphone): the natural voice is loaded now, beside the ears. Only where answering
+/// aloud is on and nothing keeps it quiet; the keeper asks the rest (the files, the memory, the lock, Private mode).
+pub fn prepare_voice() {
+    if enabled() {
+        crate::aloud_voice::prepare();
+    }
+}
+
+/// "Try it" in Settings: one sentence, said in the same queue and by the voice that the row names. Where the speaker cannot say it (the
+/// setting is off, no voice, no sound output, a lock, Private mode) nothing is said, and the note in the row says why.
+pub fn try_it() {
+    if why_silent().is_some() {
+        return;
+    }
+    crate::aloud_voice::try_it();
+    let _ = speaker().line("This is how I sound when I answer aloud.");
+}
+
 /// Why it is silent, in words for Settings, or `None` when it would speak.
 pub fn why_silent() -> Option<&'static str> {
     if !enabled() {
@@ -93,6 +111,7 @@ pub fn say_line(words: String) {
 /// The shell ends: so does the sound, and the programs that make and play it are ended and waited for (off the thread that draws).
 pub fn shutdown() {
     quiet();
+    // Both voices and both workers together, a second at most.
     crate::aloud_voice::voice().end_all(std::time::Duration::from_secs(1));
 }
 
@@ -296,9 +315,11 @@ pub fn say_why_in_settings(ui: slint::Weak<crate::App>) {
     let _ = std::thread::Builder::new().name("yos-aloud-note".into()).spawn(move || {
         crate::aloud_voice::look_now();
         let note = crate::aloud_voice::unavailable().unwrap_or_default().to_string();
+        let name = crate::aloud_voice::voice_name().to_string();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = ui.upgrade() {
                 ui.set_answer_aloud_note(note.into());
+                ui.set_aloud_voice_name(name.into());
             }
         });
     });

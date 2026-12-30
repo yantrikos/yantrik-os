@@ -345,8 +345,22 @@ mod private_file;
 mod programs;
 mod runs_on;
 mod trail;
+mod aloud_kokoro;
+mod aloud_memory;
+mod aloud_natural;
+mod aloud_pick;
 mod aloud_shell;
 mod aloud_voice;
+#[cfg(test)]
+mod aloud_kokoro_tests;
+#[cfg(test)]
+mod aloud_memory_tests;
+#[cfg(test)]
+mod aloud_natural_tests;
+#[cfg(test)]
+mod aloud_natural_source_tests;
+#[cfg(test)]
+mod aloud_pick_tests;
 #[cfg(test)]
 mod aloud_shell_tests;
 // What protects the credential vault on this machine, and the honest answer when nothing does.
