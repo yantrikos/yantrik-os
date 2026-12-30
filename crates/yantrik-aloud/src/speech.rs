@@ -162,8 +162,8 @@ const BEFORE_TIME: &[&str] = &["at", "from", "until", "till", "by", "before", "a
 const NEAR_TIME: &[&str] = &["today", "tomorrow", "tonight", "yesterday", "morning", "evening", "noon", "midnight", "daily", "sharp"];
 
 /// A time `9:30`, `21:15`, `10:00-11:30`, with an `am`/`pm` that follows (`next`, or attached): its words, and whether `next` was used up.
-/// `near`: a word of a time or a day is beside it. Without a sign of a time (`near`, am/pm, a leading zero, an hour from 13 up, a range) it
-/// is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
+/// `near`: a word of a time or a day is beside it, or it begins a span (`12:00 to 13:00`). Without a sign of a time (`near`, am/pm, a leading
+/// zero, an hour from 13 up, a range) it is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
 fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
     if let Some((from, to)) = core.split_once(['-', '\u{2013}']).filter(|(a, b)| a.contains(':') && b.contains(':')) {
         let (first, _) = time(from, None, true)?;
@@ -245,6 +245,30 @@ fn chemical(core: &str) -> Option<String> {
     })
 }
 
+/// Words that stand beside a slash as a choice between the two. A slash is also a rate (`mg/kg`), a path (`src/aloud`), a type (`text/html`):
+/// what is not here keeps it.
+const CHOICES: &[&[&str]] = &[
+    &["he", "she", "they"],
+    &["him", "her", "them"],
+    &["his", "her", "their"],
+    &["yes", "no"],
+    &["on", "off"],
+    &["true", "false"],
+    &["left", "right"],
+    // Not black and white: a black/white photo, a red/black tree.
+    &["grey", "gray", "red", "orange", "yellow", "green", "blue", "violet", "purple", "pink", "brown", "indigo", "cyan"],
+];
+
+/// `blue/violet`, `he/she` as "blue or violet"; `and/or` as "and or".
+fn either(core: &str) -> Option<String> {
+    let (one, other) = core.split_once('/')?;
+    let (first, second) = (one.to_ascii_lowercase(), other.to_ascii_lowercase());
+    if (first.as_str(), second.as_str()) == ("and", "or") {
+        return Some(format!("{one} {other}"));
+    }
+    CHOICES.iter().any(|kind| kind.contains(&first.as_str()) && kind.contains(&second.as_str())).then(|| format!("{one} or {other}"))
+}
+
 /// A number said in words when it is small (`5` is "five"), as it is after "minus".
 fn small(n: &str) -> String {
     n.parse::<u32>().ok().filter(|n| *n < 60).map_or_else(|| n.to_string(), num)
@@ -275,7 +299,13 @@ pub fn say(sentence: &str) -> (String, bool) {
         let word = |t: Option<&&str>| t.map(|t| split_tail(t).0.to_lowercase()).unwrap_or_default();
         let near = |t: String| BEFORE_TIME.contains(&t.as_str()) || NEAR_TIME.contains(&t.as_str()) || weekday(&t, true).is_some() || month(&t, true).is_some();
         let beside = near(word(i.checked_sub(1).and_then(|p| tokens.get(p)))) || NEAR_TIME.contains(&word(next.as_ref()).as_str()) || weekday(&word(next.as_ref()), true).is_some();
-        if let Some((words, used)) = time(core, next, beside) {
+        // The first of a span, `12:00 to 13:00`, with a word or a dash between, and the second behind a dash.
+        let clock = |t: Option<&&str>| t.is_some_and(|t| time(split_tail(t).0, None, true).is_some());
+        let dash = |t: String| matches!(t.as_str(), "-" | "\u{2013}");
+        let first = (dash(word(next.as_ref())) || matches!(word(next.as_ref()).as_str(), "to" | "until" | "till")) && clock(tokens.get(i + 2));
+        let second = i >= 2 && dash(word(tokens.get(i - 1))) && clock(tokens.get(i - 2));
+        let span = first || second;
+        if let Some((words, used)) = time(core, next, beside || span) {
             out.push(format!("{words}{}", if used { split_tail(next.unwrap_or("")).1 } else { tail }));
             i += 1 + usize::from(used);
             continue;
@@ -299,7 +329,7 @@ pub fn say(sentence: &str) -> (String, bool) {
             continue;
         } else if let Some(said) = abbreviation(core, tail) {
             out.push(said);
-        } else if let Some(said) = chemical(core) {
+        } else if let Some(said) = chemical(core).or_else(|| either(core)) {
             out.push(format!("{said}{tail}"));
         } else if let Some((words, rest)) = [("\u{2265}", "at least"), ("\u{2264}", "at most"), ("\u{2248}", "about"), ("~", "about")].iter().find_map(|(sign, words)| core.strip_prefix(sign).map(|r| (*words, r))).filter(|(_, r)| r.is_empty() || r.starts_with(|c: char| c.is_ascii_digit())) {
             out.push(format!("{words}{}{rest}{tail}", if rest.is_empty() { "" } else { " " }));
