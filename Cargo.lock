@@ -11367,6 +11367,7 @@ dependencies = [
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-kernel",
+ "yantrik-log-catch",
  "yantrik-ml",
  "yantrik-os",
  "yantrik-say",
@@ -11636,6 +11637,7 @@ dependencies = [
  "ureq 3.2.0",
  "url",
  "yantrik-invisible",
+ "yantrik-log-catch",
  "yantrik-ml",
  "yantrik-offline",
  "yantrik-public-fetch",
@@ -11785,6 +11787,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-log-catch"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "yantrik-mail-walk-tests"
 version = "0.1.0"
 dependencies = [
@@ -11866,6 +11875,7 @@ dependencies = [
  "tts",
  "ureq 3.2.0",
  "yantrik-ipc-contracts",
+ "yantrik-log-catch",
  "yantrik-shown-address",
 ]
 
@@ -12214,6 +12224,7 @@ dependencies = [
  "yantrik-design-tokens",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
+ "yantrik-log-catch",
  "yantrik-mind",
  "yantrik-public-fetch",
  "yantrik-testing",
@@ -12403,6 +12414,7 @@ dependencies = [
  "yantrik-invisible",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
+ "yantrik-log-catch",
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-ocr-client",

@@ -21,3 +21,7 @@ yantrik-offline = { workspace = true }
 # The address check of a search result (not the internet: dropped), the same one a page fetch uses.
 yantrik-public-fetch = { workspace = true }
 url = { workspace = true }
+
+[dev-dependencies]
+# The log lines a test caught, and that the line was caught before it is said to hold no secret (#2174).
+yantrik-log-catch = { workspace = true }

@@ -21,8 +21,6 @@ mod way;
 mod wire;
 
 #[cfg(test)]
-mod log_catch;
-#[cfg(test)]
 mod replay;
 #[cfg(test)]
 pub(crate) mod stand_in;
