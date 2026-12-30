@@ -10,6 +10,7 @@
 //! the first word.
 
 use crate::heard::FRAME_MS;
+use zeroize::{Zeroizing, Zeroize};
 
 /// A tap keeps at least this many frames (300 ms) of the sound before the first speech.
 pub const PREROLL_FRAMES: usize = 3;
@@ -41,7 +42,7 @@ pub struct Judged {
 pub struct Capture {
     keep: Keep,
     samples: Vec<f32>,
-    preroll: std::collections::VecDeque<Vec<f32>>,
+    preroll: std::collections::VecDeque<Zeroizing<Vec<f32>>>,
     kept_last: bool,
     quiet: usize,
     first_speech: Option<usize>,
@@ -96,7 +97,7 @@ impl Capture {
     fn remember(&mut self, chunk: &[f32]) {
         let n = if self.keep == Keep::Speech { PREROLL_FRAMES } else { 0 };
         if n > 0 {
-            self.preroll.push_back(chunk.to_vec());
+            self.preroll.push_back(Zeroizing::new(chunk.to_vec()));
             while self.preroll.len() > n {
                 self.preroll.pop_front();
             }
@@ -119,8 +120,14 @@ impl Capture {
         self.since_speech.is_some_and(|n| n < END_QUIET_FRAMES)
     }
 
-    pub fn into_samples(self) -> Vec<f32> {
-        self.samples
+    pub fn into_samples(mut self) -> Vec<f32> {
+        std::mem::take(&mut self.samples)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.samples.zeroize();
     }
 }
 

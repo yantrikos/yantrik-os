@@ -36,7 +36,7 @@ pub const MEASURED_BAR: Option<Bar> = None;
 /// How long one frame of the detector is (the shell reads the microphone in tenths of a second).
 pub const FRAME_MS: u32 = 100;
 /// Quiet needed after the microphone is open and before the first word. The microphone opens after the press
-/// (the first model load, the device), so a word spoken at once is cut: "Don't lock my computer" is heard as
+/// (the device takes time to open), so a word spoken at once is cut: "Don't lock my computer" is heard as
 /// "Lock my computer." and no score catches it.
 pub const MIN_QUIET_BEFORE_MS: u32 = 200;
 /// After the key is let go, the engine is given this much more, and what the device still holds: the last word

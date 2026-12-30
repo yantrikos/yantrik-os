@@ -46,7 +46,7 @@ fn every_way_to_be_quiet_reaches_the_speaker() {
         assert!(src.contains(mark), "{mark}");
     }
     // The voice key ends it before the microphone is opened.
-    let press = between(include_str!("voice.rs"), "pub fn press(", "disarm();\n        let ticket");
+    let press = between(include_str!("voice.rs"), "pub fn press(", "let ticket = Ticket::current();");
     assert!(press.contains("aloud_shell::quiet()"));
     // Locking ends it before the lock does anything else a mind could see.
     let lock = between(include_str!("session_lock.rs"), "pub fn screen_up()", "pub fn screen_down()");
@@ -144,7 +144,7 @@ fn the_end_of_the_shell_saves_first_then_ends_the_voice_and_waits_for_its_progra
     yantrik_app_runtime");
     assert!(term.contains("save_last(") && term.contains("aloud_shell::shutdown()"), "{term}");
     assert!(term.find("save_last(").unwrap() < term.find("aloud_shell::shutdown()").unwrap(), "{term}");
-    let end = between(main, "// Clean shutdown", "\n}\n");
+    let end = between(main, "yantrik_app_runtime::run_until_closed(&ui,", "\n}\n");
     assert!(end.find("save_last(").unwrap() < end.find("aloud_shell::shutdown()").unwrap(), "{end}");
     let voice = include_str!("aloud_voice.rs");
     assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("wait_for_endings(limit)"), "waits for the endings under way, not for what `take` found");
@@ -232,7 +232,7 @@ fn settings_has_the_switch_and_says_why_when_there_is_no_voice() {
 #[test]
 fn when_the_shell_ends_so_does_the_sound() {
     let main = include_str!("main.rs");
-    let end = between(main, "// Clean shutdown", "\n}\n");
+    let end = between(main, "yantrik_app_runtime::run_until_closed(&ui,", "\n}\n");
     assert!(end.contains("aloud_shell::shutdown()"), "{end}");
     let voice = include_str!("aloud_voice.rs");
     let play = between(voice, "fn play(", "fn stop(");
@@ -318,7 +318,10 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     assert!(make.find("self.start(&mut command, true)").unwrap() < make.rfind("if !live()").unwrap());
     // The end of the shell ends both and waits, off the drawing thread.
     let shell = include_str!("aloud_shell.rs");
-    assert!(between(shell, "pub fn shutdown()", "\n}\n").contains("end_all("));
+    let stop = between(shell, "pub fn shutdown()", "\n}\n");
+    let begin = stop.find("voice::begin_shutdown()").unwrap();
+    let end = stop.find("end_all(until.saturating_duration_since(").unwrap();
+    assert!(begin < end && end < stop.find("voice::wait_until(until)").unwrap());
     assert!(between(voice, "pub fn end_all(", "\n    }\n").contains("end_in_background(self.take())"));
 }
 

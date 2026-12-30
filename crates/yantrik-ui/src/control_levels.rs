@@ -67,7 +67,11 @@ impl Mic for Machine {
         yantrik_os::audio::read_mic_muted()
     }
     fn set_muted(&self, muted: bool) -> Result<(), String> {
-        yantrik_os::audio::set_mic_mute(muted)
+        yantrik_os::audio::set_mic_mute(muted)?;
+        if muted {
+            crate::voice::disarm();
+        }
+        Ok(())
     }
 }
 

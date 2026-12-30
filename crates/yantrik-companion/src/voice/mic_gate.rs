@@ -29,7 +29,21 @@ pub struct MicGate {
     capacity: usize,
 }
 
+impl Drop for MicGate {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl MicGate {
+    fn discard(&mut self) {
+        use zeroize::Zeroize;
+        let (a, b) = self.samples.as_mut_slices();
+        a.zeroize();
+        b.zeroize();
+        self.samples.clear();
+    }
+
     pub fn push_to_talk(now: Instant, rate: usize) -> Self {
         Self {
             state: State::Listening(now + MAX_CAPTURE),
@@ -40,7 +54,7 @@ impl MicGate {
 
     pub fn close(&mut self) {
         self.state = State::Closed;
-        self.samples.clear();
+        self.discard();
     }
 
     pub fn open(&mut self, now: Instant) -> bool {
@@ -50,7 +64,7 @@ impl MicGate {
             }
             // Either the callback or the reader can observe the cap first.
             self.state = State::Expired;
-            self.samples.clear();
+            self.discard();
         }
         false
     }
@@ -72,7 +86,12 @@ impl MicGate {
 
     pub fn chunk(&mut self, now: Instant, count: usize) -> Option<Vec<f32>> {
         if self.open(now) && self.samples.len() >= count {
-            Some(self.samples.drain(..count).collect())
+            let chunk = self.samples.iter().take(count).copied().collect();
+            for sample in self.samples.iter_mut().take(count) {
+                zeroize::Zeroize::zeroize(sample);
+            }
+            self.samples.drain(..count);
+            Some(chunk)
         } else {
             None
         }

@@ -962,7 +962,7 @@ pub struct VoiceConfig {
 }
 
 fn default_whisper_model() -> String {
-    "openai/whisper-tiny".to_string()
+    "openai/whisper-base".to_string()
 }
 fn default_piper_voice() -> String {
     "en_US-lessac-medium".to_string()

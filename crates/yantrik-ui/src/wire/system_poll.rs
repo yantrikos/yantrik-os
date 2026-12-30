@@ -184,13 +184,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             }
         }
 
-        // 4. Update status bar from snapshot
         let snap = snapshot.borrow();
         if let Some(ui) = ui_weak.upgrade() {
             // The battery and the profile come from the snapshot the events built: UPower's
             // signals (or the sysfs fallback) and power-profiles-daemon's, not a poll here.
             crate::power_status::apply_battery(&ui, &snap);
             crate::power_status::apply_profile(&ui, snap.power_profile.as_ref());
+            crate::voice::on_snapshot(&snap, ui.get_current_screen() == 1 && !ui.get_voice_active());
             // The network properties are set by `wire::network`, from NetworkManager's own
             // signals — the address among them, when it reports one. This is
             // the fallback for when it does not: whatever `ip` lists first.
