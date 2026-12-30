@@ -2,7 +2,6 @@
 # The same release layout in the image and after an update. No model access.
 set -euo pipefail
 prefix="$1"
-helpers="$2"
 safe_dir() {
     [[ ! -L "$1" ]] || exit 1
     if [[ ! -d "$1" ]]; then mkdir -m0755 "$1"; fi
@@ -14,7 +13,6 @@ safe_dir() {
 safe_dir "$prefix"
 safe_dir "$prefix/lib"
 safe_dir "$prefix/lib/hearing"
-safe_dir "$helpers"
 put() {
     local src="$prefix/bin/$1" dest="$2/$1" tmp
     [[ -f "$src" && ! -L "$src" ]] || exit 1
@@ -25,6 +23,3 @@ put() {
 put libonnxruntime.so "$prefix/lib/hearing" 0644
 put libsherpa-onnx-c-api.so "$prefix/lib/hearing" 0644
 put yantrik-hearing "$prefix/lib/hearing" 0755
-if [[ -x "$prefix/bin/yantrik-speaking" ]]; then
-    put yantrik-speaking "$helpers" 0755
-fi

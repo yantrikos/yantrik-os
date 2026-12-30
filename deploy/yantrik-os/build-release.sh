@@ -170,9 +170,6 @@ cp "$TARGET_DIR/libyantrik_mind_view_title.so" "$ROOT/bin/libyantrik_mind_view_t
 # --no-build must never package the CI stand-in as a recogniser.
 LC_ALL=C readelf -d "$ROOT/bin/yantrik-hearing" | grep -F 'Shared library: [libsherpa-onnx-c-api.so]' >/dev/null ||
   fail 'build with YANTRIK_SHERPA_DIR="$(bash deploy/yantrik-os/voice-assets.sh sdk)"'
-if [ -f "$PROJECT_ROOT/crates/yantrik-speaking/Cargo.toml" ]; then
-  [ -x "$ROOT/bin/yantrik-speaking" ] || fail "missing speaking worker"
-fi
 sdk="$(bash "$SCRIPT_DIR/voice-assets.sh" sdk)" || fail "voice SDK"
 install -m0644 "$sdk/lib/"{libonnxruntime,libsherpa-onnx-c-api}.so "$ROOT/bin/"
 install -m0644 "$SCRIPT_DIR"/voice-{runtime.sh,models.py,models.list} "$ROOT/bin/"

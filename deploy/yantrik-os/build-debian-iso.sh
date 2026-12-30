@@ -1048,7 +1048,7 @@ VOICE_STAGE="$(mktemp -d)"
 bash "$SCRIPT_DIR/voice-assets.sh" image "$VOICE_STAGE" || fail "voice models"
 sudo cp -r "$VOICE_STAGE/." "$ROOTFS/opt/yantrik/models/"
 rm -rf "$VOICE_STAGE"
-sudo bash "$SCRIPT_DIR/voice-runtime.sh" "$ROOTFS/opt/yantrik" "$ROOTFS/usr/lib/yantrik" || fail "voice workers"
+sudo bash "$SCRIPT_DIR/voice-runtime.sh" "$ROOTFS/opt/yantrik" || fail "voice workers"
 ok "Offline voice"
 
 # ── Offline LLM (~2.6GB) — optional, for Enhanced Mode ──

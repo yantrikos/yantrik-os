@@ -224,13 +224,14 @@ class Tests(unittest.TestCase):
                      "yantrik-hearing", "yantrik-speaking"):
             (self.bin / name).write_text(name)
             (self.bin / name).chmod(0o755)
-        helpers = self.root / "helpers"
-        args = ["bash", HERE / "voice-runtime.sh", self.root, helpers]
+        subprocess.run(["bash", HERE / "bundle-root-helpers.sh", self.root], check=True)
+        helpers = self.root / "share/root-helpers"
+        args = ["bash", HERE / "voice-runtime.sh", self.root]
         subprocess.run(args, check=True)
         hearing = self.root / "lib/hearing"
         self.assertEqual(sorted(p.name for p in hearing.iterdir()),
                          ["libonnxruntime.so", "libsherpa-onnx-c-api.so", "yantrik-hearing"])
-        self.assertEqual([p.name for p in helpers.iterdir()], ["yantrik-speaking"])
+        self.assertEqual((helpers / "yantrik-speaking").read_text(), "yantrik-speaking")
         hearing.rename(self.root / "old")
         hearing.symlink_to(helpers)
         self.assertNotEqual(subprocess.run(args).returncode, 0)

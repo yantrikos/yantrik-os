@@ -19,8 +19,15 @@ mkdir -p "$ROOT/share/root-helpers"
 while read -r kind a b c _; do
   case "$kind" in
     ship)    # ship <name> <source>
-      [ -f "$HERE/$b" ] || { echo "bundle-root-helpers: root-helpers.list ships $a from $b, which is not there" >&2; exit 1; }
-      install -m 0755 "$HERE/$b" "$ROOT/share/root-helpers/$a" ;;
+      source="$HERE/$b"
+      if [ "$a:$b" = "yantrik-speaking:@bin/yantrik-speaking" ]; then
+        source="$ROOT/bin/yantrik-speaking"
+        [ -x "$source" ] && [ ! -L "$source" ] || {
+          echo "bundle-root-helpers: missing compiled speaking worker (#2167)" >&2; exit 1
+        }
+      fi
+      [ -f "$source" ] || { echo "bundle-root-helpers: root-helpers.list ships $a from $b, which is not there" >&2; exit 1; }
+      install -m 0755 "$source" "$ROOT/share/root-helpers/$a" ;;
     within)  # within <dir> <name> <source>
       [ -f "$HERE/$c" ] || { echo "bundle-root-helpers: root-helpers.list carries $a/$b from $c, which is not there" >&2; exit 1; }
       install -d -m 0755 "$ROOT/share/root-helpers/.within/$a"

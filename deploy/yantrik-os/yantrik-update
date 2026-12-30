@@ -6092,7 +6092,7 @@ cmd_migrate_minds() {
 reconcile_voice() {
   [ "$PREFIX" = /opt/yantrik ] && tree_is_roots && [ "$(id -u)" = 0 ] || return 0
   [ -f "$BIN_DIR/voice-runtime.sh" ] || return 0
-  bash "$BIN_DIR/voice-runtime.sh" "$PREFIX" "$HELPERS_DEST" || warn "Could not install the offline voice workers"
+  bash "$BIN_DIR/voice-runtime.sh" "$PREFIX" || warn "Could not install the offline voice workers"
 }
 
 cmd_reconcile() {

@@ -44,7 +44,12 @@ dups="$(printf '%s\n' "$names" | sort | uniq -d)"
 dirs="$(printf '%s\n' "$entries" | awk '$1 == "dir" { print $2 }')"
 while read -r kind name src wsrc _; do
   case "$kind" in
-    ship) [ -f "$DIR/$src" ] || bad "root-helpers.list ships $name from $src, which is not there" ;;
+    ship)
+      if [ "$name" = yantrik-speaking ]; then
+        [ "$src" = @bin/yantrik-speaking ] || bad "the speaking worker must come from the compiled bundle"
+      else
+        [ -f "$DIR/$src" ] || bad "root-helpers.list ships $name from $src, which is not there"
+      fi ;;
     within)
       # name is the directory, src the file's name, wsrc its source
       grep -qxF -- "$name" <<< "$dirs" || bad "root-helpers.list: within $name $src: no 'dir $name' line, and an update never makes a directory"
@@ -97,6 +102,14 @@ others="$(grep -F 'root-helpers/' <<< "$rel_code" | grep -v 'sha256sum' || true)
 [ -z "$others" ] || bad "build-release.sh names share/root-helpers outside the bundle step: $(head -1 <<< "$others")"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
+# Exercise the compiled input too. A release without it must fail packaging.
+grep -Eq '^ship[[:space:]]+yantrik-speaking[[:space:]]+@bin/yantrik-speaking$' <<< "$entries" ||
+  bad "the compiled speaking worker is missing from root-helpers.list"
+if bash "$DIR/bundle-root-helpers.sh" "$scratch/missing" >/dev/null 2>&1; then
+  bad "bundle accepted a missing speaking worker"
+fi
+mkdir -p "$scratch/bin"
+install -m 0755 /bin/true "$scratch/bin/yantrik-speaking"
 if [ -f "$DIR/bundle-root-helpers.sh" ] && bash "$DIR/bundle-root-helpers.sh" "$scratch" 2>"$scratch/err"; then
   want="$(printf '%s\n' "$entries" | awk '$1 == "ship" { print $2 }' | sort)"
   have="$(find "$scratch/share/root-helpers" -mindepth 1 -maxdepth 1 ! -name '.*' -printf "%f\n" 2>/dev/null | sort)"
@@ -119,7 +132,9 @@ if [ -f "$DIR/bundle-root-helpers.sh" ] && bash "$DIR/bundle-root-helpers.sh" "$
     f="$scratch/share/root-helpers/$name"
     [ -f "$f" ] || continue
     [ "$(stat -c %a "$f")" = 755 ] || bad "bundle: $name is mode $(stat -c %a "$f"), not 755"
-    cmp -s "$f" "$DIR/$src" || bad "bundle: $name is not identical to $src"
+    source="$DIR/$src"
+    if [ "$name" = yantrik-speaking ]; then source="$scratch/bin/yantrik-speaking"; fi
+    cmp -s "$f" "$source" || bad "bundle: $name is not identical to $src"
   done <<< "$entries"
   cmp -s "$scratch/share/root-helpers.list" "$LIST" || bad "bundle: share/root-helpers.list is not the list"
 else

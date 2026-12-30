@@ -7,6 +7,7 @@
 #
 #   ship   <name> <source, relative to deploy/yantrik-os>
 #          The bundle carries it; every update puts it in, root-owned 0755, and keeps it.
+#          @bin/yantrik-speaking is the compiled worker from this release's bin/.
 #   retire <name>
 #          Removed from /usr/lib/yantrik by the next update, and said so. The ONLY way the
 #          updater removes a helper whose file the bundle does not carry. A retired name is
@@ -27,6 +28,7 @@
 #
 # A helper an image installs and no line here names fails CI (check-root-helpers.sh).
 ship   yantrik-pkg            yantrik-pkg
+ship   yantrik-speaking       @bin/yantrik-speaking
 ship   yantrik-mind-log       yantrik-mind-log
 ship   yantrik-broadcom-wifi  yantrik-broadcom-wifi
 ship   yantrik-mac-fans       yantrik-mac-fans
