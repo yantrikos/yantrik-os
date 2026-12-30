@@ -22,7 +22,7 @@ const SLOW: &str = "Speech recognition took too long. Please try again or type."
 const CHECK: Duration = Duration::from_millis(100);
 const WAIT: &str = "One moment, starting speech recognition";
 const SMALL: &str = "Using the smaller offline speech model.";
-const INCOMPLETE: &str = "I missed part of that. Please try again.";
+pub(super) const INCOMPLETE: &str = "I missed part of that. Please try again.";
 struct Samples {
     sent: Instant,
     samples: Zeroizing<Vec<f32>>,
@@ -84,6 +84,15 @@ fn supported(locale: &str) -> bool {
     matches!(locale, "en" | "es" | "fr" | "de" | "pt")
 }
 
+pub(crate) fn whisper_dir(config: &VoiceConfig) -> &Path {
+    Path::new(
+        config
+            .whisper_model_dir
+            .as_deref()
+            .unwrap_or("/opt/yantrik/models/whisper"),
+    )
+}
+
 pub(super) fn begin(
     ticket: Ticket,
     locale: &str,
@@ -109,12 +118,7 @@ pub(super) fn begin(
     let live = Arc::new(());
     let (send, samples) = sync_channel(1);
     let (reply, answer) = sync_channel(1);
-    let fallback = PathBuf::from(
-        config
-            .whisper_model_dir
-            .as_deref()
-            .unwrap_or("/opt/yantrik/models/whisper"),
-    );
+    let fallback = whisper_dir(config).to_owned();
     if !owner.replace(
         Job {
             live: Arc::downgrade(&live),
@@ -139,6 +143,16 @@ pub(super) fn begin(
 }
 
 impl Turn {
+    // Before we supply samples only a failed load can have answered.
+    // Never wait for loading on the capture path.
+    pub(super) fn check_load(&self) -> Result<(), &'static str> {
+        match self.answer.try_recv() {
+            Err(TryRecvError::Empty) => Ok(()),
+            Ok(Err(reason)) => Err(reason),
+            _ => Err(MODEL_MISSING),
+        }
+    }
+
     pub(super) fn finish(self, pcm: Vec<f32>, ticket: Ticket, ui: &slint::Weak<App>) -> Answer {
         let pcm = Zeroizing::new(pcm);
         if !ticket.valid() {
@@ -197,8 +211,10 @@ impl Backoff {
         self.0.is_none_or(|at| now >= at)
     }
 
-    fn failed(&mut self, now: Instant) {
-        self.0 = Some(now + Duration::from_secs(600));
+    fn failed(&mut self, now: Instant, kind: &yantrik_hearing::Error) {
+        if *kind != yantrik_hearing::Error::Cancelled {
+            self.0 = Some(now + Duration::from_secs(600));
+        }
     }
 }
 
@@ -287,7 +303,7 @@ impl Job {
                     Ok(worker) => *model = Some(Model::Large(worker)),
                     Err(yantrik_hearing::Error::Cancelled) => (),
                     Err(kind) => {
-                        retry.failed(Instant::now());
+                        retry.failed(Instant::now(), &kind);
                         tracing::warn!(
                             model = "parakeet",
                             load_ms = start.elapsed().as_millis() as u64,
@@ -347,10 +363,10 @@ impl Job {
                     return Ok((text, None));
                 }
                 Err(_) if !valid() => return Err(CANCELLED),
-                Err(_) => {
+                Err(kind) => {
                     // Finish reaping before loading the fallback. Only the
                     // complete, still-current turn may be decoded a second time.
-                    retry.failed(Instant::now());
+                    retry.failed(Instant::now(), &kind);
                     let start = Instant::now();
                     *model = None;
                     if !valid() {

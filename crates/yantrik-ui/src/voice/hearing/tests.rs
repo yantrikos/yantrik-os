@@ -11,7 +11,9 @@ fn failure_holds_off_a_broken_worker_for_ten_minutes() {
     let now = Instant::now();
     let mut retry = Backoff::default();
     assert!(retry.ready(now));
-    retry.failed(now);
+    retry.failed(now, &yantrik_hearing::Error::Cancelled);
+    assert!(retry.ready(now), "pressure cancelled a healthy worker");
+    retry.failed(now, &yantrik_hearing::Error::Stopped);
     assert!(!retry.ready(now + Duration::from_secs(599)));
     assert!(retry.ready(now + Duration::from_secs(600)));
 }
@@ -104,6 +106,79 @@ fn dropped_capture_cannot_load_or_send() {
     ));
     assert!(model.is_none());
     assert_eq!(count, 0);
+}
+
+#[test]
+fn failed_load_ends_listening_before_the_next_frame() {
+    let source = include_str!("../../voice.rs");
+    let capture = source.split_once("let turn = hearing::begin(").unwrap().1;
+    assert!(
+        capture.find("turn.check_load()?").unwrap() < capture.find("Input::open(ticket)").unwrap()
+    );
+    assert!(
+        capture.find("loading = turn.check_load()").unwrap()
+            < capture.find("input.read()").unwrap()
+    );
+    assert!(capture.find("loading?;").unwrap() < capture.find("turn.finish(pcm").unwrap());
+    let (_, ready) = sync_channel(1);
+    let (send, samples) = sync_channel(1);
+    let (reply, answer) = sync_channel(1);
+    let turn = Turn {
+        _live: Arc::new(()),
+        ready,
+        send,
+        answer,
+    };
+    let mut reads = 0;
+    let mut loading = Ok(());
+    let mut utterance = super::super::Utterance::new(0.01, 800);
+    let stop = super::super::listen(&mut utterance, &mut Instant::now(), || {
+        loading = turn.check_load();
+        if loading.is_err() {
+            return super::super::MicRead::Closed;
+        }
+        reads += 1;
+        assert_eq!(reads, 1);
+        reply.send(Err(MODEL_MISSING)).unwrap();
+        super::super::MicRead::Audio(vec![0.12; 1600])
+    });
+    assert!(matches!(stop, super::super::Stop::InputClosed));
+    assert_eq!(loading, Err(MODEL_MISSING));
+    assert!(matches!(samples.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn overflow_during_speech_or_tail_asks_again() {
+    use super::super::{finish_listening, listen, take_tail, MicRead, Utterance};
+    for tail in [false, true] {
+        let mut u = Utterance::new(0.01, 800);
+        let stop = if tail {
+            take_tail(&mut u, &mut || MicRead::Overflow)
+        } else {
+            listen(&mut u, &mut Instant::now(), || MicRead::Overflow)
+        };
+        assert_eq!(
+            finish_listening(u, stop, true).unwrap_err(),
+            "I missed part of that. Please try again."
+        );
+    }
+}
+
+#[test]
+fn telegram_with_no_folder_uses_only_the_installed_model() {
+    let mut config = VoiceConfig {
+        whisper_model_dir: None,
+        ..Default::default()
+    };
+    assert_eq!(
+        whisper_dir(&config),
+        Path::new("/opt/yantrik/models/whisper")
+    );
+    config.whisper_model_dir = Some("/dev/null/missing".into());
+    assert_eq!(whisper_dir(&config), Path::new("/dev/null/missing"));
+    let src = include_str!("../../telegram.rs");
+    assert!(src.contains("WhisperEngine::from_dir(crate::voice::whisper_dir("));
+    assert!(!src.contains("WhisperEngine::from_hub"));
 }
 
 #[test]

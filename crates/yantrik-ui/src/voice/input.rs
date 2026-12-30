@@ -73,7 +73,7 @@ fn read_frame(gate: &Mutex<MicGate>, gap: &AtomicBool, count: usize) -> MicRead 
     };
     if gap.load(Ordering::Acquire) {
         gate.close();
-        return MicRead::Closed;
+        return MicRead::Overflow;
     }
     gate.read(Instant::now(), count)
 }
@@ -208,7 +208,7 @@ mod tests {
             assert!(pending.samples.is_empty());
             drop(busy);
             pending.accept(&gate, &gap, true, [0.5].into_iter());
-            assert!(matches!(read_frame(&gate, &gap, 1), MicRead::Closed));
+            assert!(matches!(read_frame(&gate, &gap, 1), MicRead::Overflow));
         }
     }
 }

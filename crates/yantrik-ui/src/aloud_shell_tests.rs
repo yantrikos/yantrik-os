@@ -279,12 +279,14 @@ fn a_spoken_message_held_for_the_vault_or_a_change_of_model_is_still_a_spoken_on
 }
 
 #[test]
-fn while_the_microphone_is_open_no_answer_begins() {
+fn no_answer_begins_during_preparation_capture_or_the_wait_for_recognition() {
     let voice = include_str!("voice.rs");
     assert!(voice.contains("pub fn mic_open()"));
     let press = between(voice, "pub fn press(", "let worker = weak.clone();");
     assert!(press.contains("MIC_OPEN.store(true, Ordering::SeqCst);") && press.find("MIC_OPEN.store(true").unwrap() < press.find("ui.set_voice_active(true)").unwrap());
     assert!(between(voice, "fn hide(", "}").contains("MIC_OPEN.store(false, Ordering::SeqCst);"));
+    let wait = between(voice, "drop(input);", "turn.finish(pcm, ticket, ui)?");
+    assert!(!wait.contains("MIC_OPEN.store(false") && !wait.contains("hide("));
 }
 
 #[test]

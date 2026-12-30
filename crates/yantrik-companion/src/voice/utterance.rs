@@ -46,6 +46,10 @@ impl Utterance {
         }
     }
 
+    pub fn reserve_turn(&mut self, rate: u32) {
+        self.capture.reserve_turn(super::mic_gate::turn_samples(rate as usize));
+    }
+
     pub fn noise_floor(&self) -> f32 {
         self.floor
     }

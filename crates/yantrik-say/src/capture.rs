@@ -55,6 +55,11 @@ impl Capture {
         Self { keep, samples: Vec::new(), preroll: Default::default(), kept_last: false, quiet: 0, first_speech: None, since_speech: None }
     }
 
+    /// Reserve before the first frame so growing the buffer never frees old speech.
+    pub fn reserve_turn(&mut self, samples: usize) {
+        self.samples.reserve_exact(samples);
+    }
+
     /// A frame as the microphone gave it, once, whatever the detector does with it (calibration, replay, zeros).
     pub fn heard(&mut self, chunk: &[f32]) {
         if self.keep == Keep::All {
@@ -134,6 +139,24 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_turn_keeps_the_same_allocation() {
+        for keep in [Keep::All, Keep::Speech] {
+            let mut c = Capture::new(keep);
+            c.reserve_turn(30 * 16_000);
+            let capacity = c.samples.capacity();
+            let address = c.samples.as_ptr();
+            assert!(capacity >= 480_000);
+            for _ in 0..300 {
+                let frame = [0.12; 1600];
+                c.heard(&frame);
+                c.judged(&frame, 0.12, SPEECH);
+                assert_eq!((c.samples.as_ptr(), c.samples.capacity()), (address, capacity));
+            }
+            assert_eq!(c.samples.len(), 480_000);
+        }
+    }
 
     const SPEECH: Judged = Judged { speech: true, in_speech: true };
     const QUIET: Judged = Judged { speech: false, in_speech: false };

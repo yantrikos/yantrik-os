@@ -4,7 +4,7 @@
 mod hearing;
 mod input;
 mod memory;
-pub(crate) use hearing::{begin_shutdown, wait_until};
+pub(crate) use hearing::{begin_shutdown, wait_until, whisper_dir};
 pub(crate) use memory::on_snapshot;
 pub mod shortcut;
 
@@ -55,7 +55,7 @@ pub fn mic_used_since(start: u64) -> bool {
     at != 0 && at >= start
 }
 
-/// The microphone is open (Listening, or Transcribing): no answer begins to speak while it is, and it begins when the microphone closes.
+/// Suppress read-aloud for the entire voice turn, including preparation and waiting after the microphone closes.
 static MIC_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub fn mic_open() -> bool {
@@ -270,6 +270,7 @@ enum Stop {
     Cap,
     Cancel,
     InputClosed,
+    Overflow,
 }
 
 /// Until speech ends, as a press that is not held does.
@@ -294,6 +295,7 @@ fn listen_keyed(
             MicRead::Pending => std::thread::sleep(Duration::from_millis(20)),
             MicRead::Expired => return Stop::Cap,
             MicRead::Closed => return Stop::InputClosed,
+            MicRead::Overflow => return Stop::Overflow,
             MicRead::Audio(chunk) => match utterance.push(&zeroize::Zeroizing::new(chunk)) {
                 VADEvent::Speech => *last_voice = Instant::now(),
                 VADEvent::EndOfSpeech => quiet_ended = true,
@@ -328,6 +330,7 @@ fn take_tail(utterance: &mut Utterance, read: &mut impl FnMut() -> MicRead) -> S
             MicRead::Pending => return Stop::Released,
             MicRead::Expired => return Stop::Cap,
             MicRead::Closed => return Stop::InputClosed,
+            MicRead::Overflow => return Stop::Overflow,
         }
     }
     // A device that never runs dry: nobody knows where the sentence ended.
@@ -343,10 +346,12 @@ fn finish_listening(utterance: Utterance, stop: Stop, valid: bool) -> Result<Vec
         Stop::Cap => "cap",
         Stop::Cancel => "cancel",
         Stop::InputClosed => "input closed",
+        Stop::Overflow => "input overflow",
     };
     tracing::info!(floor = utterance.noise_floor(), threshold = utterance.threshold(), reason, "Voice listening stopped");
     match stop {
         Stop::Cancel => Err(CANCELLED),
+        Stop::Overflow => Err(hearing::INCOMPLETE),
         Stop::InputClosed => Err("The microphone stopped before I heard a complete request."),
         Stop::Cap if !utterance.has_clear_speech() => Err(NO_SPEECH),
         // A held press keeps every frame, so "something was kept" no longer means someone spoke: the detector says.
@@ -376,6 +381,7 @@ fn recognize(
         return Err(yantrik_say::heard::NOT_READY);
     }
     let turn = hearing::begin(ticket, locale, config, ui)?;
+    turn.check_load()?;
     let input = Input::open(ticket).map_err(|err| {
         tracing::warn!(%err, "Voice input unavailable");
         "Check that a microphone is connected and available."
@@ -384,12 +390,14 @@ fn recognize(
     if too_late() {
         return Err(yantrik_say::heard::NOT_READY);
     }
+    turn.check_load()?;
     progress(ui, ticket, LISTENING, "");
     // A held press gives the engine every frame from the microphone's opening; a tap, or a key the shell cannot
     // see, keeps its speech with at least 300 ms before it (#1945, round 3).
     let held_key = matches!(key_now(), yantrik_say::heard::Key::Down);
     let keep = if held_key { yantrik_say::capture::Keep::All } else { yantrik_say::capture::Keep::Speech };
     let mut utterance = Utterance::keeping(config.silence_threshold, config.silence_duration_ms, keep);
+    utterance.reserve_turn(input.rate);
     let mut last_voice = Instant::now();
     // Looks at this machine's sound from the moment the microphone is open, from a thread of its own and only when
     // the key was seen held (a tap never looks): a video, or our own speech, makes the utterance not sure; a look
@@ -400,6 +408,7 @@ fn recognize(
         held_key,
     );
     let mut held_ms = None;
+    let mut loading = Ok(());
     let stop = listen_keyed(
         &mut utterance,
         &mut last_voice,
@@ -412,13 +421,15 @@ fn recognize(
         },
         || {
             lookout.poll(Instant::now());
-            if ticket.valid() { input.read() } else { MicRead::Closed }
+            loading = turn.check_load();
+            if ticket.valid() && loading.is_ok() { input.read() } else { MicRead::Closed }
         },
     );
     let looks = lookout.finish();
     let rate = input.rate;
     drop(input);
     drop(capture);
+    loading?;
     // Quiet before the first word is counted in the detector's own frames, not digital zeros.
     let quiet_before_ms = utterance.quiet_before_ms();
     let speech_at_end = utterance.speech_at_end();
