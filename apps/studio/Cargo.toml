@@ -48,8 +48,6 @@ url = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
-# The log lines a test caught, and that the line was caught before it is said to hold no secret (#2174).
-yantrik-log-catch = { workspace = true }
 # `activate`, `display_gone` and `lingering`: the window manager and the compositor, as the runner
 # hears them.
 yantrik-mind = { workspace = true }

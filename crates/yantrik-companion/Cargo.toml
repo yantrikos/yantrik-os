@@ -51,8 +51,6 @@ regex = { workspace = true }
 crossbeam-channel = { workspace = true }
 
 [dev-dependencies]
-# The log lines a test caught, and that the line was caught before it is said to hold no secret (#2174).
-yantrik-log-catch = { workspace = true }
 # An account home of a test's own (`account_home_for_tests`); never in a release build.
 yantrik-ipc-contracts = { workspace = true, features = ["test-seams"] }
 # The fake shell the asking tests talk to (`yantrik_companion_tools::fake_shell`).
