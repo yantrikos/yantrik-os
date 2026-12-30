@@ -634,6 +634,45 @@ class Tests(unittest.TestCase):
             later.remove()
         self.assertFalse((later.state / "whisper").exists())
 
+    def test_a_kill_at_any_point_of_a_deletion_leaves_nothing_stuck(self):
+        # A set with a file name that no list knows any more, and a damaged file:
+        # only the receipt says that they are ours.
+        self.staged()
+        stage = self.models.state / "whisper"
+        real = Path.unlink
+        for kill_at in range(1, 5):
+            for action in ("remove", "install"):
+                with self.subTest(action, kill_at=kill_at):
+                    stage.mkdir()
+                    lines = ["yantrik-voice-v1 whisper\n"]
+                    (stage / "voices").mkdir()
+                    for name in ("config.json", "older.bin", "voices/one.bin"):
+                        (stage / name).write_bytes(b"ours")
+                        lines.append(f"{'a' * 64} {name} {(stage / name).stat().st_mtime_ns}\n")
+                    (stage / voice.MANAGED).write_text("".join(lines))
+                    left = [kill_at]
+
+                    def unlink(path, *args, **kwargs):
+                        if stage in path.parents:
+                            left[0] -= 1
+                            if not left[0]:
+                                raise KeyboardInterrupt
+                        return real(path, *args, **kwargs)
+                    if self.active.exists():
+                        shutil.rmtree(self.active)
+
+                    def go():
+                        if action == "remove":
+                            return self.models.remove()
+                        a, b, c, d = self.fetch_here()
+                        with a, b, c, d:
+                            self.models.install("", "", "")
+                    with patch.object(Path, "unlink", unlink), self.assertRaises(KeyboardInterrupt):
+                        go()
+                    go()
+                    self.assertFalse(stage.exists())
+                    self.assertEqual((self.active / "config.json").exists(), action == "install")
+
     def test_model_left_in_staging_by_a_kill_without_a_receipt_is_kept(self):
         self.staged()
         stage = self.models.state / "whisper"

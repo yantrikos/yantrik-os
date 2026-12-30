@@ -81,6 +81,21 @@ def sync(path):
         os.close(fd)
 
 
+def discard(root):
+    # The receipt goes last. After a kill, or a power cut, it still says that
+    # what is left is ours, so that the next run can finish the work.
+    for folder_path, folders, names in os.walk(root, topdown=False):
+        for name in names:
+            path = Path(folder_path) / name
+            if path != root / MANAGED:
+                path.unlink()
+        for name in folders:
+            (Path(folder_path) / name).rmdir()
+    sync(root)
+    (root / MANAGED).unlink(missing_ok=True)
+    root.rmdir()
+
+
 def exchange_trees(source, dest):
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.renameat2(-100, bytes(source), -100, bytes(dest), 2):
@@ -110,7 +125,7 @@ def swap(source, dest, files, unchanged=lambda old: True):
             sync(dest.parent)
             sync(source.parent)
             raise Pause(f"Voice files changed in {dest.name}. Check again.")
-        shutil.rmtree(source)
+        discard(source)
 
 
 def matches(path, digest, size):
@@ -473,7 +488,7 @@ fetch_whole "$@" </dev/null
             directory(stage)
             if check_discard(stage, files, staged=True).keys() - files.keys():
                 # Never activate obsolete receipt entries alongside new pins.
-                shutil.rmtree(stage)
+                discard(stage)
                 directory(stage)
             for name, (digest, size) in files.items():
                 dest = stage / name
@@ -499,15 +514,22 @@ fetch_whole "$@" </dev/null
         self.guard()
         if self.index != sha(INDEX):
             raise Pause("The system was updated. Check the voice files again.")
+        # A power cut must not leave a name without its bytes. This is the slow
+        # part, so it comes before anything in staging changes.
+        for part in tasks:
+            sync(part)
         # The receipt of an exchanged predecessor may still be in staging. It
         # says nothing of the files that come now. Were it kept, a kill before
-        # the next mark would make our own files look like the person's.
+        # the next mark would make our own files look like the person's. First
+        # goes what it alone vouches for, then the receipt itself.
+        for dest, _, _ in tasks.values():
+            dest.unlink(missing_ok=True)
         for group in needed:
+            sync(self.state / group)
             (self.state / group / MANAGED).unlink(missing_ok=True)
             sync(self.state / group)
         # No active path changes until every file is complete and checked.
         for part, (dest, _, _) in tasks.items():
-            sync(part)  # A power cut must not leave a name without its bytes.
             part.replace(dest)
         for group, files in self.groups.items():
             if group in kept:
@@ -539,7 +561,7 @@ fetch_whole "$@" </dev/null
             check_discard(stage, files, staged=True)
             sync(self.root)
             sync(self.state)
-            shutil.rmtree(stage)
+            discard(stage)
         # A custom group might be temporary. Keep any resumable bytes for
         # its current pins, even when another group installed successfully.
         reserved = {digest for group in kept for digest, _ in self.groups[group].values()}
@@ -575,14 +597,14 @@ fetch_whole "$@" </dev/null
             raise Pause("Nothing removed. Custom, unsafe or damaged files in " + ", ".join(kept) + ".")
         for active, stage, files in plan:
             if stage.exists():
-                shutil.rmtree(stage)
+                discard(stage)
             if active.exists():
                 active.rename(stage)
                 # Checking every file takes seconds: see `swap`.
                 if not same_tree(self.index, stage, files, stamps.get(active)):
                     stage.rename(active)
                     raise Pause(f"Voice files changed in {active.name}. Check again.")
-                shutil.rmtree(stage)
+                discard(stage)
         if self.parts.exists():
             shutil.rmtree(self.parts)
 
