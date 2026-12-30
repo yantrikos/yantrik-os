@@ -147,3 +147,4 @@ crates/yantrik-ui/src/voice/input.rs | Microphone error: | the error is the soun
 crates/yantrik-ui/src/worker_guard.rs | could not start the companion worker | failed start of a desktop thread or listener: the operating system's own text, no person words
 frameworks/yantrik-app/src/settings.rs | a file this app did not write | the app's own settings path (the app id is in it, not the person's files)
 frameworks/yantrik-app/src/settings.rs | the unusable settings file | the app's own settings path and the operating system's error about it
+crates/yantrik-egress/src/main.rs | "yantrik-egress stopped" | the error is one of the egress proxy's own refusals to start (a fixed sentence about its environment and bind addresses); the update self-test reads it ('the door is pinned')

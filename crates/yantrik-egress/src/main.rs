@@ -150,8 +150,8 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if runtime.block_on(run()).is_err() {
-        tracing::error!("yantrik-egress stopped");
+    if let Err(e) = runtime.block_on(run()) {
+        tracing::error!(error = %e, "yantrik-egress stopped");
         std::process::exit(1);
     }
 }
