@@ -30,7 +30,7 @@ tracing = { workspace = true }
 # `activate`: the window manager giving the window the keyboard, as the runner hears it.
 yantrik-testing = { workspace = true, features = ["testing"] }
 # The log lines every test writes, captured, so a sentinel can prove no snippet's code is in them.
-tracing-subscriber = { workspace = true }
+yantrik-log-catch = { workspace = true }
 
 [build-dependencies]
 yantrik-app-build = { workspace = true }

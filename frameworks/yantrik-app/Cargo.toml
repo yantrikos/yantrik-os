@@ -53,3 +53,5 @@ softbuffer = { version = "=0.4.8", default-features = false, features = ["waylan
 # The headless harness the core tests run on (a dev-dependency cycle cargo allows), with the
 # window manager's word on activation that tests/windows.rs gives.
 yantrik-testing = { workspace = true, features = ["testing"] }
+# What a test hears of the log, line by line (#2174).
+yantrik-log-catch = { workspace = true }
