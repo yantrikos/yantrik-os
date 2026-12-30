@@ -12397,6 +12397,7 @@ dependencies = [
  "libc",
  "mailparse",
  "native-tls",
+ "notify",
  "png",
  "pty-process",
  "pulldown-cmark",

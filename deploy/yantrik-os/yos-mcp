@@ -3058,6 +3058,28 @@ OWN_REFUSED = "OWN: "
 ACCEPTED_LINE = re.compile(r"^accepted: (True|False|None), settled: (True|False|None)$")
 
 
+def calendar_added(out):
+    """Keep the one-press receipt in the shell. Give the model an os_act call for the same event (#2182)."""
+    lines = out.split("\n")
+    start = next((i for i, line in enumerate(lines) if line.startswith("{")), None)
+    if start is None:
+        return out
+    try:
+        result, _ = json.JSONDecoder().raw_decode("\n".join(lines[start:]))
+    except ValueError:
+        return "\n".join(lines[:start])
+    if "take_back" not in result:
+        return out
+    result.pop("take_back")
+    if all(isinstance(result.get(k), str) and result[k] for k in ("id", "added", "on")):
+        date, _, time = result["on"].partition(" ")
+        args = {"id": result["id"], "title": result["added"], "date": date}
+        if time:
+            args["time"] = time
+        result["to_remove_it"] = {"app": "calendar", "action": "delete_own_event", "args": args}
+    return "\n".join(lines[:start] + [json.dumps(result, indent=2)])
+
+
 def answer_of(surface, action, out):
     """What the mind is told of an act that went through. A make and a correction of the own list (`OWN_MARKS`) answer with
     the action's own result, less the app's state, which can hold titles and notes of other things. An act on `LEAVES_NO_MARK`
@@ -3070,6 +3092,8 @@ def answer_of(surface, action, out):
         if done is None:
             return without_state(out)
         return "\n".join(without_fields(lines[done:], ANSWER_LEAVES_OUT.get((surface, action), ())))
+    if (surface, action) == ("calendar", "add_event"):
+        return calendar_added(without_state(out))
     if "%s.%s" % (surface, action) in OWN_MARKS:
         return without_state(out)
     return out

@@ -83,8 +83,9 @@ const BEFORE: &[Golden] = &[
         description: r#"Take an event off the calendar. It is not recoverable"#,
         params: &[
             ("id", "string", false, r#"The id the store gave the event — `add_event` answers with it and `describe` lists it for every event it shows"#),
-            ("title", "string", false, r#"The event's exact title, given with `date`, when the id is not known"#),
+            ("title", "string", false, r#"The exact title and date name an event. With an id they must match it"#),
             ("date", "string", false, r#"YYYY-MM-DD, given with `title`"#),
+            ("time", "string", false, r#"HH:MM start with id, title and date. Omit for all-day"#),
         ],
     },
     Golden {
@@ -93,8 +94,9 @@ const BEFORE: &[Golden] = &[
         description: r#"Take an event this caller created itself off the calendar. Anything else is `delete_event`, which asks a person first"#,
         params: &[
             ("id", "string", false, r#"The id the store gave the event — `add_event` answers with it and `describe` lists it, marked with whether this caller may delete it unasked"#),
-            ("title", "string", false, r#"The event's exact title, given with `date`, when the id is not known"#),
+            ("title", "string", false, r#"The exact title and date name an event. With an id they must match it"#),
             ("date", "string", false, r#"YYYY-MM-DD, given with `title`"#),
+            ("time", "string", false, r#"HH:MM start with id, title and date. Omit for all-day"#),
         ],
     },
     Golden {

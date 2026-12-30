@@ -5,6 +5,10 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn sample(action: &str, published: &str, args: serde_json::Value) -> Card {
+    sample_grade(action, published, args, "sensitive")
+}
+
+fn sample_grade(action: &str, published: &str, args: serde_json::Value, grade: &str) -> Card {
     let mut store = Store::new();
     let now = Instant::now();
     let verified = Verified {
@@ -19,7 +23,7 @@ fn sample(action: &str, published: &str, args: serde_json::Value) -> Card {
     let asked = Asked {
         app: "shell",
         action,
-        grade: "sensitive",
+        grade,
         purpose: "A caller-written title",
         published,
         target: "",
@@ -290,5 +294,26 @@ fn only_a_complete_calendar_binding_can_shorten_a_delete() {
             _ => other.args[1] = format!("title: {}", "a".repeat(125)),
         }
         assert!(row_for(other).show_source, "{change}");
+    }
+}
+
+
+#[test]
+fn cancellation_shows_the_bound_time_and_keeps_the_id_in_details() {
+    let mut card = sample_grade(
+        "delete_own_event",
+        "Take an event this caller created itself off the calendar. Anything else is `delete_event`, which asks a person first",
+        json!({"date":"2027-01-12", "id":"ev-1", "time":"16:00", "title":"Dentist"}),
+        "standard",
+    );
+    card.app = "calendar".into();
+    card.requester = "Yantrik Mind 1.0".into();
+    let row = row_for(card.clone());
+    assert_eq!(row.question, "Delete “Dentist”, Jan 12, 2027 at 16:00, from Calendar?");
+    assert!(row.exactly.contains("ev-1") && row.compact_source);
+    assert_eq!(row.can_session, card.can_session);
+    for invalid in ["time: 25:00", "time: 9:00", "time: 00:00 tomorrow", "more: secret"] {
+        card.args[2] = invalid.into();
+        assert!(row_for(card.clone()).show_source);
     }
 }

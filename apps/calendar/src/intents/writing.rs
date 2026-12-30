@@ -70,10 +70,13 @@ pub fn table(table: &mut Intents<Calendar>) {
                                `describe` lists it for every event it shows")
                     .optional())
                 .arg(Param::text("title")
-                    .describe("The event's exact title, given with `date`, when the id is not known")
+                    .describe("The exact title and date name an event. With an id they must match it")
                     .optional())
                 .arg(Param::text("date")
                     .describe("YYYY-MM-DD, given with `title`")
+                    .optional())
+                .arg(Param::text("time")
+                    .describe("HH:MM start with id, title and date. Omit for all-day")
                     .optional()),
             |a| delete(a.raw(), false),
         )
@@ -103,10 +106,13 @@ pub fn table(table: &mut Intents<Calendar>) {
                            unasked")
                 .optional())
             .arg(Param::text("title")
-                .describe("The event's exact title, given with `date`, when the id is not known")
+                .describe("The exact title and date name an event. With an id they must match it")
                 .optional())
             .arg(Param::text("date")
                 .describe("YYYY-MM-DD, given with `title`")
+                .optional())
+            .arg(Param::text("time")
+                .describe("HH:MM start with id, title and date. Omit for all-day")
                 .optional()),
             |a| delete(a.raw(), true),
         )

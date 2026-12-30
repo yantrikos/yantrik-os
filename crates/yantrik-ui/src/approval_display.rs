@@ -106,17 +106,31 @@ fn asker(card: &Card, confirmed: bool) -> Option<String> {
     Some(format!("{} asks.", visible(name)))
 }
 
-// Calendar accepts an id OR a title and date. Only the latter can be shown
-// completely as a short event question. Never guess a title from an opaque id.
-fn deletion(card: &Card, app: &str) -> Option<String> {
-    if card.app != "calendar" || card.action != "delete_event"
-        || !matches!(card.grade.as_str(), "sensitive" | "dangerous")
-        || !crate::approvals::unrecoverable(&card.purpose)
-        || card.can_session || !card.target.is_empty() || !card.explained.is_empty()
-    {
+// Only shorten a delete when Calendar checks every displayed fact against the
+// event. The opaque id alone is never a title. Keep the full request in Details.
+fn deletion(card: &Card, app: &str, destructive: bool) -> Option<String> {
+    if card.app != "calendar" || !card.target.is_empty() || !card.explained.is_empty() {
         return None;
     }
-    let [date, title] = card.args.as_slice() else { return None };
+    match card.action.as_str() {
+        "delete_event" if destructive && !card.can_session && matches!(card.grade.as_str(), "sensitive" | "dangerous")
+            && crate::approvals::unrecoverable(&card.purpose) => {}
+        "delete_own_event" if card.grade == "standard" => {}
+        _ => return None,
+    }
+    let valid_id = |row: &str| row.strip_prefix("id: ").is_some_and(|id| !id.trim().is_empty() && !id.contains('…'));
+    let (date, title, when) = match card.args.as_slice() {
+        [date, title] => (date, title, String::new()),
+        [date, id, title] if valid_id(id) => (date, title, " all day".into()),
+        [date, id, time, title] if valid_id(id) => {
+            let clock = time.strip_prefix("time: ")?;
+            if chrono::NaiveTime::parse_from_str(clock, "%H:%M").ok()?.format("%H:%M").to_string() != clock {
+                return None;
+            }
+            (date, title, format!(" at {clock}"))
+        }
+        _ => return None,
+    };
     let date = date.strip_prefix("date: ")?;
     let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     if day.to_string() != date {
@@ -126,7 +140,7 @@ fn deletion(card: &Card, app: &str) -> Option<String> {
     if title.trim().is_empty() || title.contains('…') {
         return None;
     }
-    let question = format!("Delete “{}”, {}, from {app}?", quoted_words(title), day.format("%b %-d, %Y"));
+    let question = format!("Delete “{}”, {}{when}, from {app}?", quoted_words(title), day.format("%b %-d, %Y"));
     (question.chars().count() <= 120).then_some(question)
 }
 
@@ -164,8 +178,8 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
         && card.wording.asker.is_empty()
         && card.wording.confirm.is_empty();
     let app = shipped_name(&card.app);
-    if trusted && complete && destructive {
-        if let Some(title) = app.and_then(|name| deletion(card, name)) {
+    if trusted && complete {
+        if let Some(title) = app.and_then(|name| deletion(card, name, destructive)) {
             return Display { title, context: asker, action, compact: true, web: false };
         }
     }

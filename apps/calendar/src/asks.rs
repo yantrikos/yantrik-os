@@ -135,13 +135,19 @@ impl AddAsk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameAsk {
     Id(String),
+    Bound { id: String, title: String, date: String, time: Option<String> },
     Titled { title: String, date: String, day: NaiveDate },
 }
 
 impl NameAsk {
     pub fn parse(args: &Value) -> Result<NameAsk, String> {
         match (given(args, "id"), given(args, "title"), given(args, "date")) {
-            (Some(id), _, _) => Ok(NameAsk::Id(id)),
+            (Some(id), Some(title), Some(date)) => {
+                let time = given(args, "time");
+                Ok(NameAsk::Bound { id, title, date, time })
+            }
+            _ if args.get("time").is_some() => Err("give the id, title and date with the start time".into()),
+            (Some(id), None, None) => Ok(NameAsk::Id(id)),
             (None, Some(title), Some(date)) => {
                 looks_like_a_date(&date)?;
                 let day = NaiveDate::parse_from_str(&date, "%Y-%m-%d")

@@ -776,3 +776,21 @@ fn the_answer_for_a_repeated_event_says_that_every_one_changes() {
     let again = f.act("update_event", json!({ "id": plain["id"], "time": "11:00" })).unwrap();
     assert!(again.get("note").is_none(), "{again}");
 }
+
+
+#[test]
+fn cancellation_checks_the_words_on_the_card_before_removing_anything() {
+    let f = open(a_week());
+    let made = f.app.act_as(Call::new("add_event", json!({"title":"Dentist", "date":"2026-09-23", "time":"16:00"})).as_agent("mind:7")).unwrap();
+    let id = f.settled(made).unwrap()["id"].clone();
+    let args = json!({"id":id, "title":"Dentist", "date":"2026-09-23", "time":"16:00"});
+    for (key, value) in [("date", "2026-09-24"), ("time", "16:01"), ("title", "Lunch")] {
+        let mut stale = args.clone();
+        stale[key] = json!(value);
+        let call = f.app.act_as(Call::new("delete_own_event", stale).as_agent("mind:7")).unwrap();
+        assert!(f.settled(call).is_err(), "{key}");
+        assert!(f.store.asked_for("calendar.delete_event").is_empty());
+    }
+    let call = f.app.act_as(Call::new("delete_own_event", args).as_agent("mind:7")).unwrap();
+    assert_eq!(f.settled(call).unwrap(), json!({"deleted":"Dentist", "id":id}));
+}

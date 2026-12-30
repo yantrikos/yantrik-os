@@ -124,6 +124,18 @@ pub fn reread(
 pub fn named_event(api: &dyn CalendarApi, ask: &NameAsk) -> Result<(String, String), String> {
     let (title, date, day) = match ask {
         NameAsk::Id(id) => return Ok((id.clone(), id.clone())),
+        // A compact approval names these facts. Never let an id silently override them.
+        NameAsk::Bound { id, title, date, time } => {
+            let event = calls::get(api, id)?;
+            let matches_time = match time {
+                Some(t) => !event.is_all_day && event.start.get(11..16) == Some(t.as_str()),
+                None => event.is_all_day,
+            };
+            if event.title != *title || event.start.get(..10) != Some(date.as_str()) || !matches_time {
+                return Err("The event no longer matches the name, day or time. Read the day again.".into());
+            }
+            return Ok((id.clone(), format!("“{title}”")));
+        }
         NameAsk::Titled { title, date, day } => (title, date, *day),
     };
     let on_that_day = calls::events_in_range(api, day, day)?;

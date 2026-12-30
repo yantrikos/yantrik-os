@@ -323,7 +323,7 @@ class Prompt(Rig):
         notes = read("apps/notes/src/intents/library.rs", "apps/notes/src/intents/writing.rs")
         shell = read("crates/yantrik-ui/src/control_files.rs")
         for source, acts, arguments in (
-                (calendar, ("events_between", "update_event", "update_own_event"), ("from", "to", "id", "title", "date", "time", "duration_min")),
+                (calendar, ("events_between", "update_event", "update_own_event", "delete_event", "delete_own_event"), ("from", "to", "id", "title", "date", "time", "duration_min")),
                 (notes, ("read_notes", "open_note", "append"), ("query", "title", "text")),
                 (shell, ("files_new_file", "files_new_folder"), ("path",))):
             for act in acts:

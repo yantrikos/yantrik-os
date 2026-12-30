@@ -53,6 +53,7 @@ pub fn events_between(
                 "id": e.id,
                 "date": day.to_string(),
                 "start": e.start,
+                "all_day": e.is_all_day,
                 "end": e.end,
                 "title": e.title,
                 "location": e.location,

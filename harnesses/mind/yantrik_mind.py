@@ -79,6 +79,11 @@ REMINDER_RULE = ("- \"Remind me\" is a calendar event: os_act calendar.add_event
 DAY_AND_NOTES = ("The same, no describe first: `calendar`: events_between from, to (YYYY-MM-DD) reads the days, each event with its id; "
                  "update_own_event id and only what changes (title, date, time, duration_min) moves or renames one you added "
                  "in this chat, update_event the same for any other. "
+                 "Change the original, never substitute a note. 'I cancelled', 'cancel', 'not happening any more' or moved with no new date: "
+                 "find the appointment or reminder and call delete_own_event for one you made, delete_event otherwise. "
+                 "Give its id, exact title, date and time (HH:MM, omit for all-day). Ask which only if unclear. "
+                 "Let the desktop ask for approval, don't ask twice. Report only a confirmed change. "
+                 "If moved without a date, offer a reminder to reschedule. Mark a finished promise done where it stands. "
                  "`notes`: read_notes query gives the text of the notes that hold it, open_note title shows one, and only then append text, title adds to it. "
                  "`shell` files_new_file and files_new_folder take path (~/trip/list.txt) in place of name when they said where; "
                  "the answer says what was written, so do not read it back.")
