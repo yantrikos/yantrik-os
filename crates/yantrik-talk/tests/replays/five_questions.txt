@@ -1,0 +1,136 @@
+# Pressed question followed by four ordinary spoken continuations.
+0 1 press key
+> show waiting
+> arm 300000
+1 1 accepted 1 51
+> show answering
+10 1 ended 1 51
+20 1 drained 1 51
+> show settling
+> arm 320
+320 1 timer 320
+> show tone
+> tone-up 1:51
+> arm 300000
+400 1 tone 1 51
+> show opening
+> open 1:51:0 901
+> arm 901
+410 1 opened 1 51 0
+420 1 frame 1 51 0 160 speech
+> show hearing
+> arm 30420
+790 1 frame 1 51 0 6080
+800 1 finish 1 51 0
+> close 1:51:0 decode 6080
+> show decoding
+> arm 300000
+900 1 words 1 51 0 parakeet 380 next
+> wipe 1:51:0
+> give 1:51:0 next
+> show waiting
+1001 1 continued 1 51 0 2 52
+> show answering
+1010 1 ended 2 52
+1020 1 drained 2 52
+> show settling
+> arm 1320
+1320 1 timer 1320
+> show tone
+> tone-up 2:52
+> arm 300000
+1400 1 tone 2 52
+> show opening
+> open 2:52:0 1901
+> arm 1901
+1410 1 opened 2 52 0
+1420 1 frame 2 52 0 160 speech
+> show hearing
+> arm 31420
+1790 1 frame 2 52 0 6080
+1800 1 finish 2 52 0
+> close 2:52:0 decode 6080
+> show decoding
+> arm 300000
+1900 1 words 2 52 0 parakeet 380 next
+> wipe 2:52:0
+> give 2:52:0 next
+> show waiting
+2001 1 continued 2 52 0 3 53
+> show answering
+2010 1 ended 3 53
+2020 1 drained 3 53
+> show settling
+> arm 2320
+2320 1 timer 2320
+> show tone
+> tone-up 3:53
+> arm 300000
+2400 1 tone 3 53
+> show opening
+> open 3:53:0 2901
+> arm 2901
+2410 1 opened 3 53 0
+2420 1 frame 3 53 0 160 speech
+> show hearing
+> arm 32420
+2790 1 frame 3 53 0 6080
+2800 1 finish 3 53 0
+> close 3:53:0 decode 6080
+> show decoding
+> arm 300000
+2900 1 words 3 53 0 parakeet 380 next
+> wipe 3:53:0
+> give 3:53:0 next
+> show waiting
+3001 1 continued 3 53 0 4 54
+> show answering
+3010 1 ended 4 54
+3020 1 drained 4 54
+> show settling
+> arm 3320
+3320 1 timer 3320
+> show tone
+> tone-up 4:54
+> arm 300000
+3400 1 tone 4 54
+> show opening
+> open 4:54:0 3901
+> arm 3901
+3410 1 opened 4 54 0
+3420 1 frame 4 54 0 160 speech
+> show hearing
+> arm 33420
+3790 1 frame 4 54 0 6080
+3800 1 finish 4 54 0
+> close 4:54:0 decode 6080
+> show decoding
+> arm 300000
+3900 1 words 4 54 0 parakeet 380 next
+> wipe 4:54:0
+> give 4:54:0 next
+> show waiting
+4001 1 continued 4 54 0 5 55
+> show answering
+4010 1 ended 5 55
+4020 1 drained 5 55
+> show settling
+> arm 4320
+4320 1 timer 4320
+> show tone
+> tone-up 5:55
+> arm 300000
+4400 1 tone 5 55
+> show opening
+> open 5:55:0 4901
+> arm 4901
+4410 1 opened 5 55 0
+4420 1 frame 5 55 0 160
+> show listening 12420
+> arm 12420
+12420 1 timer 12420
+> close 5:55:0 discard
+> wipe 5:55:0
+> tone-down
+> hide
+= 5/5 4 5 0..6080,0..6080,0..6080,0..6080,0..160 off
