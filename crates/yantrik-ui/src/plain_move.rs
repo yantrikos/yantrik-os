@@ -36,7 +36,7 @@ fn exactly<T>(parsed: Option<T>, shown: impl Fn(&T) -> String, text: &str) -> Op
     parsed.filter(|value| shown(value) == text)
 }
 
-fn day_words(day: NaiveDate, today: NaiveDate) -> String {
+pub(super) fn day_words(day: NaiveDate, today: NaiveDate) -> String {
     let format = if day.year() == today.year() { "%A, %-d %B" } else { "%A, %-d %B %Y" };
     day.format(format).to_string()
 }

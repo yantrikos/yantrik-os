@@ -494,6 +494,10 @@ class PlainLoop(Handler):
     def begin(self, turn: Turn, schemas: List[Dict[str, Any]]) -> None:
         """Before the first step, with the tool schemas."""
 
+    def _wait_for_calls(self, turn: Turn) -> bool:
+        """Whether a reply accompanying a tool call must stay out of the answer."""
+        return False
+
     def _hidden(self, sentence: str) -> str:
         """The group of tools to ask for, when this refusal is of a tool that was kept off the list."""
         return ""
@@ -1102,6 +1106,7 @@ class PlainLoop(Handler):
 
         self._on_trial = False          # it was taken: if going without was tried, that was it
         content = ""
+        wait_for_calls = bool(schemas) and self._wait_for_calls(turn)
         hold = call_as_text.Hold(lambda text: call_as_text.find(text, self._names, turn.text, self._seen), asked=call_as_text.asked_for(turn.text),
                                shown_before=self._written.shown)
         thoughts: List[str] = []
@@ -1189,7 +1194,7 @@ class PlainLoop(Handler):
                             content += piece
                             # A reply that begins like code is not shown before it is clear that it is no call (#2097).
                             piece = hold.feed(piece)
-                            if piece:
+                            if piece and not wait_for_calls:
                                 turn.emit(piece)
                     for call in (delta.get("tool_calls") or []):
                         span.tick("write")
@@ -1222,9 +1227,15 @@ class PlainLoop(Handler):
                 pass
 
         left = hold.end(content)
+        self._shown = hold.shown
+        if wait_for_calls:
+            # A provider may send the prose before the first tool delta.
+            # Keep the tool trace, but do not put its prediction in chat or history.
+            if pending or cut or turn.cancelled.is_set():
+                content = self._shown = ""
+            left = self._shown
         if left:
             turn.emit(left)
-        self._shown = hold.shown
         if self._answered_by and model != self._answered_by:
             self.budget = HISTORY_BUDGET_CHARS
             self._forget_thoughts(self.history)         # they were another model's, and so was a refusal of them

@@ -76,7 +76,7 @@ pub fn table(table: &mut Intents<Calendar>) {
                     .describe("YYYY-MM-DD, given with `title`")
                     .optional())
                 .arg(Param::text("time")
-                    .describe("HH:MM start with id, title and date. Omit for all-day")
+                    .describe("HH:MM start with title and date. Without an id exactly one event must match. Omit for all-day")
                     .optional()),
             |a| delete(a.raw(), false),
         )
@@ -112,7 +112,7 @@ pub fn table(table: &mut Intents<Calendar>) {
                 .describe("YYYY-MM-DD, given with `title`")
                 .optional())
             .arg(Param::text("time")
-                .describe("HH:MM start with id, title and date. Omit for all-day")
+                .describe("HH:MM start with title and date. Without an id exactly one event must match. Omit for all-day")
                 .optional()),
             |a| delete(a.raw(), true),
         )

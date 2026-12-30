@@ -85,7 +85,7 @@ const BEFORE: &[Golden] = &[
             ("id", "string", false, r#"The id the store gave the event — `add_event` answers with it and `describe` lists it for every event it shows"#),
             ("title", "string", false, r#"The exact title and date name an event. With an id they must match it"#),
             ("date", "string", false, r#"YYYY-MM-DD, given with `title`"#),
-            ("time", "string", false, r#"HH:MM start with id, title and date. Omit for all-day"#),
+            ("time", "string", false, r#"HH:MM start with title and date. Without an id exactly one event must match. Omit for all-day"#),
         ],
     },
     Golden {
@@ -96,7 +96,7 @@ const BEFORE: &[Golden] = &[
             ("id", "string", false, r#"The id the store gave the event — `add_event` answers with it and `describe` lists it, marked with whether this caller may delete it unasked"#),
             ("title", "string", false, r#"The exact title and date name an event. With an id they must match it"#),
             ("date", "string", false, r#"YYYY-MM-DD, given with `title`"#),
-            ("time", "string", false, r#"HH:MM start with id, title and date. Omit for all-day"#),
+            ("time", "string", false, r#"HH:MM start with title and date. Without an id exactly one event must match. Omit for all-day"#),
         ],
     },
     Golden {

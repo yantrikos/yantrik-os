@@ -350,6 +350,12 @@ class MindFront(PlainLoop):
         shown = getattr(self.tools, "shown", None)
         return None, shown(schemas) if shown is not None else schemas, None
 
+    def _wait_for_calls(self, turn: Turn) -> bool:
+        # A cancellation can need a choice or a press. Let the answer follow
+        # the result, even if the provider put "I removed it" before os_act.
+        return bool(re.search(r"\b(?:cancel(?:l?ed|l?ing)?|remove|delete|call(?:ed)? off)\b", turn.text, re.I)
+                    and re.search(r"\b(?:calendar|appointments?|meetings?|events?|visits?)\b", turn.text, re.I))
+
     def _hidden(self, sentence: str) -> str:
         refused = getattr(self.tools, "refused", None)
         return refused(sentence) if refused is not None else ""
