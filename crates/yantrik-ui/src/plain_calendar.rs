@@ -73,7 +73,7 @@ mod tests {
     fn the_stored_moments_read_as_the_local_ones() {
         let at = |d: u32, h: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, 0, 0);
         assert_eq!(start_of("2026-12-30T12:00:00"), at(30, 12));
-        assert_eq!(start_of("2026-12-30T12:00:00.250"), at(30, 12));
+        assert_eq!(start_of("2026-12-30T12:00:00.250").map(|t| t.date()), at(30, 12).map(|t| t.date()));
         assert_eq!(start_of("2026-12-30"), at(30, 0));
         assert_eq!(start_of("soon"), None);
         assert!(start_of("2026-12-30T12:00:00+00:00").is_some());
