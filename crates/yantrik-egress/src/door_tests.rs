@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::crawl::{Downloads, Pace};
 use crate::door::Door;
 use crate::ledger::Seen;
 use crate::policy::{Mode, Policy, Rule};
@@ -75,7 +76,7 @@ async fn start_on(name: &str, policy: Policy, net: fn() -> Option<Net>) -> Doors
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = listener.local_addr().unwrap();
         at.push(local);
-        tokio::spawn(proxy::serve(listener, Arc::new(Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: World { names } }), open.clone(), refusing.clone()));
+        tokio::spawn(proxy::serve(listener, Arc::new(Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: World { names }, downloads: Arc::new(Downloads::new(Pace::REAL)) }), open.clone(), refusing.clone()));
     }
     Doors { endpoint: at[0], public: at[1], state }
 }
@@ -388,7 +389,7 @@ fn a_connection_from_an_address_the_read_did_not_know_is_judged_again() {
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(Mutex::new(State::load(&dir)));
         state.lock().unwrap().policy = policy;
-        Proxy { state, serve_uid: 0, local: "127.0.0.1:0".parse().unwrap(), door: Door::Endpoint, net: watch.clone(), world: World { names } }
+        Proxy { state, serve_uid: 0, local: "127.0.0.1:0".parse().unwrap(), door: Door::Endpoint, net: watch.clone(), world: World { names }, downloads: Arc::new(Downloads::new(Pace::REAL)) }
     };
     let at = |a: &str| -> SocketAddr { a.parse().unwrap() };
     let (lo, new) = (Some("127.0.0.1".parse().unwrap()), Some("88.1.1.5".parse().unwrap()));
@@ -462,7 +463,7 @@ async fn refused_callers_holding_on_do_not_crowd_out_the_mind() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = listener.local_addr().unwrap();
         at.push(local);
-        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names } };
+        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names }, downloads: Arc::new(Downloads::new(Pace::REAL)) };
         tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone(), refusing.clone()));
     }
     // More refused callers than there are refusal places, each saying nothing and not hanging up.
@@ -494,7 +495,7 @@ async fn the_mind_is_served_with_the_shared_refusing_pool_full() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = listener.local_addr().unwrap();
         at.push(local);
-        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names } };
+        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names }, downloads: Arc::new(Downloads::new(Pace::REAL)) };
         tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone(), refusing.clone()));
     }
     // Refused callers, spread over the two doors that serve nobody, that fill the shared pool.

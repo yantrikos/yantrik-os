@@ -193,6 +193,13 @@ impl FakeCalendar {
                 if let Some(end) = p.end {
                     event.end = end;
                 }
+                if let Some(all_day) = p.is_all_day {
+                    // As the store: a timed event is made all-day only by a call that says the lead too (#332, #2153).
+                    if all_day && !event.is_all_day && p.reminder_minutes.is_none() {
+                        return Err(refuse(-32602, "making it all-day would silently stop the reminder"));
+                    }
+                    event.is_all_day = all_day;
+                }
                 if let Some(description) = p.description {
                     event.description = description;
                 }

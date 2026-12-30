@@ -506,3 +506,17 @@ fn open_app_holds_for_a_card_then_opens_for_a_mind_then_gates() {
     assert!(hold < for_mind, "hold_windows must come before open_for_mind");
     assert!(for_mind < gate, "open_for_mind must come before may_launch");
 }
+
+#[test]
+fn a_name_that_spells_a_dot_or_hides_a_character_is_refused_whatever_it_opens() {
+    let (_d, home) = home("odd");
+    for name in ["a%2e.html", "a%2Ehtml", "a\u{200b}.html", "a\u{202e}lmth.x", "a\u{7}.html"] {
+        std::fs::write(home.join(name), "x").unwrap();
+        let err = entry_verdict("~", name, &home).expect_err(name);
+        assert!(err.contains("not a name a mind may open"), "{name:?}: {err}");
+    }
+    for name in ["plain.html", "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}.txt", "I \u{2764}\u{fe0f} cats.html", "\u{1f469}\u{200d}\u{1f467}.png", "\u{915}\u{94d}\u{200d}\u{937}.html"] {
+        std::fs::write(home.join(name), "x").unwrap();
+        assert_eq!(entry_verdict("~", name, &home), Ok(()), "{name:?}");
+    }
+}

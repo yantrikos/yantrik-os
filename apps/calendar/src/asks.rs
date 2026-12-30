@@ -73,35 +73,44 @@ pub struct AddAsk {
     /// Email addresses of the people invited.
     pub attendees: Vec<String>,
     pub caller: Caller,
+    /// No `time` and no `all_day` was given, so it was made an all-day event and the answer says so.
+    pub no_time_given: bool,
 }
 
 impl AddAsk {
     pub fn parse(args: &Value, caller: Caller) -> Result<AddAsk, String> {
         let title = args["title"].as_str().unwrap_or_default().trim().to_string();
         let date = args["date"].as_str().unwrap_or_default().trim().to_string();
-        let all_day = args["all_day"].as_bool().unwrap_or(false);
+        let asked_all_day = args["all_day"].as_bool().unwrap_or(false);
         if title.is_empty() {
             return Err("`title` is empty".into());
         }
         looks_like_a_date(&date)?;
+        let duration_min = duration_arg(args)?;
+        let reminder_minutes = reminder_arg(args)?;
+        let (end_date, end_time) = (given(args, "end_date"), given(args, "end_time"));
+        // No time and no `all_day` is a day's event, not an error: "an errand for a party" has no hour,
+        // and refusing it cost the caller a step (#2153). A length, an end time or a reminder say it is
+        // at an hour, so without the hour those are still refused, as they were.
+        let no_time = args["time"].as_str().is_none_or(|t| t.trim().is_empty());
+        let says_hour = duration_min.is_some() || end_time.is_some() || reminder_minutes.is_some();
+        let no_time_given = !asked_all_day && no_time && !says_hour;
+        let all_day = asked_all_day || no_time_given;
         // Whether this call needed a `time` at all is decided here, not by the declaration:
         // `time` is optional on the surface because an all-day event has no clock to give, but a
         // timed one is nothing without it.
         let time = views::added_clock(args["time"].as_str(), all_day)?;
-        let duration_min = duration_arg(args)?;
         if all_day && duration_min.is_some() {
             return Err("an all-day event has no length to set; drop `duration_min` or drop \
                         `all_day`"
                 .into());
         }
-        let reminder_minutes = reminder_arg(args)?;
         if all_day && reminder_minutes.is_some() {
             return Err("an all-day event is never announced; drop `reminder_minutes` or drop \
                         `all_day`"
                 .into());
         }
         let notes = args["notes"].as_str().unwrap_or_default().to_string();
-        let (end_date, end_time) = (given(args, "end_date"), given(args, "end_time"));
         if let Some(end) = &end_date {
             looks_like_a_date(end).map_err(|_| format!("`end_date` should look like 2026-09-06, not `{end}`"))?;
         }
@@ -113,7 +122,7 @@ impl AddAsk {
         }
         let location = given(args, "location");
         let attendees = given(args, "attendees").map(|t| t.split([',', ';']).map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
-        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, end_date, end_time, location, attendees, caller })
+        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, end_date, end_time, location, attendees, caller, no_time_given })
     }
 }
 

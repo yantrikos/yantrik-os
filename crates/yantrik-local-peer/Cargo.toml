@@ -1,0 +1,10 @@
+[package]
+name = "yantrik-local-peer"
+version = "0.1.0"
+edition = "2021"
+description = "Who is on the other end of a loopback connection: the account that owns it, from the kernel's tables"
+
+[dependencies]
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }

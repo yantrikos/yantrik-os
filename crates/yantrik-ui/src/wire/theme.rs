@@ -327,9 +327,11 @@ pub fn wire(ui: &App) {
 }
 
 /// What `describe shell` says about themes.
-pub fn for_describe(current: &str) -> serde_json::Value {
+pub fn for_describe(current: &str, dark_on: bool) -> serde_json::Value {
     serde_json::json!({
         "current": current,
+        // Which of Dark and Light is on, and that both exist for every theme (#2153).
+        "style": crate::theme_style::reading(dark_on),
         "desk": find(current).map_or("lake", |t| t.desk.as_str()),
         "themes": all().iter().map(|t| serde_json::json!({
             "id": t.id, "name": t.name, "dark": t.dark, "accent": t.accent, "wallpaper": t.wallpaper, "desk": t.desk,
@@ -661,7 +663,7 @@ accent = "#000000"
     fn an_unknown_theme_is_an_error_that_names_the_choices() {
         assert!(find("no-such-place").is_none());
         assert_eq!(find_or_default("no-such-place").map(|t| t.id.as_str()), Some(DEFAULT), "an old settings file lands on the default");
-        let say = for_describe("lake");
+        let say = for_describe("lake", true);
         assert_eq!(say["current"], "lake");
         assert_eq!(say["themes"][0]["id"], "lake");
         assert_eq!(say["themes"].as_array().unwrap().len(), all().len());

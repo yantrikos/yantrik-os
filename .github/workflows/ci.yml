@@ -423,6 +423,8 @@ jobs:
           python3 deploy/yantrik-os/yos-mcp-selftest-conversation.py
           python3 deploy/yantrik-os/yos-mcp-selftest-describe-budget.py
           python3 deploy/yantrik-os/yos-mcp-selftest-names.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-unasked.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-raised.py
           python3 deploy/yantrik-os/yos-mcp-selftest-fast.py
           python3 deploy/yantrik-os/yos-mcp-selftest-fast-guard.py
 
@@ -448,6 +450,7 @@ jobs:
       # machine. This holds the request that starts it against the action the shell publishes.
       - name: yos starts an on-demand service when something asks for it
         run: python3 deploy/yantrik-os/yos-selftest.py && python3 deploy/yantrik-os/yos-readable-selftest.py
+          && python3 deploy/yantrik-os/yos-perception-door-selftest.py
 
       # Without a name of its own, every Mind on this OS spoke as its engine's stock persona:
       # "I am JARVIS, an extension of the user" was its first answer on the live instance.

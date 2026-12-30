@@ -26,6 +26,9 @@
 //! policy (what `yantrik-update mind-egress` asks).
 
 mod control;
+mod crawl;
+#[cfg(test)]
+mod crawl_tests;
 mod direct;
 mod door;
 #[cfg(test)]
@@ -33,7 +36,8 @@ mod door_tests;
 mod ledger;
 mod local;
 mod netlink;
-mod peer;
+// Who owns a loopback connection: shared with the shell's page server (#2153); the code is unchanged.
+use yantrik_local_peer as peer;
 mod policy;
 mod proxy;
 mod request;
@@ -203,11 +207,12 @@ async fn run() -> Result<(), String> {
     let open = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_OPEN));
     let refusing = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_REFUSING));
     let net = Arc::new(local::Watch::new(local::addresses, local::Watch::FRESH));
+    let downloads = Arc::new(crawl::Downloads::new(crawl::Pace::REAL));
     let mut doors = Vec::new();
     for (addr, door) in [(listen, door::Door::Endpoint), (public_listen, door::Door::Public)] {
         let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("{addr}: {e}"))?;
         let local = listener.local_addr().map_err(|e| e.to_string())?;
-        doors.push((listener, Arc::new(proxy::Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: proxy::World::REAL })));
+        doors.push((listener, Arc::new(proxy::Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: proxy::World::REAL, downloads: downloads.clone() })));
     }
     let (public, endpoint) = (doors.pop().ok_or("no public door")?, doors.pop().ok_or("no endpoint door")?);
     tokio::join!(proxy::serve(endpoint.0, endpoint.1, open.clone(), refusing.clone()), proxy::serve(public.0, public.1, open, refusing));

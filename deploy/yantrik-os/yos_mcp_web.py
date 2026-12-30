@@ -46,6 +46,16 @@ def browser_is_silent(action, inner):
     return False
 
 
+def show_hint(url):
+    """One line for a local file given to `go`: the page opens in the mind's own browser, and the
+    person sees it only through `files_open`, in a turn they started. Empty for any other address."""
+    u = str(url or "").strip().lower()
+    if not (u.startswith("~/") or u.startswith("/") or u.startswith("file:")):
+        return ""
+    return ("This is your own browser; to show the page to the person, who asked to see it in their own turn, "
+            "use files_open with its path.")
+
+
 def web_ref(ref):
     """`12`, `e12` or `[e12]` as the ref the browser hands out."""
     r = str(ref if ref is not None else "").strip().strip("[]")

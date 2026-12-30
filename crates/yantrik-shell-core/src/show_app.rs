@@ -92,8 +92,9 @@ fn find<'a>(name: &str, installed: &'a [DesktopEntry]) -> Option<&'a DesktopEntr
     })
 }
 
-/// Whether `show_to_person` may open `name` now. `Err` is a sentence a Mind relays to the person.
-pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
+/// The checks every person-asked show shares, an app or a file: the lock, Private mode, a turn the
+/// person started, and the few a turn may show. `Err` is a sentence a Mind relays to the person.
+pub fn gate(s: &Situation) -> Result<(), String> {
     // The checks run from the one that needs no input of the caller's to the ones that do.
     if s.locked {
         return Err("The desktop is locked, so nothing was opened.".into());
@@ -108,9 +109,15 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     }
     if s.shown_this_turn >= MAX_PER_TURN {
         return Err(format!(
-            "{MAX_PER_TURN} apps have already been opened in this turn, which is the most; nothing more was opened."
+            "{MAX_PER_TURN} things have already been shown in this turn, which is the most; nothing more was opened."
         ));
     }
+    Ok(())
+}
+
+/// Whether `show_to_person` may open `name` now. `Err` is a sentence a Mind relays to the person.
+pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
+    gate(s)?;
     let Some(entry) = find(name, s.installed) else {
         return Err(format!("`{}` is not installed on this machine, so nothing was opened.", name.trim()));
     };
@@ -229,6 +236,14 @@ mod tests {
         let apps = [entry("yantrik-notes", "Notes")];
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN - 1, ..base(&apps) }).is_ok());
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..base(&apps) }).is_err());
+    }
+
+    #[test]
+    fn the_limit_of_a_turn_counts_things_not_apps() {
+        let apps = [entry("yantrik-notes", "Notes")];
+        let full = Situation { shown_this_turn: MAX_PER_TURN, ..base(&apps) };
+        let said = gate(&full).unwrap_err();
+        assert!(said.contains("things") && !said.contains("apps"), "{said}");
     }
 
     #[test]

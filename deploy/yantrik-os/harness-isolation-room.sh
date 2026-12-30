@@ -349,6 +349,21 @@ hi_person_gateway_back() { # <name> <owner> <home>
     || { printf 'its lock names process %s, which is not this unit'"'"'s' "$pid"; return 1; }
 }
 
+# The proofs. They end with 4 when all that is missing is the desktop's word, because it is locked: after an
+# update it is, until somebody signs in, and that is when a move runs by itself, so each was undone (#2161).
+# Nothing else would then notice a gateway that dies and is started again and again, so systemd is asked.
+hi_prove() { # <name>
+  local proved=0 unit restarts; unit="$(hi_unit "$1")"
+  restarts="$(systemctl show -p NRestarts --value "$unit" 2>/dev/null)"
+  hi_run_installer "$1" prove 200 || proved=$?
+  [ "$proved" = 4 ] || return "$proved"
+  if ! systemctl is-active --quiet "$unit" 2>/dev/null || [ -z "$restarts" ] || [ "$(systemctl show -p NRestarts --value "$unit" 2>/dev/null)" != "$restarts" ]; then
+    warn "$unit did not stay up while it was checked (journalctl -u $unit)"
+    return 1
+  fi
+  info "$1 runs and remembers. The desktop is locked, so its model and whether it reaches the desktop were not checked: Settings, under Minds, shows that once you have signed in"
+}
+
 # A failed install puts the person's own Hermes back as it was: the system unit off (unless it had
 # already moved: then its working gateway is left alone), the unfinished copy removed (before the
 # gateway is started, which needs the room), the failure noted, the person's gateway started again if

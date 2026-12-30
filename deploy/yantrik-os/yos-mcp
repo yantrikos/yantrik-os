@@ -45,9 +45,9 @@ sys.dont_write_bytecode = True
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_BYTES  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
-from yos_mcp_kind import facts, by_kind  # noqa: E402
+from yos_mcp_kind import facts, by_kind, raised, raised_level, raised_purpose  # noqa: E402
 from yos_web import _fenced_text  # noqa: E402
-from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, web_ref  # noqa: E402
+from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, show_hint, web_ref  # noqa: E402
 
 # How `yos` ends when it made no call because the app it is for is starting (try again) or could
 # not be started (deploy/yantrik-os/yos: EX_STARTING, EX_NOT_STARTED).
@@ -1151,9 +1151,17 @@ def offered():
     itself, each time; with none the desktop refuses. The rest of an agent's tools wait for #2137: the shell does not yet hold a
     gateway's commands and helpers to the turn, the role and the phone rules of the conversation they answer."""
     refresh_agent_token()
+    tools = [t for t in TOOLS if t["name"] != "os_perception" or perception_on_door()]
     if AGENT_TOKEN:
-        return TOOLS + AGENT_TOOLS
-    return TOOLS + ([t for t in AGENT_TOOLS if t.get("web")] if _TOKEN_SOCK else [])
+        return tools + AGENT_TOOLS
+    return tools + ([t for t in AGENT_TOOLS if t.get("web")] if _TOKEN_SOCK else [])
+
+
+def perception_on_door():
+    """Whether `os_perception` can work for this bridge. A mind at the mind door (`YANTRIK_MIND_RUN`) reaches
+    only what the door holds, and perception is left off it on purpose, so the tool is not offered there (#2153)."""
+    door = os.environ.get("YANTRIK_MIND_RUN", "").strip()
+    return not door or os.path.exists(os.path.join(door, "perception.sock"))
 
 
 def listing(tool):
@@ -1536,7 +1544,9 @@ def run_browser_tool(tool, args):
     inner = {k: v for k, v in tool["browser_args"](args).items() if v is not None}
     act = {"app": "browser", "action": action, "args": inner}
     full = dict(BY_NAME["os_act"], argv=lambda a: ["act", a["app"], a["action"], "--args-stdin", "--full"])
-    return run_tool(full, act, present=present_browser)
+    text, is_error = run_tool(full, act, present=present_browser)[:2]
+    hint = show_hint(inner.get("url")) if action == "go" and not is_error else ""
+    return (text + "\n" + hint if hint else text), is_error
 
 
 def browser_args(args):
@@ -2964,7 +2974,7 @@ def action_detail(app, action):
     the most actions.
     """
     _LOCAL.start_deadline = time.time() + START_BOUND
-    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = set(), None, ""
+    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface, _LOCAL.raised = set(), None, "", {}
     p = yos(["describe", app, "--for-act"], FOR_ACT_TIMEOUT)
     if p is not None and p.returncode in (EX_STARTING, EX_NOT_STARTED):
         # The app is a Yantrik app the desktop is starting, or could not start: the act is dropped
@@ -2988,6 +2998,7 @@ def action_detail(app, action):
     lines = (p.stdout or "").split("\n")
     # The take-backs the app publishes (#1554) and the kind each action declares (#1576): the lines `yos` printed last.
     _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = facts(p.stdout)
+    _LOCAL.raised = raised(p.stdout)  # calls that name a page for the browser are graded higher (#2153)
     offered = re.findall(r"^  act: ([A-Za-z0-9_]+)\(", p.stdout or "", re.M)
     if offered:
         ungraded_because(app, action,
@@ -3722,6 +3733,11 @@ def _guard_act(args, wire=None):
 
     _LOCAL.started = None
     level, purpose = action_detail(wire, action)
+    if level is not None:
+        # What the call names, read as `yos` will receive it, in any argument (#2153): a page is graded higher and may leave.
+        named = browser_args(args)
+        level = raised_level(getattr(_LOCAL, "raised", None), action, named, level)
+        purpose = raised_purpose(getattr(_LOCAL, "raised", None), action, named, purpose)
     if level is None:
         if getattr(_LOCAL, "started", None) is not None:
             return _LOCAL.started, None, None, None
@@ -3889,14 +3905,7 @@ def _guard_act(args, wire=None):
             "args_json": bound,
             "requester": requester_name(state),
         }
-        note = ("Nobody was asked about this. The desktop is in `%s` mode%s, so it ran straight "
-                "away; in `ask` mode this would have put a card in front of the person. It has "
-                "been written into the machine's record of unasked actions, which they can read "
-                "from the mode chip in the status bar. Report it as something you did, not as "
-                "something you were permitted."
-                % (mode, " and they have allowed %s.%s for this session" % (app, action)
-                   if covered else " and this machine's administrator allows %s.%s without a "
-                   "card" % (app, action) if by_standing else ""))
+        note = unasked_note(mode, covered, by_standing, app, action)
         return None, join(unreadable, note), audit, None
 
     # Why there is a card at all, when the mode the person chose would otherwise have run this: asked of
@@ -4647,6 +4656,48 @@ def policy_answer(refusal):
     the text because minds, graders and the self-test already look for it.
     """
     return "REFUSED — nothing was run. refused: " + refusal
+
+
+# The notice before an unasked act's answer (#2153). It is four lines, and in Bypass every act of a turn carried it. The bridge
+# cannot see the person's turn from here, so a turn is what it can see: calls close together, in one scope (`_SCOPE`, which the
+# desktop moves with the conversation). The first call of one gets the whole notice; the rest, one short line. A pause longer
+# than the gap, or another scope, begins a turn again, so the mistake it can make is a whole notice too many and never a
+# first one missing.
+UNASKED_TURN_GAP = 90.0
+_UNASKED_TURN = {"at": None, "scope": None}
+_UNASKED_LOCK = threading.Lock()
+
+
+def unasked_note(mode, covered, by_standing, app, action, now=None, scope=None):
+    """What an act that ran without a card tells the mind: in full the first time in a turn, one line after."""
+    now = time.monotonic() if now is None else now
+    if scope is None:
+        # The scope this bridge holds is as old as its last taint read; where it is about to say "short", the desktop is
+        # asked once more which conversation and turn this is, so a new one within the gap is whole again. What that read
+        # leaves in the call's own state is put back: it decides nothing else.
+        with _UNASKED_LOCK:
+            soon = _UNASKED_TURN["at"] is not None and 0 <= now - _UNASKED_TURN["at"] <= UNASKED_TURN_GAP
+        if soon:
+            kept = (getattr(_CALL, "unread", False), getattr(_CALL, "allowed", False))
+            try:
+                sync_scope()
+            finally:
+                _CALL.unread, _CALL.allowed = kept
+        scope = _SCOPE["id"]
+    with _UNASKED_LOCK:
+        again = (_UNASKED_TURN["at"] is not None and _UNASKED_TURN["scope"] == scope
+                 and 0 <= now - _UNASKED_TURN["at"] <= UNASKED_TURN_GAP)
+        _UNASKED_TURN["at"], _UNASKED_TURN["scope"] = now, scope
+    allowed = (" and they have allowed %s.%s for this session" % (app, action) if covered
+               else " and this machine's administrator allows %s.%s without a card" % (app, action) if by_standing else "")
+    if again:
+        return ("Nobody was asked about this either: the desktop is in `%s` mode%s; it is in the machine's record of unasked "
+                "actions. Report it as something you did." % (mode, allowed))
+    return ("Nobody was asked about this. The desktop is in `%s` mode%s, so it ran straight "
+            "away; in `ask` mode this would have put a card in front of the person. It has "
+            "been written into the machine's record of unasked actions, which they can read "
+            "from the mode chip in the status bar. Report it as something you did, not as "
+            "something you were permitted." % (mode, allowed))
 
 
 def prefix(note, text):
