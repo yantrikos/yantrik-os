@@ -37,3 +37,13 @@ pub const ANSWERS: [&str; 3] = ["Yes, from now on", "Only this time", "No, use t
 pub fn question_due(consent: Consent) -> bool {
     consent == Consent::Unasked
 }
+
+/// The name of a place of a search as the card and the receipt say it: with what a search costs beside it, when it costs.
+pub fn place_label(name: &str) -> String {
+    if name == crate::account_search_claude::NAME {
+        let cents = cents_per_search();
+        format!("{name} (about {cents} cent{} a search)", if cents == 1 { "" } else { "s" })
+    } else {
+        name.to_string()
+    }
+}

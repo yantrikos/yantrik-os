@@ -33,6 +33,28 @@ pub(crate) fn sharing(account: &Account, consent: &consent::Consent) -> Sharing 
     consent.sharing_for(account)
 }
 
+impl ShellAccounts {
+    /// The accounts at Anthropic's own address that the person shares with and whose key is within reach, each with the cheapest of its own
+    /// models that takes the search tool (an account whose list has none is refused, in words).
+    fn claude_search_accounts(&self) -> Vec<Result<Target, Refusal>> {
+        let listed = ai_accounts::catalogue();
+        ai_accounts::accounts()
+            .iter()
+            .filter(|a| a.provider_type == "anthropic")
+            .map(|a| {
+                let models: Vec<String> = listed.models().filter(|m| m.account == a.id).map(|m| m.model.clone()).collect();
+                let model = yantrik_gateway::account_search_claude::pick_model(&models).unwrap_or_default();
+                let target = yantrik_gateway::Accounts::target(self, &a.id, &model)?;
+                if target.sharing != Sharing::Share || target.unasked {
+                    return Err(yantrik_gateway::policy::not_shared(&target.provider));
+                }
+                // Only Anthropic's own address gets the key, and the card says "Claude" whatever the person called the account.
+                yantrik_gateway::account_search_claude::as_claude(target)
+            })
+            .collect()
+    }
+}
+
 impl yantrik_gateway::Accounts for ShellAccounts {
     fn provider_retry(&self, offer: yantrik_gateway::server::ProviderOffer<'_>) -> Option<bool> {
         crate::wire::harness::host()?.wait_for_model_retry(
@@ -218,6 +240,23 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             }
         }
         Err(why.unwrap_or_else(|| Refusal::new(404, "no_search_account", "No Groq account of yours does a search for this desktop.")))
+    }
+
+    /// Every account whose search the shell may use: the Groq one of step 1, and the person's Claude accounts (#2121, step 2), each the
+    /// target of its search. The gateway puts the free one first, and the one that costs money only when the person has said so.
+    fn search_accounts(&self) -> Vec<Result<Target, Refusal>> {
+        let claude = self.claude_search_accounts();
+        let groq = self.search_account();
+        // A refusal "no Groq account" says nothing when there are Claude accounts to try.
+        if claude.is_empty() || groq.is_ok() {
+            std::iter::once(groq).chain(claude).collect()
+        } else {
+            claude
+        }
+    }
+
+    fn search_consent(&self, account: &str) -> yantrik_gateway::account_search_price::Consent {
+        ai_accounts::search_paid::answer(&ai_accounts::search_paid::path(), account)
     }
 
     fn room(&self, account: &str, model: &str) -> yantrik_gateway::Room {

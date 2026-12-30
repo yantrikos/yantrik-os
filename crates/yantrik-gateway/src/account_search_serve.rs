@@ -61,9 +61,15 @@ impl Gateway {
         self.search_pick().map(|t| t.provider)
     }
 
-    /// Whether the search that would be made is one that costs money, and the person has not yet answered the question of it (#2121, step 2).
+    /// The account whose question of a search that costs money is to be put to the person before the next search: the search that would be
+    /// made is that account's, and the person has not answered it yet (#2121, step 2).
+    pub fn search_question(&self) -> Option<String> {
+        self.search_pick().filter(|t| t.provider == claude::NAME && price::question_due(self.accounts.search_consent(&t.account))).map(|t| t.account)
+    }
+
+    /// Whether [`Self::search_question`] has an account.
     pub fn search_asks(&self) -> bool {
-        self.search_pick().is_some_and(|t| t.provider == claude::NAME && price::question_due(self.accounts.search_consent(&t.account)))
+        self.search_question().is_some()
     }
 
     fn search_pick(&self) -> Option<Target> {

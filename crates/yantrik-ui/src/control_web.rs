@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
-use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, Found, PageText, Place, Words};
+use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, with_way_out, Found, PageText, Place, Words};
 
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
@@ -358,9 +358,22 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
     let desk = DESK.mind().map_err(str::to_string)?;
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
     let card = search_card(&words, &place);
+    // A search that costs money asks once, before the first one, in every mode (it is about money): on the screen beside the card.
+    let question = matches!(place, Place::Account(_)).then(crate::gateway::paid_card::due).flatten();
     let id = raise(&c, SEARCH_QUESTION, SEARCH_QUESTION_PURPOSE, &card, ui)?;
     let work = move || {
         let (_desk, _asking) = (desk, asking);
+        let mut place = place;
+        let mut paid = false;
+        if let Some(question) = &question {
+            // Nothing is sent to that account before the person has answered. A "No" is kept, and the engines the card named are asked.
+            let Some(answer) = question.wait(&*still_wanted(&c)) else { return Err(STOPPED.to_string()) };
+            question.settle(answer).map_err(|why| format!("your answer could not be kept ({why}). Nothing was sent."))?;
+            match answer {
+                crate::gateway::paid_card::Answer::No => place = Place::Browser,
+                _ => paid = true,
+            }
+        }
         if let Some(id) = &id {
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
@@ -374,9 +387,10 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
         let (asked, at) = (words.clone(), place.clone());
         send_search(&c, &words, &place, allowed, move |wanted| match (&at, &unstarted) {
             // The account's own search first; the engines only when the card said so (`web_place::search_in_account`).
-            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, wanted),
-            (_, None) => search(&asked, &at, wanted),
-            (_, Some(said)) => search_unstarted(&asked, &at, wanted, said),
+            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, paid, wanted),
+            // With no account that can search, the engines' bot check names a way out (`with_way_out`); none is taken to get past it.
+            (_, None) => with_way_out(&at, search(&asked, &at, wanted)),
+            (_, Some(said)) => with_way_out(&at, search_unstarted(&asked, &at, wanted, said)),
         })
     };
     agent_asks::off_the_ui_thread(work)

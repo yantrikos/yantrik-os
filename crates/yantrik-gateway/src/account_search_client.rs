@@ -20,8 +20,19 @@ pub fn ask(token: &str, words: &str, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>
     ask_at(crate::ADDR, token, words, WITHIN, stop)
 }
 
+/// [`ask`], saying that the person has answered "Only this time" to the question of a search that costs money (`paid`).
+pub fn ask_paid(token: &str, words: &str, paid: bool, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+    ask_at_paid(crate::ADDR, token, words, paid, WITHIN, stop)
+}
+
 /// [`ask`] at `addr` (a test serves a gateway on a port of its own).
 pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+    ask_at_paid(addr, token, words, false, within, stop)
+}
+
+/// [`ask_at`] with `paid`: sent as `"paid": true` only when it is, so that a search that costs nothing leaves as it always did.
+pub fn ask_at_paid(addr: &str, token: &str, words: &str, paid: bool, within: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+    let body = if paid { json!({ "words": words, "paid": true }) } else { json!({ "words": words }) };
     let cut = std::sync::Arc::new(yantrik_ml::CutFlag::default());
     let config = ureq::config::Config::builder()
         .timeout_global(Some(within))
@@ -42,7 +53,7 @@ pub fn ask_at(addr: &str, token: &str, words: &str, within: Duration, stop: &dyn
                 .post(&format!("http://{addr}/v1/search"))
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
-                .send(json!({ "words": words }).to_string().as_bytes())
+                .send(body.to_string().as_bytes())
                 .map(|response| {
                     let status = response.status().as_u16();
                     let mut body = Vec::new();

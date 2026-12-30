@@ -50,10 +50,13 @@ fn web_question(card: &Card) -> Option<(String, String)> {
         (SEARCH_QUESTION, SEARCH_QUESTION_PURPOSE) => {
             let place = field(first, "goes_to")?;
             let words = field(second, "words")?;
+            // A place that costs money says so beside its name (`place_label`): the same words as the card's own.
+            let claude = format!("{}, or DuckDuckGo and Google if that fails", yantrik_gateway::account_search_price::place_label("Claude"));
             let destination = match place.as_str() {
-                "DuckDuckGo, and Google if that fails" => "DuckDuckGo, or to Google if that fails",
-                "Groq, or DuckDuckGo and Google if that fails" => "Groq, or to DuckDuckGo and Google if that fails",
-                "your SearXNG" => "your SearXNG",
+                "DuckDuckGo, and Google if that fails" => "DuckDuckGo, or to Google if that fails".to_string(),
+                "Groq, or DuckDuckGo and Google if that fails" => "Groq, or to DuckDuckGo and Google if that fails".to_string(),
+                "your SearXNG" => "your SearXNG".to_string(),
+                p if p == claude => format!("{}, or to DuckDuckGo and Google if that fails", yantrik_gateway::account_search_price::place_label("Claude")),
                 _ => return None,
             };
             Some((

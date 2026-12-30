@@ -372,6 +372,12 @@ fn the_price_stands_in_one_place_with_its_date_and_the_question_says_it() {
 }
 
 #[test]
+fn the_card_and_the_receipt_say_what_a_search_costs_beside_the_name_when_it_costs() {
+    assert_eq!(price::place_label("Claude"), "Claude (about 1 cent a search)");
+    assert_eq!(price::place_label("Groq"), "Groq");
+}
+
+#[test]
 fn the_question_comes_once_per_account_in_every_mode_and_never_without_the_price() {
     assert!(price::question_due(Consent::Unasked));
     assert!(!price::question_due(Consent::Always));

@@ -12,6 +12,7 @@ pub(crate) mod accounts;
 pub(crate) mod auto;
 pub(crate) mod card;
 pub(crate) mod forwards;
+pub(crate) mod paid_card;
 pub(crate) mod search;
 mod windows;
 
