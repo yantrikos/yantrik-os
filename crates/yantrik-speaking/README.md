@@ -18,7 +18,7 @@ read-only mounts are added:
 
 - `/opt/yantrik/lib/hearing` as `/hearing`: `libonnxruntime.so`, which the
   hearing worker brings.
-- `/opt/yantrik/models/kokoro` as `/model`: `model_quantized.onnx` and
+- `/opt/yantrik/models/kokoro` as `/model`: `model_uint8.onnx` and
   `voices/af_heart.bin` (`onnx-community/Kokoro-82M-v1.0-ONNX`).
 
 The program itself is `/usr/lib/yantrik/yantrik-speaking`, in the system that

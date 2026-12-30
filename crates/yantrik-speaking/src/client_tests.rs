@@ -146,7 +146,7 @@ fn the_sealed_command_mounts_only_the_runtime_and_the_model_read_only_and_keeps_
 }
 
 #[test]
-#[ignore = "needs the built worker in $SPEAKING_FIXTURE/usr-lib (installed as /usr/lib/yantrik/yantrik-speaking), libonnxruntime.so in runtime/, model_quantized.onnx and voices/af_heart.bin in kokoro/, espeak-ng and bubblewrap"]
+#[ignore = "needs the built worker in $SPEAKING_FIXTURE/usr-lib (installed as /usr/lib/yantrik/yantrik-speaking), libonnxruntime.so in runtime/, model_uint8.onnx and voices/af_heart.bin in kokoro/, espeak-ng and bubblewrap"]
 fn sealed_native_says_a_sentence_and_the_next_while_the_first_plays() {
     use std::os::fd::AsRawFd;
     let root = std::path::PathBuf::from(std::env::var_os("SPEAKING_FIXTURE").unwrap());

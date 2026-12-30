@@ -116,7 +116,7 @@ fn settings_names_the_voice_that_speaks_and_has_try_it() {
 fn the_natural_voices_files_and_the_models_are_read_only_places_of_the_image() {
     let voice = include_str!("aloud_voice.rs");
     let files = between(voice, "const NATURAL_FILES", "];");
-    for path in ["/opt/yantrik/models/kokoro/model_quantized.onnx", "/opt/yantrik/models/kokoro/voices/af_heart.bin", "/opt/yantrik/lib/hearing/libonnxruntime.so", "/usr/lib/yantrik/yantrik-speaking", "/usr/bin/espeak-ng"] {
+    for path in ["/opt/yantrik/models/kokoro/model_uint8.onnx", "/opt/yantrik/models/kokoro/voices/af_heart.bin", "/opt/yantrik/lib/hearing/libonnxruntime.so", "/usr/lib/yantrik/yantrik-speaking", "/usr/bin/espeak-ng"] {
         assert!(files.contains(path), "{path}");
     }
     let cargo = include_str!("../Cargo.toml");

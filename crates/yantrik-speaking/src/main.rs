@@ -25,7 +25,7 @@ fn run() -> Result<(), Error> {
     }
     let input = io::stdin().as_fd().try_clone_to_owned().map_err(|_| Error::Stopped)?;
     let output = io::stdout().as_fd().try_clone_to_owned().map_err(|_| Error::Stopped)?;
-    let mut model = engine::Kokoro::load(Path::new("/hearing/libonnxruntime.so"), Path::new("/model/model_quantized.onnx")).map_err(|_| Error::Unavailable)?;
+    let mut model = engine::Kokoro::load(Path::new("/hearing/libonnxruntime.so"), Path::new("/model/model_uint8.onnx")).map_err(|_| Error::Unavailable)?;
     let style = engine::load_style(Path::new("/model/voices/af_heart.bin")).map_err(|_| Error::Unavailable)?;
     server::serve(std::fs::File::from(input), std::fs::File::from(output), |text| speak::speak(text, &Espeak, &style, &mut model))
 }
