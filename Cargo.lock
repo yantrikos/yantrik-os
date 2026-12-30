@@ -11665,6 +11665,7 @@ dependencies = [
  "libc",
  "thiserror 2.0.18",
  "yantrik-sandbox",
+ "yantrik-sealed-pipe",
  "zeroize",
 ]
 
@@ -12092,6 +12093,13 @@ dependencies = [
  "chrono",
  "serde_json",
  "yantrik-trip",
+]
+
+[[package]]
+name = "yantrik-sealed-pipe"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -113,6 +113,7 @@ members = [
     "crates/yantrik-agent-terminal",
     "crates/yantrik-sandbox",
     "crates/yantrik-hearing",
+    "crates/yantrik-sealed-pipe",
     "crates/yantrik-nested-labwc",
     "crates/yantrik-door",
     # The surface SDK's example, template and guide samples (docs/sdk): built and tested with
@@ -231,6 +232,7 @@ yantrik-harness = { path = "crates/yantrik-harness" }
 yantrik-gateway = { path = "crates/yantrik-gateway" }
 yantrik-agent-terminal = { path = "crates/yantrik-agent-terminal" }
 yantrik-sandbox = { path = "crates/yantrik-sandbox" }
+yantrik-sealed-pipe = { path = "crates/yantrik-sealed-pipe" }
 yantrik-nested-labwc = { path = "crates/yantrik-nested-labwc" }
 yantrik-door = { path = "crates/yantrik-door" }
 yantrik-companion-core = { path = "crates/yantrik-companion-core" }
