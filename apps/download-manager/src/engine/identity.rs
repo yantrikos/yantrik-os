@@ -136,7 +136,7 @@ impl Engine {
             Removal::Removed => true,
             Removal::Kept => false,
             Removal::Recovered(at) => {
-                tracing::warn!(from = %path.display(), kept = %at.display(), "a file that is not the download's was set aside and kept");
+                tracing::warn!("a file that is not the download's was set aside and kept");
                 self.set_notice(format!(
                     "{} is not the file this download made, so it was not deleted. It is kept at {}",
                     path.display(),

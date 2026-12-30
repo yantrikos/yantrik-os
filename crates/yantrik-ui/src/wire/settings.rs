@@ -899,10 +899,10 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     }
                     persist(&s);
                     crate::lock_wallpaper::refresh(&wp);
-                    tracing::info!(wallpaper = %wp, "Wallpaper changed (custom image)");
+                    tracing::info!("Wallpaper changed (custom image)");
                 }
                 Err(e) => {
-                    tracing::warn!(path = %wp, error = %e, "Failed to load wallpaper image");
+                    tracing::warn!(error = %e, "Failed to load wallpaper image");
                     if let Ok(saved) = s.lock() {
                         ui.set_wallpaper_path(saved.wallpaper.clone().into());
                     }
@@ -910,7 +910,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
             }
         } else {
-            tracing::warn!(path = %wp, "Wallpaper file not found");
+            tracing::warn!("Wallpaper file not found");
             if let Ok(saved) = s.lock() {
                 ui.set_wallpaper_path(saved.wallpaper.clone().into());
             }
@@ -933,7 +933,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
         persist(&s);
         bridge.rename_user(name.clone());
-        tracing::info!(user_name = %name, "User renamed");
+        tracing::info!("User renamed");
     });
 
     // Rename companion

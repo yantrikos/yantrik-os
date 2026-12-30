@@ -624,7 +624,7 @@ fn run_headless_think_cycle(
 
         let gate_suppressed = matches!(gate_result, yantrik_companion::synthesis_gate::GateDecision::Suppress { .. });
         if let yantrik_companion::synthesis_gate::GateDecision::Suppress { ref reason } = gate_result {
-            tracing::info!(reason = %reason, text = msg.text, "Synthesis Gate suppressed proactive message");
+            tracing::info!(reason = %reason, len = msg.text.chars().count(), "Synthesis Gate suppressed proactive message");
             companion.record_suppressed_urge(&delivery_key, reason);
         }
 
@@ -634,7 +634,7 @@ fn run_headless_think_cycle(
             // Already logged
         } else {
             tracing::info!(
-                text = msg.text,
+                len = msg.text.chars().count(),
                 urges = ?msg.urge_ids,
                 daily_count = companion.daily_proactive_count,
                 "Delivering proactive message"

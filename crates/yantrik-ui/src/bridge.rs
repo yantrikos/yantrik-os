@@ -1505,7 +1505,7 @@ fn worker_loop(
                     text
                 };
 
-                tracing::info!(text = %text, "Processing message");
+                tracing::info!(len = text.chars().count(), "Processing message");
                 // Emit user message event
                 let msg_trace = if !is_system_generated {
                     event_bus.emit(
@@ -1947,7 +1947,7 @@ fn worker_loop(
                 // Poll background tasks — returns notifications for completed tasks
                 let bg_notifications = companion.poll_background_tasks();
                 for notif in &bg_notifications {
-                    tracing::info!(text = %notif, "Background task completed — sending notification");
+                    tracing::info!(len = notif.chars().count(), "Background task completed — sending notification");
                     let text = notif.clone();
                     let weak = ui_weak.clone();
                     let notif_text = if notif.len() > 100 {
@@ -2088,7 +2088,7 @@ fn worker_loop(
                     ) {
                         tracing::warn!(error = %e, "Failed to record system issue");
                     } else {
-                        tracing::info!(text = %safe, "System issue recorded to memory");
+                        tracing::info!(len = safe.chars().count(), "System issue recorded to memory");
                     }
                 }
             }
@@ -3105,7 +3105,7 @@ fn worker_loop(
             }
             Ok(CompanionCommand::RenameUser { name }) => {
                 companion.config.user_name = name.clone();
-                tracing::info!(user_name = %name, "User renamed at runtime");
+                tracing::info!("User renamed at runtime");
             }
             Ok(CompanionCommand::MailSenseAsk) => {
                 crate::mail_tick::on_worker_turn(&companion.db.conn());

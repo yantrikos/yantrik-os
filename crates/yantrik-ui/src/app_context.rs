@@ -120,15 +120,15 @@ impl AppContext {
                     match slint::Image::load_from_path(path) {
                         Ok(img) => {
                             ui.set_wallpaper_image(img);
-                            tracing::info!(wallpaper = %wp, "Restored custom wallpaper");
+                            tracing::info!("Restored custom wallpaper");
                         }
                         Err(e) => {
-                            tracing::warn!(path = %wp, error = %e, "Failed to restore wallpaper image, clearing");
+                            tracing::warn!(error = %e, "Failed to restore wallpaper image, clearing");
                             ui.set_wallpaper_path("".into());
                         }
                     }
                 } else {
-                    tracing::warn!(path = %wp, "Saved wallpaper file not found, clearing");
+                    tracing::warn!("Saved wallpaper file not found, clearing");
                     ui.set_wallpaper_path("".into());
                 }
             } else {
@@ -337,9 +337,8 @@ impl AppContext {
                 crate::channels::from_phone(text, context, policy.max_reply_length, asker, outbox)
             }),
             // Brain callback: record events for cross-platform memory
-            Box::new(move |sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
+            Box::new(move |_sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
                 tracing::debug!(
-                    sender = sender_name,
                     provider,
                     content_type,
                     "Chat brain: recording event"

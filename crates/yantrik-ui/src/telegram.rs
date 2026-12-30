@@ -155,7 +155,7 @@ fn poller_loop(
                     }
 
                     tracing::info!(
-                        text = %update.text,
+                        len = update.text.chars().count(),
                         chat_id = %update.chat_id,
                         "Telegram inbound message"
                     );

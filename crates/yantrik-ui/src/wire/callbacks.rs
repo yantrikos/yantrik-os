@@ -379,7 +379,7 @@ fn wire_file_open(ui: &App, ctx: &AppContext) {
             let expanded = filebrowser::expand_home(&current);
             expanded.join(&name_str)
         };
-        tracing::info!(path = %full.display(), "Opening file");
+        tracing::info!("Opening file");
 
         // One rule picks the app and one module launches it, so this double-click, an
         // "Open with" row and the control surface's `files_open` cannot drift apart (#233).
