@@ -199,7 +199,7 @@ mod tests {
         let served = launch.find("page_place::shared().show(").expect("a page is served");
         let counted = launch.find("note_shown(").unwrap();
         assert!(served < counted, "a show that was refused is not counted");
-        assert!(launch.contains("open_in_browser(&url)"));
+        assert!(launch.contains("open_in_browser(url)"), "the browser is given the address, never a path");
     }
 
     fn situation(persons_turn: bool, installed: &[DesktopEntry]) -> Situation<'_> {
