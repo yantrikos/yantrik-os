@@ -808,10 +808,11 @@ fn cmd_voice(config_path: Option<PathBuf>) {
     let config = load_config(config_path);
     let voice_config = config.voice.clone();
 
-    let Ok(stt) = WhisperEngine::from_dir(voice_config.whisper_dir()) else {
-        eprintln!("Offline speech recognition is unavailable. Install the local model or use yantrik chat.");
+    // The reason too: a damaged model is not a missing one.
+    let stt = WhisperEngine::from_dir(voice_config.whisper_dir()).unwrap_or_else(|why| {
+        eprintln!("Offline speech recognition is unavailable ({why:#}). Install the local model or use yantrik chat.");
         std::process::exit(1);
-    };
+    });
 
     // Load system TTS
     let tts = TTSEngine::new().expect("failed to initialize system TTS");
