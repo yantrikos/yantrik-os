@@ -20,7 +20,7 @@ const ASKS: &[&str] = &["asks", "asking", "asked", "ask", "requests", "requestin
 /// or for the person to do something ("The desktop needs a restart." is not). For "says" the word itself must stand there ("Yantrik says you
 /// have mail." is read).
 const NEEDS: &[&str] = &["needs", "wants", "waits", "waiting", "requires", "like"];
-const LEAVE: &[&str] = &["confirm", "accept", "yes", "ok", "okay", "permission", "leave", "approval", "consent", "access", "allow"];
+const LEAVE: &[&str] = &["confirm", "accept", "approve", "agree", "yes", "ok", "okay", "permission", "leave", "approval", "consent", "access", "allow"];
 
 fn bare(token: &str) -> &str {
     token.trim_matches(|c: char| !c.is_alphanumeric())

@@ -56,6 +56,12 @@ pub struct Prose {
     called: bool,
 }
 
+/// A name that a call can have: `web_search`, `shell.run`, `mcp__x:y`, `WebSearch`. A plain word, or one that only ends in a colon, is none.
+fn is_a_calls_name(name: &str) -> bool {
+    let inner = name.trim_end_matches(':');
+    inner.contains(['_', '.', ':']) || inner.as_bytes().windows(2).any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+}
+
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')
 }
@@ -313,7 +319,7 @@ impl Prose {
             self.pending.clear();
         } else if self.pending.len() < 64
             && match open {
-                None => is_name_char(ch) || (ch == '(' && self.pending.contains(['_', '.', ':'])),
+                None => is_name_char(ch) || (ch == '(' && is_a_calls_name(&self.pending)),
                 Some(_) => (ch.is_whitespace() && ch != '\n') || (!spaced_out && (ch.is_ascii_alphabetic() || ch == '_' || (!ident.is_empty() && ch.is_ascii_alphanumeric()))),
             }
         {

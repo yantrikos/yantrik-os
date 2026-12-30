@@ -36,8 +36,10 @@ fn is_a_short_figure(text: &str) -> bool {
         return text.contains(|c: char| c.is_ascii_digit());
     }
     let year = |r: &str| r.len() == 4 && matches!(r.get(..2), Some("19" | "20"));
-    if text.split([' ', '-']).filter(|r| !r.is_empty()).count() > 1 && text.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-')) {
-        return text.split([' ', '-']).filter(|r| !r.is_empty()).all(year) || text.chars().filter(char::is_ascii_digit).count() <= 3;
+    let between = |c: char| matches!(c, ' ' | '-' | '\u{2010}'..='\u{2015}');
+    let pieces: Vec<&str> = text.trim_end_matches(['.', ',', ';', '!', '?']).split(between).filter(|r| !r.is_empty()).collect();
+    if pieces.len() > 1 && pieces.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) {
+        return pieces.iter().all(|p| year(p)) || pieces.iter().map(|p| p.len()).sum::<usize>() <= 3;
     }
     let mut runs = text.split(|c: char| !c.is_ascii_digit()).filter(|r| !r.is_empty()).peekable();
     runs.peek().is_some() && runs.all(|r| r.len() <= 3 || year(r))
