@@ -226,7 +226,8 @@ fn guide_walk() {
         assert_eq!(guide.get_phase(), 3);
         draw(8001);
         assert_eq!(guide.get_phase(), 0);
-        assert_eq!(guide.get_instruction().as_str(), p.instruction);
+        let said = crate::theme_style::already(p.target, ui.get_settings_dark_mode()).unwrap_or(p.instruction);
+        assert_eq!(guide.get_instruction().as_str(), said);
         guide.invoke_answer(false);
         assert_eq!(guide.get_target(), 0);
     }

@@ -207,7 +207,9 @@ fn all_pages() {
                 ui.set_current_screen(1);
                 settle();
                 let p = numbered(target).unwrap();
-                assert_eq!(take(&ui.as_weak(), query), Some(p.instruction), "{query}");
+                // Dark or Light that is on already says so (#2166); every other place says what it always said.
+                let said = crate::theme_style::already(p.target, ui.get_settings_dark_mode()).unwrap_or(p.instruction);
+                assert_eq!(take(&ui.as_weak(), query), Some(said), "{query}");
                 present();
                 settle();
                 let pixels = present();
@@ -229,7 +231,7 @@ fn all_pages() {
                 }
                 let lit = guide.get_phase() == 3;
                 if ui.get_settings_category() != p.page
-                    || guide.get_instruction() != p.instruction
+                    || guide.get_instruction() != said
                     || lit != ring
                     || hit.is_some() != ring
                 {
