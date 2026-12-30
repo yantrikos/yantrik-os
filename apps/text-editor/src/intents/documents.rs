@@ -34,8 +34,8 @@ pub(super) fn table(table: &mut Intents<TextEditor>) {
         table,
         act(
             "open",
-            "Open the UTF-8 text file at this path in a tab and make it active; a file already \
-             open is brought forward instead of opened twice. The file is not changed.",
+            "Open the UTF-8 text file at this path in a tab and make it active; a web page opens as its \
+             source text, for editing; a file already open is brought forward. The file is not changed.",
         )
         .arg(arg(
             "path",
