@@ -12377,6 +12377,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-gateway",
  "yantrik-harness",
+ "yantrik-hearing",
  "yantrik-install-light",
  "yantrik-install-target",
  "yantrik-invisible",
@@ -12399,6 +12400,7 @@ dependencies = [
  "yantrik-version",
  "yantrik-web-search",
  "yantrikdb",
+ "zeroize",
 ]
 
 [[package]]

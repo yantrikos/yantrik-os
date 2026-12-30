@@ -1344,13 +1344,13 @@ export component IntentLens inherits Rectangle {
 
     // cards_for_screen puts records first and at most one pending request last.
     // Keep the transcript in the remaining space. Its usual minimum would push
-    // the composer below the bottom of a 600px screen while deciding.
+    // the composer off a short screen while deciding or showing the voice strip.
     property <bool> earlier-open: false;
     property <int> earlier: root.approvals.length > 0 ? root.approvals[0].earlier-count : 0;
     property <string> newest: root.approvals.length > 0 ? root.approvals[root.approvals.length - 1].id : "";
     changed newest => { root.earlier-open = false; }
     property <bool> deciding: root.approvals.length > 0 && root.approvals[root.approvals.length - 1].decision == "";
-    property <length> transcript-min: root.deciding ? 0px : root.approvals.length > 0
+    property <length> transcript-min: root.deciding || root.voice-active ? 0px : root.approvals.length > 0
         || (InboxState.expanded && InboxState.cards.length > 0) ? 96px : 200px;
 
     /// The first question, before there is a chat: sent as the chat's own box sends it.

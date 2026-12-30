@@ -74,6 +74,11 @@ impl Process {
 }
 
 impl Worker {
+    /// A cancelled turn can still leave the worker ready when no byte was sent.
+    pub fn is_stopped(&self) -> bool {
+        self.child.is_none()
+    }
+
     /// Wait for the recognizer to load. The predicate must stay tied to this
     /// press, including when the user locks or changes session while loading.
     pub fn start(valid: impl Fn() -> bool) -> Result<Self, Error> {
