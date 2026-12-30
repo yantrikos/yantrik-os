@@ -141,6 +141,8 @@ fn keeper() -> Arc<Keeper> {
             memory: Box::new(crate::aloud_memory::now),
             // A lock that is asked for and not yet up counts, and so does Private mode: a load or a sentence ends then.
             allowed: Box::new(|| !crate::session_lock::lock_asked_or_up() && !crate::private_mode::is_on()),
+            // The number, and no word: how many seconds of sound for each second of work.
+            measured: Box::new(|speed| tracing::info!(speed, "natural voice: seconds of sound for each second of work")),
         },
         Timing::default(),
     )
@@ -169,6 +171,16 @@ pub fn voice_name() -> &'static str {
         "Heart"
     } else {
         "Lessac"
+    }
+}
+
+/// Why Lessac reads where the natural voice could be used, in words for Settings: this computer makes too little sound for each second
+/// of work. Empty otherwise.
+pub fn voice_note() -> &'static str {
+    if voice().keeper().too_slow() {
+        crate::aloud_pick::TOO_SLOW
+    } else {
+        ""
     }
 }
 

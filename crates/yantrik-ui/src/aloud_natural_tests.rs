@@ -333,3 +333,22 @@ fn a_sentence_that_cannot_be_made_is_read_by_piper_and_the_rest_of_the_answer_go
     assert!(k.ready() && k.eligible(), "the worker is well, and not rested ten minutes");
 }
 
+
+#[test]
+fn a_machine_found_too_slow_goes_on_with_this_answer_and_gives_the_next_one_to_piper() {
+    let w = world();
+    w.sentence_sound_ms.store(2000, SeqCst);
+    w.speak_takes.store(23, SeqCst);
+    let piper = Arc::new(FakePiper::default());
+    let k = crate::aloud_kokoro_tests::keeper_measuring(&w);
+    let v = NaturalVoice::with_wait(piper.clone(), k.clone(), Duration::from_millis(200));
+    k.prepare();
+    wait_for("the worker", || k.ready());
+    for _ in 0..4 {
+        assert!(natural(&v.make(ENGLISH, &live).unwrap()), "the answer keeps its voice, though the third sentence found the machine slow");
+    }
+    assert!(k.too_slow());
+    v.stop();
+    assert_eq!(v.make(ENGLISH, &live).unwrap().rate, 22_050, "the next answer is Lessac's");
+    assert_eq!(piper.made.load(SeqCst), 1);
+}

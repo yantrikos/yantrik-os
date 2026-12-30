@@ -73,6 +73,26 @@ pub fn turn_open(since_press: Duration, answered: bool) -> bool {
 /// With no answer at all, a worker that was loaded for a press stays this long.
 pub const NO_ANSWER: Duration = Duration::from_secs(180);
 
+/// Under this many seconds of sound for each second of work, a machine is too slow for the natural voice (measured on the first line
+/// that the worker says, and again on long sentences).
+pub const MIN_SPEED: f32 = 1.6;
+/// A sentence with at least this many seconds of sound is judged while the answer is made; `SLOW_IN_A_ROW` of them in a row, each made
+/// more slowly than it is long, make the machine too slow for the next answer.
+pub const JUDGED_FROM: f32 = 2.0;
+pub const SLOW_IN_A_ROW: u32 = 3;
+/// What Settings says where the machine is too slow.
+pub const TOO_SLOW: &str = "This computer is too slow for the natural voice, so Lessac reads.";
+
+/// Seconds of sound in so many bytes (16-bit mono at the worker's rate).
+pub fn seconds(sound_bytes: usize) -> f32 {
+    sound_bytes as f32 / 2.0 / yantrik_speaking::RATE as f32
+}
+
+/// Seconds of sound for each second of work. The work alone: not the waiting for the pipe or for another sentence.
+pub fn speed(sound_bytes: usize, work: Duration) -> f32 {
+    seconds(sound_bytes) / work.as_secs_f32().max(0.001)
+}
+
 /// The voice of the answer that is being said: chosen once, at its first sentence, and kept until the next answer begins (a stop).
 /// A sentence that was begun for an answer that is over finds the generation changed and takes no part.
 #[derive(Default)]

@@ -320,10 +320,12 @@ pub fn say_why_in_settings(ui: slint::Weak<crate::App>) {
         crate::aloud_voice::look_now();
         let note = crate::aloud_voice::unavailable().unwrap_or_default().to_string();
         let name = crate::aloud_voice::voice_name().to_string();
+        let voice_note = crate::aloud_voice::voice_note().to_string();
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = ui.upgrade() {
                 ui.set_answer_aloud_note(note.into());
                 ui.set_aloud_voice_name(name.into());
+                ui.set_aloud_voice_note(voice_note.into());
             }
         });
     });

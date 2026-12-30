@@ -1,5 +1,6 @@
 use crate::aloud_kokoro::*;
 use crate::aloud_memory::Memory;
+use crate::aloud_pick;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,11 +30,28 @@ pub(crate) struct World {
     pub(crate) frees: AtomicU64,
     /// The worker dies at this many sentences asked (0: never).
     pub(crate) die_at: AtomicUsize,
+    /// What the worker takes (ms) and makes (ms of sound) for the sentence it is asked when it has loaded.
+    pub(crate) probe_takes: AtomicU64,
+    pub(crate) probe_sound_ms: AtomicU64,
+    /// The length of the sound of every other sentence, in ms (0: a few bytes, far under two seconds).
+    pub(crate) sentence_sound_ms: AtomicU64,
+    /// Every number the keeper told as measured.
+    pub(crate) measured: std::sync::Mutex<Vec<f32>>,
 }
 
 struct Fake(Arc<World>);
 impl Speaker for Fake {
     fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Vec<u8>, Error> {
+        if text == PROBE {
+            let end = Instant::now() + Duration::from_millis(self.0.probe_takes.load(SeqCst));
+            while Instant::now() < end {
+                if !valid() {
+                    return Err(Error::Cancelled);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            return Ok(vec![0; self.0.probe_sound_ms.load(SeqCst) as usize * 48]);
+        }
         let asked = {
             let mut asked = self.0.asked.lock().unwrap();
             asked.push((text.to_string(), first));
@@ -55,7 +73,10 @@ impl Speaker for Fake {
         if self.0.speak_cannot.load(SeqCst) {
             return Err(Error::Cannot);
         }
-        Ok(vec![1, 0, text.len() as u8, 0])
+        match self.0.sentence_sound_ms.load(SeqCst) {
+            0 => Ok(vec![1, 0, text.len() as u8, 0]),
+            ms => Ok(vec![0; ms as usize * 48]),
+        }
     }
     fn alive(&self) -> bool {
         !self.0.speak_error.load(SeqCst)
@@ -88,6 +109,10 @@ pub(crate) fn world() -> Arc<World> {
         memory_reads: 0.into(),
         frees: 0.into(),
         die_at: 0.into(),
+        probe_takes: 0.into(),
+        probe_sound_ms: 2000.into(),
+        sentence_sound_ms: 0.into(),
+        measured: Default::default(),
     })
 }
 
@@ -97,7 +122,16 @@ pub(crate) fn keeper(w: &Arc<World>, retry_ms: u64, speed: u32) -> Arc<Keeper> {
 
 /// As `keeper`, with the memory read at most once in `memory_every` (the others read it at every look, so that a test can change it).
 pub(crate) fn keeper_reading(w: &Arc<World>, retry_ms: u64, speed: u32, memory_every: Duration) -> Arc<Keeper> {
-    let (a, b, c, d, e) = (w.clone(), w.clone(), w.clone(), w.clone(), w.clone());
+    keeper_timed(w, Timing { retry_after: Duration::from_millis(retry_ms), watch_every: Duration::from_millis(5), clock_speed: speed, memory_every, work_speed: 1 })
+}
+
+/// A keeper whose work counts a hundred times faster than the clock when its speed is measured: the work of 15 ms is one of 1.5 s.
+pub(crate) fn keeper_measuring(w: &Arc<World>) -> Arc<Keeper> {
+    keeper_timed(w, Timing { retry_after: Duration::from_secs(600), watch_every: Duration::from_millis(5), clock_speed: 1, memory_every: Duration::ZERO, work_speed: 100 })
+}
+
+fn keeper_timed(w: &Arc<World>, timing: Timing) -> Arc<Keeper> {
+    let (a, b, c, d, e, f) = (w.clone(), w.clone(), w.clone(), w.clone(), w.clone(), w.clone());
     Keeper::new(
         Outside {
             start: Box::new(move |ticket| {
@@ -120,8 +154,9 @@ pub(crate) fn keeper_reading(w: &Arc<World>, retry_ms: u64, speed: u32, memory_e
                 Memory { total: c.total.load(SeqCst), available: c.available.load(SeqCst) }
             }),
             allowed: Box::new(move || d.allowed.load(SeqCst)),
+            measured: Box::new(move |speed| f.measured.lock().unwrap().push(speed)),
         },
-        Timing { retry_after: Duration::from_millis(retry_ms), watch_every: Duration::from_millis(5), clock_speed: speed, memory_every },
+        timing,
     )
     .tap(|_| drop(e))
 }
@@ -547,4 +582,86 @@ fn a_worker_that_is_out_is_not_waited_for_beyond_the_limit_and_the_wait_never_ru
     assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
     assert!(looks.load(SeqCst) <= 10, "{} looks in 100 ms: one in 20 ms at most", looks.load(SeqCst));
     assert!(out.join().unwrap().is_ok());
+}
+
+/// A worker that has loaded and has said its first line: 2 s of sound that took `takes` ms of work (as `keeper_measuring` counts it).
+fn probed(w: &Arc<World>, takes: u64) -> Arc<Keeper> {
+    w.probe_takes.store(takes, SeqCst);
+    let k = keeper_measuring(w);
+    k.prepare();
+    wait_for("loaded and probed", || w.starts.load(SeqCst) == 1 && !k.facts(true).held || k.ready());
+    k
+}
+
+#[test]
+fn a_machine_that_makes_less_than_one_and_six_tenths_seconds_of_sound_for_each_second_of_work_does_not_use_the_voice() {
+    let w = world();
+    let k = probed(&w, 15); // 2 s of sound in 1.5 s: 1.3 for each second
+    assert!(k.too_slow());
+    assert!(!k.ready() && !k.eligible(), "the worker ends, and the row says Lessac");
+    assert_eq!(w.dropped.load(SeqCst), 1);
+    assert_eq!(k.facts(true).held, false);
+    assert_eq!(aloud_pick::choose(&k.facts(true)), aloud_pick::Maker::Piper, "the first answer is Lessac's, whole");
+    let number = w.measured.lock().unwrap()[0];
+    assert!((1.0..1.4).contains(&number), "{number}");
+    // Not loaded again until the desktop starts anew.
+    k.prepare();
+    k.prepare();
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(w.starts.load(SeqCst), 1);
+}
+
+#[test]
+fn a_machine_that_is_fast_enough_keeps_the_voice_and_the_probe_is_not_a_sentence_of_the_answer() {
+    let w = world();
+    let k = probed(&w, 10); // 2 s of sound in 1 s: 2 for each second
+    assert!(!k.too_slow() && k.ready() && k.eligible());
+    assert!(asked(&w).is_empty(), "the answer's first sentence is still to come");
+    assert_eq!(w.measured.lock().unwrap().len(), 1);
+    assert!(k.speak("Hello", &|| true, true).is_ok());
+}
+
+fn asked(w: &Arc<World>) -> Vec<(String, bool)> {
+    w.asked.lock().unwrap().clone()
+}
+
+/// `n` long sentences, each made in `takes` ms (as `keeper_measuring` counts it) for 2 s of sound.
+fn long_sentences(k: &Arc<Keeper>, w: &Arc<World>, takes: u64, n: usize) {
+    w.sentence_sound_ms.store(2000, SeqCst);
+    w.speak_takes.store(takes, SeqCst);
+    for _ in 0..n {
+        assert!(k.speak("A sentence of some length.", &|| true, false).is_ok());
+    }
+}
+
+#[test]
+fn three_long_sentences_in_a_row_made_more_slowly_than_they_are_long_make_the_next_answer_lessacs() {
+    let w = world();
+    let k = probed(&w, 10);
+    long_sentences(&k, &w, 23, 2);
+    assert!(!k.too_slow(), "a busy minute is not a slow machine: two do not count");
+    long_sentences(&k, &w, 23, 1);
+    assert!(k.too_slow());
+    assert!(!k.eligible() && aloud_pick::choose(&k.facts(true)) == aloud_pick::Maker::Piper, "the next answer");
+    assert!(k.ready(), "this answer goes on with the worker it began with");
+    assert_eq!(w.measured.lock().unwrap().len(), 1 + 3, "the probe and the three");
+}
+
+#[test]
+fn a_fast_sentence_between_slow_ones_starts_the_count_again_and_a_short_one_counts_for_nothing() {
+    let w = world();
+    let k = probed(&w, 10);
+    long_sentences(&k, &w, 23, 2);
+    long_sentences(&k, &w, 1, 1); // fast
+    long_sentences(&k, &w, 23, 2);
+    assert!(!k.too_slow(), "two, a fast one, two");
+    // Sentences under 2 s of sound neither count nor start again.
+    w.sentence_sound_ms.store(1500, SeqCst);
+    w.speak_takes.store(18, SeqCst);
+    for _ in 0..3 {
+        assert!(k.speak("Short.", &|| true, false).is_ok());
+    }
+    assert!(!k.too_slow());
+    long_sentences(&k, &w, 23, 1);
+    assert!(k.too_slow(), "the third long one after the fast one");
 }

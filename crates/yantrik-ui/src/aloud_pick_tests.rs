@@ -115,3 +115,14 @@ fn it_stays_while_a_turn_is_open_and_while_a_sound_plays_and_counts_from_the_end
 fn the_first_sentence_waits_a_second_and_a_half_for_it() {
     assert_eq!(FIRST_WAIT, Duration::from_millis(1500));
 }
+
+#[test]
+fn the_speed_is_the_seconds_of_sound_for_each_second_of_work_and_the_row_says_why_lessac_reads() {
+    // 2 s of sound, 16-bit mono at 24,000 Hz, made in 1 s.
+    let two_seconds = 2 * 24_000 * 2;
+    assert!((speed(two_seconds, Duration::from_secs(1)) - 2.0).abs() < 0.01);
+    assert!((speed(two_seconds, Duration::from_millis(1250)) - 1.6).abs() < 0.01);
+    assert!(speed(0, Duration::ZERO) == 0.0, "no sound is no speed, and no work is no division by zero");
+    assert_eq!((MIN_SPEED, JUDGED_FROM, SLOW_IN_A_ROW), (1.6, 2.0, 3));
+    assert_eq!(TOO_SLOW, "This computer is too slow for the natural voice, so Lessac reads.");
+}

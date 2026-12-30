@@ -8,6 +8,10 @@ use crate::aloud_memory::Memory;
 use crate::aloud_pick::{self, Retired};
 use yantrik_speaking::{Error, Pcm};
 
+/// What the worker is asked to say when it has loaded, while the person still speaks: nobody hears it, and the time it takes is the
+/// machine's speed.
+pub const PROBE: &str = "One moment, please.";
+
 /// One worker as the keeper uses it (the real one is `yantrik_speaking::Worker`).
 pub trait Speaker: Send + 'static {
     /// `first`: the first sentence of an answer, which has the shorter limit.
@@ -35,6 +39,8 @@ pub struct Outside {
     pub memory: Box<dyn Fn() -> Memory + Send + Sync>,
     /// False while the screen is locked or asked to lock, or in Private mode: a load or a sentence ends then.
     pub allowed: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Told the seconds of sound for each second of work, as each is measured (no words: it is written to the log).
+    pub measured: Box<dyn Fn(f32) + Send + Sync>,
 }
 
 /// The times, as `aloud_pick` has them (a test gives shorter ones).
@@ -46,11 +52,13 @@ pub struct Timing {
     pub clock_speed: u32,
     /// The memory is read at most this often (once a second).
     pub memory_every: Duration,
+    /// How many times faster than the clock the worker's work counts when its speed is measured (1; a test makes a sentence of 2 s quick).
+    pub work_speed: u32,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { retry_after: aloud_pick::RETRY_AFTER, watch_every: Duration::from_millis(250), clock_speed: 1, memory_every: Duration::from_secs(1) }
+        Timing { retry_after: aloud_pick::RETRY_AFTER, watch_every: Duration::from_millis(250), clock_speed: 1, memory_every: Duration::from_secs(1), work_speed: 1 }
     }
 }
 
@@ -74,6 +82,10 @@ struct State {
     playing: usize,
     /// A press came while a sentence was made: if the worker is gone when it is back, it is loaded again.
     want: bool,
+    /// The machine is too slow: the voice is not used, and not loaded again until the desktop starts anew.
+    slow: bool,
+    /// How many long sentences in a row were made more slowly than they are long.
+    slow_run: u32,
     closing: bool,
     watching: bool,
 }
@@ -110,7 +122,7 @@ impl Keeper {
     }
 
     fn retired(&self, st: &State) -> bool {
-        st.retired.as_ref().is_some_and(|r| r.at(Instant::now()))
+        st.slow || st.retired.as_ref().is_some_and(|r| r.at(Instant::now()))
     }
 
     /// Whether the natural voice could speak now: a worker that is loaded, whatever is free (it holds some), or one that could be
@@ -167,14 +179,15 @@ impl Keeper {
             let st = self.lock();
             !st.closing && st.loading == Some(id)
         };
-        let started = (self.outside.start)(&ticket);
+        // Loaded, it says its first line before it is ready: the answer waits for that as it waits for the load.
+        let started = (self.outside.start)(&ticket).and_then(|mut worker| Ok(self.fast_enough(&mut *worker, &ticket)?.then_some(worker)));
         let mut st = self.lock();
         if st.loading != Some(id) {
             return; // the shell ended meanwhile: whatever came is let go below
         }
         st.loading = None;
         match started {
-            Ok(worker) if !st.closing => {
+            Ok(Some(worker)) if !st.closing => {
                 st.worker = Some(worker);
                 st.last_sound = Some(Instant::now());
                 let watch = !std::mem::replace(&mut st.watching, true);
@@ -183,6 +196,7 @@ impl Keeper {
                     self.clone().watch();
                 }
             }
+            Ok(None) => st.slow = true,
             Ok(_) => {}
             // A load that was stopped (the lock, the end) is no failure of the worker; any other is.
             Err(Error::Cancelled) => {}
@@ -224,6 +238,30 @@ impl Keeper {
         }
     }
 
+    /// This machine is too slow for the natural voice: it is not used, and not loaded again until the desktop starts anew.
+    pub fn too_slow(&self) -> bool {
+        self.lock().slow
+    }
+
+    /// Work that took `since`, as the worker's own clock counts it (a test makes it faster).
+    fn work(&self, since: Instant) -> Duration {
+        since.elapsed().saturating_mul(self.timing.work_speed)
+    }
+
+    /// The first line, said while the person still speaks: false where the machine makes less sound than `MIN_SPEED` for each second of work.
+    fn fast_enough(&self, worker: &mut dyn Speaker, ticket: &dyn Fn() -> bool) -> Result<bool, Error> {
+        let began = Instant::now();
+        match worker.speak(PROBE, ticket, false) {
+            Ok(sound) => {
+                let speed = aloud_pick::speed(sound.len(), self.work(began));
+                (self.outside.measured)(speed);
+                Ok(speed >= aloud_pick::MIN_SPEED)
+            }
+            Err(Error::Cannot) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether a worker is there and waiting for a sentence.
     pub fn ready(&self) -> bool {
         self.lock().worker.is_some()
@@ -255,9 +293,17 @@ impl Keeper {
             worker
         };
         let ticket = || (self.outside.allowed)() && !self.lock().closing && valid();
+        let began = Instant::now();
         let result = worker.speak(text, &ticket, first);
+        let work = self.work(began);
         let mut st = self.lock();
         st.busy = false;
+        // A long sentence made more slowly than it is long counts; a faster one starts the count again; a short one is neither.
+        let long = result.as_ref().ok().filter(|sound| aloud_pick::seconds(sound.len()) >= aloud_pick::JUDGED_FROM).map(|sound| aloud_pick::speed(sound.len(), work));
+        if let Some(speed) = long {
+            st.slow_run = if speed < 1.0 { st.slow_run + 1 } else { 0 };
+            st.slow |= st.slow_run >= aloud_pick::SLOW_IN_A_ROW;
+        }
         if let Err(error) = &result {
             // A stop that came from the lock or the end is no failure of the worker, nor is a sentence that it could not make.
             if !matches!(error, Error::Cancelled | Error::Cannot) {
@@ -277,6 +323,9 @@ impl Keeper {
         // A press came while it was out and it is gone (ended for the stop): loaded again for the new turn.
         let again = gone.is_some() && std::mem::take(&mut st.want);
         drop(st);
+        if let Some(speed) = long {
+            (self.outside.measured)(speed);
+        }
         self.changed.notify_all();
         drop(gone); // joined here: the thread that makes the sound, never the one that draws
         if again {

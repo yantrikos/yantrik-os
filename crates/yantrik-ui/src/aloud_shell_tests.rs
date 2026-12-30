@@ -390,3 +390,16 @@ fn try_it_makes_the_speaker_quiet_first_then_begins_a_new_answer_and_then_says_t
     assert!(quiet.is_some() && begin.is_some() && line.is_some(), "{body}");
     assert!(quiet < begin && begin < line, "{body}");
 }
+
+#[test]
+fn the_voice_row_says_why_lessac_reads_where_the_machine_is_too_slow() {
+    let shell = include_str!("aloud_shell.rs");
+    let note = between(shell, "pub fn say_why_in_settings(", "\n}\n");
+    assert!(note.contains("aloud_voice::voice_note()") && note.contains("set_aloud_voice_note("), "{note}");
+    let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
+    let row = between(settings, "SettingRow{label:\"Voice: \"+root.aloud-voice-name", "}}\n");
+    assert!(row.contains("root.aloud-voice-note"), "{row}");
+    assert!(settings.contains("in property <string> aloud-voice-note;"));
+    let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
+    assert!(app.contains("in property <string> aloud-voice-note;") && app.contains("aloud-voice-note: root.aloud-voice-note;"));
+}
