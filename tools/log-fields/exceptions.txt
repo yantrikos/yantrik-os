@@ -1,0 +1,1 @@
+# One line each: path | words of the log line (a piece of its text, spaces as one) | why it stays.
