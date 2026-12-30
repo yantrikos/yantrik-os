@@ -100,8 +100,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let running = ui_weak
             .upgrade()
             .is_some_and(|ui| ui.get_grid_running().iter().any(|b| b.app_id == app_id));
-        if installed.iter().find(|e| e.app_id == app_id_str).is_some() {
-            tracing::info!(app = %entry.name, "Launching app from grid");
+        if installed.iter().any(|e| e.app_id == app_id_str) {
+            tracing::info!(app = %app_id_str, "Launching app from grid");
             if let Some(ui) = ui_weak.upgrade() {
                 ui.invoke_launch_app(app_id);
             }
