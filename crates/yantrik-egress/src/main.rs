@@ -65,9 +65,7 @@ fn public_door(value: Option<&str>) -> Result<SocketAddr, String> {
     match value.filter(|v| !v.is_empty()) {
         None => Ok(pinned),
         Some(v) if v.parse::<SocketAddr>().ok() == Some(pinned) => Ok(pinned),
-        Some(v) => Err(format!(
-            "EGRESS_PUBLIC_LISTEN is {v}, but the public door is pinned to {PUBLIC_DOOR}: the kernel's table and the Mind's status file name that port"
-        )),
+        Some(_) => Err(format!("the public door is pinned to {PUBLIC_DOOR}")),
     }
 }
 
@@ -158,7 +156,8 @@ fn main() {
 
 async fn run() -> Result<(), String> {
     let listen = loopback("EGRESS_LISTEN", "127.0.0.1:7450")?;
-    let public_listen = public_door(std::env::var("EGRESS_PUBLIC_LISTEN").ok().as_deref())?;
+    let public_listen = public_door(std::env::var("EGRESS_PUBLIC_LISTEN").ok().as_deref())
+        .inspect_err(|_| tracing::error!("the public door is pinned to {PUBLIC_DOOR}"))?;
     if public_listen == listen {
         return Err("EGRESS_PUBLIC_LISTEN must not be EGRESS_LISTEN: the two doors are two ports".into());
     }
@@ -240,7 +239,8 @@ mod tests {
             assert_eq!(public_door(v), Ok(pinned), "{v:?}");
         }
         for v in ["127.0.0.1:7452", "127.0.0.2:7451", "[::1]:7451", "0.0.0.0:7451", "localhost:7451", "7451"] {
-            assert!(public_door(Some(v)).is_err(), "{v}");
+            let why = public_door(Some(v)).unwrap_err();
+            assert_eq!(why, format!("the public door is pinned to {PUBLIC_DOOR}"), "the rejected value stays private");
         }
     }
 }
