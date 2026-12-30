@@ -100,12 +100,16 @@ impl Worker {
 /// The first sentence of an answer is waited for less: 3 s and once the length of sound that is expected for it (a hung worker is
 /// heard of sooner, and the answer goes to Piper).
 pub fn first_deadline_for(text: &str) -> Duration {
-    deadline_for(text)
+    Duration::from_secs(3) + Duration::from_millis(expected_ms(text))
+}
+
+/// The sound that is expected for a text, in milliseconds (at most the longest that may come).
+fn expected_ms(text: &str) -> u64 {
+    let most_ms = (MAX_SOUND as u64 / 2) * 1000 / RATE as u64;
+    ((text.chars().count() * 1000 / CHARS_PER_SECOND) as u64).min(most_ms)
 }
 
 /// How long one sentence may take: 5 s and three times the length of sound that is expected for it (at most the longest that may come).
 pub fn deadline_for(text: &str) -> Duration {
-    let expected_ms = (text.chars().count() * 1000 / CHARS_PER_SECOND) as u64;
-    let most_ms = (MAX_SOUND as u64 / 2) * 1000 / RATE as u64;
-    Duration::from_secs(5) + Duration::from_millis(3 * expected_ms.min(most_ms))
+    Duration::from_secs(5) + Duration::from_millis(3 * expected_ms(text))
 }

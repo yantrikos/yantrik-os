@@ -183,9 +183,9 @@ fn without_its_files_the_memory_or_after_a_failure_nothing_is_loaded() {
     w.files.store(false, SeqCst);
     k.prepare();
     w.files.store(true, SeqCst);
-    w.available.store(2 * GIB - 1, SeqCst);
+    w.available.store(GIB * 6 / 5 - 1, SeqCst);
     k.prepare();
-    w.available.store(2 * GIB, SeqCst);
+    w.available.store(GIB * 6 / 5, SeqCst);
     w.allowed.store(false, SeqCst);
     k.prepare();
     std::thread::sleep(Duration::from_millis(60));

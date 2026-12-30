@@ -20,8 +20,10 @@ impl Voice for FakePiper {
         self.made.fetch_add(1, SeqCst);
         Ok(Sound { data: vec![9], rate: 22_050 })
     }
-    fn play(&self, sound: &Sound, _: &dyn Fn() -> bool) {
-        self.played.lock().unwrap().push(sound.data.clone());
+    fn play(&self, sound: &Sound, live: &dyn Fn() -> bool) {
+        if live() {
+            self.played.lock().unwrap().push(sound.data.clone());
+        }
     }
     fn stop(&self) {
         self.stops.fetch_add(1, SeqCst);
@@ -88,14 +90,16 @@ fn the_voice_is_chosen_once_per_answer_and_again_for_the_next() {
     assert!(natural(&v.make(GERMAN, &live).unwrap()));
     assert!(natural(&v.make("Done.", &live).unwrap()));
     assert_eq!(piper.made.load(SeqCst), 0);
-    // The next answer (a stop comes first, as every new turn does): chosen again.
+    // The next answer (a stop comes first, as every new turn does): chosen again. The worker is there and is used, though what it holds
+    // is no longer free; German is Piper's.
     v.stop();
-    assert_eq!(v.make(ENGLISH, &live).unwrap().rate, 22_050);
+    assert!(natural(&v.make(ENGLISH, &live).unwrap()), "a ready worker is used with 1 GiB left");
     v.stop();
     w.available.store(8 << 30, SeqCst);
     assert_eq!(v.make(GERMAN, &live).unwrap().rate, 22_050, "German: Piper");
     v.stop();
     assert!(natural(&v.make(ENGLISH, &live).unwrap()));
+    assert_eq!(piper.made.load(SeqCst), 1);
 }
 
 #[test]
@@ -323,10 +327,11 @@ fn the_second_part_that_cannot_be_made_is_read_by_piper_and_a_stop_leaves_it_uns
     w.speak_cannot.store(false, SeqCst);
     v.stop();
     let s = v.make(FIRST, &live).unwrap();
-    let stopped = std::sync::atomic::AtomicBool::new(false);
+    // The stop comes while the first part plays: the first call of `live` (the player's) says yes, every later one no.
+    let calls = AtomicUsize::new(0);
     let before = piper.played.lock().unwrap().len();
-    v.play(&s, &|| !stopped.swap(true, SeqCst));
-    assert!(piper.played.lock().unwrap().len() <= before + 1);
+    v.play(&s, &|| calls.fetch_add(1, SeqCst) == 0);
+    assert_eq!(piper.played.lock().unwrap().len(), before + 1, "the first part only");
 }
 
 #[test]

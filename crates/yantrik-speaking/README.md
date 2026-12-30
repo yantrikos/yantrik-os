@@ -60,3 +60,8 @@ is the check of the table against the model's `config.json`
 `ort` 2.0.0-rc.12 with `load-dynamic`, so a build needs no library. With the
 feature `api-18` it asks the library for API 18 (ONNX Runtime 1.18 or newer);
 its own defaults ask for 24, which a 1.23 library would refuse.
+
+A sentence that cannot be made is an answer: the reply is one byte (`0`), the
+client says `Error::Cannot`, and the worker goes on with the next sentence (a
+sound is whole samples, so it is never one byte). The first sentence of an
+answer has the shorter limit (3 s and once the expected length).

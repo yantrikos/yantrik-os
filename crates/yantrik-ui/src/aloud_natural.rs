@@ -4,7 +4,6 @@
 //! What is said was decided by `yantrik-aloud` before it got here.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,11 +22,25 @@ pub trait Ending {
     fn end_all(&self, limit: Duration);
 }
 
+/// The second part of a first sentence that was made in two: said, made and played after the first part.
+struct Pending {
+    /// Which sound is the first part's (its length and a sum of its bytes).
+    key: (usize, u64),
+    generation: u64,
+    text: String,
+}
+
+fn key_of(data: &[u8]) -> (usize, u64) {
+    (data.len(), data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)))
+}
+
 pub struct NaturalVoice<P> {
     piper: Arc<P>,
     keeper: Arc<Keeper>,
     answers: Mutex<Answers>,
-    trying: AtomicBool,
+    /// The answer that "Try it" began: only its sentence waits for the worker as long as a person who asked for it does.
+    trying: Mutex<Option<u64>>,
+    pending: Mutex<Option<Pending>>,
     first_wait: Duration,
 }
 
@@ -37,16 +50,22 @@ impl<P: Voice + Ending> NaturalVoice<P> {
     }
 
     pub fn with_wait(piper: Arc<P>, keeper: Arc<Keeper>, first_wait: Duration) -> Self {
-        NaturalVoice { piper, keeper, answers: Mutex::new(Answers::default()), trying: AtomicBool::new(false), first_wait }
+        NaturalVoice { piper, keeper, answers: Mutex::new(Answers::default()), trying: Mutex::new(None), pending: Mutex::new(None), first_wait }
     }
 
     pub fn keeper(&self) -> &Arc<Keeper> {
         &self.keeper
     }
 
-    /// The next sentence is "Try it": the worker is loaded and waited for, not just used when it is there.
+    /// "Try it": a new answer begins (the voice is chosen again, so it is the one the row names), and its sentence is said by the worker,
+    /// which is loaded and waited for. The mark is of this answer only: where nothing was said, the next real answer begins with a stop.
     pub fn trying(&self) {
-        self.trying.store(true, Ordering::SeqCst);
+        let generation = {
+            let mut answers = self.answers();
+            answers.next_answer();
+            answers.generation()
+        };
+        *self.trying.lock().unwrap_or_else(|e| e.into_inner()) = Some(generation);
         self.keeper.prepare();
     }
 
@@ -64,8 +83,10 @@ impl<P: Voice + Ending> NaturalVoice<P> {
         }
     }
 
-    fn natural(&self, sentence: &str, generation: u64, live: &dyn Fn() -> bool) -> Option<Result<Sound, String>> {
-        let patience = if self.trying.swap(false, Ordering::SeqCst) { TRY_WAIT } else { self.first_wait };
+    /// `None`: Piper makes this sentence (and, unless it was only this sentence that the worker could not make, the rest of the answer).
+    fn natural(&self, sentence: &str, generation: u64, first: bool, live: &dyn Fn() -> bool) -> Option<Result<Sound, String>> {
+        let tried = self.trying.lock().unwrap_or_else(|e| e.into_inner()).take_if(|g| *g == generation).is_some();
+        let patience = if tried { TRY_WAIT } else { self.first_wait };
         if !self.keeper.wait_ready(patience, live) {
             // Not ready when it is due: this answer is read by Piper (the worker goes on loading for the next).
             self.answers().fall_back(generation);
@@ -83,12 +104,14 @@ impl<P: Voice + Ending> NaturalVoice<P> {
             });
             since.elapsed() < STOP_GRACE
         };
-        match self.keeper.speak(sentence, &valid, false) {
+        match self.keeper.speak(sentence, &valid, first) {
             // A stop came meanwhile: the sound is thrown away.
             Ok(_) if !live() => Some(Err("stopped".into())),
             Ok(pcm) if pcm.is_empty() => Some(Err("nothing to say".into())),
             Ok(pcm) => Some(Ok(Sound { data: pcm, rate: yantrik_speaking::RATE })),
             Err(_) if !live() => Some(Err("stopped".into())),
+            // The worker is well and could not make this sentence: Piper reads it, and the rest of the answer goes on.
+            Err(yantrik_speaking::Error::Cannot) => None,
             // That sentence and the rest of this answer: Piper. The worker is retired and not tried for ten minutes.
             Err(_) => {
                 self.answers().fall_back(generation);
@@ -103,29 +126,71 @@ impl<P: Voice + Ending> Voice for NaturalVoice<P> {
         if !live() {
             return Err("stopped".into());
         }
-        let generation = self.answers().generation();
+        let (generation, first) = {
+            let mut answers = self.answers();
+            let generation = answers.generation();
+            (generation, answers.is_first(generation))
+        };
         let maker = {
             let mut answers = self.answers();
             answers.maker(generation, || aloud_pick::choose(&self.keeper.facts(yantrik_aloud::english(sentence))))
         };
         match maker {
             None => Err("stopped".into()),
-            Some(Maker::Natural) => match self.natural(sentence, generation, live) {
-                Some(done) => done,
-                None => self.piper.make(sentence, live),
-            },
+            Some(Maker::Natural) => {
+                // The first sentence of an answer, when it is long, is made in two parts so that the first sound comes sooner: the first
+                // part is returned, and the second is made while it plays (`play`).
+                let parts = if first { yantrik_speaking::first::first_parts(sentence) } else { vec![sentence.to_string()] };
+                let head = parts.first().map_or(sentence, String::as_str);
+                match self.natural(head, generation, first, live) {
+                    Some(Ok(sound)) => {
+                        if let Some(tail) = parts.get(1) {
+                            *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending { key: key_of(&sound.data), generation, text: tail.clone() });
+                        }
+                        Ok(sound)
+                    }
+                    Some(done) => done,
+                    // Piper makes the whole sentence, not a part of it.
+                    None => self.piper.make(sentence, live),
+                }
+            }
             Some(Maker::Piper) => self.piper.make(sentence, live),
         }
     }
 
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool) {
-        self.piper.play(sound, live) // `aplay`, at the rate the sound came with
+        let tail = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.take_if(|p| p.key == key_of(&sound.data))
+        };
+        let _in_use = self.keeper.playing();
+        let Some(tail) = tail else {
+            self.piper.play(sound, live); // `aplay`, at the rate the sound came with
+            return;
+        };
+        // The second part is made while the first plays. The thread that makes it is told of a stop by the answer's own number (every stop
+        // and every new answer changes it), since `live` belongs to this thread.
+        let current = || self.answers().generation() == tail.generation;
+        std::thread::scope(|scope| {
+            let made = scope.spawn(|| match self.natural(&tail.text, tail.generation, false, &current) {
+                Some(done) => done,
+                None if current() => self.piper.make(&tail.text, &current),
+                None => Err("stopped".into()),
+            });
+            self.piper.play(sound, live);
+            if let Ok(Ok(second)) = made.join() {
+                if live() && current() {
+                    self.piper.play(&second, live);
+                }
+            }
+        });
     }
 
     /// Every stop and every new answer: the next sentence chooses again. The worker is not ended (a sentence that is out is
     /// waited for a moment, `STOP_GRACE`, and its sound thrown away).
     fn stop(&self) {
         self.answers().next_answer();
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.piper.stop();
     }
 }

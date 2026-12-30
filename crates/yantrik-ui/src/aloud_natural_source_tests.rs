@@ -129,3 +129,13 @@ fn the_natural_voices_files_and_the_models_are_read_only_places_of_the_image() {
     let cargo = include_str!("../Cargo.toml");
     assert!(cargo.contains("yantrik-speaking = { path = \"../yantrik-speaking\", default-features = false }"), "the client alone is linked");
 }
+
+#[test]
+fn the_natural_voice_asks_the_memory_of_the_room_of_the_ears_and_has_no_reader_of_its_own() {
+    let memory = include_str!("aloud_memory.rs");
+    assert!(memory.contains("Room::read()"), "the memory is read as the ears read it");
+    assert!(!memory.contains("/proc/meminfo") && !memory.contains("read_to_string"), "no second reader");
+    let room = include_str!("voice/memory.rs");
+    assert!(room.contains("pub(crate) struct Room") && room.contains("pub fn total(self)") && room.contains("pub fn available(self)"));
+    assert!(include_str!("voice.rs").contains("pub(crate) mod memory;"));
+}

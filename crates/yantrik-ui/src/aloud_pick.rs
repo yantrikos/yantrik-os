@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 pub const FIRST_WAIT: Duration = Duration::from_millis(1500);
 /// After a sentence failed or passed its deadline, the worker is tried again after this long, not at every sentence.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
-/// The natural voice needs this much memory available to be loaded at all.
-pub const NEEDS_AVAILABLE: u64 = 2 << 30;
+/// To be loaded, the natural voice needs this much memory available: 1.2 GiB (the model of 178 MB takes 404 MB, measured). A worker
+/// that is ready is used whatever is left: the memory it holds is no longer free.
+pub const NEEDS_AVAILABLE: u64 = (6 << 30) / 5;
 /// With this much memory or more, the worker is kept ten minutes after the last sound; with less, 15 s.
 pub const BIG_MEMORY: u64 = 12 << 30;
 pub const KEPT_BIG: Duration = Duration::from_secs(600);
@@ -40,7 +41,7 @@ pub fn may_load(files: bool, available: u64, retired: bool) -> bool {
 }
 
 pub fn choose(facts: &Facts) -> Maker {
-    if facts.english && may_load(facts.files, facts.available, facts.retired) {
+    if facts.english && facts.files && !facts.retired && (facts.held || facts.available >= NEEDS_AVAILABLE) {
         Maker::Natural
     } else {
         Maker::Piper
@@ -55,10 +56,13 @@ pub fn kept_for(total: u64) -> Duration {
     }
 }
 
-/// Whether a worker that last made sound `idle` ago is let go now.
+/// Whether a worker is let go now. At once under pressure. Never while a sound of the answer plays, nor while a turn is open (the press
+/// that loaded it was less than three minutes ago: the answer to it may be on its way). Otherwise `kept_for` after the end of the last sound.
 pub fn let_go(total: u64, available: u64, playing: bool, since_press: Duration, since_sound: Duration) -> bool {
-    let _ = (playing, since_press);
-    available < PRESSURE_BELOW || since_sound >= kept_for(total)
+    if available < PRESSURE_BELOW {
+        return true;
+    }
+    !playing && since_press >= NO_ANSWER && since_sound >= kept_for(total)
 }
 
 /// With no answer at all, a worker that was loaded for a press stays this long.
@@ -78,12 +82,16 @@ impl Answers {
     pub fn next_answer(&mut self) {
         self.generation += 1;
         self.maker = None;
+        self.made = 0;
     }
 
     /// Whether this is the first sentence made for this answer (asked once for each sentence).
     pub fn is_first(&mut self, generation: u64) -> bool {
-        let _ = generation;
-        false
+        if generation != self.generation {
+            return false;
+        }
+        self.made += 1;
+        self.made == 1
     }
 
     pub fn generation(&self) -> u64 {

@@ -64,7 +64,14 @@ struct State {
     loading: Option<u64>,
     loads: u64,
     retired: Option<Retired>,
+    /// The end of the last sound (the worker made one, or one of the answer stopped playing), or the load.
     last_sound: Option<Instant>,
+    /// The last press: a turn is open for three minutes after it, whatever the answer does.
+    pressed: Option<Instant>,
+    /// How many sounds of the answer are playing now.
+    playing: usize,
+    /// A press came while a sentence was made: if the worker is gone when it is back, it is loaded again.
+    want: bool,
     closing: bool,
     watching: bool,
 }
@@ -74,15 +81,30 @@ pub struct Keeper {
     timing: Timing,
     state: Mutex<State>,
     changed: Condvar,
+    /// The memory as it was last looked at, and when: it is looked at once a second, not at every question.
+    seen: Mutex<Option<(Instant, Memory)>>,
 }
 
 impl Keeper {
     pub fn new(outside: Outside, timing: Timing) -> Arc<Keeper> {
-        Arc::new(Keeper { outside, timing, state: Mutex::new(State::default()), changed: Condvar::new() })
+        Arc::new(Keeper { outside, timing, state: Mutex::new(State::default()), changed: Condvar::new(), seen: Mutex::new(None) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The memory, looked at once in `memory_every` (a second) and not at every question and every tick of the watch.
+    fn memory(&self) -> Memory {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, memory)) = *seen {
+            if at.elapsed() < self.timing.memory_every {
+                return memory;
+            }
+        }
+        let memory = (self.outside.memory)();
+        *seen = Some((Instant::now(), memory));
+        memory
     }
 
     fn retired(&self, st: &State) -> bool {
@@ -92,30 +114,43 @@ impl Keeper {
     /// Whether the worker could be loaded now: the files, the memory, and no failure in the last ten minutes.
     pub fn eligible(&self) -> bool {
         let st = self.lock();
-        !st.closing && aloud_pick::may_load((self.outside.files)(), (self.outside.memory)().available, self.retired(&st))
+        !st.closing && aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st))
     }
 
     /// For the choice of a sentence: the files, the memory and the failure, the same as for loading.
     pub fn facts(&self, english: bool) -> aloud_pick::Facts {
         let st = self.lock();
-        aloud_pick::Facts { held: false, files: (self.outside.files)(), available: (self.outside.memory)().available, english, retired: self.retired(&st) }
+        let held = st.worker.is_some() || st.busy || st.loading.is_some();
+        aloud_pick::Facts { held, files: (self.outside.files)(), available: self.memory().available, english, retired: self.retired(&st) }
     }
 
     /// The person presses to speak (or asks to try the voice): load it now, beside the ears, on a thread of its own. Nothing happens
     /// where it is loaded or loading already, where it could not be loaded, or where the shell is ending.
     pub fn prepare(self: &Arc<Self>) {
-        let id = {
-            let mut st = self.lock();
-            if st.closing || st.worker.is_some() || st.busy || st.loading.is_some() || !(self.outside.allowed)() {
-                return;
-            }
-            if !aloud_pick::may_load((self.outside.files)(), (self.outside.memory)().available, self.retired(&st)) {
-                return;
-            }
-            st.loads += 1;
-            st.loading = Some(st.loads);
-            st.loads
-        };
+        let mut st = self.lock();
+        if st.closing || !(self.outside.allowed)() {
+            return;
+        }
+        st.pressed = Some(Instant::now());
+        if st.busy {
+            // A sentence is made: the worker may be ended a moment later (the stop's grace). Remember the press.
+            st.want = true;
+            return;
+        }
+        if st.worker.is_some() || st.loading.is_some() {
+            return;
+        }
+        if !aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st)) {
+            return;
+        }
+        self.start_loading(st);
+    }
+
+    fn start_loading(self: &Arc<Self>, mut st: MutexGuard<'_, State>) {
+        st.loads += 1;
+        let id = st.loads;
+        st.loading = Some(id);
+        drop(st);
         let keeper = self.clone();
         let spawned = std::thread::Builder::new().name("yos-aloud-load".into()).spawn(move || keeper.load(id));
         if spawned.is_err() {
@@ -170,9 +205,11 @@ impl Keeper {
                 st.watching = false;
                 return;
             }
-            let idle = st.last_sound.map_or(Duration::ZERO, |t| t.elapsed()) * self.timing.clock_speed;
-            let memory = (self.outside.memory)();
-            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, false, idle, idle) {
+            let speed = self.timing.clock_speed;
+            let since = |at: Option<Instant>| at.map_or(Duration::MAX, |t| t.elapsed().saturating_mul(speed));
+            let (since_press, since_sound) = (since(st.pressed), since(st.last_sound));
+            let memory = self.memory();
+            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, st.playing > 0, since_press, since_sound) {
                 let gone = st.worker.take();
                 st.watching = false;
                 drop(st);
@@ -198,7 +235,9 @@ impl Keeper {
                 return true;
             }
             let now = Instant::now();
-            if st.closing || (st.loading.is_none() && !st.busy) || now >= end || !live() {
+            // A worker that is out with a sentence is waited for as long as that sentence has (its own limit ends it); a load only so long.
+            let out = st.busy && st.worker.is_none();
+            if st.closing || (st.loading.is_none() && !st.busy) || (now >= end && !out) || !live() {
                 return false;
             }
             st = self.changed.wait_timeout(st, (end - now).min(Duration::from_millis(20))).unwrap_or_else(|e| e.into_inner()).0;
@@ -210,29 +249,48 @@ impl Keeper {
     pub fn speak(self: &Arc<Self>, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Pcm, Error> {
         let mut worker = {
             let mut st = self.lock();
-            let worker = st.worker.take().ok_or(Error::Unavailable)?;
-            st.busy = true;
-            worker
+            // The worker makes one sentence at a time: a sentence asked for while another is made waits for it (it is not refused).
+            loop {
+                if let Some(worker) = st.worker.take() {
+                    st.busy = true;
+                    break worker;
+                }
+                if st.closing || !st.busy {
+                    return Err(Error::Unavailable);
+                }
+                if !(self.outside.allowed)() || !valid() {
+                    return Err(Error::Cancelled);
+                }
+                st = self.changed.wait_timeout(st, Duration::from_millis(10)).unwrap_or_else(|e| e.into_inner()).0;
+            }
         };
         let ticket = || (self.outside.allowed)() && !self.lock().closing && valid();
         let result = worker.speak(text, &ticket, first);
         let mut st = self.lock();
         st.busy = false;
         if let Err(error) = &result {
-            // A stop that came from the lock or the end is no failure of the worker.
-            if *error != Error::Cancelled {
+            // A stop that came from the lock or the end is no failure of the worker, nor is a sentence that it could not make.
+            if !matches!(error, Error::Cancelled | Error::Cannot) {
                 st.retired = Some(retired_now(self.timing));
             }
         } else {
             st.last_sound = Some(Instant::now());
         }
-        let gone = if result.is_ok() && worker.alive() && !st.closing {
+        let well = matches!(result, Ok(_) | Err(Error::Cannot));
+        let gone = if well && worker.alive() && !st.closing {
             st.worker = Some(worker);
+            st.want = false;
             None
         } else {
             Some(worker)
         };
-        drop(st);
+        // A press came while it was out and it is gone (ended for the stop): loaded again for the new turn.
+        let again = gone.is_some() && std::mem::take(&mut st.want) && !st.closing && st.loading.is_none() && (self.outside.allowed)() && aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st));
+        if again {
+            self.start_loading(st);
+        } else {
+            drop(st);
+        }
         self.changed.notify_all();
         drop(gone); // joined here: the thread that makes the sound, never the one that draws
         result
@@ -266,7 +324,16 @@ pub struct Playing(Arc<Keeper>);
 
 impl Keeper {
     pub fn playing(self: &Arc<Self>) -> Playing {
+        self.lock().playing += 1;
         Playing(self.clone())
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.playing = st.playing.saturating_sub(1);
+        st.last_sound = Some(Instant::now());
     }
 }
 
