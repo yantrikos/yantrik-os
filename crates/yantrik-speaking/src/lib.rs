@@ -6,7 +6,6 @@ mod client;
 #[cfg(feature = "worker")]
 pub mod engine;
 pub mod espeak;
-pub mod first;
 pub mod ids;
 pub mod pcm;
 pub mod pieces;
@@ -25,8 +24,6 @@ pub type Pcm = Vec<u8>;
 #[cfg(test)]
 #[cfg(test)]
 mod espeak_tests;
-#[cfg(test)]
-mod first_tests;
 #[cfg(test)]
 mod ids_tests;
 #[cfg(test)]

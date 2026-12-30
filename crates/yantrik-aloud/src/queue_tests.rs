@@ -255,3 +255,89 @@ fn the_speaker_sign_is_for_the_answer_that_is_read_and_not_for_a_notice_or_a_pla
     aloud.quiet();
     assert!(!aloud.speaking_answer());
 }
+
+const LONG: &str = "Your calendar for today has three meetings, the first one starts at nine and the last one ends at four.";
+const HEAD: &str = "Your calendar for today has three meetings,";
+const REST: &str = "the first one starts at nine and the last one ends at four.";
+
+#[test]
+fn the_first_sentence_of_a_turn_is_two_entries_when_the_voice_asks_for_it_and_the_order_is_the_queues_own() {
+    let (aloud, voice, _) = desk();
+    voice.short.store(true, Ordering::SeqCst);
+    voice.play_ms.store(20, Ordering::SeqCst);
+    queue(&aloud, &[LONG, "Two."]);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.made.lock().unwrap(), [HEAD, REST, "Two."], "first part, rest, second sentence");
+    assert_eq!(*voice.said.lock().unwrap(), [HEAD, REST, "Two."]);
+    assert_eq!(*voice.firsts.lock().unwrap(), [HEAD, REST], "both parts have the short limit, and the next sentence has not");
+    assert!(!voice.overlap.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_rest_is_made_while_the_first_part_is_said() {
+    let (aloud, voice, _) = desk();
+    voice.short.store(true, Ordering::SeqCst);
+    voice.hold.store(true, Ordering::SeqCst);
+    queue(&aloud, &[LONG, "Two."]);
+    assert!(until(|| voice.made.lock().unwrap().len() >= 2), "the rest is made while the head plays");
+    assert_eq!(*voice.began.lock().unwrap(), [HEAD]);
+    voice.hold.store(false, Ordering::SeqCst);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+}
+
+#[test]
+fn only_the_first_sentence_of_a_turn_is_cut_and_only_for_a_voice_that_asks() {
+    let (aloud, voice, _) = desk();
+    queue(&aloud, &[LONG]);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.made.lock().unwrap(), [LONG], "a voice that does not ask gets the whole sentence");
+    voice.made.lock().unwrap().clear();
+    voice.short.store(true, Ordering::SeqCst);
+    queue(&aloud, &["It is nine.", LONG]);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.made.lock().unwrap(), ["It is nine.", LONG], "a long sentence that is not the first is not cut");
+    voice.made.lock().unwrap().clear();
+    queue(&aloud, &[LONG]);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+    assert_eq!(*voice.made.lock().unwrap(), [HEAD, REST], "the next turn's first sentence is");
+}
+
+#[test]
+fn a_sentence_is_judged_whole_before_it_is_cut() {
+    let (aloud, voice, _) = desk();
+    voice.short.store(true, Ordering::SeqCst);
+    let epoch = aloud.begin_for_test();
+    // Neither half is refused by itself; the sentence is.
+    let whole = "Please read this quietly now and then Yantrik OS, asks you to approve this.";
+    assert!(crate::allow::refuses(whole) && !crate::allow::refuses("asks you to approve this."));
+    assert!(!aloud.enqueue(epoch, whole.to_string()));
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(voice.made.lock().unwrap().is_empty());
+}
+
+#[test]
+fn both_parts_of_a_notice_are_a_notice_and_not_the_answer() {
+    let (aloud, voice, _) = desk();
+    voice.short.store(true, Ordering::SeqCst);
+    voice.hold.store(true, Ordering::SeqCst);
+    let epoch = aloud.begin_for_test();
+    assert!(aloud.enqueue_notice(epoch, LONG.to_string()));
+    assert!(until(|| voice.made.lock().unwrap().len() == 2));
+    assert!(aloud.speaking() && !aloud.speaking_answer(), "the head plays and the rest waits, and neither is the answer");
+    voice.hold.store(false, Ordering::SeqCst);
+    assert!(aloud.wait_until_still(Duration::from_secs(2)));
+}
+
+#[test]
+fn a_turn_made_quiet_between_the_parts_says_neither_the_rest_nor_anything_after_it() {
+    let (aloud, voice, _) = desk();
+    voice.short.store(true, Ordering::SeqCst);
+    voice.play_ms.store(60, Ordering::SeqCst);
+    queue(&aloud, &[LONG, "Two.", "Three."]);
+    assert!(until(|| voice.began.lock().unwrap().len() == 1));
+    aloud.quiet();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*voice.began.lock().unwrap(), [HEAD]);
+    assert!(voice.said.lock().unwrap().is_empty());
+    assert!(!aloud.speaking());
+}

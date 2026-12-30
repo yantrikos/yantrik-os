@@ -37,3 +37,15 @@ fn a_cut_that_leaves_nothing_after_it_is_no_cut_and_no_word_is_lost() {
         assert_eq!(words(&said), words(text));
     }
 }
+
+#[test]
+fn a_dash_or_a_comma_between_two_digits_is_no_place_to_cut() {
+    let years = "The budget of the whole group stood at a steady level over 2019\u{2013}2021 and then it fell by a third.";
+    assert_eq!(first_parts(years), [years]);
+    let range = "The budget of the whole group stood at a steady level over 2019-2021 and then it fell by a third.";
+    assert_eq!(first_parts(range), [range]);
+    let sum = "The total for the whole group comes to exactly 1,250 dollars and then the rest follows on later.";
+    assert_eq!(first_parts(sum), [sum]);
+    // Between words they still cut, and a spaced dash too.
+    assert_eq!(first_parts("The budget of the whole group stood at a steady level \u{2013} and then it fell by a third.").len(), 2);
+}

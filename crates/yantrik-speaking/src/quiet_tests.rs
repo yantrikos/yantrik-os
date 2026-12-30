@@ -1,10 +1,9 @@
 //! Nothing spoken is logged, put in an error or kept: held by reading the program's and the client's own sources.
 
-const SOURCES: [(&str, &str); 12] = [
+const SOURCES: [(&str, &str); 11] = [
     ("client.rs", include_str!("client.rs")),
     ("engine.rs", include_str!("engine.rs")),
     ("espeak.rs", include_str!("espeak.rs")),
-    ("first.rs", include_str!("first.rs")),
     ("ids.rs", include_str!("ids.rs")),
     ("main.rs", include_str!("main.rs")),
     ("pcm.rs", include_str!("pcm.rs")),

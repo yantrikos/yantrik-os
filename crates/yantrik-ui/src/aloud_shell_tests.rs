@@ -314,10 +314,11 @@ fn a_stop_ends_piper_and_aplay_and_never_on_the_thread_that_draws() {
     let stop = between(voice, "fn stop(&self)", "\n    }\n");
     assert!(stop.contains("end_in_background(self.take())") && !stop.contains(".kill()") && !stop.contains(".wait()"), "{stop}");
     assert!(stop.contains("end_in_background(") || voice.contains("yantrik_aloud::ending"), "the ending is the crate's, on a thread of its own");
-    let make = between(voice, "fn make(&self", "fn play(&self");
+    let make = between(voice, "fn run(&self", "impl Voice for PiperVoice");
     assert!(!make.contains(".kill()"), "{make}");
-    // A stop before the program was kept is heard right after it is.
+    // A stop before the program was kept is heard right after it is; one sentence at a time, under the lock of Piper's one place.
     assert!(make.find("self.start(&mut command, true)").unwrap() < make.rfind("if !live()").unwrap());
+    assert!(make.find("self.making.lock()").unwrap() < make.find("self.start(").unwrap(), "{make}");
     // The end of the shell ends both and waits, off the drawing thread.
     let shell = include_str!("aloud_shell.rs");
     let stop = between(shell, "pub fn shutdown()", "\n}\n");
@@ -380,4 +381,12 @@ fn a_chat_a_mind_that_marks_nothing_answered_in_stays_on_the_screen_until_new_ch
     let taint = include_str!("taint_scope.rs");
     assert!(between(taint, "pub fn begin_by_person(&mut self", "\n    }\n").contains("unmarked: false"));
     assert!(!include_str!("main.rs").contains("mod aloud_handover"));
+}
+
+#[test]
+fn try_it_makes_the_speaker_quiet_first_then_begins_a_new_answer_and_then_says_the_sample() {
+    let body = between(include_str!("aloud_shell.rs"), "pub fn try_it()", "\n}\n");
+    let (quiet, begin, line) = (body.find("quiet();"), body.find("aloud_voice::try_it()"), body.find(".line("));
+    assert!(quiet.is_some() && begin.is_some() && line.is_some(), "{body}");
+    assert!(quiet < begin && begin < line, "{body}");
 }

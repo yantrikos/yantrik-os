@@ -25,12 +25,23 @@ pub(crate) struct World {
     /// Whether each sentence that was asked was asked as the first of an answer, in order, with its text.
     pub(crate) asked: std::sync::Mutex<Vec<(String, bool)>>,
     pub(crate) memory_reads: AtomicUsize,
+    /// What is available once a worker has been let go (0: nothing changes): the memory that it held is free again.
+    pub(crate) frees: AtomicU64,
+    /// The worker dies at this many sentences asked (0: never).
+    pub(crate) die_at: AtomicUsize,
 }
 
 struct Fake(Arc<World>);
 impl Speaker for Fake {
     fn speak(&mut self, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Vec<u8>, Error> {
-        self.0.asked.lock().unwrap().push((text.to_string(), first));
+        let asked = {
+            let mut asked = self.0.asked.lock().unwrap();
+            asked.push((text.to_string(), first));
+            asked.len()
+        };
+        if asked == self.0.die_at.load(SeqCst) {
+            return Err(Error::Stopped);
+        }
         let end = Instant::now() + Duration::from_millis(self.0.speak_takes.load(SeqCst));
         while Instant::now() < end {
             if !valid() {
@@ -53,6 +64,9 @@ impl Speaker for Fake {
 impl Drop for Fake {
     fn drop(&mut self) {
         self.0.dropped.fetch_add(1, SeqCst);
+        if self.0.frees.load(SeqCst) != 0 {
+            self.0.available.store(self.0.frees.load(SeqCst), SeqCst);
+        }
     }
 }
 
@@ -72,6 +86,8 @@ pub(crate) fn world() -> Arc<World> {
         speak_cannot: false.into(),
         asked: Default::default(),
         memory_reads: 0.into(),
+        frees: 0.into(),
+        die_at: 0.into(),
     })
 }
 
@@ -183,9 +199,9 @@ fn without_its_files_the_memory_or_after_a_failure_nothing_is_loaded() {
     w.files.store(false, SeqCst);
     k.prepare();
     w.files.store(true, SeqCst);
-    w.available.store(GIB * 6 / 5 - 1, SeqCst);
+    w.available.store(GIB * 3 / 2 - 1, SeqCst);
     k.prepare();
-    w.available.store(GIB * 6 / 5, SeqCst);
+    w.available.store(GIB * 3 / 2, SeqCst);
     w.allowed.store(false, SeqCst);
     k.prepare();
     std::thread::sleep(Duration::from_millis(60));
@@ -423,22 +439,6 @@ fn a_press_while_a_sentence_is_made_and_the_worker_that_stays_loads_nothing_more
 }
 
 #[test]
-fn two_sentences_asked_together_are_made_one_after_the_other_and_neither_is_refused() {
-    let w = world();
-    w.speak_takes.store(80, SeqCst);
-    let k = keeper(&w, 600_000, 1);
-    k.prepare();
-    assert!(k.wait_ready(Duration::from_secs(2), &|| true));
-    let (a, b) = (k.clone(), k.clone());
-    let one = std::thread::spawn(move || a.speak("One", &|| true, false));
-    std::thread::sleep(Duration::from_millis(10));
-    let two = std::thread::spawn(move || b.speak("Two", &|| true, false));
-    assert!(one.join().unwrap().is_ok());
-    assert!(two.join().unwrap().is_ok(), "the second waits for the worker and is not refused");
-    assert_eq!(w.starts.load(SeqCst), 1);
-}
-
-#[test]
 fn a_sentence_that_cannot_be_made_is_an_answer_and_costs_that_sentence_only() {
     let w = world();
     let k = keeper(&w, 600_000, 1);
@@ -479,4 +479,72 @@ fn the_memory_is_looked_at_once_a_second_not_at_every_question_and_every_tick() 
     let reads = w.memory_reads.load(SeqCst);
     assert!(reads <= 6, "{reads} readings in about three quarters of a second");
     assert!(reads >= 1);
+}
+
+#[test]
+fn the_three_minutes_of_a_press_count_only_until_a_sound_of_that_turn_has_ended() {
+    // 8 GiB: kept 15 s after the last sound. The answer was said at once (a thousand times faster: 15 s are 15 ms); the three minutes of
+    // the press (180 ms) are not waited for.
+    let w = world();
+    w.total.store(8 * GIB, SeqCst);
+    let k = keeper(&w, 600_000, 1000);
+    k.prepare();
+    assert!(k.wait_ready(Duration::from_secs(2), &|| true));
+    drop(k.playing());
+    let began = Instant::now();
+    wait_for("it goes 15 s after the sound", || !k.ready());
+    assert!(began.elapsed() < Duration::from_millis(120), "it stayed {:?} (166 s of 180) after the last sound", began.elapsed());
+}
+
+#[test]
+fn a_press_while_the_old_worker_is_ended_asks_for_the_memory_when_it_has_ended_not_before() {
+    // The old worker holds the memory: 1 GiB is free until it is ended, 8 GiB after. The memory is looked at once in a moment.
+    let w = world();
+    w.speak_takes.store(5000, SeqCst);
+    w.frees.store(8 * GIB, SeqCst);
+    let k = keeper_reading(&w, 600_000, 1, Duration::from_millis(200));
+    k.prepare();
+    assert!(k.wait_ready(Duration::from_secs(2), &|| true));
+    w.available.store(GIB, SeqCst);
+    std::thread::sleep(Duration::from_millis(250)); // the last look says 1 GiB
+    let (k2, began) = (k.clone(), Instant::now());
+    let sentence = std::thread::spawn(move || k2.speak("Hello", &|| began.elapsed() < Duration::from_millis(40), false));
+    std::thread::sleep(Duration::from_millis(10));
+    k.prepare();
+    assert_eq!(sentence.join().unwrap(), Err(Error::Cancelled));
+    wait_for("loaded again, with the memory that the old worker gave back", || k.ready());
+    assert_eq!(w.starts.load(SeqCst), 2);
+}
+
+#[test]
+fn a_worker_that_is_loaded_is_eligible_whatever_is_free_now() {
+    let w = world();
+    let k = keeper(&w, 600_000, 1);
+    k.prepare();
+    assert!(k.wait_ready(Duration::from_secs(2), &|| true));
+    w.available.store(GIB, SeqCst); // what it holds is no longer free; above the pressure that lets it go
+    assert!(k.eligible(), "the row said Lessac while Heart spoke");
+    w.files.store(false, SeqCst);
+    assert!(!k.eligible(), "but not without its files");
+}
+
+#[test]
+fn a_worker_that_is_out_is_not_waited_for_beyond_the_limit_and_the_wait_never_runs_hot() {
+    let w = world();
+    w.speak_takes.store(300, SeqCst);
+    let k = keeper(&w, 600_000, 1);
+    k.prepare();
+    assert!(k.wait_ready(Duration::from_secs(2), &|| true));
+    let k2 = k.clone();
+    let out = std::thread::spawn(move || k2.speak("Hello", &|| true, false));
+    std::thread::sleep(Duration::from_millis(20));
+    let looks = AtomicUsize::new(0);
+    let began = Instant::now();
+    assert!(!k.wait_ready(Duration::from_millis(100), &|| {
+        looks.fetch_add(1, SeqCst);
+        true
+    }));
+    assert!(began.elapsed() < Duration::from_millis(200), "{:?}", began.elapsed());
+    assert!(looks.load(SeqCst) <= 10, "{} looks in 100 ms: one in 20 ms at most", looks.load(SeqCst));
+    assert!(out.join().unwrap().is_ok());
 }

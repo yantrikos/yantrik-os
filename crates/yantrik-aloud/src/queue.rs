@@ -28,6 +28,14 @@ pub trait Voice: Send + Sync + 'static {
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool);
     /// Silence now: whatever plays ends.
     fn stop(&self);
+    /// Whether the first sentence of a turn is made in two parts, so that the first sound comes sooner (a voice that is ready says true).
+    fn short_first(&self) -> bool {
+        false
+    }
+    /// A sentence that waits less for its sound: the first sentence of a turn, and its rest. A voice with no shorter limit makes it as any.
+    fn make_first(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        self.make(sentence, live)
+    }
 }
 
 pub trait Gate: Send + Sync + 'static {
@@ -40,12 +48,21 @@ pub trait Gate: Send + Sync + 'static {
     }
 }
 
+/// A sentence, or a part of the first one: whether it is a notice (about the answer, or a plain command's line) and not a part of the
+/// answer, and whether it is the first sentence of the turn or its rest (which a voice may make with a shorter limit).
+struct Item {
+    text: String,
+    notice: bool,
+    first: bool,
+}
+
 #[derive(Default)]
 struct State {
     epoch: u64,
-    /// Sentences, each with whether it is a notice (about the answer, or a plain command's line) and not a part of the answer.
-    todo: VecDeque<(String, bool)>,
-    ready: VecDeque<(String, Sound, bool)>,
+    /// How many sentences came in for this epoch.
+    came: usize,
+    todo: VecDeque<Item>,
+    ready: VecDeque<(Sound, bool)>,
     making: Option<u64>,
     making_notice: bool,
     playing_notice: bool,
@@ -74,6 +91,7 @@ impl Shared {
         let epoch = {
             let mut st = self.lock();
             st.epoch += 1;
+            st.came = 0;
             st.todo.clear();
             st.ready.clear();
             st.epoch
@@ -85,7 +103,7 @@ impl Shared {
 
     fn maker(self: Arc<Self>) {
         loop {
-            let (text, epoch) = {
+            let (item, epoch) = {
                 let mut st = self.lock();
                 while !st.closed && (st.todo.is_empty() || !st.ready.is_empty()) {
                     st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner());
@@ -93,24 +111,24 @@ impl Shared {
                 if st.closed {
                     return;
                 }
-                let (text, notice) = st.todo.pop_front().unwrap_or_default();
+                let item = st.todo.pop_front().expect("todo is not empty");
                 st.making = Some(st.epoch);
-                st.making_notice = notice;
-                (text, st.epoch)
+                st.making_notice = item.notice;
+                (item, st.epoch)
             };
             if !self.gate.may_speak() {
                 self.lock().making = None;
                 self.silence();
                 continue;
             }
-            let made = self.voice.make(&text, &|| self.live(epoch));
+            let live = || self.live(epoch);
+            let made = if item.first { self.voice.make_first(&item.text, &live) } else { self.voice.make(&item.text, &live) };
             let mut st = self.lock();
             st.making = None;
             if st.epoch == epoch {
                 // A sentence that could not be made is skipped; the next one may be.
                 if let Ok(sound) = made {
-                    let notice = st.making_notice;
-                    st.ready.push_back((text, sound, notice));
+                    st.ready.push_back((sound, item.notice));
                 }
             }
             drop(st);
@@ -128,7 +146,7 @@ impl Shared {
                 if st.closed {
                     return;
                 }
-                let (_, sound, notice) = st.ready.pop_front().expect("ready is not empty");
+                let (sound, notice) = st.ready.pop_front().expect("ready is not empty");
                 st.playing = Some(st.epoch);
                 st.playing_notice = notice;
                 self.wake.notify_all(); // the maker may make the next one now
@@ -234,7 +252,13 @@ impl Aloud {
         if st.closed || st.epoch != epoch {
             return false;
         }
-        st.todo.push_back((sentence, notice));
+        // The first sentence of a turn, when it is long and the voice asks for it, is two entries: judged whole above, cut here.
+        let first = st.came == 0;
+        st.came += 1;
+        let parts = if first && self.shared.voice.short_first() { crate::first::first_parts(&sentence) } else { vec![sentence] };
+        for text in parts {
+            st.todo.push_back(Item { text, notice, first });
+        }
         drop(st);
         self.shared.wake.notify_all();
         true
@@ -263,8 +287,8 @@ impl Aloud {
     /// A notice about the answer and a plain command's line are not the answer.
     pub fn speaking_answer(&self) -> bool {
         let st = self.shared.lock();
-        st.todo.iter().any(|(_, notice)| !notice)
-            || st.ready.iter().any(|(_, _, notice)| !notice)
+        st.todo.iter().any(|item| !item.notice)
+            || st.ready.iter().any(|(_, notice)| !notice)
             || (st.making == Some(st.epoch) && !st.making_notice)
             || (st.playing == Some(st.epoch) && !st.playing_notice)
     }

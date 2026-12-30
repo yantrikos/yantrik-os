@@ -47,6 +47,7 @@ pub fn try_it() {
     if why_silent().is_some() {
         return;
     }
+    quiet(); // what is read stops first, and the sample is not queued behind it
     crate::aloud_voice::try_it();
     let _ = speaker().line("This is how I sound when I answer aloud.");
 }

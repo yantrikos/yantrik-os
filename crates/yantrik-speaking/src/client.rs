@@ -109,7 +109,7 @@ fn expected_ms(text: &str) -> u64 {
     ((text.chars().count() * 1000 / CHARS_PER_SECOND) as u64).min(most_ms)
 }
 
-/// How long one sentence may take: 5 s and three times the length of sound that is expected for it (at most the longest that may come).
+/// How long one sentence may take: 5 s and twice the length of sound that is expected for it (at most the longest that may come).
 pub fn deadline_for(text: &str) -> Duration {
-    Duration::from_secs(5) + Duration::from_millis(3 * expected_ms(text))
+    Duration::from_secs(5) + Duration::from_millis(2 * expected_ms(text))
 }

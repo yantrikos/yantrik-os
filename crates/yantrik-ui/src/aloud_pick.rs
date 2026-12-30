@@ -6,15 +6,15 @@ use std::time::{Duration, Instant};
 pub const FIRST_WAIT: Duration = Duration::from_millis(1500);
 /// After a sentence failed or passed its deadline, the worker is tried again after this long, not at every sentence.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
-/// To be loaded, the natural voice needs this much memory available: 1.2 GiB (the model of 178 MB takes 404 MB, measured). A worker
-/// that is ready is used whatever is left: the memory it holds is no longer free.
-pub const NEEDS_AVAILABLE: u64 = (6 << 30) / 5;
+/// To be loaded, the natural voice needs this much memory available: 1.5 GiB (the model of 178 MB takes 404 MB, measured; the ears load
+/// beside it). A worker that is ready is used whatever is left: the memory it holds is no longer free.
+pub const NEEDS_AVAILABLE: u64 = (3 << 30) / 2;
 /// With this much memory or more, the worker is kept ten minutes after the last sound; with less, 15 s.
 pub const BIG_MEMORY: u64 = 12 << 30;
 pub const KEPT_BIG: Duration = Duration::from_secs(600);
 pub const KEPT_SMALL: Duration = Duration::from_secs(15);
-/// Under this much available memory the worker is let go at once.
-pub const PRESSURE_BELOW: u64 = 1 << 30;
+/// Under this much available memory the worker is let go at once (as the ears are).
+pub const PRESSURE_BELOW: u64 = 512 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Maker {
@@ -56,13 +56,18 @@ pub fn kept_for(total: u64) -> Duration {
     }
 }
 
-/// Whether a worker is let go now. At once under pressure. Never while a sound of the answer plays, nor while a turn is open (the press
-/// that loaded it was less than three minutes ago: the answer to it may be on its way). Otherwise `kept_for` after the end of the last sound.
-pub fn let_go(total: u64, available: u64, playing: bool, since_press: Duration, since_sound: Duration) -> bool {
+/// Whether a worker is let go now. At once under pressure. Never while a sound of the answer plays, nor while a turn is open
+/// ([`turn_open`]). Otherwise `kept_for` after the end of the last sound.
+pub fn let_go(total: u64, available: u64, playing: bool, turn_open: bool, since_sound: Duration) -> bool {
     if available < PRESSURE_BELOW {
         return true;
     }
-    !playing && since_press >= NO_ANSWER && since_sound >= kept_for(total)
+    !playing && !turn_open && since_sound >= kept_for(total)
+}
+
+/// A turn is open from the press for three minutes (the answer to it may be on its way), and no longer once a sound of it has ended.
+pub fn turn_open(since_press: Duration, answered: bool) -> bool {
+    !answered && since_press < NO_ANSWER
 }
 
 /// With no answer at all, a worker that was loaded for a press stays this long.
@@ -74,7 +79,6 @@ pub const NO_ANSWER: Duration = Duration::from_secs(180);
 pub struct Answers {
     generation: u64,
     maker: Option<Maker>,
-    made: u64,
 }
 
 impl Answers {
@@ -82,23 +86,13 @@ impl Answers {
     pub fn next_answer(&mut self) {
         self.generation += 1;
         self.maker = None;
-        self.made = 0;
-    }
-
-    /// Whether this is the first sentence made for this answer (asked once for each sentence).
-    pub fn is_first(&mut self, generation: u64) -> bool {
-        if generation != self.generation {
-            return false;
-        }
-        self.made += 1;
-        self.made == 1
     }
 
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// The voice for the sentence of this generation; `decide` is asked only for the first of an answer. `None`: that answer is over.
+    /// The voice for the sentence of this generation; `decide` is used only for the first of an answer. `None`: that answer is over.
     pub fn maker(&mut self, generation: u64, decide: impl FnOnce() -> Maker) -> Option<Maker> {
         if generation != self.generation {
             return None;

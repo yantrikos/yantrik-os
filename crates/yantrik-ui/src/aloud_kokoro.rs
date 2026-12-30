@@ -66,8 +66,10 @@ struct State {
     retired: Option<Retired>,
     /// The end of the last sound (the worker made one, or one of the answer stopped playing), or the load.
     last_sound: Option<Instant>,
-    /// The last press: a turn is open for three minutes after it, whatever the answer does.
+    /// The last press: a turn is open for three minutes after it, until a sound of it has ended.
     pressed: Option<Instant>,
+    /// A sound has ended since the last press.
+    answered: bool,
     /// How many sounds of the answer are playing now.
     playing: usize,
     /// A press came while a sentence was made: if the worker is gone when it is back, it is loaded again.
@@ -111,10 +113,11 @@ impl Keeper {
         st.retired.as_ref().is_some_and(|r| r.at(Instant::now()))
     }
 
-    /// Whether the worker could be loaded now: the files, the memory, and no failure in the last ten minutes.
+    /// Whether the natural voice could speak now: a worker that is loaded, whatever is free (it holds some), or one that could be
+    /// loaded: the files, the memory, and no failure in the last ten minutes.
     pub fn eligible(&self) -> bool {
-        let st = self.lock();
-        !st.closing && aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st))
+        let closing = self.lock().closing;
+        !closing && aloud_pick::choose(&self.facts(true)) == aloud_pick::Maker::Natural
     }
 
     /// For the choice of a sentence: the files, the memory and the failure, the same as for loading.
@@ -132,6 +135,7 @@ impl Keeper {
             return;
         }
         st.pressed = Some(Instant::now());
+        st.answered = false;
         if st.busy {
             // A sentence is made: the worker may be ended a moment later (the stop's grace). Remember the press.
             st.want = true;
@@ -207,9 +211,9 @@ impl Keeper {
             }
             let speed = self.timing.clock_speed;
             let since = |at: Option<Instant>| at.map_or(Duration::MAX, |t| t.elapsed().saturating_mul(speed));
-            let (since_press, since_sound) = (since(st.pressed), since(st.last_sound));
+            let (open, since_sound) = (aloud_pick::turn_open(since(st.pressed), st.answered), since(st.last_sound));
             let memory = self.memory();
-            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, st.playing > 0, since_press, since_sound) {
+            if st.worker.is_some() && aloud_pick::let_go(memory.total, memory.available, st.playing > 0, open, since_sound) {
                 let gone = st.worker.take();
                 st.watching = false;
                 drop(st);
@@ -221,12 +225,11 @@ impl Keeper {
     }
 
     /// Whether a worker is there and waiting for a sentence.
-    #[cfg(test)]
     pub fn ready(&self) -> bool {
         self.lock().worker.is_some()
     }
 
-    /// Wait for the worker, `limit` at most: true when it is ready. False at once where none is loading or out.
+    /// Wait for the worker, `limit` at most: true when it is ready. False at once where none is loading. One look in 20 ms.
     pub fn wait_ready(&self, limit: Duration, live: &dyn Fn() -> bool) -> bool {
         let end = Instant::now() + limit;
         let mut st = self.lock();
@@ -234,35 +237,22 @@ impl Keeper {
             if st.worker.is_some() {
                 return true;
             }
-            let now = Instant::now();
-            // A worker that is out with a sentence is waited for as long as that sentence has (its own limit ends it); a load only so long.
-            let out = st.busy && st.worker.is_none();
-            if st.closing || (st.loading.is_none() && !st.busy) || (now >= end && !out) || !live() {
+            if st.closing || st.loading.is_none() || Instant::now() >= end || !live() {
                 return false;
             }
-            st = self.changed.wait_timeout(st, (end - now).min(Duration::from_millis(20))).unwrap_or_else(|e| e.into_inner()).0;
+            st = self.changed.wait_timeout(st, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
     /// One sentence as sound. A failure retires the worker and keeps it from being tried for ten minutes (a stop that came from the
     /// lock or the end is no failure). `valid` is for the exchange: it does not end it when an answer is stopped, so that the worker lives on.
     pub fn speak(self: &Arc<Self>, text: &str, valid: &dyn Fn() -> bool, first: bool) -> Result<Pcm, Error> {
+        // One maker asks, one sentence at a time: no worker is no answer.
         let mut worker = {
             let mut st = self.lock();
-            // The worker makes one sentence at a time: a sentence asked for while another is made waits for it (it is not refused).
-            loop {
-                if let Some(worker) = st.worker.take() {
-                    st.busy = true;
-                    break worker;
-                }
-                if st.closing || !st.busy {
-                    return Err(Error::Unavailable);
-                }
-                if !(self.outside.allowed)() || !valid() {
-                    return Err(Error::Cancelled);
-                }
-                st = self.changed.wait_timeout(st, Duration::from_millis(10)).unwrap_or_else(|e| e.into_inner()).0;
-            }
+            let worker = st.worker.take().ok_or(Error::Unavailable)?;
+            st.busy = true;
+            worker
         };
         let ticket = || (self.outside.allowed)() && !self.lock().closing && valid();
         let result = worker.speak(text, &ticket, first);
@@ -285,15 +275,23 @@ impl Keeper {
             Some(worker)
         };
         // A press came while it was out and it is gone (ended for the stop): loaded again for the new turn.
-        let again = gone.is_some() && std::mem::take(&mut st.want) && !st.closing && st.loading.is_none() && (self.outside.allowed)() && aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st));
-        if again {
-            self.start_loading(st);
-        } else {
-            drop(st);
-        }
+        let again = gone.is_some() && std::mem::take(&mut st.want);
+        drop(st);
         self.changed.notify_all();
         drop(gone); // joined here: the thread that makes the sound, never the one that draws
+        if again {
+            self.load_again();
+        }
         result
+    }
+
+    /// The old worker has ended and what it held is free: the memory is asked for now, not as it was a moment ago.
+    fn load_again(self: &Arc<Self>) {
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let st = self.lock();
+        if !st.closing && st.worker.is_none() && st.loading.is_none() && (self.outside.allowed)() && aloud_pick::may_load((self.outside.files)(), self.memory().available, self.retired(&st)) {
+            self.start_loading(st);
+        }
     }
 
     /// The shell ends: the load is cancelled, the worker let go, and what is out is waited for, `limit` at most.
@@ -334,6 +332,7 @@ impl Drop for Playing {
         let mut st = self.0.lock();
         st.playing = st.playing.saturating_sub(1);
         st.last_sound = Some(Instant::now());
+        st.answered = true;
     }
 }
 

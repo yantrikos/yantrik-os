@@ -196,6 +196,8 @@ struct Programs {
 #[derive(Default)]
 pub struct PiperVoice {
     programs: Mutex<Programs>,
+    /// Held while a sentence is made: Piper has one place for its program.
+    making: Mutex<()>,
 }
 
 impl PiperVoice {
@@ -230,18 +232,14 @@ impl PiperVoice {
         end_in_background(self.take());
         wait_for_endings(limit);
     }
-}
 
-impl Voice for PiperVoice {
-    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
-        let piper = piper().ok_or("no voice is installed")?;
+    /// One sentence through one program of Piper's, one at a time: a second start would overwrite the first's place, and its sound would
+    /// be lost.
+    fn run(&self, mut command: Command, sentence: &str, rate: u32, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        let _one = self.making.lock().unwrap_or_else(|e| e.into_inner());
         if !live() {
             return Err("stopped".into());
         }
-        if !wait_for_output(live) {
-            return Err("no sound output".into());
-        }
-        let mut command = piper.raw_command();
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let (stdin, stdout) = self.start(&mut command, true)?;
         // A stop that came before the program was kept here is heard now: it is ended at once, not when the sentence is made.
@@ -260,7 +258,20 @@ impl Voice for PiperVoice {
         if read.is_err() || !status.success() {
             return Err("the voice failed".into());
         }
-        Ok(Sound { data, rate: piper.sample_rate() })
+        Ok(Sound { data, rate })
+    }
+}
+
+impl Voice for PiperVoice {
+    fn make(&self, sentence: &str, live: &dyn Fn() -> bool) -> Result<Sound, String> {
+        let piper = piper().ok_or("no voice is installed")?;
+        if !live() {
+            return Err("stopped".into());
+        }
+        if !wait_for_output(live) {
+            return Err("no sound output".into());
+        }
+        self.run(piper.raw_command(), sentence, piper.sample_rate(), live)
     }
 
     fn play(&self, sound: &Sound, live: &dyn Fn() -> bool) {
@@ -360,6 +371,24 @@ mod tests {
             wait_for_endings(Duration::from_secs(2));
             assert_eq!(alive(&marker), 0, "run {n}: left over (started: {started})");
         }
+    }
+
+    /// Two sentences made at once by one Piper: each is made whole (a second start used to overwrite the first's place, and the first's
+    /// sound was lost: in 12 of 12 runs with a worker that died at the second sentence something of the answer was missing).
+    #[test]
+    fn two_sentences_made_at_once_are_both_made_whole() {
+        let voice = Arc::new(PiperVoice::default());
+        let make = |text: &'static str| {
+            let voice = voice.clone();
+            std::thread::spawn(move || {
+                let mut command = Command::new("sh"); // fixed-program: sh
+                command.args(["-c", "sleep 0.15; cat"]); // a stand-in for Piper: the sentence comes back as its sound
+                voice.run(command, text, 22_050, &|| true)
+            })
+        };
+        let (one, two) = (make("One."), make("Two."));
+        assert_eq!(one.join().unwrap().map(|s| s.data), Ok(b"One.".to_vec()));
+        assert_eq!(two.join().unwrap().map(|s| s.data), Ok(b"Two.".to_vec()));
     }
 
     #[test]

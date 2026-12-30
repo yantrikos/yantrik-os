@@ -28,7 +28,7 @@ stdin; the sandbox's seccomp filter allows that and no more than it allows
 any build.
 
 Limits: a sentence is 1 to 1,000 bytes of UTF-8 without control characters;
-the sound is at most 40 s; 20 s to start; per sentence 5 s and three times the
+the sound is at most 40 s; 20 s to start; per sentence 5 s and twice the
 sound that is expected (14 characters to the second); address space 1.5 GiB
 (a first figure); core dumps off.
 
@@ -63,5 +63,5 @@ its own defaults ask for 24, which a 1.23 library would refuse.
 
 A sentence that cannot be made is an answer: the reply is one byte (`0`), the
 client says `Error::Cannot`, and the worker goes on with the next sentence (a
-sound is whole samples, so it is never one byte). The first sentence of an
-answer has the shorter limit (3 s and once the expected length).
+sound is whole samples, so it is never one byte). The first sentence of a
+turn and its rest have the shorter limit (3 s and once the expected length); the others 5 s and twice.

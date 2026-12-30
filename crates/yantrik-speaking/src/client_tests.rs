@@ -118,13 +118,13 @@ fn a_sentence_that_passes_its_deadline_retires_the_worker() {
 }
 
 #[test]
-fn the_deadline_is_five_seconds_and_three_times_the_sound_that_is_expected() {
+fn the_deadline_is_five_seconds_and_twice_the_sound_that_is_expected() {
     let short = deadline_for("Hi.");
     assert!(short >= Duration::from_secs(5) && short < Duration::from_secs(7), "{short:?}");
     let longer = deadline_for(&"word ".repeat(40));
     assert!(longer > short + Duration::from_secs(10), "{longer:?}");
-    // The most: 5 s and three times the longest sound that may come back (40 s).
-    assert_eq!(deadline_for(&"x".repeat(MAX_TEXT)), Duration::from_secs(5 + 3 * 40));
+    // The most: 5 s and twice the longest sound that may come back (40 s).
+    assert_eq!(deadline_for(&"x".repeat(MAX_TEXT)), Duration::from_secs(5 + 2 * 40));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn sealed_native_says_a_sentence_and_the_next_while_the_first_plays() {
 fn the_first_sentence_has_a_limit_of_three_seconds_and_once_its_length_and_the_others_keep_theirs() {
     // "It is nine." is 11 characters: 785 ms of sound is expected (14 characters to the second).
     assert_eq!(first_deadline_for("It is nine."), Duration::from_secs(3) + Duration::from_millis(785));
-    assert_eq!(deadline_for("It is nine."), Duration::from_secs(5) + Duration::from_millis(3 * 785));
+    assert_eq!(deadline_for("It is nine."), Duration::from_secs(5) + Duration::from_millis(2 * 785));
     let long = "x".repeat(1000);
     assert_eq!(first_deadline_for(&long), Duration::from_secs(3) + Duration::from_secs(40), "at most the longest sound that may come");
     assert!(first_deadline_for("Hello") < deadline_for("Hello"));

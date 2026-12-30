@@ -1,12 +1,12 @@
-//! The first sentence of an answer is made in two parts, so that the first sound comes sooner.
+//! The first sentence of a turn is made in two parts, so that the first sound comes sooner.
 
 /// Only a sentence longer than this many characters is cut.
-pub const LONGER_THAN: usize = 60;
+pub(crate) const LONGER_THAN: usize = 60;
 /// The cut is at the first comma, colon or dash after this many characters.
-pub const AFTER: usize = 20;
+pub(crate) const AFTER: usize = 20;
 
 /// The sentence as one part, or as two: up to its first comma, colon or dash after twenty characters, and the rest.
-pub fn first_parts(sentence: &str) -> Vec<String> {
+pub(crate) fn first_parts(sentence: &str) -> Vec<String> {
     let text = sentence.trim();
     if text.chars().count() <= LONGER_THAN {
         return vec![text.to_string()];
@@ -15,6 +15,9 @@ pub fn first_parts(sentence: &str) -> Vec<String> {
     for (n, &(at, c)) in chars.iter().enumerate().skip(AFTER) {
         let before = chars[n - 1].1;
         let after = chars.get(n + 1).map(|&(_, c)| c);
+        if before.is_ascii_digit() && after.is_some_and(|c| c.is_ascii_digit()) {
+            continue; // a year range, a number with a comma
+        }
         let spaced = before.is_whitespace() && after.is_some_and(char::is_whitespace);
         // (head, rest) for a comma or colon before a space, and for a dash.
         let cut = match c {

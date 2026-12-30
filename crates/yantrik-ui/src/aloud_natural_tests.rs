@@ -243,19 +243,80 @@ fn try_it_that_said_nothing_leaves_no_mark_for_the_next_real_answer() {
 }
 
 #[test]
-fn the_first_sentence_of_an_answer_is_asked_as_the_first_and_no_other() {
+fn the_first_sentence_of_a_turn_and_its_rest_are_asked_as_the_first_and_no_other() {
     let w = world();
     let (v, _piper, k) = voice(&w, 200);
     k.prepare();
-    v.make("Done.", &live).unwrap();
+    v.make_first("Your calendar for today has three meetings,", &live).unwrap();
+    v.make_first("the first one starts at nine.", &live).unwrap();
     v.make("Here is more.", &live).unwrap();
-    v.make("And the last.", &live).unwrap();
     v.stop();
-    v.make("A new answer.", &live).unwrap();
+    v.make_first("A new answer.", &live).unwrap();
     assert_eq!(
         asked(&w),
-        [("Done.".to_string(), true), ("Here is more.".to_string(), false), ("And the last.".to_string(), false), ("A new answer.".to_string(), true)]
+        [
+            ("Your calendar for today has three meetings,".to_string(), true),
+            ("the first one starts at nine.".to_string(), true),
+            ("Here is more.".to_string(), false),
+            ("A new answer.".to_string(), true)
+        ]
     );
+}
+
+#[test]
+fn it_asks_for_the_first_sentence_in_two_parts_only_while_its_worker_is_ready() {
+    let w = world();
+    let (v, _piper, k) = voice(&w, 200);
+    assert!(!v.short_first(), "nothing loaded");
+    k.prepare();
+    wait_for("the worker", || k.ready());
+    assert!(v.short_first());
+    v.end_all(Duration::from_secs(1));
+    assert!(!v.short_first(), "let go");
+}
+
+/// The queue of the shell with the natural voice and no gate but an open one: what is played, in order, as Piper's sound is one byte.
+fn said_through_the_queue(w: &Arc<World>, lines: &[&str]) -> Vec<Vec<u8>> {
+    struct Open;
+    impl yantrik_aloud::Gate for Open {
+        fn may_speak(&self) -> bool {
+            true
+        }
+    }
+    let (v, piper, k) = voice(w, 200);
+    k.prepare();
+    wait_for("the worker", || k.ready());
+    let aloud = yantrik_aloud::Aloud::new(Arc::new(v), Arc::new(Open));
+    for line in lines {
+        assert!(aloud.line(line));
+    }
+    assert!(aloud.wait_until_still(Duration::from_secs(5)));
+    wait_for("all played", || piper.played.lock().unwrap().len() >= lines.len());
+    let said = piper.played.lock().unwrap().clone();
+    said
+}
+
+const LONG: &str = "Your calendar for today has three meetings, the first one starts at nine and the last one ends at four.";
+const HEAD: &str = "Your calendar for today has three meetings,";
+const REST: &str = "the first one starts at nine and the last one ends at four.";
+
+#[test]
+fn a_long_first_sentence_is_said_in_two_parts_and_nothing_takes_the_worker_between_them() {
+    let w = world();
+    w.speak_takes.store(30, SeqCst);
+    let said = said_through_the_queue(&w, &[LONG, "Then it is lunch."]);
+    let sound = |text: &str| vec![1, 0, text.len() as u8, 0];
+    assert_eq!(said, [sound(HEAD), sound(REST), sound("Then it is lunch.")], "the queue's own order, and the natural voice for all of it");
+    assert_eq!(asked(&w), [(HEAD.to_string(), true), (REST.to_string(), true), ("Then it is lunch.".to_string(), false)]);
+}
+
+#[test]
+fn what_comes_after_a_worker_that_died_is_never_lost_every_sentence_is_said_once() {
+    let w = world();
+    w.die_at.store(2, SeqCst); // the second thing asked: the rest of the first sentence
+    let said = said_through_the_queue(&w, &[LONG, "Then it is lunch.", "And then home."]);
+    let sound = |text: &str| vec![1, 0, text.len() as u8, 0];
+    assert_eq!(said, [sound(HEAD), vec![9], vec![9], vec![9]], "the head by the worker; the rest and the two after it by Piper, each once");
 }
 
 #[test]
@@ -272,83 +333,3 @@ fn a_sentence_that_cannot_be_made_is_read_by_piper_and_the_rest_of_the_answer_go
     assert!(k.ready() && k.eligible(), "the worker is well, and not rested ten minutes");
 }
 
-const FIRST: &str = "Your calendar for today has three meetings, the first one starts at nine and the last one ends at four.";
-const HEAD: &str = "Your calendar for today has three meetings,";
-const TAIL: &str = "the first one starts at nine and the last one ends at four.";
-
-#[test]
-fn a_long_first_sentence_is_made_in_two_parts_the_first_is_heard_while_the_second_is_made() {
-    let w = world();
-    w.speak_takes.store(40, SeqCst);
-    let (v, piper, k) = voice(&w, 200);
-    k.prepare();
-    let began = Instant::now();
-    let s = v.make(FIRST, &live).unwrap();
-    assert!(began.elapsed() < Duration::from_millis(75), "only the first part was made: {:?}", began.elapsed());
-    assert_eq!(s.data, [1, 0, HEAD.len() as u8, 0]);
-    assert_eq!(asked(&w), [(HEAD.to_string(), true)]);
-    v.play(&s, &live);
-    assert_eq!(asked(&w), [(HEAD.to_string(), true), (TAIL.to_string(), false)]);
-    assert_eq!(*piper.played.lock().unwrap(), [vec![1, 0, HEAD.len() as u8, 0], vec![1, 0, TAIL.len() as u8, 0]], "the first, then the second");
-    assert_eq!(piper.made.load(SeqCst), 0);
-}
-
-#[test]
-fn only_the_first_sentence_is_cut_a_short_one_is_not_and_a_piper_answer_never() {
-    let w = world();
-    let (v, piper, k) = voice(&w, 200);
-    k.prepare();
-    let first = v.make("Done.", &live).unwrap();
-    v.play(&first, &live);
-    let second = v.make(FIRST, &live).unwrap();
-    v.play(&second, &live);
-    assert_eq!(asked(&w), [("Done.".to_string(), true), (FIRST.to_string(), false)]);
-    assert_eq!(piper.played.lock().unwrap().len(), 2);
-    // Piper's answer: whole.
-    let w = world();
-    w.files.store(false, SeqCst);
-    let (v, piper, _k) = voice(&w, 200);
-    let s = v.make(FIRST, &live).unwrap();
-    v.play(&s, &live);
-    assert_eq!((piper.made.load(SeqCst), piper.played.lock().unwrap().len()), (1, 1));
-}
-
-#[test]
-fn the_second_part_that_cannot_be_made_is_read_by_piper_and_a_stop_leaves_it_unsaid() {
-    let w = world();
-    let (v, piper, k) = voice(&w, 200);
-    k.prepare();
-    let s = v.make(FIRST, &live).unwrap();
-    w.speak_cannot.store(true, SeqCst);
-    v.play(&s, &live);
-    assert_eq!(piper.made.load(SeqCst), 1, "the second part: Piper");
-    assert_eq!(piper.played.lock().unwrap().len(), 2, "both are heard");
-    // A stop before the first part is over: the second is not played.
-    w.speak_cannot.store(false, SeqCst);
-    v.stop();
-    let s = v.make(FIRST, &live).unwrap();
-    // The stop comes while the first part plays: the first call of `live` (the player's) says yes, every later one no.
-    let calls = AtomicUsize::new(0);
-    let before = piper.played.lock().unwrap().len();
-    v.play(&s, &|| calls.fetch_add(1, SeqCst) == 0);
-    assert_eq!(piper.played.lock().unwrap().len(), before + 1, "the first part only");
-}
-
-#[test]
-fn a_second_part_that_waits_for_the_worker_does_not_send_the_next_sentence_to_piper() {
-    let w = world();
-    w.speak_takes.store(120, SeqCst);
-    let (v, piper, k) = voice(&w, 50);
-    k.prepare();
-    let v = Arc::new(v);
-    let s = v.make(FIRST, &live).unwrap();
-    let player = {
-        let v = v.clone();
-        std::thread::spawn(move || v.play(&s, &live))
-    };
-    std::thread::sleep(Duration::from_millis(30)); // the second part is out; the next sentence is made meanwhile
-    let next = v.make("Then it is lunch.", &live).unwrap();
-    player.join().unwrap();
-    assert!(natural(&next), "it waited for the worker and was not sent to Piper");
-    assert_eq!(piper.made.load(SeqCst), 0);
-}
