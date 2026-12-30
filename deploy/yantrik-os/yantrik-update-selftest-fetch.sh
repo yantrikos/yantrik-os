@@ -33,6 +33,9 @@ class H(http.server.BaseHTTPRequestHandler):
         nth = len(open(f"{d}/{name}.count").readlines())
         if name == "changes" and nth > 1:
             body = whole[::-1]
+        if name == "lost" and at and not os.path.exists(d + "/online"):
+            self.send_error(503)
+            return
         if name == "gone" or (name == "norange" and at) or at >= len(body):
             self.send_response(404 if name == "gone" else 416)
             self.send_header("Content-Length", "0")
@@ -48,7 +51,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if name == "slow":
                 while rest:
                     self.wfile.write(rest[:4000]); rest = rest[4000:]; time.sleep(0.1)
-            elif name == "breaks" and len(rest) > 1_000_000:
+            elif name in ("breaks", "lost") and len(rest) > 1_000_000:
                 self.wfile.write(rest[:1_000_000]); self.wfile.flush(); self.connection.close()
             elif (name == "crawl" and nth <= 2) or (name in ("norange", "changes") and nth == 1):
                 self.wfile.write(rest[:1_000_000]); rest = rest[1_000_000:]
@@ -75,7 +78,7 @@ selftest_fetch() {
   port="$(cat "$d/port" 2>/dev/null)"
   # get <name> <patience>: the status, and whether the file is the whole one
   get() {
-    ( info() { :; }; FETCH_PATIENCE="$2" fetch_whole "http://127.0.0.1:$port/$1" "$d/$1.out" "$(sha256sum < "${3:-$d/whole}" | cut -c1-64)" >/dev/null 2>&1; echo "$?" ) | tr '\n' ' '
+    ( info() { :; }; FETCH_PATIENCE="$2" fetch_whole "http://127.0.0.1:$port/$1" "$d/$1.out" "$(sha256sum < "${3:-$d/whole}" | cut -c1-64)" "${4:-}" >/dev/null 2>&1; echo "$?" ) | tr '\n' ' '
     cmp -s "$d/$1.out" "${3:-$d/whole}" && echo whole || echo not
   }
   echo old > "$d/crawl.out"
@@ -91,6 +94,24 @@ selftest_fetch() {
   is "... the second connection asked only for what comes after it" "0 3000000" "$(tr '\n' ' ' < "$d/ends.count" | sed 's/ $//')"
   is "a file that is not there: refused as before (22)" "22 not" "$(get gone 20)"
   is "... asked twice, not five times" "2" "$(wc -l < "$d/gone.count" | tr -d ' ')"
+  rm -f "$d"/*.count
+  is "voice loses the network" "22 not" "$(get lost 1 "$d/whole" 3000000)"
+  is "... and keeps the first MB" "1000000" "$(stat -c %s "$d/lost.out")"
+  touch "$d/online"
+  is "voice resumes through another disconnect" "0 whole" "$(get lost 1 "$d/whole" 3000000)"
+  is "... only started at zero once" "1" "$(grep -cx 0 "$d/lost.count")"
+  head -c 1000 "$d/whole" > "$d/crawl.out"
+  is "a resumed file survives two crawling connections" "0 whole" "$(get crawl 1 "$d/whole" 3000000)"
+  is "... began at its saved offset" "1000" "$(head -1 "$d/crawl.count")"
+  head -c 1000 "$d/little" > "$d/slow.out"
+  is "voice resumes even on a slow line" "0 whole" "$(get slow 1 "$d/little" 200000)"
+  head -c 2000 "$d/whole" > "$d/norange.out"
+  get norange 1 "$d/whole" 3000000 >/dev/null
+  is "refused range preserves saved bytes" "2000" "$(stat -c %s "$d/norange.out")"
+  cp "$d/changed" "$d/bad.out"
+  is "only a complete bad file starts over" "0 whole" "$(get bad 1 "$d/whole" 3000000)"
+  is "a completed file needs no network" "0 whole" "$(get bad 1 "$d/whole" 3000000)"
+  is "... downloaded just once" "1" "$(wc -l < "$d/bad.count")"
   # The harness setup's own.
   common="$(dirname "$SELF_PATH")/../../harnesses/lib/install/common.sh"
   if [ -f "$common" ]; then

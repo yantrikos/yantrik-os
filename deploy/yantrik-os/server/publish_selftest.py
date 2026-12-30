@@ -165,7 +165,18 @@ with tempfile.TemporaryDirectory() as d:
     digest = sha(voice)
     (tmp / "voice-models.list").write_text(f"{digest} 12 whisper/model source\n")
     cmd = f"voice nightly voice-{digest} {digest}"
+    old = stored.parent / ".voice-old_1234"
+    new = stored.parent / ".voice-new_1234"
+    link = stored.parent / ".voice-sym_1234"
+    other_name = stored.parent / ".voice-personal-file"
+    link.symlink_to(other_name)
+    for path in (old, new, other_name):
+        path.touch()
+    for path in (old, link, other_name):
+        os.utime(path, (1, 1), follow_symlinks=False)
     check("voice accepts a listed object", run(script, cmd, voice).returncode == 0)
+    check("a day-old unfinished upload is reaped", not old.exists())
+    check("recent files, symlinks and other names survive", new.exists() and link.is_symlink() and other_name.exists())
     check("wrong voice bytes refused", run(script, cmd, b"other").returncode != 0)
     check("the checked object survived", (stored.parent / ("voice-" + digest)).read_bytes() == voice)
     other = sha(b"extra")

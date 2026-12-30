@@ -16,6 +16,10 @@ safe_dir "$prefix/lib/hearing"
 put() {
     local src="$prefix/bin/$1" dest="$2/$1" tmp
     [[ -f "$src" && ! -L "$src" ]] || exit 1
+    if [[ -f "$dest" && ! -L "$dest" && "$(stat -c %u:%a "$dest")" == "$EUID:${3#0}" ]] &&
+        cmp -s "$src" "$dest"; then
+        return 0
+    fi
     tmp="$(mktemp "$2/.voice.XXXXXXXX")"
     install -m "$3" "$src" "$tmp"
     mv -fT "$tmp" "$dest"

@@ -774,14 +774,6 @@ if [ -n "${PUBLISH_CHANNEL:-}" ]; then
 
   ssh $SSH_OPTS "root@$RELEASES_IP" "mkdir -p $REMOTE" || fail "cannot reach $RELEASES_IP"
 
-  # Upload under the dated name first, then move the -latest pointer. A reader that catches
-  # the window sees the old build rather than a half-written one.
-  scp $SSH_OPTS "$TARBALL" "$TARBALL.sha256" "root@$RELEASES_IP:$REMOTE/" \
-    || fail "upload failed"
-  ssh $SSH_OPTS "root@$RELEASES_IP" \
-    "cd $REMOTE && ln -sf '$BASE' 'yantrik-os-latest-linux-amd64.$EXT' && ln -sf '$BASE.sha256' 'yantrik-os-latest-linux-amd64.$EXT.sha256'" \
-    || fail "could not update the latest pointer"
-
   # The signed manifest (#537), which is the one a current updater believes. It is signed
   # here, with a key from the environment, and stored beside the bundle; the unsigned manifest
   # below stays for the machines whose updater predates the signature and reads nothing else.
@@ -803,6 +795,15 @@ if [ -n "${PUBLISH_CHANNEL:-}" ]; then
       ssh $SSH_OPTS "root@$RELEASES_IP" "cd '$REMOTE' && echo '${name#voice-}  .$name.part' | sha256sum -c --status - && chmod 644 '.$name.part' && mv '.$name.part' '$name'" ||
       fail "voice upload"
   done
+
+  # Upload under the dated name first, then move the -latest pointer. A reader that catches
+  # the window sees the old build rather than a half-written one.
+  scp $SSH_OPTS "$TARBALL" "$TARBALL.sha256" "root@$RELEASES_IP:$REMOTE/" \
+    || fail "upload failed"
+  ssh $SSH_OPTS "root@$RELEASES_IP" \
+    "cd $REMOTE && ln -sf '$BASE' 'yantrik-os-latest-linux-amd64.$EXT' && ln -sf '$BASE.sha256' 'yantrik-os-latest-linux-amd64.$EXT.sha256'" \
+    || fail "could not update the latest pointer"
+
   SIGNED_MANIFEST="$(mktemp)"
   "$SCRIPT_DIR/sign-manifest.sh" --channel "$PUBLISH_CHANNEL" --version "$VERSION" --git "$GITREV" \
     --artifact "$BASE" --sha256 "$(cut -d' ' -f1 < "$TARBALL.sha256")" --binaries "${#BINS[@]}" \

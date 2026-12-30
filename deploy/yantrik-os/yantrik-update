@@ -1236,15 +1236,30 @@ cmd_verify_pending() {
   return "$rc"
 }
 
-# fetch_whole <url> <file> <sha256>: the whole of it, from zero; returns curl's status. A connection that crawls
+# With an expected size (voice), keep incomplete files across invocations, even
+# if the server refuses Range. Only discard a complete file with a bad hash.
+# fetch_whole <url> <file> <sha256> [size]: without size, from zero. A connection that crawls
 # (under 100 KB/s for 20 seconds: some stay so to their end while the next one is fast, #2161) or breaks off is
 # given up for a new one, which goes on where it stopped. After four of them, or when one brought nothing, once
 # more as it always was, with no limit on how slow: the line itself may be. What was put together from several
 # connections and has not the sum (the file changed on the server, or it cannot go on in the middle, which curl
 # may call a success) is fetched once more from zero. The caller judges the sum.
 fetch_whole() {
-  local url="$1" out="$2" sum="$3" had=0 has rc=0 _
-  rm -f "$out"
+  local url="$1" out="$2" sum="$3" size="${4:-}" actual had=0 has rc=0 _
+  local -a retry=(--retry 2)
+  if [ -n "$size" ]; then
+    retry=() # curl's internal retries can rewind the output on a transient error
+    had="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    [ "$had" -le "$size" ] || return 65
+    if [ "$had" -eq "$size" ]; then
+      actual="$(sha256sum < "$out")" || return 1
+      [ "${actual%% *}" != "$sum" ] || return 0
+      rm -f "$out" || return 1
+      had=0
+    fi
+  else
+    rm -f "$out"
+  fi
   for _ in 1 2 3 4; do
     rc=0
     curl -fL --connect-timeout 15 --speed-limit 100000 --speed-time "${FETCH_PATIENCE:-20}" -C - -o "$out" "$url" || rc=$?
@@ -1256,8 +1271,19 @@ fetch_whole() {
   done
   case "$rc" in
     0|23) ;;
-    *) rc=0; curl -fL --retry 2 --connect-timeout 15 -C - -o "$out" "$url" || rc=$? ;;
+    *) rc=0; curl -fL "${retry[@]}" --connect-timeout 15 -C - -o "$out" "$url" || rc=$? ;;
   esac
+  if [ -n "$size" ]; then
+    has="$(stat -c %s "$out" 2>/dev/null || echo 0)"
+    if [ "$has" -ne "$size" ]; then
+      [ "$rc" -eq 0 ] || return "$rc"
+      return 18
+    fi
+    actual="$(sha256sum < "$out")" || return 1
+    [ "${actual%% *}" != "$sum" ] || return 0
+    rm -f "$out" || return 1
+    return 65
+  fi
   [ "$had" -gt 0 ] && [ "$rc" != 23 ] || return "$rc"
   [ "$(sha256sum "$out" 2>/dev/null | awk '{print $1}')" != "$sum" ] || return 0
   info "what came in parts is not the whole file; once more from the start"
@@ -2364,12 +2390,12 @@ cmd_voice() {
   case "$1" in
     status) python3 -I "$helper" status "$PREFIX" ;;
     probe)
-      probe="$(channel_probe "$CHANNEL")" || return 1
+      probe="$(channel_probe "$CHANNEL")" || return $?
       probe_field "$probe" voice_sha256 ;;
     install)
       elevate "$@"
       declare -F fetch_whole >/dev/null || fail "update the system before downloading voice files"
-      python3 -I "$helper" install "$PREFIX" "$SCHEME://$HOST/$CHANNEL" "$SELF_PATH" "$(declare -f fetch_whole)" ;;
+      exec python3 -I "$helper" install "$PREFIX" "$SCHEME://$HOST/$CHANNEL" "$SELF_PATH" "$(declare -f fetch_whole)" ;;
     stop|remove)
       elevate "$@"
       python3 -I "$helper" "$1" "$PREFIX" ;;

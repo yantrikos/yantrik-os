@@ -471,11 +471,11 @@ jobs:
           printf '%s\n' "$ISO_PUBLISH_KEY" > ~/.ssh/yantrik_publish
           chmod 600 ~/.ssh/yantrik_publish
           trap 'rm -f ~/.ssh/yantrik_publish' EXIT
-          # The bundle first: an image that says "update from nightly" should find, on that
-          # channel, a build at least as new as itself.
+          # Publishing a bundle rotates older builds. Leave the signed build
+          # in place if even one voice object cannot be published.
+          bash deploy/yantrik-os/voice-assets.sh publish "$ch"
           deploy/yantrik-os/publish.sh release "$ch" "${{ steps.bundle.outputs.path }}" \
             "${{ steps.bundle.outputs.version }}" "${{ steps.bundle.outputs.git }}" "${{ steps.bundle.outputs.binaries }}"
-          bash deploy/yantrik-os/voice-assets.sh publish "$ch"
           # Then the signed manifest naming it, so it never points at a bundle that is not there.
           if [ "$ch" = nightly ]; then
             deploy/yantrik-os/publish.sh manifest "$ch" "$signed"

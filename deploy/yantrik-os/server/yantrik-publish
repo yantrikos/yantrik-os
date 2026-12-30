@@ -191,6 +191,18 @@ def main():
 
     directory = os.path.join(ROOTS[kind], channel)
     os.makedirs(directory, exist_ok=True)
+    # A killed receiver cannot run its error cleanup. Reap only our own
+    # mkstemp names on the next publish, including a release without voice.
+    if kind in ("release", "voice"):
+        cutoff = time.time() - 86400
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if re.fullmatch(r"\.voice-[a-z0-9_]{8}", entry.name):
+                    try:
+                        if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                            os.unlink(entry.path)
+                    except FileNotFoundError:
+                        pass  # Another publisher finished first.
     final = os.path.join(directory, name)
     part = os.path.join(directory, "." + name + ".part")
     if kind == "voice":

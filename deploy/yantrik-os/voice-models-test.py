@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -41,7 +42,18 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data[offset:offset + 32768])
         if self.server.hold and self.path.endswith(SHA):
-            self.server.release.wait(10)
+            self.connection.settimeout(0.1)
+            until = time.monotonic() + 10
+            while not self.server.release.is_set() and time.monotonic() < until:
+                try:
+                    if not self.connection.recv(1):
+                        self.server.closed.set()
+                        return
+                except socket.timeout:
+                    continue
+                except ConnectionResetError:
+                    self.server.closed.set()
+                    return
         try:
             self.wfile.write(data[offset + 32768:])
         except (BrokenPipeError, ConnectionResetError):
@@ -60,13 +72,14 @@ class Tests(unittest.TestCase):
         self.models = voice.Models(self.root, self.index)
         self.active = self.root / "models/whisper"
         self.active.mkdir(parents=True)
-        self.part = self.root / "models/.voice/whisper/config.json"
+        self.part = self.root / "models/.voice/parts" / SHA
 
     def serve(self):
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
         self.http.requests = []
         self.http.hold = False
         self.http.model = DATA
+        self.http.closed = threading.Event()
         self.http.release = threading.Event()
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.addCleanup(self.http.server_close)
@@ -76,7 +89,8 @@ class Tests(unittest.TestCase):
                         YANTRIK_PREFIX=str(self.root), PATH=str(self.bin) + ":" + os.environ["PATH"])
         (self.root / "update.conf").write_text(
             f"CHANNEL=nightly\nHOST=127.0.0.1:{self.http.server_port}\nSCHEME=http\n")
-        for name in ("yantrik-update", "yantrik-update-verify", "yantrik-update-args", "voice-models.py"):
+        for name in ("yantrik-update", "yantrik-update-verify", "yantrik-update-args",
+                     "yantrik-harness-bridge.sh", "voice-models.py"):
             shutil.copyfile(HERE / name, self.bin / name)
             (self.bin / name).chmod(0o755)
         self.meter(2)
@@ -151,6 +165,7 @@ class Tests(unittest.TestCase):
                 if self.part.exists() and self.part.stat().st_size:
                     break
                 time.sleep(0.05)
+            self.assertIn("running=", self.command("status"))
             self.assertIn("running", self.command("remove", False))
             self.command("stop")
             self.assertIn("stopped", running.communicate(timeout=6)[0])
@@ -173,6 +188,144 @@ class Tests(unittest.TestCase):
             self.assertIn("unmetered", running.communicate(timeout=6)[0])
         self.assertEqual(list(self.active.iterdir()), [])
 
+    def test_stop_before_install_and_during_startup(self):
+        self.serve()
+        self.assertIn("No voice download", self.command("stop", False))
+        self.models.prepare()
+        with self.models.lock(), self.models.announce():
+            self.command("stop")
+            with self.assertRaisesRegex(voice.Pause, "stopped"):
+                self.models.install("", "", "")
+        self.assertEqual(self.http.requests, [])
+        self.assertIn("ready=", self.command("install"))
+
+    def test_progress_reopens_with_current_bytes_and_stale_stop_is_harmless(self):
+        self.serve()
+        self.models.prepare()
+        with self.models.lock(), self.models.announce(), patch.object(voice, "unmetered", return_value=True):
+            with self.models.state.joinpath("sparse").open("wb") as part:
+                part.truncate(340_000_000)
+                self.models.transfers[Path(part.name)] = 1_142_480_648
+                self.models.guard()
+                self.assertIn("340 of 1,143 MB", self.command("status"))
+                part.truncate(1_142_480_648)
+                self.models.guard()
+                self.assertIn("1,143 of 1,143 MB", self.command("status"))
+                self.command("stop")
+        self.assertIn("offer=", self.command("status"))
+        self.assertIn("ready=", self.command("install"))
+
+    def test_kill_closes_socket_and_releases_lock(self):
+        self.serve()
+        self.http.hold = True
+        with subprocess.Popen([self.bin / "yantrik-update", "voice", "install"], env=self.env) as running:
+            for _ in range(100):
+                if self.part.exists() and self.part.stat().st_size:
+                    break
+                time.sleep(0.05)
+            running.kill()
+            running.wait(timeout=2)
+            self.assertTrue(self.http.closed.wait(3))
+            self.assertIn("offer=", self.command("status"))
+            self.assertIn("No voice download", self.command("stop", False))
+        self.http.release.set()
+        self.assertIn("ready=", self.command("install"))
+        self.assertTrue(self.http.requests[-1][1].startswith("bytes="))
+
+    def test_short_success_keeps_partial_until_the_next_install(self):
+        self.serve()
+        self.http.model = DATA[:32768]
+        self.assertIn("interrupted", self.command("install", False))
+        self.assertEqual(self.part.read_bytes(), self.http.model)
+        self.http.model = DATA
+        self.assertIn("ready=", self.command("install"))
+        self.assertEqual(self.http.requests[-1][1], "bytes=32768-")
+
+    def test_old_partial_never_supplies_new_digest(self):
+        self.serve()
+        self.models.prepare()
+        self.part.parent.mkdir()
+        (self.part.parent / ("a" * 64)).write_bytes(b"old")
+        previous = self.models.state / "whisper"
+        previous.mkdir()
+        (previous / "config.json").write_bytes(b"old")
+        self.assertIn("ready=", self.command("install"))
+        self.assertEqual(self.http.requests[-1], ("/nightly/voice-" + SHA, None))
+
+    def test_status_uses_metadata_install_checks_hashes(self):
+        (self.active / "config.json").write_bytes(b"x" * len(DATA))
+        with patch.object(voice, "sha", side_effect=AssertionError("status hashed a file")):
+            self.models.status()
+        self.serve()
+        self.assertIn("custom", self.command("install"))
+        self.assertIn("custom", self.command("status"))
+
+    def test_off_pin_and_foreign_groups_do_not_block_or_repeat(self):
+        self.index.write_text(self.index.read_text() +
+                              f"{'b' * 64} 20 parakeet/encoder https://invalid.invalid/model\n"
+                              f"{'c' * 64} 20 kokoro/speaker https://invalid.invalid/speaker\n")
+        for name in ("parakeet/encoder", "kokoro/personal"):
+            file = self.active.parent / name
+            file.parent.mkdir()
+            file.write_bytes(b"my model")
+        self.serve()
+        self.assertIn("custom", self.command("install"))
+        self.assertEqual((self.active / "config.json").read_bytes(), DATA)
+        self.assertIn("ready=Kept custom", self.command("status"))
+        (self.active.parent / "parakeet/encoder").unlink()
+        self.assertIn("offer=Parakeet", self.command("status"))
+
+    def test_remove_preflights_all_groups_and_reports_damage(self):
+        self.index.write_text(self.index.read_text() +
+                              f"{'a' * 64} 3 kokoro/model https://invalid.invalid/file\n")
+        self.serve()
+        (self.active / "config.json").write_bytes(DATA)
+        second = self.active.parent / "kokoro"
+        second.mkdir()
+        for name in ("mine", "model"):
+            (second / name).write_bytes(b"bad")
+            self.assertIn("Nothing removed", self.command("remove", False))
+            self.assertTrue(self.active.exists())
+            (second / name).unlink()
+
+    def test_offline_is_distinct_from_no_matching_release(self):
+        self.serve()
+        self.http.shutdown()
+        self.http.server_close()
+        self.assertIn("reach the voice update server", self.command("install", False))
+
+    def test_switch_syncs_inner_directory_and_retains_old_on_sync_error(self):
+        stage = self.root / "stage"
+        (stage / "voices").mkdir(parents=True)
+        file = stage / "voices/voice.bin"
+        file.write_bytes(DATA)
+        (self.active / "original").touch()
+        seen = []
+
+        def observe(path):
+            seen.append(path)
+            if path == self.active.parent:
+                self.assertTrue((stage / "original").exists())
+                raise OSError("failed to sync parent")
+
+        with patch.object(voice, "sync", side_effect=observe), self.assertRaises(OSError):
+            voice.swap(stage, self.active, ["voices/voice.bin"])
+        self.assertEqual(seen, [file, file.parent, stage, self.active.parent])
+        self.assertTrue((stage / "original").exists())
+
+    def test_unsafe_parts_and_progress_are_refused(self):
+        self.serve()
+        self.models.prepare()
+        self.part.parent.mkdir()
+        self.part.symlink_to(self.index)
+        self.assertIn("unsafe", self.command("install", False))
+        self.part.unlink()
+        os.mkfifo(self.part)
+        self.assertIn("unsafe", self.command("install", False))
+        self.models.progress.symlink_to(self.index)
+        self.command("stop", False)
+        self.assertEqual(voice.sha(self.index), self.models.index)
+
     def test_bad_path_or_repeated_entry_is_refused(self):
         line = self.index.read_text()
         for bad in (line + line, line.replace("config.json", "../secret"), "x" * 8193):
@@ -192,7 +345,7 @@ class Tests(unittest.TestCase):
         self.serve()
         other = self.active / "extra"
         other.touch()
-        self.assertIn("custom", self.command("install", False))
+        self.assertIn("custom", self.command("install"))
         other.unlink()
         (self.active / "config.json").symlink_to(self.index)
         self.assertIn("unsafe", self.command("remove", False))
@@ -232,10 +385,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in hearing.iterdir()),
                          ["libonnxruntime.so", "libsherpa-onnx-c-api.so", "yantrik-hearing"])
         self.assertEqual((helpers / "yantrik-speaking").read_text(), "yantrik-speaking")
+        before = {p.name: p.stat().st_ino for p in hearing.iterdir()}
+        subprocess.run(args, check=True)
+        self.assertEqual(before, {p.name: p.stat().st_ino for p in hearing.iterdir()})
+        (hearing / "yantrik-hearing").chmod(0o644)
+        subprocess.run(args, check=True)
+        self.assertEqual((hearing / "yantrik-hearing").stat().st_mode & 0o777, 0o755)
         hearing.rename(self.root / "old")
         hearing.symlink_to(helpers)
         self.assertNotEqual(subprocess.run(args).returncode, 0)
         self.assertFalse((helpers / "yantrik-hearing").exists())
+
+    def test_voice_precedes_bundle_and_signed_manifest_on_both_publish_paths(self):
+        iso = (HERE.parents[1] / ".github/workflows/iso.yml").read_text()
+        local = (HERE / "build-release.sh").read_text()
+        self.assertLess(iso.index("voice-assets.sh publish"), iso.index("publish.sh release"))
+        self.assertLess(iso.index("publish.sh release"), iso.index("publish.sh manifest"))
+        self.assertLess(local.index('fail "voice upload"'), local.index('scp $SSH_OPTS "$TARBALL"'))
+        self.assertLess(local.index('scp $SSH_OPTS "$TARBALL"'), local.index('scp $SSH_OPTS "$SIGNED_MANIFEST"'))
 
     def test_real_index_is_complete(self):
         models = voice.Models(self.root)

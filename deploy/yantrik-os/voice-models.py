@@ -10,6 +10,8 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 
 INDEX = Path(__file__).with_name("voice-models.list")
 RESERVE = 3_000_000_000
@@ -30,7 +32,8 @@ def sha(path):
 
 def safe(path, directory=False):
     mode = path.lstat()
-    if (mode.st_uid != os.geteuid() or mode.st_mode & 0o022
+    # The desktop reads installed, root-owned files without elevation.
+    if (mode.st_uid not in (0, os.geteuid()) or mode.st_mode & 0o022
             or not (stat.S_ISDIR if directory else stat.S_ISREG)(mode.st_mode)):
         raise Pause("Voice files have unsafe permissions.")
 
@@ -53,17 +56,33 @@ def unmetered():
         return False
 
 
-def swap(source, dest):
-    # Both directories live on the models filesystem. Never unlink the old
-    # directory first, even on a filesystem without RENAME_EXCHANGE.
-    if not dest.exists():
+def sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def swap(source, dest, files):
+    for name in files:
+        sync(source / name)
+    for parent in {Path(name).parent for name in files} - {Path(".")}:
+        sync(source / parent)
+    sync(source)
+    # Never unlink the predecessor until the exchange is durable on both sides.
+    exchange = dest.exists()
+    if exchange:
+        safe(dest, True)
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renameat2(-100, bytes(source), -100, bytes(dest), 2):
+            raise OSError(ctypes.get_errno(), "Cannot switch voice directories")
+    else:
         source.rename(dest)
-        return
-    safe(dest, True)
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.renameat2(-100, bytes(source), -100, bytes(dest), 2):
-        raise OSError(ctypes.get_errno(), "Cannot switch voice directories")
-    shutil.rmtree(source)
+    sync(dest.parent)
+    sync(source.parent)
+    if exchange:
+        shutil.rmtree(source)
 
 
 def matches(path, digest, size):
@@ -92,7 +111,11 @@ class Models:
     def __init__(self, prefix, index=INDEX):
         self.root = prefix / "models"
         self.state = self.root / ".voice"
-        self.stop = self.state / "stop"
+        self.parts = self.state / "parts"
+        self.progress = self.root / ".voice-progress"
+        self.session = None
+        self.lock_fd = None
+        self.transfers = {}
         # Parse the very bytes that are compared with the signed digest.
         with index.open("rb") as source:
             data = source.read(8193)
@@ -100,6 +123,7 @@ class Models:
             raise Pause("Invalid voice file list.")
         self.index = hashlib.sha256(data).hexdigest()
         self.groups = {}
+        digests = set()
         for line in data.decode("ascii").splitlines():
             match = re.fullmatch(
                 r"([0-9a-f]{64}) ([1-9][0-9]{0,8}) (whisper|parakeet|kokoro)/"
@@ -107,13 +131,108 @@ class Models:
             if not match:
                 raise Pause("Invalid voice file list.")
             digest, size, group, name = match.groups()
-            if name in self.groups.get(group, {}):
+            if name in self.groups.get(group, {}) or digest in digests:
                 raise Pause("Duplicate voice file.")
+            digests.add(digest)
             self.groups.setdefault(group, {})[name] = (digest, int(size))
 
-    def needed(self):
-        return {g: files for g, files in self.groups.items()
-                if not all(matches(self.root / g / f, *spec) for f, spec in files.items())}
+    def inspect(self, verify=False):
+        needed, kept = {}, []
+        for group, files in self.groups.items():
+            active = self.root / group
+            if not os.path.lexists(active):
+                needed[group] = files
+                continue
+            try:
+                check_tree(active, files)
+            except Pause:
+                kept.append(group)
+                continue
+            # A legacy tiny or a custom recogniser can have the same names.
+            # Remember a rejected tree only until it or the signed list changes.
+            marker = self.root / (".voice-kept-" + group)
+            stamp = hashlib.sha256(self.index.encode())
+            present = {}
+            for name in files:
+                path = active / name
+                if path.exists():
+                    meta = path.stat()
+                    stamp.update(f"{name}:{meta.st_ino}:{meta.st_size}:{meta.st_ctime_ns};".encode())
+                    present[name] = meta.st_size
+            if not verify and os.path.lexists(marker):
+                safe(marker)
+                with marker.open("rb") as source:
+                    if source.read(33) == stamp.digest():
+                        kept.append(group)
+                        continue
+            complete = all(present.get(f) == size for f, (_, size) in files.items())
+            if verify:
+                legacy = {
+                    "config.json": "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98",
+                    "model.safetensors": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
+                } if group == "whisper" else {}
+                custom = False
+                for name, size in present.items():
+                    digest = sha(active / name) if size <= 700_000_000 else None
+                    if digest != files[name][0]:
+                        complete = False
+                        if not digest or digest != legacy.get(name):
+                            custom = True
+                            break
+                if custom:
+                    with tempfile.NamedTemporaryFile(dir=self.state, delete=False) as tmp:
+                        tmp.write(stamp.digest())
+                        os.fchmod(tmp.fileno(), 0o644)
+                    os.replace(tmp.name, marker)
+                    kept.append(group)
+                    continue
+                marker.unlink(missing_ok=True)
+            if not complete:
+                needed[group] = files
+        return needed, kept
+
+    @contextmanager
+    def announce(self):
+        # Publish a new, already locked inode only after acquiring the private
+        # update lock. Byte zero belongs to Stop. A late Stop on an old inode
+        # cannot cancel a new session. Death releases the lock automatically.
+        with tempfile.NamedTemporaryFile(dir=self.state, delete=False) as tmp:
+            fcntl.flock(tmp, fcntl.LOCK_EX)
+            os.fchmod(tmp.fileno(), 0o644)
+            os.write(tmp.fileno(), b"0")
+            os.replace(tmp.name, self.progress)
+            self.session = tmp.fileno()
+            try:
+                yield
+            finally:
+                self.session = None
+                self.progress.unlink(missing_ok=True)
+
+    def running(self, stop=False):
+        try:
+            fd = os.open(self.progress, os.O_NOFOLLOW | os.O_NONBLOCK |
+                         (os.O_RDWR if stop else os.O_RDONLY))
+        except FileNotFoundError:
+            return None
+        try:
+            meta = os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid not in (0, os.geteuid()) or meta.st_mode & 0o022:
+                raise Pause("Unsafe voice progress file.")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return None
+            except BlockingIOError:
+                if stop:
+                    os.pwrite(fd, b"1", 0)
+                counts = os.pread(fd, 20, 1)
+                if len(counts) == 20 and counts.isdigit():
+                    done, total = int(counts[:10]), int(counts[10:])
+                    mb = (total + 999999) // 1000000
+                    shown = mb if done == total else done // 1000000
+                    return f"Offline voice · {shown:,} of {mb:,} MB"
+                return "Checking offline voice files…"
+        finally:
+            os.close(fd)
 
     def prepare(self):
         safe(self.root.parent, True)
@@ -123,8 +242,12 @@ class Models:
             raise Pause("The voice staging directory must be private.")
 
     def lock(self):
-        handle = os.fdopen(os.open(self.state / "lock",
-                                   os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        handle = os.fdopen(os.open(self.state / "lock", flags, 0o600), "w")
+        meta = os.fstat(handle.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1:
+            handle.close()
+            raise Pause("Unsafe voice lock.")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -133,8 +256,14 @@ class Models:
         return handle
 
     def guard(self, left=0):
-        if self.stop.exists():
-            raise Pause("Voice download stopped. Resume when ready.")
+        if self.session is not None:
+            if os.pread(self.session, 1, 0) == b"1":
+                raise Pause("Voice download stopped. Resume when ready.")
+            if self.transfers:
+                total = sum(self.transfers.values())
+                done = sum(min(p.stat().st_size, size) for p, size in self.transfers.items() if p.exists())
+                os.pwrite(self.session, f"{done:010}{total:010}".encode(), 1)
+                left = total - done
         if shutil.disk_usage(self.root).free < RESERVE + left:
             raise Pause("Skipped voice files. The download would leave less than 3 GB free.")
         if not unmetered():
@@ -145,15 +274,23 @@ class Models:
         # fetch_whole definition. All paths and URLs remain positional data.
         script = fetch + """
 info() { :; }
-curl() { command curl -q --silent --show-error --max-time 1800 --max-redirs 0 --max-filesize "$limit" "$@"; }
+# The shared loop overrides the stall threshold on its first four attempts.
+# On the last, even a very slow line is fine while bytes keep arriving.
+curl() {
+    command curl -q --silent --show-error --max-time 86400 --max-redirs 0 \
+        --speed-limit 1 --speed-time 60 --max-filesize "$limit" "$@"
+}
 limit="$4"
-if [ -s "$2" ]; then
-    curl -f --connect-timeout 15 --speed-limit 100000 --speed-time 20 -C - -o "$2" "$1" && exit 0
-    [ "$?" = 33 ] || exit 1
-fi
-fetch_whole "$1" "$2" "$3"
+# The helper owns the pipe's only writer. Even SIGKILL closes it. Keep the
+# private update lock until this entire process group has stopped writing.
+exec {watch}<&0
+( read -r _ <&"$watch" || kill -KILL -- "-$$" ) &
+watcher=$!
+trap 'kill "$watcher" 2>/dev/null || :' EXIT
+fetch_whole "$@" </dev/null
 """
         with subprocess.Popen(["bash", "-c", script, "voice", url, part, digest, str(size)],
+                              stdin=subprocess.PIPE, pass_fds=(self.lock_fd,),
                               start_new_session=True) as process:
             try:
                 while process.poll() is None:
@@ -165,84 +302,110 @@ fetch_whole "$1" "$2" "$3"
             finally:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)
+        if process.returncode == 65:
+            raise Pause("A voice file failed verification. Kept the current voice.")
         if process.returncode:
             raise Pause("Voice download interrupted. Resume when ready.")
 
     def install(self, base, updater, fetch):
-        self.stop.unlink(missing_ok=True)
         self.guard()
         try:
             probe = subprocess.run([updater, "voice", "probe"], capture_output=True,
                                    text=True, timeout=30)
         except subprocess.TimeoutExpired:
-            raise Pause("Voice update information took too long to arrive.")
+            raise Pause("Could not reach the voice update server. Try again later.")
+        if probe.returncode == 12:
+            raise Pause("Could not reach the voice update server. Try again later.")
         signed = probe.stdout.strip() if probe.returncode == 0 else ""
         if self.index != signed:
             raise Pause("No matching signed voice files. Check for system updates.")
-        needed = self.needed()
-        tasks = []
-        left = 0
+        self.guard()
+        needed, kept = self.inspect(verify=True)
+        directory(self.parts, 0o700)
+        tasks = {}
         for group, files in needed.items():
-            active = self.root / group
-            if os.path.lexists(active):
-                check_tree(active, files)
-                # Only replace the reviewed predecessor or a partial set of
-                # matching files. A custom recogniser can use the same names.
-                legacy = {
-                    "config.json": "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98",
-                    "model.safetensors": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
-                } if group == "whisper" else {}
-                for name, (digest, _) in files.items():
-                    old = active / name
-                    if old.exists() and (old.stat().st_size > 700_000_000
-                                         or sha(old) not in (digest, legacy.get(name))):
-                        raise Pause("Keeping custom voice files in " + group + ".")
             stage = self.state / group
             directory(stage)
             check_tree(stage, files)
             for name, (digest, size) in files.items():
-                part = stage / name
-                directory(part.parent)
-                if matches(part, digest, size):
+                dest = stage / name
+                directory(dest.parent)
+                # A crash while assembling the tree can leave a finished file.
+                # Never continue a partial by its role or its old model name.
+                if matches(dest, digest, size):
+                    self.transfers[dest] = size
                     continue
-                if part.exists() and part.stat().st_size >= size:
-                    part.unlink()
-                # Reserve the full file even if a server rejects a Range.
-                left += size
-                tasks.append((part, digest, size))
-        self.guard(left)
-        for part, digest, size in tasks:
-            self.guard(left)
+                part = self.parts / digest
+                if os.path.lexists(part):
+                    safe(part)
+                    if part.stat().st_nlink != 1:
+                        raise Pause("Unsafe staged voice file.")
+                self.transfers[part] = size
+                tasks[part] = (dest, digest, size)
+        for part, (_, digest, size) in tasks.items():
+            self.guard()
             self.fetch(base + "/voice-" + digest, part, digest, size, fetch)
             if not matches(part, digest, size):
-                part.unlink(missing_ok=True)
                 raise Pause("A voice file failed verification. Kept the current voice.")
             part.chmod(0o644)
-            left -= size
         self.guard()
         if self.index != sha(INDEX):
             raise Pause("The system was updated. Check the voice files again.")
         # No active path changes until every file is complete and checked.
-        for group in needed:
-            swap(self.state / group, self.root / group)
+        for part, (dest, _, _) in tasks.items():
+            part.replace(dest)
+        for group, files in needed.items():
+            swap(self.state / group, self.root / group, files)
+        self.ready(kept)
 
     def remove(self):
+        # Preflight the entire operation. Never remove the first group before
+        # discovering that a later group contains damaged or personal files.
+        plan, kept = [], []
         for group, files in self.groups.items():
             active = self.root / group
             stage = self.state / group
+            try:
+                if os.path.lexists(stage):
+                    check_tree(stage, files)
+                if os.path.lexists(active):
+                    check_tree(active, files)
+                    if not all(matches(active / f, *spec) for f, spec in files.items()):
+                        kept.append(group)
+                plan.append((active, stage))
+            except Pause:
+                kept.append(group)
+        if os.path.lexists(self.parts):
+            safe(self.parts, True)
+            for part in self.parts.iterdir():
+                safe(part)
+                if not re.fullmatch("[a-f0-9]{64}", part.name):
+                    raise Pause("Nothing removed. Unrecognised staged voice files.")
+        if kept:
+            raise Pause("Nothing removed. Custom, unsafe or damaged files in " + ", ".join(kept) + ".")
+        for active, stage in plan:
             if stage.exists():
-                check_tree(stage, files)
                 shutil.rmtree(stage)
-            if os.path.lexists(active):
-                check_tree(active, files)
-                if all(matches(active / f, *spec) for f, spec in files.items()):
-                    active.rename(stage)
-                    shutil.rmtree(stage)
+            if active.exists():
+                active.rename(stage)
+                shutil.rmtree(stage)
+        if self.parts.exists():
+            shutil.rmtree(self.parts)
+
+    def ready(self, kept):
+        if kept:
+            print("ready=Kept custom voice files in " + ", ".join(kept) + ".")
+        else:
+            print("ready=Offline voice files installed.")
 
     def status(self):
-        needed = self.needed()
+        running = self.running()
+        if running:
+            print("running=" + running)
+            return
+        needed, kept = self.inspect()
         if not needed:
-            print("ready=Offline voice files installed.")
+            self.ready(kept)
             return
         total = sum(size for files in needed.values() for _, size in files.values())
         names = ", ".join(NAMES[g] for g in needed)
@@ -261,12 +424,14 @@ def main():
         return
     models.prepare()
     if command == "stop":
-        os.close(os.open(models.stop, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        if models.running(stop=True) is None:
+            raise Pause("No voice download is running.")
         return
-    with models.lock():
+    with models.lock() as lock:
         if command == "install":
-            models.install(*args)
-            print("ready=Offline voice files installed.")
+            models.lock_fd = lock.fileno()
+            with models.announce():
+                models.install(*args)
         elif command == "remove":
             models.remove()
         else:
