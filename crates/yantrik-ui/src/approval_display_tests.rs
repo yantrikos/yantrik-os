@@ -361,7 +361,7 @@ fn moving_an_event_names_it_by_what_the_calendar_says_of_the_id() {
     assert!(row.question.starts_with("Move “Lunch with Asha” to 13:00 on "), "{}", row.question);
     assert!(row.question.ends_with("31 December 2030?") || row.question.ends_with("31 December?"), "{}", row.question);
     assert!(row.question_context.contains("It is moved from 12:00 on "), "{}", row.question_context);
-    assert!(row.question_context.contains("its title to “Caller\u2019s own words”") || row.question_context.contains("its title to “Caller's own words”"));
+    assert!(row.question_context.contains("its title to “Caller's own words”"), "{}", row.question_context);
     assert!(!row.question.contains("Caller"), "the caller's title is not the event's");
     // An id the calendar does not know: the card it had.
     let row = row_for(of("calendar", "update_event", json!({"id": "nobody", "date": "2030-12-31"})));
