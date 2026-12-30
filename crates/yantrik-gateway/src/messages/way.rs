@@ -5,8 +5,9 @@
 /// The account entry's value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
-    #[default]
     Messages,
+    /// Until the new way was measured with a real key: an account whose entry says nothing is spoken to as before.
+    #[default]
     ChatCompletions,
 }
 

@@ -94,7 +94,7 @@ impl Gateway {
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
             harness: OnceLock::new(),
-            old_way: Default::default(),
+            old_way: std::sync::atomic::AtomicBool::new(true),
             thinking_dropped: Default::default(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
@@ -189,7 +189,7 @@ pub(crate) fn note_old_way(old: bool) {
 }
 
 pub(crate) fn old_way() -> crate::messages::Way {
-    match current().is_some_and(|c| c.old_way.load(std::sync::atomic::Ordering::Relaxed)) {
+    match current().is_none_or(|c| c.old_way.load(std::sync::atomic::Ordering::Relaxed)) {
         true => crate::messages::Way::ChatCompletions,
         false => crate::messages::Way::Messages,
     }
