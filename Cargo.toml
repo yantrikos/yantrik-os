@@ -82,6 +82,7 @@ members = [
     "crates/yantrik-log-catch",
     # An answer to a spoken request, read aloud (#2111, 1a): no UI, no sound card.
     "crates/yantrik-aloud",
+    "crates/yantrik-talk",
     "crates/yantrik-river",
     # A trip out of the person's own calendar, notes and files: pure (#1985).
     "crates/yantrik-trip",
@@ -275,6 +276,7 @@ yantrik-say = { path = "crates/yantrik-say" }
 yantrik-log-catch = { path = "crates/yantrik-log-catch" }
 yantrik-hearing = { path = "crates/yantrik-hearing" }
 yantrik-aloud = { path = "crates/yantrik-aloud" }
+yantrik-talk = { path = "crates/yantrik-talk" }
 yantrik-resident-wire = { path = "crates/yantrik-resident-wire" }
 yantrik-river = { path = "crates/yantrik-river" }
 yantrik-install-light = { path = "crates/yantrik-install-light" }
