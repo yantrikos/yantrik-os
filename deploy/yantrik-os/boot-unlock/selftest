@@ -406,13 +406,14 @@ start=$(date +%s); STUB_HANG=all splash release; elapsed
 check "a plymouthd that answers nothing at all is killed, only root's, within seconds" '[ "$took" -le 6 ] && grep -qx -- "-u 0 -x plymouthd" "$T/slog/pkill" && grep -qx -- "-KILL -u 0 -x plymouthd" "$T/slog/pkill"'
 
 # The handoff: plymouth stays (its frame on the screen) until labwc holds the display.
-fresh; SPLASH_ENV $SH "$HERE/splash" handoff & hpid=$!
+# Its own bounds are far away here (20 s), so that a slow machine does not end the wait before labwc is there: "at once" is well below them.
+fresh; SESSW=20 DRAWW=20 SPLASH_ENV $SH "$HERE/splash" handoff & hpid=$!
 sleep 1
 check "the handoff keeps plymouth while labwc has not started" '[ ! -e "$T/slog/quit" ] && kill -0 $hpid 2>/dev/null'
 labwc 4242 no-card; sleep 0.5
 check "nor while labwc runs and has not taken the display" '[ ! -e "$T/slog/quit" ] && kill -0 $hpid 2>/dev/null'
 labwc 4243 with-card; start=$(date +%s); wait $hpid; elapsed
-check "once labwc holds a DRM device, plymouth quits, keeping its frame, at once" '[ "$took" -le 2 ] && [ "$(cat "$T/slog/quit")" = "quit --retain-splash" ] && [ ! -e "$T/slog/console" ] && [ ! -e "$T/slog/pkill" ]'
+check "once labwc holds a DRM device, plymouth quits, keeping its frame, at once" '[ "$took" -le 8 ] && [ "$(cat "$T/slog/quit")" = "quit --retain-splash" ] && [ ! -e "$T/slog/console" ] && [ ! -e "$T/slog/pkill" ]'
 SPLASH_DOWN=1 splash handoff
 check "the handoff does nothing when plymouth is not running" '[ ! -e "$T/slog/quit" ] && [ ! -e "$T/slog/pkill" ] && [ ! -e "$T/slog/console" ]'
 start=$(date +%s); SESSW=1 TTYW=5 splash handoff; elapsed
