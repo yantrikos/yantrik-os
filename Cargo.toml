@@ -114,6 +114,7 @@ members = [
     "crates/yantrik-sandbox",
     "crates/yantrik-hearing",
     "crates/yantrik-sealed-pipe",
+    "crates/yantrik-speaking",
     "crates/yantrik-nested-labwc",
     "crates/yantrik-door",
     # The surface SDK's example, template and guide samples (docs/sdk): built and tested with

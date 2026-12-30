@@ -1,3 +1,4 @@
+#[allow(unused_imports)] // the program (server.rs) uses it; the library takes it from the pipe crate
 pub(crate) use yantrik_sealed_pipe::Header;
 
 pub(crate) const READY: [u8; 4] = *b"YH01";

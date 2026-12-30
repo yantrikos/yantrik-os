@@ -5285,6 +5285,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ndarray"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
+dependencies = [
+ "matrixmultiply",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "portable-atomic",
+ "portable-atomic-util",
+ "rawpointer",
+]
+
+[[package]]
 name = "ndk"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6215,8 +6230,11 @@ version = "2.0.0-rc.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7de3af33d24a745ffb8fab904b13478438d1cd52868e6f17735ef6e1f8bf133"
 dependencies = [
+ "libloading 0.9.0",
+ "ndarray 0.17.2",
  "ort-sys",
  "smallvec",
+ "tracing",
 ]
 
 [[package]]
@@ -12165,6 +12183,17 @@ dependencies = [
  "yantrik-ipc-contracts",
  "yantrik-testing",
  "yantrik-ui-kit",
+]
+
+[[package]]
+name = "yantrik-speaking"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ort",
+ "thiserror 2.0.18",
+ "yantrik-sandbox",
+ "yantrik-sealed-pipe",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "yantrik-speaking"
+version = "0.1.0"
+edition = "2021"
+description = "Isolated text-to-speech worker (Kokoro 82M) and its private pipe"
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+yantrik-sandbox.workspace = true
+yantrik-sealed-pipe.workspace = true
+# The runtime is found at run time (the library the hearing worker brings), so a build needs none.
+# `api-18` is the lowest that `ort` compiles with: it asks the library for API version 18 (ONNX Runtime 1.18 or newer).
+ort = { version = "2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-18"] }
