@@ -941,7 +941,7 @@ impl Default for NarrativeConfig {
 pub struct VoiceConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Whisper model ID for HuggingFace Hub download.
+    /// Model ID for configuration compatibility. Voice requests use installed files only.
     #[serde(default = "default_whisper_model")]
     pub whisper_model: String,
     /// Local directory override for Whisper model files.
@@ -961,18 +961,17 @@ pub struct VoiceConfig {
     pub silence_duration_ms: u64,
 }
 
-fn default_whisper_model() -> String {
-    "openai/whisper-base".to_string()
+impl VoiceConfig {
+    /// Desktop, Telegram and CLI speech all resolve the same installed weights.
+    pub fn whisper_dir(&self) -> &std::path::Path {
+        std::path::Path::new(self.whisper_model_dir.as_deref().unwrap_or("/opt/yantrik/models/whisper"))
+    }
 }
-fn default_piper_voice() -> String {
-    "en_US-lessac-medium".to_string()
-}
-fn default_silence_threshold() -> f32 {
-    0.01
-}
-fn default_silence_duration_ms() -> u64 {
-    800
-}
+
+fn default_whisper_model() -> String { "openai/whisper-base".to_string() }
+fn default_piper_voice() -> String { "en_US-lessac-medium".to_string() }
+fn default_silence_threshold() -> f32 { 0.01 }
+fn default_silence_duration_ms() -> u64 { 800 }
 
 impl Default for VoiceConfig {
     fn default() -> Self {

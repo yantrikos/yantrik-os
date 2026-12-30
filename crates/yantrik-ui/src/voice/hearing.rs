@@ -84,15 +84,6 @@ fn supported(locale: &str) -> bool {
     matches!(locale, "en" | "es" | "fr" | "de" | "pt")
 }
 
-pub(crate) fn whisper_dir(config: &VoiceConfig) -> &Path {
-    Path::new(
-        config
-            .whisper_model_dir
-            .as_deref()
-            .unwrap_or("/opt/yantrik/models/whisper"),
-    )
-}
-
 pub(super) fn begin(
     ticket: Ticket,
     locale: &str,
@@ -118,7 +109,7 @@ pub(super) fn begin(
     let live = Arc::new(());
     let (send, samples) = sync_channel(1);
     let (reply, answer) = sync_channel(1);
-    let fallback = whisper_dir(config).to_owned();
+    let fallback = config.whisper_dir().to_owned();
     if !owner.replace(
         Job {
             live: Arc::downgrade(&live),

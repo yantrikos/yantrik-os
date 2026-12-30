@@ -4,7 +4,7 @@
 mod hearing;
 mod input;
 mod memory;
-pub(crate) use hearing::{begin_shutdown, wait_until, whisper_dir};
+pub(crate) use hearing::{begin_shutdown, wait_until};
 pub(crate) use memory::on_snapshot;
 pub mod shortcut;
 

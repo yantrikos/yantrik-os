@@ -558,7 +558,11 @@ fn load_whisper(voice_config: &VoiceConfig) -> Option<&'static yantrik_ml::Whisp
     if let Some(stt) = WHISPER.get() {
         return Some(stt);
     }
-    let engine = yantrik_ml::WhisperEngine::from_dir(crate::voice::whisper_dir(voice_config)).ok()?;
+    let start = std::time::Instant::now();
+    let engine = yantrik_ml::WhisperEngine::from_dir(voice_config.whisper_dir()).map_err(|e| {
+        let kind = e.downcast_ref::<std::io::Error>().map(|e| e.kind()).unwrap_or(std::io::ErrorKind::InvalidData);
+        tracing::warn!(model = "whisper", load_ms = start.elapsed().as_millis() as u64, ?kind, "Telegram speech model load failed");
+    }).ok()?;
     Some(WHISPER.get_or_init(|| engine))
 }
 
