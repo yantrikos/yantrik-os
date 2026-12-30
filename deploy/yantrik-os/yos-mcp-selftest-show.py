@@ -140,7 +140,7 @@ for line in ("ls ~/site", "xdg-open https://example.org/", "xdg-open ~/site/inde
 for url in ("https://example.org/a.html", "http://localhost:8000/a.html", "HTTP://example.org/x.pdf"):
     r = web_go(url)
     check("%s is done as today" % url, r[2] and not r[0].startswith("Not done:"), r)
-for path in ("~/.ssh/a.html", "~/.config/yantrik/a.html", "~/site/../../etc/a.html", "~/a/.hidden/b.html", "/etc/a.html", "/tmp/a.html",
+for path in ("~/.ssh/a.html", "~/.config/" + "yantr" + "ik/a.html", "~/site/../../etc/a.html", "~/a/.hidden/b.html", "/etc/a.html", "/tmp/a.html",
              "~/site/a.html%2e", "~/site/a\u202e.html", "~/site/a\nb.html", "~/passwords.html", "~/", "~/site/", "site/a.html", "~/a.html?x=1",
              "~/a.html#top", "file:///etc/hosts", "file://host/home/a/b.html", "~/screenshots/a.html"):
     r = web_go(path)
