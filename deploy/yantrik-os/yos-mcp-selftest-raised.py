@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""A page for the browser is asked about, a picture is not; after a private read both are (#2153, round 2).
+"""A page for the browser is asked about, a picture is not; after a private read only the page is (#2153, rounds 2 and 3).
 
     python3 deploy/yantrik-os/yos-mcp-selftest-raised.py
 
 `files_open` of a web page can send what is written in it (an image address with the text in it opens a connection), so the
-act declares that calls naming such a type are graded higher (`Action::raised_for_types`, printed by `yos describe --for-act` as
-the `raised:` line) and that what it is given may leave the machine. The bridge reads both. The desktop is faked at the seams
-`guard_act` reads.
+act declares that calls naming such a type, in any argument and however the file is spelled, are graded higher
+(`Action::raised_for_types`, printed by `yos describe --for-act` as the `raised:` line); such a call also says that what it is given
+may leave the machine, and a call that names a picture, a PDF or a file of our own apps does not. The bridge reads the line, and
+the same table of calls the Rust readers are tested against (`yantrik-ipc-contracts/src/raised_calls.json`). The desktop is faked
+at the seams `guard_act` reads.
 """
 import importlib.util
+import json
 import os
 import sys
 from importlib.machinery import SourceFileLoader
@@ -21,8 +24,9 @@ mcp = importlib.util.module_from_spec(spec)
 loader.exec_module(mcp)
 
 FAILED = []
-PURPOSE = "Open a file in the person's window. What it is given may leave this machine."
-RAISED_LINE = "raised: files_open=path,name;.html,.htm,.xhtml,.svg,.xml;sensitive\n"
+PURPOSE = "Open a file in the person's window."
+RAISED_LINE = "raised: files_open=.html,.htm,.svg;sensitive\n"
+TABLE = json.load(open(os.path.join(HERE, "..", "..", "crates", "yantrik-ipc-contracts", "src", "raised_calls.json")))
 DESCRIBE = "take_backs: \nkinds: files_open=change\n" + RAISED_LINE + "surface: shell\n"
 
 
@@ -33,7 +37,8 @@ def check(name, ok, detail=""):
 
 
 def run(mode, name, private):
-    """guard_act in `mode` for `shell.files_open` of `name`, before or after a private read. Returns (refusal, cards, audit)."""
+    """guard_act in `mode` for `shell.files_open` of `name` (a path, or the arguments, as an object or as text), before or after a
+    private read. Returns (refusal, cards, audit)."""
     cards = []
 
     def ask(app_, action_, grade, purpose_, bound, requester, must_ask=False):
@@ -59,7 +64,7 @@ def run(mode, name, private):
     mcp.read_something = lambda: private
     mcp.seen_list = lambda: ["the mail"]
     try:
-        refusal, _, audit, _ = mcp.guard_act({"app": "shell", "action": "files_open", "args": {"path": name}})
+        refusal, _, audit, _ = mcp.guard_act({"app": "shell", "action": "files_open", "args": {"path": name} if isinstance(name, str) and not name.startswith("{") else name})
     finally:
         for k, v in saved.items():
             setattr(mcp, k, v)
@@ -67,16 +72,23 @@ def run(mode, name, private):
 
 
 PAGE, PICTURE = "~/site/index.html", "~/site/photo.png"
+SPLIT = {"path": "~/site", "name": "index.html"}   # the page named by a folder and a name
+SLASH = "~/site/index.html/"
 
 # The line and what it means.
 parsed = mcp.raised(DESCRIBE)
-check("the raised line is read", parsed == {"files_open": (("path", "name"), (".html", ".htm", ".xhtml", ".svg", ".xml"), "sensitive")}, parsed)
+check("the raised line is read", parsed == {"files_open": ((".html", ".htm", ".svg"), "sensitive")}, parsed)
+check("the table names the types the line names", tuple(TABLE["types"]) == parsed["files_open"][0], TABLE["types"])
 check("no line, nothing raised", mcp.raised("take_backs: \nsurface: shell\n") == {})
-check("a page is raised", mcp.raised_level(parsed, "files_open", {"name": "~/a/B.HTML"}, "standard") == "sensitive")
-check("a picture is not", mcp.raised_level(parsed, "files_open", {"path": "~/a.png"}, "standard") == "standard")
+for call in TABLE["calls"]:
+    for how, given in (("as an object", call["args"]), ("as text", json.dumps(call["args"]))):
+        got = mcp.raised_level(parsed, "files_open", mcp.sent_args({"args": given}), "standard")
+        check("the table, %s: %s" % (how, call["say"]), got == ("sensitive" if call["raised"] else "standard"), got)
+    said = mcp.raised_purpose(parsed, "files_open", mcp.sent_args({"args": call["args"]}), PURPOSE)
+    check("the table, what leaves the machine: " + call["say"], mcp.leaves_machine(said) == call["raised"], said)
 check("it only raises", mcp.raised_level(parsed, "files_open", {"path": "~/a.html"}, "dangerous") == "dangerous")
 check("another action is not touched", mcp.raised_level(parsed, "files_go", {"path": "~/a.html"}, "standard") == "standard")
-check("a grade that is not on the ladder is not used", mcp.raised_level({"x": (("p",), (".a",), "huge")}, "x", {"p": "b.a"}, "standard") == "standard")
+check("a grade that is not on the ladder is not used", mcp.raised_level({"x": ((".a",), "huge")}, "x", {"p": "b.a"}, "standard") == "standard")
 
 # Ask: a card for a page, none for a picture.
 refusal, cards, _ = run("ask", PAGE, False)
@@ -90,16 +102,30 @@ check("auto: a page runs, and is written down", refusal is None and not cards an
 refusal, cards, audit = run("auto", PICTURE, False)
 check("auto: a picture runs, unwritten", refusal is None and not cards and not audit, (refusal, cards, audit))
 
-# After a private read: a card in Ask and Auto for both; Bypass runs both and writes them down.
+# After a private read: a card in Ask and Auto for a page; Bypass runs it and writes it down.
 for mode in ("ask", "auto"):
-    for name in (PAGE, PICTURE):
-        refusal, cards, _ = run(mode, name, True)
-        check("%s after a private read: a card for %s" % (mode, name), refusal is None and len(cards) == 1, (refusal, cards))
-for name in (PAGE, PICTURE):
-    refusal, cards, audit = run("bypass_all", name, True)
-    check("bypass after a private read: %s runs, marked" % name, refusal is None and not cards and audit, (refusal, cards, audit))
+    refusal, cards, _ = run(mode, PAGE, True)
+    check("%s after a private read: a card for the page" % mode, refusal is None and len(cards) == 1, (refusal, cards))
+refusal, cards, audit = run("bypass_all", PAGE, True)
+check("bypass after a private read: the page runs, marked", refusal is None and not cards and audit, (refusal, cards, audit))
 refusal, cards, audit = run("bypass_all", PICTURE, False)
 check("bypass without a private read: a picture runs unasked, as every act does there", refusal is None and not cards, (refusal, cards, audit))
+
+# The ways of naming the page that went past the card (round 3): in Ask, each is a card.
+for how, name in (("a folder and a name", SPLIT), ("a slash after it", SLASH), ("arguments sent as text", '{"path": "~/site/index.html"}')):
+    refusal, cards, _ = run("ask", name, False)
+    check("ask: a page named by %s is a card" % how, refusal is None and len(cards) == 1 and cards[0][2] == "sensitive", (refusal, cards))
+    refusal, cards, _ = run("auto", name, False)
+    check("auto: a page named by %s runs and is written down" % how, refusal is None and not cards, (refusal, cards))
+
+# A picture and a PDF send nothing: no card after a private read, and no sentence that they may leave.
+for mode in ("ask", "auto"):
+    for name in (PICTURE, "~/site/manual.pdf"):
+        refusal, cards, _ = run(mode, name, True)
+        check("%s after a private read: %s needs no card" % (mode, name), refusal is None and not cards, (refusal, cards))
+for name in (PICTURE, "~/site/manual.pdf"):
+    refusal, cards, audit = run("bypass_all", name, True)
+    check("bypass after a private read: %s is not marked as leaving" % name, refusal is None and not cards, (refusal, cards, audit))
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

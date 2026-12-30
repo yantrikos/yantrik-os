@@ -1,0 +1,28 @@
+{
+  "types": [".html", ".htm", ".svg"],
+  "calls": [
+    { "say": "a whole path", "args": { "path": "~/site/index.html" }, "raised": true },
+    { "say": "a folder and a name", "args": { "path": "~/site", "name": "index.html" }, "raised": true },
+    { "say": "parent and name", "args": { "parent": "~/site", "name": "index.html" }, "raised": true },
+    { "say": "the name alone", "args": { "name": "index.html" }, "raised": true },
+    { "say": "a slash after it", "args": { "path": "~/site/index.html/" }, "raised": true },
+    { "say": "slashes after it", "args": { "path": "~/site/index.html///" }, "raised": true },
+    { "say": "a space after it", "args": { "path": "~/site/index.html " }, "raised": true },
+    { "say": "a dot after it", "args": { "path": "~/site/index.html." }, "raised": true },
+    { "say": "all three after it", "args": { "path": "~/site/index.html/ . /" }, "raised": true },
+    { "say": "spaces before it", "args": { "path": "  ~/site/index.html" }, "raised": true },
+    { "say": "upper case", "args": { "path": "~/SITE/INDEX.HTML" }, "raised": true },
+    { "say": "htm", "args": { "name": "page.HTM" }, "raised": true },
+    { "say": "svg", "args": { "path": "~/site/logo.svg" }, "raised": true },
+    { "say": "a page in a second argument", "args": { "path": "~/site/a.png", "name": "index.html" }, "raised": true },
+    { "say": "a list, which the act refuses", "args": { "path": ["~/site/index.html"] }, "raised": true, "refused": true },
+    { "say": "a picture", "args": { "path": "~/site/photo.png" }, "raised": false },
+    { "say": "a pdf", "args": { "path": "~/site/manual.pdf" }, "raised": false },
+    { "say": "a text", "args": { "path": "~/site/notes.txt" }, "raised": false },
+    { "say": "xml opens in the editor", "args": { "path": "~/site/data.xml" }, "raised": false },
+    { "say": "xhtml opens in the editor", "args": { "path": "~/site/data.xhtml" }, "raised": false },
+    { "say": "a name that only holds the type", "args": { "path": "~/site/index.html.png" }, "raised": false },
+    { "say": "a folder called like a page", "args": { "path": "~/site.html.d/photo.png" }, "raised": false },
+    { "say": "nothing", "args": {}, "raised": false }
+  ]
+}

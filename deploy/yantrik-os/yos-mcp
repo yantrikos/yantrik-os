@@ -45,7 +45,7 @@ sys.dont_write_bytecode = True
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_mcp_cap import cap_result, describe_argv, DETAIL_PROPERTY, RESULT_CAP_BYTES  # noqa: E402
 from yos_mcp_brief import brief  # noqa: E402
-from yos_mcp_kind import facts, by_kind, raised, raised_level  # noqa: E402
+from yos_mcp_kind import facts, by_kind, raised, raised_level, raised_purpose  # noqa: E402
 from yos_web import _fenced_text  # noqa: E402
 from yos_mcp_web import always_asked, BROWSER_NAMES, BROWSER_SILENT, SILENT_KEYS, browser_is_silent, WEB_TOOLS, picture_items, show_hint, web_ref  # noqa: E402
 
@@ -3734,7 +3734,10 @@ def _guard_act(args, wire=None):
     _LOCAL.started = None
     level, purpose = action_detail(wire, action)
     if level is not None:
-        level = raised_level(getattr(_LOCAL, "raised", None), action, args.get("args"), level)
+        # What the call names, read as `yos` will receive it, in any argument (#2153): a page is graded higher and may leave.
+        named = browser_args(args)
+        level = raised_level(getattr(_LOCAL, "raised", None), action, named, level)
+        purpose = raised_purpose(getattr(_LOCAL, "raised", None), action, named, purpose)
     if level is None:
         if getattr(_LOCAL, "started", None) is not None:
             return _LOCAL.started, None, None, None

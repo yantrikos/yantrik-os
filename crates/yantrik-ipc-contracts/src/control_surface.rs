@@ -316,10 +316,20 @@ impl Action {
         }
     }
 
-    /// Declare that a call naming a file of one of `types` in one of `params` is graded `to`, and the rest as declared.
-    pub fn raised_for_types(mut self, params: &'static [&'static str], types: &'static [&'static str], to: &'static str) -> Self {
-        self.raised_for = Some(crate::raised_for::RaisedFor { params, types, to });
+    /// Declare that a call naming a file of one of `types` in any argument is graded `to`, and the rest as declared. Such
+    /// a call also says that what it is given may leave the machine ([`Action::description_for_call`]); the others do not.
+    pub fn raised_for_types(mut self, types: &'static [&'static str], to: &'static str) -> Self {
+        self.raised_for = Some(crate::raised_for::RaisedFor { types, to });
         self
+    }
+
+    /// The description of one call: a call the action raises (it names a page) also says what it is given may leave this
+    /// machine, which a call that names a picture or a PDF does not (#2153).
+    pub fn description_for_call(&self, args: &serde_json::Value) -> String {
+        match &self.raised_for {
+            Some(raised) if raised.applies(args) => with_sentence(&self.description, LEAVES_MACHINE),
+            _ => self.description.clone(),
+        }
     }
 
     /// The grade of one call of this action: the declared one, or the raised one for what it names.

@@ -443,6 +443,12 @@ pub fn published_description(action: &str) -> Option<String> {
     })
 }
 
+/// [`published_description`] for one call: a call that names a page for the browser also says that what it is given may
+/// leave this machine (`Action::description_for_call`, #2153).
+pub fn published_description_for_call(action: &str, args: &serde_json::Value) -> Option<String> {
+    REGISTRY.with(|cell| cell.borrow().as_ref().and_then(|reg| reg.published_description_for_call(action, args)))
+}
+
 /// The sentence THIS app's own action gives about one call (`Registry::explain`), for the same
 /// reason as [`published_description`]: the shell asking itself cannot ask over its socket.
 /// `None` where this thread has no registry, `Some(Err)` for an action that explains nothing

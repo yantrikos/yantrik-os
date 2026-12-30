@@ -10,6 +10,7 @@ An app on the shell's published `kinds_not_declared` list is left to its grade. 
 kind, or a word this OS does not define, is a `change`: the rule fails closed.
 """
 
+import json
 import re
 
 KINDS = ("read", "make", "change", "send", "delete")
@@ -45,26 +46,53 @@ def by_kind(kinds, app, action, makes, unbacked, state):
 
 
 def raised(stdout):
-    """`{action: (params, types, grade)}` from the `raised:` lines of `yos describe --for-act`: calls of the action that name a
-    file of one of `types` in one of `params` are graded `grade` (`Action::raised_for_types`, #2153). The line is
-    `raised: <action>=<param,param>;<type,type>;<grade>`, one per action."""
+    """`{action: (types, grade)}` from the `raised:` lines of `yos describe --for-act`: calls of the action that name a file of
+    one of `types` in any argument are graded `grade` (`Action::raised_for_types`, #2153). The line is
+    `raised: <action>=<type,type>;<grade>`, one per action."""
     table = {}
     for line in re.findall(r"^raised: (.*)$", stdout or "", re.M):
         action, _, rest = line.partition("=")
         parts = rest.split(";")
-        if action.strip() and len(parts) == 3:
-            table[action.strip()] = (tuple(p for p in parts[0].split(",") if p), tuple(t for t in parts[1].split(",") if t), parts[2].strip())
+        if action.strip() and len(parts) == 2:
+            table[action.strip()] = (tuple(t for t in parts[0].split(",") if t), parts[1].strip())
     return table
 
 
-def raised_level(table, action, args, level, ladder=("safe", "standard", "sensitive", "dangerous")):
-    """The grade of this call: `level`, or the raised grade where the call names a file of a raising type, in the first of the
-    parameters that is given. Only ever higher; a grade this OS does not define raises nothing."""
+def _names(value, types):
+    """Whether `value`, or anything in it, names a file of one of `types`: the slashes, spaces and dots at its end taken off,
+    case aside. Text that holds a list or an object is read as one (what `sent_args` makes of a list)."""
+    if isinstance(value, str):
+        if value.lstrip()[:1] in ("[", "{"):
+            try:
+                if _names(json.loads(value), types):
+                    return True
+            except ValueError:
+                pass
+        name = re.sub(r"[/.\s]+$", "", value).strip().lower()
+        return any(name.endswith(t) for t in types)
+    if isinstance(value, dict):
+        value = list(value.values())
+    return isinstance(value, list) and any(_names(v, types) for v in value)
+
+
+def raised_call(table, action, args):
+    """Whether this call names a file of a type the action raises."""
     declared = (table or {}).get(action)
-    if not declared or not isinstance(args, dict):
+    return bool(declared and _names(args if isinstance(args, (dict, list, str)) else None, declared[0]))
+
+
+def raised_level(table, action, args, level, ladder=("safe", "standard", "sensitive", "dangerous")):
+    """The grade of this call: `level`, or the raised grade where the call names a file of a raising type in any argument.
+    Only ever higher; a grade this OS does not define raises nothing."""
+    if not raised_call(table, action, args):
         return level
-    params, types, to = declared
-    named = next((str(args[p]).strip() for p in params if isinstance(args.get(p), str) and args[p].strip()), "")
-    if to in ladder and level in ladder and ladder.index(to) > ladder.index(level) and any(named.lower().endswith(t) for t in types):
-        return to
-    return level
+    to = table[action][1]
+    return to if to in ladder and level in ladder and ladder.index(to) > ladder.index(level) else level
+
+
+def raised_purpose(table, action, args, purpose, sentence="What it is given may leave this machine."):
+    """The purpose of this call: a call that names a page also says what it is given may leave the machine, as the shell's
+    `Action::description_for_call` does; a call that names a picture or a PDF does not."""
+    if not raised_call(table, action, args) or sentence.lower() in (purpose or "").lower():
+        return purpose
+    return ((purpose or "").rstrip() + " " + sentence).strip()
