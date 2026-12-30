@@ -33,8 +33,44 @@ pub enum Mode {
     Unknown,
 }
 
-// Pending the owner's Bypass decision. Private and unknown always block.
-const ALLOW_BYPASS: bool = false;
+/// The shell alone witnesses a deliberate microphone press or typed submission.
+/// Missing provenance, including on a restored request, counts as heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    Pressed,
+    #[default]
+    Heard,
+}
+
+/// Classify by the verified operation at dispatch. An unknown operation cannot
+/// be assumed to be a read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Read,
+    Show,
+    Answer,
+    Send,
+    Delete,
+    Change,
+    Unknown,
+}
+
+impl Origin {
+    /// Combine the parent and the local mark at every helper or later step.
+    #[must_use]
+    pub fn inherit(self, local: Self) -> Self {
+        match (self, local) {
+            (Self::Pressed, Self::Pressed) => Self::Pressed,
+            _ => Self::Heard,
+        }
+    }
+
+    /// An additional physical, single-use approval, even in Bypass. A false
+    /// result never grants authority or replaces the ordinary mode checks.
+    pub fn requires_press(self, effect: Effect) -> bool {
+        self == Self::Heard && !matches!(effect, Effect::Read | Effect::Show | Effect::Answer)
+    }
+}
 
 /// A fresh snapshot on *every* event. A positive flag means the shell has
 /// established the condition. Unknown values never count as affirmative.
@@ -57,7 +93,7 @@ pub struct Gates {
 impl Gates {
     fn allow(self, scope: Scope) -> bool {
         self.scope == scope
-            && (self.mode == Mode::Normal || (ALLOW_BYPASS && self.mode == Mode::Bypass))
+            && matches!(self.mode, Mode::Normal | Mode::Bypass)
             && self.enabled
             && self.chat_in_front
             && self.unlocked_and_no_lock_pending
@@ -238,6 +274,7 @@ pub enum Command<'a> {
     /// Only an ordinary, unconfirmed spoken turn to this mind. No command,
     /// approval, prompt reply, attachment, or queued-send authority.
     GiveWords {
+        origin: Origin,
         from: Device,
         text: &'a str,
     },

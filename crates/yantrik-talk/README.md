@@ -65,3 +65,19 @@ minutes and longer conversations. Set `TALK_REPLAY_BATCH` to a different
 unsigned 32-bit integer to exercise another 128 seeds. These tests check
 protocol and sample boundaries. Real speaker tail, Bluetooth latency and
 first-syllable retention need device measurements during integration.
+
+## Carry the request origin
+
+A deliberate local microphone press or typed submission starts pressed. Every
+GiveWords continuation is heard, including in Bypass. Missing marks default to
+heard. Keep the mark on the individual request and combine it with each later
+step or helper using Origin::inherit. A new press starts a new request. It
+cannot change a queued one. Changing modes ends the current window.
+
+At dispatch the shell must classify the operation from trusted metadata and
+apply Origin::requires_press in addition to the normal checks. A heard send,
+delete, change or unknown effect needs one physical card press, even in Bypass.
+Reads, showing and answers add no new card. An existing card should explain
+why it is required. Never accept speech or a standing rule as that press.
+The reducer does not enforce dispatch. Leave hands-free activation off until
+the shell carries and checks the mark end to end.

@@ -450,3 +450,56 @@ fn long_conversation(rng: &mut Rng) {
     assert!(expired > 0 || desk.sent.len() < 9);
     assert!(desk.device.is_none() && desk.sign.is_none() && desk.sent.len() <= 9);
 }
+
+#[test]
+fn bypass_heard_requests_and_helpers_need_a_press_for_every_change() {
+    use Effect::*;
+    assert_eq!(Origin::default(), Origin::Heard);
+    let mut desk = Desk::default();
+    let gates = Gates {
+        mode: Mode::Bypass,
+        ..safe()
+    };
+    let mut delivered = 0;
+    for (at, input) in path(stream(1, 1)) {
+        for command in desk.step(at, 1, gates, input) {
+            if let Command::GiveWords { origin, .. } = command {
+                delivered += 1;
+                assert_eq!(origin, Origin::Heard);
+                for effect in [Send, Delete, Change, Unknown] {
+                    assert!(origin.requires_press(effect));
+                    assert!(origin
+                        .inherit(Origin::Pressed)
+                        .inherit(Origin::Pressed)
+                        .requires_press(effect));
+                    assert!(!Origin::Pressed.requires_press(effect));
+                }
+                for effect in [Read, Show, Answer] {
+                    assert!(!origin.requires_press(effect));
+                }
+            }
+        }
+    }
+    assert_eq!(delivered, 1);
+    assert_eq!(Origin::Pressed.inherit(Origin::default()), Origin::Heard);
+}
+
+#[test]
+fn bypass_never_opens_while_locked() {
+    let mut desk = Desk::default();
+    let locked = Gates {
+        mode: Mode::Bypass,
+        unlocked_and_no_lock_pending: false,
+        ..safe()
+    };
+    for (at, input) in path(stream(1, 1)) {
+        // Late device callbacks still require cleanup, even on a locked screen.
+        for command in desk.step(at, 1, locked, input) {
+            assert!(matches!(
+                command,
+                Command::Close(..) | Command::Wipe(_) | Command::Hide
+            ));
+        }
+    }
+    assert!(desk.sign.is_none() && desk.device.is_none());
+}

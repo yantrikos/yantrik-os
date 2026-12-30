@@ -18,6 +18,7 @@ pub struct State {
 struct Chain {
     session: Session,
     scope: Scope,
+    mode: Mode,
     expires: Millis,
     turns: u8,
     phase: Phase,
@@ -118,8 +119,12 @@ impl State {
 
     fn live(&self, session: Session, now: Millis, gates: Gates) -> Option<Phase> {
         let c = self.chain.as_ref()?;
-        (self.last_at <= now && c.session == session && now < c.expires && gates.allow(c.scope))
-            .then_some(c.phase)
+        (self.last_at <= now
+            && c.session == session
+            && now < c.expires
+            && gates.mode == c.mode
+            && gates.allow(c.scope))
+        .then_some(c.phase)
     }
 
     /// Recheck at the worker boundary, against current state, before opening.
@@ -183,6 +188,7 @@ pub fn reduce<'a>(mut state: State, event: Event<'a>) -> (State, Vec<Command<'a>
             state.chain = at.checked_add(SESSION_MS).map(|expires| Chain {
                 session,
                 scope: gates.scope,
+                mode: gates.mode,
                 expires,
                 turns: 0,
                 phase: Phase::Waiting(None),
@@ -195,7 +201,8 @@ pub fn reduce<'a>(mut state: State, event: Event<'a>) -> (State, Vec<Command<'a>
         if at < state.last_at
             || at >= c.expires
             || !gates.allow(c.scope)
-            || matches!(input, Input::End(reason) if reason != Reason::Bypass || !ALLOW_BYPASS)
+            || gates.mode != c.mode
+            || matches!(input, Input::End(_))
             || matches!(input, Input::Lost(d) if Some(d) == live_stream)
         {
             state.stop(&mut out, false);
@@ -437,7 +444,11 @@ impl Chain {
                     return self.opening(at, device.turn, Some(c.listen_until));
                 }
                 out.push(Command::Wipe(device));
-                out.push(Command::GiveWords { from: device, text });
+                out.push(Command::GiveWords {
+                    from: device,
+                    text,
+                    origin: Origin::Heard,
+                });
                 Move(Waiting(Some(device)))
             }
             _ => Stay,

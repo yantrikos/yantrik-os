@@ -7,5 +7,8 @@
 410 1 press key
 420 2 press synthetic
 430 3 press mic !bypass
+> show waiting
+> arm 300430
 500 4 press key !unknown
+> hide
 = 0/0 0 0 - off

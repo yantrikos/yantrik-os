@@ -32,7 +32,15 @@ fn command(c: Command<'_>) -> String {
             format!("close {} decode {samples}", stream(d))
         }
         Command::Wipe(d) => format!("wipe {}", stream(d)),
-        Command::GiveWords { from, text } => format!("give {} {text}", stream(from)),
+        Command::GiveWords {
+            origin: Origin::Pressed,
+            ..
+        } => panic!("a continuation was promoted to a press"),
+        Command::GiveWords {
+            from,
+            text,
+            origin: Origin::Heard,
+        } => format!("give {} {text}", stream(from)),
     }
 }
 

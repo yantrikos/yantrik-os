@@ -102,7 +102,8 @@ impl Desk {
                     }
                     self.wipes += 1;
                 }
-                Command::GiveWords { from, text } => {
+                Command::GiveWords { from, text, origin } => {
+                    assert_eq!(origin, Origin::Heard);
                     assert!(self.device.is_none() && self.audio.is_none());
                     assert!(state.permits_delivery(from, at, gates));
                     assert!(!text.trim().is_empty());
