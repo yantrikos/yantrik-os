@@ -227,10 +227,11 @@ def fingerprint(index, recorded, present):
 
 def check_discard(root, files, *, staged):
     recorded, present = inventory(root, files)
-    # Only private staging may hold unmarked, incomplete downloads. After
-    # an exchange it can also hold a marked predecessor. Protect both sides.
-    if not recorded:
-        if not staged and not all(matches(root / f, *spec) for f, spec in files.items()):
+    # Only private staging may hold an incomplete set. Each of its files is
+    # whole and one of our pins, new or old. After a kill it can also hold a
+    # predecessor, or a model of the person's that was not given back yet.
+    if not recorded and not staged:
+        if not all(matches(root / f, *spec) for f, spec in files.items()):
             raise Pause(f"Keeping custom voice files in {folder(root)}.")
         return recorded
     for name, meta in present.items():
@@ -506,6 +507,7 @@ fetch_whole "$@" </dev/null
             sync(self.state / group)
         # No active path changes until every file is complete and checked.
         for part, (dest, _, _) in tasks.items():
+            sync(part)  # A power cut must not leave a name without its bytes.
             part.replace(dest)
         for group, files in self.groups.items():
             if group in kept:

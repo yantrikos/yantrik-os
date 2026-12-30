@@ -468,9 +468,9 @@ class Tests(unittest.TestCase):
         self.models.prepare()
         self.part.parent.mkdir()
         (self.part.parent / ("a" * 64)).write_bytes(b"old")
-        previous = self.models.state / "whisper"
-        previous.mkdir()
-        (previous / "config.json").write_bytes(b"old")
+        # A predecessor of ours, left in staging with its receipt.
+        self.marked(b"old")
+        self.active.rename(self.models.state / "whisper")
         self.assertIn("ready=", self.command("install"))
         self.assertEqual(self.http.requests[-1], ("/nightly/voice-" + SHA, None))
         self.assertFalse(list(self.part.parent.iterdir()))
@@ -628,9 +628,29 @@ class Tests(unittest.TestCase):
         # Then a release with another file: Download and Remove both go on.
         self.index.write_text(f"{'0' * 64} 7 whisper/config.json https://invalid.invalid/file\n")
         later = voice.Models(self.root, self.index)
-        voice.check_discard(later.state / "whisper", later.groups["whisper"], staged=True)
-        later.remove()
+        # The pin of the earlier release is in the history (voice-models.md).
+        with patch.object(voice, "PREDECESSORS", (("whisper/config.json", SHA),)):
+            voice.check_discard(later.state / "whisper", later.groups["whisper"], staged=True)
+            later.remove()
         self.assertFalse((later.state / "whisper").exists())
+
+    def test_model_left_in_staging_by_a_kill_without_a_receipt_is_kept(self):
+        self.staged()
+        stage = self.models.state / "whisper"
+        stage.mkdir()
+        (stage / "config.json").write_bytes(b"mine, my own")
+        a, b, c, d = self.fetch_here()
+        with a, b, c, d, self.assertRaises(voice.Pause) as pause:
+            self.models.install("", "", "")
+        self.assertIn(".voice/whisper", str(pause.exception))
+        with self.assertRaises(voice.Pause):
+            self.models.remove()
+        self.assertEqual((stage / "config.json").read_bytes(), b"mine, my own")
+        # A whole file of ours goes on being used, or thrown away.
+        (stage / "config.json").write_bytes(DATA)
+        self.active.rmdir()
+        self.models.remove()
+        self.assertFalse(stage.exists())
 
     def test_unsafe_parts_and_progress_are_refused(self):
         self.serve()
