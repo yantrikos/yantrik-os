@@ -114,6 +114,20 @@ impl Holds {
         *e = (*e).max(end);
     }
 
+    /// `account` is not to be asked for `wait` (up to a day), beyond what a 429's wait is allowed to be: a search a Claude account's
+    /// administrator has switched off (#2121).
+    pub fn rest(&self, account: &str, wait: Duration) {
+        let now = self.clock.now();
+        let end = now + wait.min(Duration::from_secs(24 * 3600));
+        let Ok(mut refused) = self.refused.lock() else { return };
+        refused.retain(|_, e| *e > now);
+        if refused.len() >= MAX_ACCOUNTS && !refused.contains_key(account) {
+            return;
+        }
+        let e = refused.entry(account.to_string()).or_insert(end);
+        *e = (*e).max(end);
+    }
+
     /// How long `account` still refuses calls, if it does.
     pub fn refusing(&self, account: &str) -> Option<Duration> {
         let now = self.clock.now();

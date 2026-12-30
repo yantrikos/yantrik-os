@@ -29,6 +29,17 @@ pub(crate) struct Seen {
     body: Value,
 }
 
+impl Seen {
+    /// The request line and the headers, as they arrived.
+    pub(crate) fn head(&self) -> &str {
+        &self.head
+    }
+    /// The body, as JSON.
+    pub(crate) fn body(&self) -> &Value {
+        &self.body
+    }
+}
+
 /// A stand-in for the account's server: answers every request with `reply` (status, body bytes), after `delay`.
 pub(crate) struct Groq {
     port: u16,
@@ -96,6 +107,11 @@ impl Groq {
 
     pub(crate) fn base(&self) -> String {
         format!("http://127.0.0.1:{}/openai/v1", self.port)
+    }
+
+    /// The stand-in's address with `path` after the port (Anthropic's native API is at `/v1`).
+    pub(crate) fn base_at(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
     }
 }
 

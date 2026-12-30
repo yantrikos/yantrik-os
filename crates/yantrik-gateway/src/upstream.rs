@@ -37,6 +37,12 @@ pub trait Upstream: Send + Sync {
         Ok(crate::account_search_http::Answered { status: reply.status, retry_after: reply.retry_after, body: crate::account_search_http::read_capped(reply.body, most)? })
     }
 
+    /// The search at Claude (#2121, step 2): the native API, `<base_url>/messages`, the key in `x-api-key`. A fake has none unless it says.
+    fn search_native(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
+        let _ = (base_url, key, body, within, most);
+        Err(Unreachable { code: "unreachable", message: "The search could not be reached.".into() })
+    }
+
     /// Sit out a wait the provider named. A fake overrides it to record the wait instead.
     fn wait(&self, d: Duration) {
         crate::interrupt::wait(d)
@@ -80,6 +86,10 @@ fn host(url: &str) -> String {
 }
 
 impl Upstream for Http {
+    fn search_native(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
+        crate::account_search_http::post_native(base_url, key, body, within, most)
+    }
+
     fn search(&self, base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<crate::account_search_http::Answered, Unreachable> {
         crate::account_search_http::post(base_url, key, body, within, most)
     }
