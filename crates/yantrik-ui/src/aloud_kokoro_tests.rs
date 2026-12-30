@@ -723,3 +723,34 @@ fn a_fast_sentence_between_slow_ones_starts_the_count_again_and_a_short_one_coun
     long_sentences(&k, &w, 23, 1);
     assert!(k.too_slow(), "the third long one after the fast one");
 }
+
+#[test]
+fn a_sound_cut_by_a_new_press_is_no_answer_to_it() {
+    let w = world();
+    w.total.store(8 * GIB, SeqCst); // kept 15 s after a sound, three minutes after a press with no answer yet
+    let k = keeper(&w, 1000, 1000);
+    k.prepare();
+    wait_for("loaded", || k.ready());
+    let sound = k.playing();
+    k.prepare(); // the person speaks again while it plays
+    drop(sound);
+    std::thread::sleep(Duration::from_millis(60)); // a minute, as this keeper counts it
+    assert!(k.ready(), "the new turn is open: its answer may take a while");
+    drop(k.playing());
+    wait_for("after its own sound it goes as always", || !k.ready());
+}
+
+#[test]
+fn asked_to_try_it_a_worker_that_rests_after_a_failure_is_tried_now() {
+    let w = world();
+    let k = keeper(&w, 600_000, 1);
+    k.prepare();
+    wait_for("loaded", || k.ready());
+    w.speak_error.store(true, SeqCst);
+    assert!(k.speak("One.", &|| true, true).is_err());
+    w.speak_error.store(false, SeqCst);
+    assert!(!k.eligible(), "it rests");
+    k.measure_anew();
+    k.prepare();
+    wait_for("the person asked for it", || k.ready());
+}

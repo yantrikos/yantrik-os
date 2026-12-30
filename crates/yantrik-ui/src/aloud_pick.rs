@@ -80,6 +80,7 @@ pub const MIN_SPEED: f32 = 1.2;
 pub const JUDGED_FROM: f32 = 2.0;
 pub const SLOW_IN_A_ROW: u32 = 3;
 /// A machine found too slow is tried again after this long: it may have been busy, or on battery, and many are not started anew for weeks.
+/// Hours that it is awake (the clock stands still in sleep); "Try it" in Settings measures at once.
 pub const SLOW_FOR: Duration = Duration::from_secs(6 * 3600);
 
 /// What is known of this machine's speed. One slow moment is not a slow machine: `SLOW_IN_A_ROW` first lines, at as many presses, or as many

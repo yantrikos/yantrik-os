@@ -78,7 +78,9 @@ struct State {
     last_sound: Option<Instant>,
     /// The last press: a turn is open for three minutes after it, until a sound of it has ended.
     pressed: Option<Instant>,
-    /// A sound has ended since the last press.
+    /// The number of the last press.
+    press: u64,
+    /// A sound that began after the last press has ended.
     answered: bool,
     /// How many sounds of the answer are playing now.
     playing: usize,
@@ -147,6 +149,7 @@ impl Keeper {
             return;
         }
         st.pressed = Some(Instant::now());
+        st.press += 1;
         st.answered = false;
         if st.busy {
             // A sentence is made: the worker may be ended a moment later (the stop's grace). Remember the press.
@@ -243,9 +246,12 @@ impl Keeper {
         self.lock().pace.too_slow(Instant::now())
     }
 
-    /// The person asks to hear it: what was found of the speed is forgotten, and measured anew.
+    /// The person asks to hear it: what was found of the speed is forgotten and measured anew, and a worker that rests after a failure is
+    /// tried now.
     pub fn measure_anew(&self) {
-        self.lock().pace = Pace::default();
+        let mut st = self.lock();
+        st.pace = Pace::default();
+        st.retired = None;
     }
 
     /// Work that took `since`, as the worker's own clock counts it (a test makes it faster).
@@ -378,12 +384,13 @@ impl Keeper {
 }
 
 /// A sound of the answer is playing: the worker is in use for as long as this lives, and is counted idle from the end of it.
-pub struct Playing(Arc<Keeper>);
+pub struct Playing(Arc<Keeper>, u64);
 
 impl Keeper {
     pub fn playing(self: &Arc<Self>) -> Playing {
-        self.lock().playing += 1;
-        Playing(self.clone())
+        let mut st = self.lock();
+        st.playing += 1;
+        Playing(self.clone(), st.press)
     }
 }
 
@@ -392,7 +399,8 @@ impl Drop for Playing {
         let mut st = self.0.lock();
         st.playing = st.playing.saturating_sub(1);
         st.last_sound = Some(Instant::now());
-        st.answered = true;
+        // A sound of the turn before, cut by a new press, is no answer to that press.
+        st.answered |= st.press == self.1;
     }
 }
 
