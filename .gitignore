@@ -43,6 +43,7 @@ scripts/*
 !scripts/perf-scoreboard.sh
 !scripts/perf_scoreboard.py
 !scripts/perf-budgets.conf
+!scripts/capture_loop_requests.py
 !scripts/perf-scoreboard-test/
 !scripts/perf-scoreboard-test/**
 

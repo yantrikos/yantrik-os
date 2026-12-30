@@ -199,7 +199,7 @@ impl Gateway {
         if self.accounts.private_mode() {
             return false;
         }
-        let status = match self.upstream.chat(&target.base_url, target.key.as_deref(), &s.beginning) {
+        let status = match self.send_to(&target, &s.beginning) {
             Ok(mut reply) => {
                 let _ = reply.body.by_ref().take(64 * 1024).read_to_end(&mut Vec::new());
                 reply.status

@@ -60,7 +60,7 @@ impl Ollama {
             ("cloud", _) => (false, false, false, Sharing::Off, "https://cloud.example/v1"),
             _ => return Err(Refusal::new(404, "account_not_found", "no")),
         };
-        Ok(Target {
+        Ok(Target { way: Default::default(),
             account: r.account,
             model: r.model.clone(),
             base_url: base.into(),
@@ -175,7 +175,7 @@ fn grant(private_context: bool) -> Grant {
 // ---- The table of `decide` ----
 
 fn target(local: bool, forwards: bool, unasked: bool, sharing: Sharing) -> Target {
-    Target {
+    Target { way: Default::default(),
         account: "a".into(), model: "m".into(), base_url: "http://x/v1".into(), key: None, reasoning: Reasoning::None, efforts: vec![],
         local, forwards, unasked, sharing, provider: "Ollama".into(), tight: false,
     }

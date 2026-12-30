@@ -16,6 +16,12 @@ pub(crate) struct Call {
     cancel: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     sockets: Arc<CutFlag>,
     agent: OnceLock<String>,
+    /// The harness whose grant this call came in on: whose thinking blocks are kept and read (#2110).
+    harness: OnceLock<String>,
+    /// The account's entry says the old way (`chat/completions`), for the account this call is sent to.
+    old_way: std::sync::atomic::AtomicBool,
+    /// How many kept thinking blocks the provider left out of this call's request.
+    thinking_dropped: Arc<std::sync::atomic::AtomicU32>,
     /// What the one send after a personal press must go to, and nothing else.
     pinned: OnceLock<Pin>,
     /// What this call named before any move (`<account>/<model>`).
@@ -87,6 +93,9 @@ impl Gateway {
             client: client.try_clone().ok(),
             cancel: OnceLock::new(),
             agent: OnceLock::new(),
+            harness: OnceLock::new(),
+            old_way: std::sync::atomic::AtomicBool::new(true),
+            thinking_dropped: Default::default(),
             pinned: OnceLock::new(),
             requested: OnceLock::new(),
             run: OnceLock::new(),
@@ -170,6 +179,41 @@ pub(crate) fn pinned() -> Option<Pin> {
 
 pub(crate) fn agent() -> Option<String> {
     current().and_then(|c| c.agent.get().cloned())
+}
+
+/// The way the entry of the account this call goes to asks for (#2110); a resend of the call goes to the same account.
+pub(crate) fn note_old_way(old: bool) {
+    if let Some(call) = current() {
+        call.old_way.store(old, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn old_way() -> crate::messages::Way {
+    match current().is_none_or(|c| c.old_way.load(std::sync::atomic::Ordering::Relaxed)) {
+        true => crate::messages::Way::ChatCompletions,
+        false => crate::messages::Way::Messages,
+    }
+}
+
+/// The grant's own harness: unlike [`agent`], it is there outside a running turn too.
+pub(crate) fn harness() -> Option<String> {
+    current().and_then(|c| c.harness.get().cloned())
+}
+
+pub(crate) fn note_harness(harness: &str) {
+    if let Some(call) = current() {
+        let _ = call.harness.set(harness.to_string());
+    }
+}
+
+/// The one counter of this call: every send of it (a resend, a move) adds the provider's dropped thinking blocks to it, and the call's log
+/// line reads it once at the end. Outside a call, a counter of its own.
+pub(crate) fn thinking_counter() -> Arc<std::sync::atomic::AtomicU32> {
+    current().map(|c| c.thinking_dropped.clone()).unwrap_or_default()
+}
+
+pub(crate) fn thinking_dropped() -> u32 {
+    current().map_or(0, |c| c.thinking_dropped.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 pub(crate) fn note_requested(id: String) {

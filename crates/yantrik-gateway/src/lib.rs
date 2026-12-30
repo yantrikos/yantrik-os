@@ -56,6 +56,7 @@ pub mod route;
 pub mod server;
 pub mod tokens;
 pub mod upstream;
+mod messages;
 mod carry_on;
 mod interrupt;
 mod recovery;
@@ -127,6 +128,8 @@ mod pace_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod claude_gateway_tests;
+#[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
 mod refused_param_tests;
@@ -166,5 +169,6 @@ pub fn base_url() -> String {
 pub use policy::{Decision, Refusal, Sharing, Target};
 pub use day::DayLine;
 pub use fit::Room;
+pub use messages::Way;
 pub use server::{Accounts, Gateway, ModelInfo};
 pub use tokens::{Grant, Tokens};

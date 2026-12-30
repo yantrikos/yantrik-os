@@ -93,6 +93,13 @@ pub struct Call {
     /// How many of the prompt's tokens the provider took from its cache, when it says so.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cached_tokens: u64,
+    /// How many thinking blocks kept from an earlier step the provider left out of this call's request (#2110): a count, never a word.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub dropped_thinking: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Which reckoning decided how long a call waited for room in the minute, and what the account's
@@ -171,7 +178,7 @@ impl CallLog {
     pub fn record(&self, call: Call) {
         tracing::info!(
             harness = %call.harness, account = %call.account, model = %call.model, status = call.status,
-            outcome = %call.outcome, prompt_tokens = call.prompt_tokens, completion_tokens = call.completion_tokens,
+            outcome = %call.outcome, prompt_tokens = call.prompt_tokens, cached_tokens = call.cached_tokens, dropped_thinking = call.dropped_thinking, completion_tokens = call.completion_tokens,
             ms = call.ms, waited_ms = call.waited_ms, shrunk_results = call.shrunk.map_or(0, |s| s.results), shrunk_bytes = call.shrunk.map_or(0, |s| s.bytes), asked = call.asked.as_deref().unwrap_or(""), class = call.class.as_deref().unwrap_or(""), "gateway call"
         );
         if let Some(path) = &self.path {
@@ -250,7 +257,7 @@ mod tests {
     use super::*;
 
     fn call(model: &str) -> Call {
-        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0 }
+        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0 }
     }
 
     /// #1162 M1: each call has a key of its own, which survives the log's round trip.

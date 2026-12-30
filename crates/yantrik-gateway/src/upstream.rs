@@ -46,12 +46,32 @@ pub trait Upstream: Send + Sync {
 /// The real one: ureq, honouring the proxy the shell runs behind.
 #[derive(Default)]
 pub struct Http {
-    _private: (),
+    /// Where a native call to Anthropic's own API goes: the real transport unless a test puts a stand-in behind the gateway.
+    wire: Option<std::sync::Arc<dyn crate::messages::Wire>>,
+}
+
+impl Http {
+    #[cfg(test)]
+    pub(crate) fn behind(wire: std::sync::Arc<dyn crate::messages::Wire>) -> Http {
+        Http { wire: Some(wire) }
+    }
+}
+
+impl crate::Gateway {
+    /// One send to `target`'s account, the way that account's entry says (#2110): the same call from any place that sends.
+    pub(crate) fn send_to(&self, target: &crate::policy::Target, body: &[u8]) -> Result<Reply, Unreachable> {
+        crate::interrupt::note_old_way(target.way == crate::messages::Way::ChatCompletions);
+        self.upstream.chat(&target.base_url, target.key.as_deref(), body)
+    }
 }
 
 /// The account's host as a mind may read it in an error: never a part of the sign-in details,
 /// query or fragment (`yantrik_shown_address`, review of #856). "its provider" when the host
 /// cannot be told from those details.
+pub(crate) fn shown(url: &str) -> String {
+    host(url)
+}
+
 fn host(url: &str) -> String {
     match yantrik_shown_address::shown_host(url) {
         host if host.is_empty() => "its provider".to_string(),
@@ -65,6 +85,15 @@ impl Upstream for Http {
     }
 
     fn chat(&self, base_url: &str, key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+        // An account at Anthropic's own address is spoken to in its native API (#2110), unless switched back.
+        // The blocks are the harness's own, by its grant: the running turn's agent is empty outside a turn.
+        let grant = crate::interrupt::harness().unwrap_or_default();
+        let native = crate::messages::Ctx { old_way: crate::messages::old_way_set(crate::interrupt::old_way()), kept: crate::messages::shared(), grant: &grant, refused: crate::messages::shared_refused(), drops: crate::interrupt::thinking_counter(), beat: crate::messages::BEAT_GAP };
+        let real = crate::messages::Ureq;
+        let wire: &dyn crate::messages::Wire = self.wire.as_deref().unwrap_or(&real);
+        if let Some(answer) = crate::messages::chat(wire, &native, base_url, key, body) {
+            return answer;
+        }
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let cut = crate::interrupt::sockets();
         let stopped = || Unreachable { code: "cancelled", message: "The call was stopped.".into() };

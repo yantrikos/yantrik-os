@@ -55,7 +55,7 @@ impl Accounts for Fake {
             forwards: local && crate::asked::forwards_by_name(model),
             unasked: false,
             sharing: if local { Sharing::Share } else { self.cloud },
-            provider: format!("{account} provider"), tight: false,
+            provider: format!("{account} provider"), tight: false, way: Default::default(),
         })
     }
     fn private_mode(&self) -> bool {

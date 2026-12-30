@@ -91,6 +91,10 @@ impl End {
 /// treats as a spent allowance.
 pub const CUT_EVENT: &str = "data: {\"error\":{\"message\":\"Connection lost: the answer was cut off.\",\"type\":\"answer_cut\",\"code\":\"answer_cut\"}}\n\n";
 
+/// The comment line the translation of Claude's own API writes while the answer is silent (a ping, an empty piece, a held tool call): a
+/// sign of life that counts as part of the answer for the count of quiet. An upstream's own comment does not.
+pub(crate) const WORKING: &str = ": working";
+
 /// What a line of an event stream carries.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Line {
@@ -110,6 +114,9 @@ struct Line {
 fn classify(line: &[u8]) -> Line {
     let line = line.trim_ascii();
     let some = |answer, tool, finish| Line { answer, shown: false, tool, finish, usage: false };
+    if line == WORKING.as_bytes() {
+        return some(true, false, false);
+    }
     if line.is_empty() || line[0] == b':' {
         return Line::default();
     }

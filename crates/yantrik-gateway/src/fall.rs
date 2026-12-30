@@ -249,7 +249,7 @@ impl Gateway {
         } else {
             bytes
         };
-        match self.upstream.chat(&lane.base_url, lane.key.as_deref(), &bytes) {
+        match self.send_to(&lane, &bytes) {
             // A second 429 is not an answer: the call moves once.
             Ok(reply) if !outage(reply.status) && !(account_move && reply.status == 429) => {
                 if account_move {
