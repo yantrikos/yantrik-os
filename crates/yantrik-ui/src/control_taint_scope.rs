@@ -287,7 +287,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control_taint_scope.rs");
         let whole = std::fs::read_to_string(path).unwrap();
         let code = whole.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(code.matches("Param::").count(), 2, "taint_mark's `read` and `outside` are its only arguments");
+        assert_eq!(code.matches("Param::").count(), 4, "taint_mark takes `read`, `outside`, `app` and `command`, and nothing that names a conversation");
         for name in ["\"harness\")", "\"scope\")", "\"agent\")", "\"conversation\")"] {
             assert!(!code.contains(&format!("Param::text({name}")), "no action takes {name}");
         }

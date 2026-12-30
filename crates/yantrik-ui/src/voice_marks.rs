@@ -49,11 +49,11 @@ mod tests {
 
     #[test]
     fn an_old_chat_is_made_once_from_its_names_and_its_third_kind_stays() {
-        let mut scope = old_chat(&["calendar.list", "os_describe", "terminal.run"]);
+        let mut scope = old_chat(&["calendar.list", "os_describe", "shell.read_screen"]);
         migrate(&mut scope, "voice-marks-old");
         assert!(scope.voiced);
         let kinds: Vec<(String, Kind)> = records(&scope).into_iter().map(|h| (h.name, h.kind)).collect();
-        assert_eq!(kinds, [("os_describe".to_string(), Kind::WholeChat), ("terminal.run".to_string(), Kind::ThisAnswer)]);
+        assert_eq!(kinds, [("os_describe".to_string(), Kind::WholeChat), ("shell.read_screen".to_string(), Kind::ThisAnswer)]);
         assert_eq!(scope.read.len(), 3, "the names that cards and commands decide by are untouched");
     }
 
