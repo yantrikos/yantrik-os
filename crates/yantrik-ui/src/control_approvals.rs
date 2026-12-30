@@ -128,6 +128,12 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // that skipped the bridge must not get a card for an action graded ABOVE
         // `tool_permission`, which no answer could satisfy. The grade is checked first,
         // because it is what the decision turns on and the one thing the caller declares.
+        // A move of an event: the calendar is asked for it here, before the grade and before any card exists, and what it said goes into
+        // the request that becomes the card (`plain_calendar`). The card is born plain or old and never changes.
+        let was = match (app.as_str(), action.as_str()) {
+            ("calendar", "update_event") if kind == RequestKind::Interactive => parsed["id"].as_str().and_then(crate::plain_calendar::known),
+            _ => None,
+        };
         let (grade, grade_note, published_purpose, naming, explained, params, take_backs) =
             match settle_grade(&app, &action, &grade, &parsed) {
                 Ok(settled) => settled,
@@ -308,10 +314,9 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // the store exactly as the caller sent it, because the grant is bound to those
         // bytes and this line must never become one more thing approved beside them.
         let target = target_line(&parsed, &naming);
-        let event = parsed["id"].as_str().unwrap_or_default().to_string();
         // And the app's sentence about this one call (#137): display only, like the naming
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
-        let asked = approvals::request(
+        let asked = approvals::request_moving(
             &requester,
             verified,
             approvals::Asked {
@@ -324,11 +329,11 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
                 explained: &explained,
             },
             parsed,
+            was,
         )?;
 
         // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
         if asked.fresh {
-            crate::plain_press::asked(&asked.id, &app, &action, &event);
             crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
             crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
         }
@@ -1569,16 +1574,6 @@ pub fn machine_ceiling() -> String {
 
 // ── What only a person may do ───────────────────────────────────────
 
-/// An Allow, once the card's question was compared with the calendar (`plain_press`): the grant only where the event is as it was asked.
-fn allowed_once(ui: &App, id: &str, same: bool) {
-    match same.then(|| approvals::grant(id)) {
-        Some(Ok(())) => tracing::info!(request = %id, "a person allowed one action, once"),
-        Some(Err(e)) => tracing::info!(request = %id, reason = %e, "Allow did not apply"),
-        None => tracing::info!(request = %id, "Allow did nothing: the event changed since it was asked"),
-    }
-    sync(ui);
-}
-
 /// Wire the Allow and Deny buttons, and the tick that lets an expiry reach the screen.
 ///
 /// This is the whole of the granting path. Two callbacks, each one line, each reachable only
@@ -1604,10 +1599,6 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             tracing::info!(request = %id, "ignored Allow pressed right after the shell came forward");
             return;
         }
-        // A move asked in plain words is compared with the calendar first, off this thread; the press goes on from there (`plain_press`).
-        if crate::plain_press::held(&allow_ui, &id, allowed_once) {
-            return;
-        }
         match approvals::grant(&id) {
             Ok(()) => tracing::info!(request = %id, "a person allowed one action, once"),
             // Not fatal and not silent: the usual cause is a double click, or a card that
@@ -1630,10 +1621,6 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         let id = id.to_string();
         if crate::card_watch::just_raised() {
             tracing::info!(request = %id, "ignored Allow for this session pressed right after the shell came forward");
-            return;
-        }
-        // The same check for a move asked in plain words; its press is one action, no rule.
-        if crate::plain_press::held(&session_ui, &id, allowed_once) {
             return;
         }
         let card = approvals::card(&id);
@@ -2002,8 +1989,10 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
     let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
-    let explained = approval_wording::visible_sentence(&card.explained);
     let display = crate::approval_display::for_card(&card, caller_confirmed, destructive, &changes.exactly);
+    // A sentence the question already says stands once, not again as what the app says about this call.
+    let explained = approval_wording::visible_sentence(&card.explained);
+    let explained = if !explained.is_empty() && display.context.contains(explained.as_str()) { String::new() } else { explained };
     // Worked out before `card`'s fields are moved into the row.
     let age_text = age_shown(&card);
     crate::ApprovalRequest {
@@ -3118,6 +3107,7 @@ mod control_approvals_tests {
                 record: String::new(),
                 decided_at: String::new(),
                 session: false,
+                was: None,
                 age_secs: 3,
             }
         };
@@ -3374,6 +3364,7 @@ mod control_approvals_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 3,
         }
     }
@@ -4011,6 +4002,7 @@ mod target_line_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 12,
         });
         assert_eq!(row.target.as_str(), line.as_str());
@@ -4052,6 +4044,7 @@ mod target_line_tests {
             record: String::new(),
             decided_at: String::new(),
             session: false,
+            was: None,
             age_secs: 1,
         });
         let mut lines: Vec<String> = vec![row.what.to_string(), row.exactly.to_string(), row.target.to_string(), row.explained.to_string()];

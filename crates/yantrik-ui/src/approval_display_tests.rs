@@ -372,70 +372,63 @@ fn event(title: &str) -> crate::plain_move::Was {
     crate::plain_move::Was { title: title.into(), start, end: start + chrono::Duration::hours(1), all_day: false, repeats: false }
 }
 
-/// A card of its own: every test store counts its ids from 1, and what the calendar said is kept by the card's id.
-fn move_card(args: serde_json::Value) -> Card {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+/// A card for a move, born with what the calendar said of the event (or nothing): the card is plain or old from the start.
+fn move_card(args: serde_json::Value, was: Option<crate::plain_move::Was>) -> Card {
     let mut card = of("calendar", "update_event", args);
-    card.id = format!("move-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    crate::plain_calendar::ask(&card.id, "e1");
+    card.was = was;
     card
 }
 
 #[test]
-fn moving_an_event_names_it_by_what_the_calendar_says_of_the_id_kept_with_the_card() {
+fn moving_an_event_names_it_by_what_the_calendar_said_and_the_card_holds() {
     let args = json!({"id": "e1", "date": "2030-12-31", "time": "13:00", "title": "Caller's own words"});
-    let card = move_card(args);
-    crate::plain_event::settle(&card.id, Some(event("Lunch with Asha")));
-    let row = row_for(card);
+    let row = row_for(move_card(args, Some(event("Lunch with Asha"))));
     assert!(row.question.starts_with("Move “Lunch with Asha” to 13:00 on "), "{}", row.question);
     assert!(row.question.ends_with("31 December 2030?") || row.question.ends_with("31 December?"), "{}", row.question);
     assert!(row.question_context.contains("It is moved from 12:00 on "), "{}", row.question_context);
     assert!(row.question_context.contains("its title to “Caller's own words”"), "{}", row.question_context);
     assert!(!row.question.contains("Caller"), "the caller's title is not the event's");
-    // An id the calendar does not know: the card it had.
-    let card = move_card(json!({"id": "nobody", "date": "2030-12-31"}));
-    crate::plain_event::settle(&card.id, None);
-    assert!(!row_for(card).question.starts_with("Move “"));
 }
 
 #[test]
-fn until_the_calendar_answers_the_old_card_stands_and_a_late_answer_does_not_change_it() {
-    let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
-    let before = row_for(card.clone());
-    assert!(!before.question.starts_with("Move “"), "{}", before.question);
-    crate::plain_event::settle(&card.id, Some(event("Lunch with Asha")));
-    let after = row_for(card);
-    assert_eq!(after.question, before.question, "the card does not jump while the person is about to press");
+fn a_move_the_calendar_did_not_answer_for_keeps_the_card_it_had() {
+    let row = row_for(move_card(json!({"id": "nobody", "date": "2030-12-31"}), None));
+    assert!(!row.question.starts_with("Move “"), "{}", row.question);
 }
 
 #[test]
 fn a_move_that_the_calendar_does_more_with_keeps_the_card_it_had() {
     for (what, was) in [("repeats", { let mut e = event("Lunch"); e.repeats = true; e }), ("runs over days", { let mut e = event("Lunch"); e.end += chrono::Duration::days(1); e })] {
-        let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
-        crate::plain_event::settle(&card.id, Some(was));
-        assert!(!row_for(card).question.starts_with("Move “"), "{what}");
+        assert!(!row_for(move_card(json!({"id": "e1", "date": "2030-12-31"}), Some(was))).question.starts_with("Move “"), "{what}");
     }
 }
 
 #[test]
-fn a_press_that_finds_the_event_changed_does_nothing_and_the_card_says_so() {
-    let card = move_card(json!({"id": "e1", "date": "2030-12-31"}));
-    crate::plain_event::settle(&card.id, Some(event("Lunch")));
-    assert!(row_for(card.clone()).question.starts_with("Move “Lunch”"));
-    assert!(!crate::plain_event::same_at_press(&card.id, Some(event("Brunch"))));
+fn the_line_about_a_page_stands_once_on_the_card() {
+    let mut card = of("shell", "files_open", json!({"path": "~/lisbon.html"}));
+    card.explained = yantrik_shell_core::show_file::PAGE_CARD_LINE.into();
     let row = row_for(card);
-    assert!(!row.question.starts_with("Move “"), "{}", row.question);
-    assert!(row.question_context.contains("changed in the calendar"), "{}", row.question_context);
+    assert_eq!(row.question_context.matches(yantrik_shell_core::show_file::PAGE_CARD_LINE).count(), 1, "{}", row.question_context);
+    assert_eq!(row.explained.as_str(), "", "not again as what the app says about this call");
+    // Another sentence of the app's about the call is not the question's and stays where it was.
+    let mut card = of("shell", "files_open", json!({"path": "~/lisbon.html"}));
+    card.explained = "Something else the app says.".into();
+    assert_eq!(row_for(card).explained.as_str(), "Something else the app says.");
 }
 
 #[test]
-fn a_card_for_a_move_of_an_event_asks_the_calendar_once_when_it_is_raised() {
-    let src = include_str!("control_approvals.rs");
-    let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
-    let raise = &src[src.find("let asked = approvals::request(").unwrap()..];
-    let fresh = &raise[raise.find("if asked.fresh {").unwrap()..];
-    assert!(fresh[..fresh.find("\n        }\n").unwrap()].contains("crate::plain_press::asked("), "asked when the card is raised, not when it is drawn");
+fn nothing_keeps_the_calendars_answer_but_the_card_and_nothing_compares_at_the_press() {
+    let raising = include_str!("control_approvals.rs");
+    let raising = &raising[..raising.find("#[cfg(test)]").unwrap_or(raising.len())];
+    let body = &raising[raising.find("fn decide_request(").unwrap()..];
+    let asked = body.find("crate::plain_calendar::known").expect("the calendar is asked while the request is decided");
+    assert!(asked < body.find("settle_grade(").unwrap(), "before the grade, off the thread that draws, before any card exists");
+    assert!(body.find("approvals::request_moving(").unwrap() > asked, "what it said goes into the request that becomes the card");
+    assert!(!raising.contains("plain_press") && !raising.contains("allowed_once"), "the press on a card is the press on any card");
     let draw = include_str!("approval_display.rs");
     let draw = &draw[..draw.find("#[cfg(test)]").unwrap()];
-    assert!(!draw.contains("plain_calendar::"), "nothing that draws asks the calendar");
+    assert!(!draw.contains("plain_calendar::") && !draw.contains("plain_event"), "nothing that draws asks the calendar or keeps its answer");
+    for gone in ["plain_press.rs", "plain_event.rs", "plain_event_tests.rs"] {
+        assert!(!std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(gone).exists(), "{gone}");
+    }
 }

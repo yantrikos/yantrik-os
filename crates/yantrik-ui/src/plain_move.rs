@@ -9,7 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 
 /// What the calendar holds of the event now.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Was {
+pub(crate) struct Was {
     pub title: String,
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
@@ -71,7 +71,7 @@ pub(super) fn move_event(rows: &[String], was: &dyn Fn(&str) -> Option<Was>, tod
                 if text.ends_with(" characters in full)") && text.contains('…') {
                     return None;
                 }
-                notes = Some(quoted_notes(text));
+                notes = Some(quoted(text));
             }
             _ => return None,
         }
@@ -117,14 +117,9 @@ pub(super) fn move_event(rows: &[String], was: &dyn Fn(&str) -> Option<Was>, tod
         (false, Some(notes)) => format!(" It also changes: {}, and {notes}.", also.join(", ")),
     });
     if let Some(text) = notes.filter(|text| !text.is_empty()) {
-        facts.push_str(&format!("\nThe new notes are: {text}"));
+        facts.push_str(&format!("\nThe new notes are: “{text}”"));
     }
     Some(Plain { title: format!("Move “{name}” to {to}?"), facts })
-}
-
-/// New notes as they will stand below the question: escaped like any text of the caller's, whole.
-fn quoted_notes(text: &str) -> String {
-    crate::approval_wording::visible(text)
 }
 
 #[cfg(test)]

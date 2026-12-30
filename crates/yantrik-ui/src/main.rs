@@ -54,8 +54,6 @@ mod approval_wording;
 mod approval_display;
 mod plain_ask;
 mod plain_calendar;
-mod plain_event;
-mod plain_press;
 mod plain_move;
 mod approval_answer;
 mod audit_store;

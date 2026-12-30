@@ -9,6 +9,8 @@ What this never does: allow anything, leave a mark out, open anything, or run an
 else, never the disk, so what it says does not depend on whether a file is there. A path the shell would not let a mind name (a
 hidden place, a way out of the folder, a name that hides characters) is not answered here: it gets the answer it got before.
 """
+import json
+import os
 import re
 import shlex
 import threading
@@ -24,18 +26,19 @@ KEPT_WORDS = ("passw", "secret", "token", "credential", "private", "keyring", "s
               "id_rsa", "id_ed25519", "memory.db", "cookie", "history", "login", "keys")
 BROWSERS = {"xdg-open", "open", "gnome-open", "kde-open", "sensible-browser", "x-www-browser", "firefox", "chromium", "chromium-browser",
             "google-chrome", "google-chrome-stable", "chrome", "brave", "brave-browser", "epiphany", "falkon", "vivaldi", "librewolf"}
+TESTING = ("--headless", "--dump-dom", "--screenshot")   # a browser run as a test shows nothing and is no hint
 SHELL_SYNTAX = re.compile(r"[;&|<>`$()\n\\*?{}]")
 
-SHOW = 'os_act shell files_open {"path": "%s"}'
-BROWSER_WORDS = ("Not done: the person does not see your own browser. To show it to them: " + SHOW +
-                 ". To look at it yourself, call this again.")
+SHOW = "os_act shell files_open %s"
+BROWSER_WORDS = ("Not done: the person does not see your own browser. Show it to them first: " + SHOW +
+                 ". After that, call this again if you still need to look at it yourself.")
 EDITOR_PAGE_WORDS = ("Not done: This would open its source text. To show the page to the person: " + SHOW +
                      ". To edit its text, call this again.")
 OWN_TOOL_WORDS = ("Not done: this opens it in your own tool, and the person does not see it shown. To show it to them: " + SHOW +
                   ". To open it yourself, call this again.")
 
 _LOCK = threading.Lock()
-_TOLD = set()      # (conversation, file) said once
+_TOLD = set()      # (conversation, where it would open, file) said once
 
 
 def home_file(text):
@@ -60,7 +63,8 @@ def home_file(text):
     lowered = path.lower()
     if any(word in lowered for word in KEPT_WORDS) or any(not ch.isascii() and not ch.isalnum() and ch not in " -_.," for ch in path):
         return None
-    return path
+    home = os.path.expanduser("~").rstrip("/")
+    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
 
 
 def _command_file(command):
@@ -74,6 +78,8 @@ def _command_file(command):
     if not words or words[0].rsplit("/", 1)[-1] not in BROWSERS and not (words[0] == "gio" and words[1:2] == ["open"]):
         return None
     rest = words[2:] if words[0] == "gio" else words[1:]
+    if any(w.split("=", 1)[0] in TESTING for w in rest):
+        return None
     files = [w for w in rest if not w.startswith("-")]
     return home_file(files[0]) if len(files) == 1 else None
 
@@ -108,13 +114,14 @@ def answer_for(conversation, app, action, args, told=None):
     if found is None:
         return None
     path, words = found
-    key = (conversation, path)
+    where = "editor" if app in EDITORS else "command" if app in ("terminal", "shell") else "browser"
+    key = (conversation, where, path)
     with _LOCK:
         record = _TOLD if told is None else told
         if key in record:
             return None
         record.add(key)
-    return words % path
+    return words % json.dumps({"path": path})
 
 
 def forget():

@@ -1,8 +1,10 @@
-//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked, off the thread that
-//! draws; nothing from the card's own arguments but the id goes into the call, and a service that is slow or does not know the id
-//! gives `None`, so the card stays as it was.
+//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked, while the request is
+//! decided; nothing from the request but the id goes into the call, and a service that is slow or does not know the id gives `None`,
+//! so the card is the old one.
 use crate::plain_move::Was;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// The moment the calendar stores, as the local one: its own `T` form, an offset form, or a bare date (all day).
 #[cfg_attr(test, allow(dead_code))]
@@ -23,24 +25,26 @@ pub(super) fn fetch(id: &str) -> Option<Was> {
     (!event.title.trim().is_empty()).then_some(Was { title: event.title, start, end, all_day: event.is_all_day, repeats: event.recurrence.is_some() })
 }
 
-/// A move of this event is asked: the calendar is asked about it once, on a thread of its own, and the answer is kept with the card.
-pub(super) fn ask(card: &str, event: &str) {
-    #[cfg(test)]
-    crate::plain_event::expect(card, event);
-    #[cfg(not(test))]
-    spawn(card, event);
+/// How long a request waits for the calendar before the card is the old one.
+const WAIT: Duration = Duration::from_millis(1500);
+
+/// What the calendar says of the event, asked while the request is decided, before any card exists: the card is born with it, or with
+/// nothing. Never more than `WAIT`, and never an answer that is late, slow to read or wrong.
+pub(super) fn known(id: &str) -> Option<Was> {
+    within(id, WAIT, fetch)
 }
 
-#[cfg(not(test))]
-fn spawn(card: &str, event: &str) {
-    crate::plain_event::expect(card, event);
-    let (card, event) = (card.to_string(), event.to_string());
-    let _ = std::thread::Builder::new().name("yos-approval-event".into()).spawn(move || crate::plain_event::settle(&card, fetch(&event)));
+fn within(id: &str, limit: Duration, ask: impl FnOnce(&str) -> Option<Was> + Send + 'static) -> Option<Was> {
+    let (tx, rx) = mpsc::channel();
+    let id = id.to_string();
+    std::thread::Builder::new().name("yos-approval-event".into()).spawn(move || drop(tx.send(ask(&id)))).ok()?;
+    rx.recv_timeout(limit).ok().flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn the_stored_moments_read_as_the_local_ones() {
@@ -50,5 +54,46 @@ mod tests {
         assert_eq!(start_of("2026-12-30"), at(30, 0));
         assert_eq!(start_of("soon"), None);
         assert!(start_of("2026-12-30T12:00:00+00:00").is_some());
+    }
+
+    fn lunch() -> Was {
+        let start = NaiveDate::from_ymd_opt(2030, 12, 30).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        Was { title: "Lunch".into(), start, end: start + chrono::Duration::hours(1), all_day: false, repeats: false }
+    }
+
+    #[test]
+    fn a_calendar_that_answers_at_once_is_taken() {
+        assert_eq!(within("e1", Duration::from_millis(1500), |_| Some(lunch())), Some(lunch()));
+    }
+
+    #[test]
+    fn a_calendar_that_answers_after_a_second_is_still_taken() {
+        let slow = |_: &str| {
+            std::thread::sleep(Duration::from_millis(300));
+            Some(lunch())
+        };
+        assert_eq!(within("e1", Duration::from_millis(1500), slow), Some(lunch()));
+    }
+
+    #[test]
+    fn a_calendar_that_never_answers_is_waited_for_no_longer_than_the_limit() {
+        let begun = Instant::now();
+        let never = |_: &str| {
+            std::thread::sleep(Duration::from_secs(5));
+            Some(lunch())
+        };
+        assert_eq!(within("e1", Duration::from_millis(200), never), None);
+        assert!(begun.elapsed() < Duration::from_secs(2), "{:?}", begun.elapsed());
+    }
+
+    #[test]
+    fn a_calendar_that_answers_wrongly_gives_nothing() {
+        assert_eq!(within("e1", Duration::from_millis(1500), |_| None), None, "an id it does not know, or an answer that cannot be read");
+        assert_eq!(within("e1", Duration::from_millis(1500), |_| -> Option<Was> { panic!("garbled") }), None);
+    }
+
+    #[test]
+    fn only_the_id_goes_to_the_calendar() {
+        assert_eq!(within("e1", Duration::from_millis(1500), |id| (id == "e1").then(lunch)), Some(lunch()));
     }
 }

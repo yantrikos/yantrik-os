@@ -71,7 +71,7 @@ fn what_else_the_call_changes_is_said_beside_the_move() {
 fn new_notes_are_said_whole_below_and_empty_notes_are_said_to_remove_them() {
     let plain = asked(ask(&["date: 2026-12-31", "id: e1", "notes: bring the plan\nand the “key”"], Some(lunch())));
     assert!(plain.facts.contains(" It also replaces its notes."), "{}", plain.facts);
-    assert!(plain.facts.ends_with("\nThe new notes are: bring the plan\\nand the “key”"), "{}", plain.facts);
+    assert!(plain.facts.ends_with("\nThe new notes are: “bring the plan\\nand the \\u201ckey\\u201d”"), "{}", plain.facts);
     let plain = asked(ask(&["date: 2026-12-31", "id: e1", "notes: "], Some(lunch())));
     assert!(plain.facts.contains(" It also removes its notes."), "{}", plain.facts);
     assert!(!plain.facts.contains("The new notes"), "{}", plain.facts);

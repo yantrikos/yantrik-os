@@ -25,6 +25,7 @@ fn drawn(sentence: &str) -> String {
         record: String::new(),
         decided_at: String::new(),
         session: false,
+        was: None,
         age_secs: 1,
     };
     crate::control_approvals::row_for(card)

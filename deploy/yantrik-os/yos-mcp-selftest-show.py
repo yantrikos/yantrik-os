@@ -157,5 +157,34 @@ for tool in ("os_describe",):
     r = mcp.call_tool(mcp.BY_NAME[tool], {"app": "editor"})
     check("a read is untouched", not r[0].startswith("Not done:"), r)
 
+# 7. Round 3: told by the file and by where it would open; show first, look after; one home; whole JSON; a test is no hint.
+r = act("editor", "open", {"path": "~/r3/page.html"})
+check("R3.1 the Editor is told about the page", told(r, "~/r3/page.html"), r)
+r = web_go("~/r3/page.html")
+check("R3.1 the browser is told about the same file a moment after the Editor was", told(r, "~/r3/page.html"), r)
+r = command("xdg-open ~/r3/page.html")
+check("R3.1 a command is told about the same file after both", told(r, "~/r3/page.html"), r)
+check("R3.1 each is told once only", not web_go("~/r3/page.html")[0].startswith("Not done:") and not act("editor", "open", {"path": "~/r3/page.html"})[0].startswith("Not done:"))
+r = web_go("~/r3/show.html")
+check("R3.2 the browser's words say show first, look after",
+      "Show it to them first: os_act shell files_open" in r[0] and "After that, call this again if you still need to look at it yourself." in r[0], r[0])
+os.environ["HOME"] = "/home/me"
+r = web_go("/home/me/r3/same.html")
+check("R3.3 the own home is told as ~", told(r, "~/r3/same.html") or ("~/r3/same.html" in r[0] and r[0].startswith("Not done:")), r)
+check("R3.3 and ~/x and /home/me/x are one file", not web_go("~/r3/same.html")[0].startswith("Not done:"))
+os.environ["HOME"] = "/root"
+r = web_go("~/r3/a \"b\".html")
+import json as _json
+body = r[0][r[0].index("{"):r[0].rindex("}") + 1] if "{" in r[0] else ""
+try:
+    parsed = _json.loads(body)
+except ValueError:
+    parsed = None
+check("R3.4 a name with a quotation mark gives whole JSON", parsed == {"path": "~/r3/a \"b\".html"}, r[0])
+for line in ("chromium --headless --dump-dom ~/r3/t.html", "chromium --headless ~/r3/u.html", "firefox --screenshot ~/r3/v.html",
+             "chromium-browser --dump-dom ~/r3/w.html"):
+    r = command(line)
+    check("R3.5 `%s` is a test and gets no hint" % line, not r[0].startswith("Not done:") and r[2], r)
+
 print("\n%s" % ("all passed" if not FAILED else "%d failed" % len(FAILED)))
 sys.exit(1 if FAILED else 0)

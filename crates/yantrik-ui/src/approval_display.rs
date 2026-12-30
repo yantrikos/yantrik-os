@@ -75,8 +75,8 @@ fn plain_question(card: &Card, destructive: bool) -> Option<crate::plain_ask::Pl
     match (card.app.as_str(), card.action.as_str()) {
         ("shell", "files_open") => crate::plain_ask::open_file(&card.args, &opens_in_browser),
         ("browser", "go") => crate::plain_ask::browse(&card.args),
-        // What the calendar said when the request came in, kept with this card (`plain_event`), never asked here.
-        ("calendar", "update_event") => crate::plain_move::move_event(&card.args, &|_| crate::plain_event::kept(&card.id), chrono::Local::now().date_naive()),
+        // What the calendar said when the request came in, born with this card, never asked here.
+        ("calendar", "update_event") => crate::plain_move::move_event(&card.args, &|_| card.was.clone(), chrono::Local::now().date_naive()),
         _ => None,
     }
 }
@@ -157,16 +157,6 @@ fn deletion(card: &Card, app: &str) -> Option<String> {
 }
 
 pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly: &str) -> Display {
-    let mut display = drawn(card, confirmed, destructive, exactly);
-    // A move whose press found the event changed since it was asked: the card it had, and it says why Allow did nothing.
-    if card.app == "calendar" && card.action == "update_event" && crate::plain_event::changed(&card.id) {
-        let said = crate::plain_event::CHANGED;
-        display.context = if display.context.is_empty() { said.into() } else { format!("{}\n{said}", display.context) };
-    }
-    display
-}
-
-fn drawn(card: &Card, confirmed: bool, destructive: bool, exactly: &str) -> Display {
     let asker = asker(card, confirmed);
     let trusted = asker.is_some();
     let asker = asker.unwrap_or_default();
