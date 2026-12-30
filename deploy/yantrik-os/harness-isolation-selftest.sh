@@ -309,6 +309,7 @@ systemctl() { # a recorder; answers what the library asks of it
     "show -p DropInPaths --value "*) printf '%s\n' "${FAKE_DROPIN:-}" ;;
     "show -p PrivatePIDs --value "*) printf '%s\n' "${FAKE_PRIVPIDS:-yes}" ;;
     "show -p MainPID --value "*) printf '%s\n' "${FAKE_MAINPID:-4242}" ;;
+    "show -p NRestarts --value "*) grep -c '^show -p NRestarts' "$work/log/systemctl" | sed "s/.*/${FAKE_CRASHES:+&}${FAKE_CRASHES:-0}/" ;;
     *--user*ActiveState*) echo inactive ;;
     *--user*is-active*) [ -e "$work/log/user-active" ] ;;
     *) true ;;
@@ -354,98 +355,8 @@ hi_copy_data hermes yk411p "$P" && yes "the copy can be made again" true
 hi_discard_unfinished hermes earlier; hi_discard_unfinished hermes earlier
 is "discarding again is a no-op: no copy kept, ever" "0" "$(ls -d "$M".failed* 2>/dev/null | wc -l | tr -d ' ')"
 has "... and the person is told what is removed and that their own files were not touched" "removed the unfinished copy" "$(cat "$work/said")"
-echo "-- the whole install, with a stand-in installer"
-rm -rf "$M" "$M".failed "$M".failed.new
-hi_ready hermes
-installer_calls="$work/log/installer"; : > "$installer_calls"
-hi_run_installer() { # <name> <phase> <secs>: a stand-in that makes what the real one makes
-  printf '%s\n' "$2" >> "$installer_calls"
-  printf 'installer %s\n' "$2" >> "$work/log/systemctl"
-  [ "${STAND_IN_KILL:-}" = "$2" ] && { kill -TERM $BASHPID; sleep 1; }
-  [ "${STAND_IN_FAILS:-}" = "$2" ] && return 1
-  if [ "$2" = setup ]; then
-    sudo_m sh -c 'umask 077; mkdir -p "$1/.hermes/hermes-agent" "$1/.local/bin"; printf "#!/bin/sh\n" > "$1/.local/bin/hermes"; chmod 755 "$1/.local/bin/hermes"' sh "$M"
-  fi
-  return 0
-}
-export STAND_IN_FAILS=setup
-: > "$work/log/user-active"
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-is "a failing installer fails the install" "1" "$rc"
-is "... the person's Hermes was not moved or renamed" "yes" "$([ -f "$P/.hermes/config.yaml" ] && [ ! -e "$P/.hermes.yantrik-moved" ] && echo yes || echo no)"
-is "... it is not marked as moved" "no" "$(hi_migrated hermes && echo yes || echo no)"
-no "... and the unit was never enabled for boot" grep -q '^enable ' "$work/log/systemctl"
-yes "... the system unit was turned off" grep -q 'disable --now hermes-gateway.service' "$work/log/systemctl"
-yes "... the person's own gateway is running again" grep -q -e '--user -M yk411p@ start hermes-gateway.service' "$work/log/systemctl"
-no "... what was half made is removed, not kept (a kept copy keeps the disk full)" test -e "$M.failed"
-has "... and the reason is named" "its installer stopped" "$(cat "$work/said")"
-is "... and the person's copy is the same" "$before" "$(python3 -I -c "$HI_PY_TREE" digest "$P" .hermes "$(hi_code_dirs hermes)" "$(hi_person_extra hermes)")"
-
-STAND_IN_FAILS=prove
-: > "$work/log/systemctl"
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-is "a Hermes that starts but fails its proofs is not committed" "1" "$rc"
-no "... and was never enabled for boot (enable waits for the proofs)" grep -q '^enable ' "$work/log/systemctl"
-is "... and the person's is still in place" "yes" "$([ -f "$P/.hermes/config.yaml" ] && echo yes || echo no)"
-echo "-- stopped half way, a PID namespace that is not there, a systemd that cannot (L1, fail closed)"
-: > "$work/log/systemctl"; : > "$installer_calls"
-STAND_IN_FAILS=; STAND_IN_KILL=setup
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-STAND_IN_KILL=
-is "a move that is stopped ends like a failure" "1" "$rc"
-yes "... the person's own gateway is running again" grep -q -e '--user -M yk411p@ start hermes-gateway.service' "$work/log/systemctl"
-yes "... the system unit is off" grep -q 'disable --now hermes-gateway.service' "$work/log/systemctl"
-no "... and was never enabled for boot" grep -q '^enable ' "$work/log/systemctl"
-has "... and says it was interrupted" "was interrupted" "$(cat "$work/said")"
-: > "$work/log/systemctl"
-FAKE_PRIVPIDS=no
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-FAKE_PRIVPIDS=yes
-is "a unit that runs without its own PID namespace is not accepted" "1" "$rc"
-has "... and says so" "PrivatePIDs is 'no'" "$(cat "$work/said")"
-no "... the proofs never ran on it" grep -q '^installer prove$' "$work/log/systemctl"
-: > "$work/log/systemctl"
-FAKE_MAINPID=1
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-FAKE_MAINPID=4242
-is "a main process in PID 1's namespace is not accepted, whatever systemd reports (L3)" "1" "$rc"
-has "... and says so" "shares PID 1's PID namespace" "$(cat "$work/said")"
-no "... the proofs never ran on it" grep -q '^installer prove$' "$work/log/systemctl"
-: > "$work/log/systemctl"; : > "$installer_calls"
-FAKE_SYSTEMD=256
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-is "a systemd older than 257 refuses before anything changes" "1" "$rc"
-has "... and says why" "older than 257" "$(cat "$work/said")"
-is "... no installer ran" "0" "$(wc -l < "$installer_calls" | tr -d ' ')"
-no "... and the person's gateway was not even stopped" grep -q -e '--user -M yk411p@ stop' "$work/log/systemctl"
-: > "$FAKE_RUN_LOG"
-no "... nor does a task start" hi_task 5 0 hermes /bin/true
-is "... not even to try (systemd-run never called)" "0" "$(wc -c < "$FAKE_RUN_LOG" | tr -d ' ')"
-FAKE_SYSTEMD=257
-printf 'forged' > "$M/.yantrik-isolated"; chown yk411m "$M/.yantrik-isolated"
-no "a marker the harness can write does not make it moved (L5)" hi_migrated hermes
-
-STAND_IN_FAILS=
-: > "$work/log/systemctl"
-( hi_install hermes ) >/dev/null 2>&1; rc=$?
-is "the install that works succeeds" "0" "$rc"
-is "the phases ran in order, the unit between them" "setup prove" "$(grep -E '^(setup|prove)$' "$installer_calls" | tail -2 | tr '\n' ' ' | sed 's/ $//')"
-yes "the person's gateway was stopped before the copy" grep -q -e '--user -M yk411p@ stop hermes-gateway.service' "$work/log/systemctl"
-is "... and stopped again when it is disabled, not only disabled (L1)" "2" "$(grep -c -e '--user -M yk411p@ stop hermes-gateway.service' "$work/log/systemctl")"
-yes "the system unit was enabled and restarted" grep -q 'enable hermes-gateway.service' "$work/log/systemctl"
-yes "it is marked as moved, in root's own state file" test "$(stat -c %U "$HI_STATE/hermes.isolated")" = root
-no "... which the account cannot write" sudo_m sh -c "echo x > '$HI_STATE/hermes.isolated'"
-is "the unit was enabled only after the proofs passed" "yes" "$(awk '/^installer prove$/{p=NR} /^enable hermes-gateway.service$/{e=NR} END{print (p && e && p < e) ? "yes" : "no"}' "$work/log/systemctl")"
-has "the person is told their keys are still readable in the old copy" "API keys are still in it" "$(cat "$work/said")"
-is "the person's old copy is kept, whole, under its new name" "$hashes" "$(sudo_p sh -c 'cd "$1/.hermes.yantrik-moved" && sha256sum config.yaml .env state.db sessions/a.json' sh "$P")"
-no "the old ~/.hermes is gone from the person's home" test -e "$P/.hermes"
-yes "the Hermes memory file was kept beside it" sh -c "ls '$P'/.hermes.yantrik-moved/outside-home/hermes.db >/dev/null"
-yes "the old launcher is kept and the person's hermes is the shim" grep -q yantrik-harness-shim "$P/.local/bin/hermes"
-yes "... the old launcher is in the kept directory" grep -q 'old launcher' "$P/.hermes.yantrik-moved/outside-home/launcher"
-is "the old user unit is masked" "/dev/null" "$(readlink "$P/.config/systemd/user/hermes-gateway.service")"
-yes "... and the file itself is kept" test -f "$P/.hermes.yantrik-moved/hermes-gateway.service"
-yes "Settings reads it as installed" test -f "$P/.local/state/yantrik/harnesses/hermes/installed"
-no "the person's account cannot read what moved" sudo_p cat "$M/.hermes/.env"
+# shellcheck source=deploy/yantrik-os/harness-isolation-selftest-install.sh
+. "$here/harness-isolation-selftest-install.sh"
 echo "-- code the account can write runs only in the unit's sandbox (M1, M2)"
 : > "$FAKE_RUN_LOG"
 hi_task 30 0 hermes /bin/sh -c 'id -un' >/dev/null 2>&1
@@ -497,6 +408,11 @@ has "... and says another is running" "another harness move is running" "$(cat "
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 printf '\xc2\x9b31m\xc2\x85x\n' | hi_relay
 lacks "output relayed to the person has the UTF-8 C1 controls stripped too" "$(printf '\xc2\x9b')" "$(tail -n 1 "$work/said")"
+# A line is there when it is said, not when the program ends (#2161).
+( printf 'said at once\n'; sleep 6 ) | hi_relay & relay=$!
+sleep 3
+has "a line is relayed while the program still runs" "said at once" "$(tail -n 1 "$work/said")"
+wait "$relay" 2>/dev/null
 : > "$work/log/systemctl"
 ( hi_abort hermes active yk411p "late" ) >/dev/null 2>&1
 no "an abort after the commit does not start the person's gateway beside the moved one (L1)" grep -q -e '--user -M yk411p@ start' "$work/log/systemctl"

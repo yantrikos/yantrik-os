@@ -18,12 +18,12 @@
 //!    (a network that came up in the last second), when the network read again then makes the
 //!    destination the local network or this machine and the verdict on that is a refusal
 //!    ([`after_connect`]) — then bytes both ways until either end closes or both are quiet for
-//!    [`IDLE`]. A plain-HTTP request forwards exactly the body its head declared, and no second
+//!    [`IDLE`], or a download crawls (`crate::crawl`). A plain-HTTP request forwards exactly the body its head declared, and no second
 //!    request after it.
 
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -32,6 +32,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+use crate::crawl::{hands_out_files, Downloads, Meter, Second};
 use crate::door::Door;
 use crate::ledger::Outcome;
 use crate::policy::{Place, Verdict};
@@ -69,6 +70,8 @@ pub struct Proxy {
     pub net: Arc<crate::local::Watch>,
     /// How names are looked up.
     pub world: World,
+    /// What the downloads know of the line, shared by both doors.
+    pub downloads: Arc<Downloads>,
 }
 
 /// What the proxy asks of the world around it, other than its network: for a test, names it
@@ -382,7 +385,10 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
             if !rest.is_empty() {
                 upstream.write_all(&rest).await.map_err(|_| "write failed")?;
             }
-            splice(stream, &mut upstream).await;
+            let downloads = hands_out_files(&host).then(|| (&*proxy.downloads, Meter::new(&host)));
+            if splice(stream, &mut upstream, downloads).await == Ended::Crawled {
+                tracing::info!(door = proxy.door.name(), host, "a download that crawled was dropped, for a new connection to fetch the rest");
+            }
         }
         Target::Http { head, body, .. } => {
             upstream.write_all(&head).await.map_err(|_| "write failed")?;
@@ -492,14 +498,23 @@ pub fn classify(addrs: &[SocketAddr], net: Option<&crate::local::Net>) -> (Place
     (place, usable)
 }
 
+/// How a tunnel came to its end.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Done,
+    Quiet,
+    Crawled,
+}
+
 /// Bytes both ways — each direction on its own, so neither waits on the other, and a side that
 /// finishes sending leaves the other still answering — until both are done or nothing has moved
-/// either way for [`IDLE`].
-async fn splice(client: &mut TcpStream, upstream: &mut TcpStream) {
+/// either way for [`IDLE`]; or, for a server that hands out files, until it crawls (`crate::crawl`).
+pub(crate) async fn splice(client: &mut TcpStream, upstream: &mut TcpStream, downloads: Option<(&Downloads, Meter)>) -> Ended {
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0));
-    let mut c = Watched { inner: client, last: last.clone(), start };
-    let mut u = Watched { inner: upstream, last: last.clone(), start };
+    let mut c = Watched::new(client, &last, start);
+    let mut u = Watched::new(upstream, &last, start);
+    let (came, sent, held) = (u.came.clone(), c.came.clone(), c.held.clone());
     let watchdog = async {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
@@ -509,20 +524,41 @@ async fn splice(client: &mut TcpStream, upstream: &mut TcpStream) {
             }
         }
     };
+    let crawls = async {
+        let Some((downloads, mut meter)) = downloads else { return std::future::pending().await };
+        loop {
+            tokio::time::sleep(downloads.pace.second).await;
+            let second = Second {
+                came: came.swap(0, Ordering::Relaxed),
+                asked: sent.swap(0, Ordering::Relaxed) > 0,
+                held: held.swap(false, Ordering::Relaxed),
+            };
+            if meter.second(second, downloads, Instant::now()) {
+                return;
+            }
+        }
+    };
     tokio::select! {
-        _ = tokio::io::copy_bidirectional(&mut c, &mut u) => {}
-        _ = watchdog => { tracing::debug!("a tunnel closed after being quiet"); }
+        _ = tokio::io::copy_bidirectional(&mut c, &mut u) => Ended::Done,
+        _ = watchdog => { tracing::debug!("a tunnel closed after being quiet"); Ended::Quiet }
+        () = crawls => Ended::Crawled,
     }
 }
 
-/// A stream that notes when bytes last moved through it.
+/// A stream that notes when bytes last moved through it, how many came from it, and whether it held up what was sent to it.
 struct Watched<'a> {
     inner: &'a mut TcpStream,
     last: Arc<AtomicU64>,
     start: Instant,
+    came: Arc<AtomicU64>,
+    held: Arc<AtomicBool>,
 }
 
-impl Watched<'_> {
+impl<'a> Watched<'a> {
+    fn new(inner: &'a mut TcpStream, last: &Arc<AtomicU64>, start: Instant) -> Self {
+        Watched { inner, last: last.clone(), start, came: Arc::default(), held: Arc::default() }
+    }
+
     fn touch(&self) {
         self.last.store(self.start.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
@@ -532,7 +568,9 @@ impl AsyncRead for Watched<'_> {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         let before = buf.filled().len();
         let r = Pin::new(&mut *self.inner).poll_read(cx, buf);
-        if buf.filled().len() > before {
+        let came = buf.filled().len() - before;
+        if came > 0 {
+            self.came.fetch_add(came as u64, Ordering::Relaxed);
             self.touch();
         }
         r
@@ -542,8 +580,10 @@ impl AsyncRead for Watched<'_> {
 impl AsyncWrite for Watched<'_> {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<std::io::Result<usize>> {
         let r = Pin::new(&mut *self.inner).poll_write(cx, data);
-        if matches!(r, Poll::Ready(Ok(n)) if n > 0) {
-            self.touch();
+        match r {
+            Poll::Ready(Ok(n)) if n > 0 => self.touch(),
+            Poll::Pending => self.held.store(true, Ordering::Relaxed),
+            _ => {}
         }
         r
     }

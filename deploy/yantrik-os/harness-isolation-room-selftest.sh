@@ -385,7 +385,7 @@ echo "== 5. what ships"
 lacks "no code path keeps a failed copy any more" "mv \"\$home\" \"\$home.failed" "$(cat "$here/harness-isolation.sh" "$here/harness-isolation-room.sh")"
 has "the updater trusts the new file as part of itself (roll-forward only)" 'harness-isolation-room.sh' "$(sed -n '/^is_updater_file()/,/^}/p' "$here/yantrik-update")"
 has "the build ships it in bin/" 'harness-isolation-room.sh' "$(cat "$here/build-release.sh")"
-for f in harness-isolation.sh harness-isolation-room.sh harness-isolation-room-selftest.sh harness-isolation-selftest.sh; do
+for f in harness-isolation.sh harness-isolation-room.sh harness-isolation-room-selftest.sh harness-isolation-selftest.sh harness-isolation-selftest-install.sh; do
   is "$f is under 600 lines" "yes" "$([ "$(wc -l < "$here/$f")" -le 600 ] && echo yes || echo no)"
 done
 no "no key or token in what was said" grep -qi 'token\|api_key' "$work/said"
