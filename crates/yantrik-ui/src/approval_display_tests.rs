@@ -414,6 +414,12 @@ fn the_line_about_a_page_stands_once_on_the_card() {
     let mut card = of("shell", "files_open", json!({"path": "~/lisbon.html"}));
     card.explained = "Something else the app says.".into();
     assert_eq!(row_for(card).explained.as_str(), "Something else the app says.");
+    // Nor can the caller take a sentence of the app away by writing it into its own arguments.
+    let mut card = of("shell", "files_open", json!({"path": "~/It cannot be undone..html"}));
+    card.explained = "It cannot be undone.".into();
+    let row = row_for(card);
+    assert!(row.question_context.contains("It cannot be undone."), "{}", row.question_context);
+    assert_eq!(row.explained.as_str(), "It cannot be undone.");
 }
 
 #[test]
@@ -422,8 +428,11 @@ fn nothing_keeps_the_calendars_answer_but_the_card_and_nothing_compares_at_the_p
     let raising = &raising[..raising.find("#[cfg(test)]").unwrap_or(raising.len())];
     let body = &raising[raising.find("fn decide_request(").unwrap()..];
     let asked = body.find("crate::plain_calendar::known").expect("the calendar is asked while the request is decided");
-    assert!(asked < body.find("settle_grade(").unwrap(), "before the grade, off the thread that draws, before any card exists");
-    assert!(body.find("approvals::request_moving(").unwrap() > asked, "what it said goes into the request that becomes the card");
+    let card = body.find("approvals::request_moving(").unwrap();
+    assert!(asked < card, "what it said goes into the request that becomes the card");
+    let between = &body[asked..card];
+    assert!(!between.contains("return ") && !between.contains("resolve_in("), "nothing is refused or let through after it: only a call that gets a card waits for the calendar");
+    assert!(asked > body.find("let decision = crate::taint_ask::resolve_in(").unwrap() && asked > body.find("request_refusal(").unwrap());
     assert!(!raising.contains("plain_press") && !raising.contains("allowed_once"), "the press on a card is the press on any card");
     let draw = include_str!("approval_display.rs");
     let draw = &draw[..draw.find("#[cfg(test)]").unwrap()];

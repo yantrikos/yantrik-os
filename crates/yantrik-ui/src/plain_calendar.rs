@@ -1,6 +1,6 @@
-//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked, while the request is
-//! decided; nothing from the request but the id goes into the call, and a service that is slow or does not know the id gives `None`,
-//! so the card is the old one.
+//! What the calendar says of an event id, for the move question (#2166). Only the calendar service is asked, just before the card is
+//! made; nothing from the request but the id goes into the call, and a service that is slow, does not know the id or answers with
+//! another event gives `None`, so the card is the old one.
 use crate::plain_move::Was;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use std::sync::mpsc;
@@ -17,18 +17,23 @@ pub(super) fn start_of(text: &str) -> Option<NaiveDateTime> {
 }
 
 /// The event as the calendar service says it, or `None` when it is slow, does not know the id, or says what cannot be read.
-/// Blocks on a local socket: never called from the thread that draws.
+/// Blocks on a local socket: `known` calls it on a thread of its own and waits for it no longer than `WAIT`.
 pub(super) fn fetch(id: &str) -> Option<Was> {
     use yantrik_companion::calendar::backend::{CalendarBackend, ServiceCalendar};
-    let event = ServiceCalendar.get(id).ok()?;
+    let event = ServiceCalendar.get(id).ok().filter(|event| is_the_one(id, &event.id))?;
     let (start, end) = (start_of(&event.start)?, start_of(&event.end)?);
     (!event.title.trim().is_empty()).then_some(Was { title: event.title, start, end, all_day: event.is_all_day, repeats: event.recurrence.is_some() })
+}
+
+/// Whether the event that came back is the one that was asked for.
+fn is_the_one(asked: &str, got: &str) -> bool {
+    !asked.is_empty() && asked == got
 }
 
 /// How long a request waits for the calendar before the card is the old one.
 const WAIT: Duration = Duration::from_millis(1500);
 
-/// What the calendar says of the event, asked while the request is decided, before any card exists: the card is born with it, or with
+/// What the calendar says of the event, asked when a card is certain and does not exist yet: the card is born with it, or with
 /// nothing. Never more than `WAIT`, and never an answer that is late, slow to read or wrong.
 pub(super) fn known(id: &str) -> Option<Was> {
     within(id, WAIT, fetch)
@@ -90,6 +95,15 @@ mod tests {
     fn a_calendar_that_answers_wrongly_gives_nothing() {
         assert_eq!(within("e1", Duration::from_millis(1500), |_| None), None, "an id it does not know, or an answer that cannot be read");
         assert_eq!(within("e1", Duration::from_millis(1500), |_| -> Option<Was> { panic!("garbled") }), None);
+    }
+
+    #[test]
+    fn another_event_than_the_one_asked_for_is_not_taken() {
+        assert!(is_the_one("e1", "e1"));
+        for other in ["e2", "", "E1", "e1 "] {
+            assert!(!is_the_one("e1", other), "{other:?}");
+        }
+        assert!(!is_the_one("", ""));
     }
 
     #[test]

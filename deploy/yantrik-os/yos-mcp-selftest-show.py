@@ -54,7 +54,7 @@ def guard(args, wire=None):
 mcp.shell_call = shell_call
 mcp.guard_act = guard
 mcp.run_yos = lambda argv, timeout, **k: ran.append(argv) or mcp._Ran(0, "{}", "")
-mcp.app_id = lambda name: name if name in ("shell", "browser", "chromium", "editor", "image-viewer", "terminal", "calendar") else ""
+mcp.app_id = lambda name: name if name in ("shell", "browser", "chromium", "editor", "image-viewer", "terminal", "calendar", "documents", "spreadsheet", "libreoffice") else ""
 mcp.plan_refusal = lambda name: None
 mcp.taint_refusal = lambda *a: None
 mcp.follow = lambda app: None
@@ -182,9 +182,20 @@ except ValueError:
     parsed = None
 check("R3.4 a name with a quotation mark gives whole JSON", parsed == {"path": "~/r3/a \"b\".html"}, r[0])
 for line in ("chromium --headless --dump-dom ~/r3/t.html", "chromium --headless ~/r3/u.html", "firefox --screenshot ~/r3/v.html",
-             "chromium-browser --dump-dom ~/r3/w.html"):
+             "chromium-browser --dump-dom ~/r3/w.html", "firefox -headless ~/r3/x.html", "firefox -screenshot ~/r3/y.html"):
     r = command(line)
     check("R3.5 `%s` is a test and gets no hint" % line, not r[0].startswith("Not done:") and r[2], r)
+
+# 8. The review of round 3: a PDF by an app that works on other files; its own files are its own; a name with accents reads as it is.
+for app, path in (("documents", "~/r4/ticket.pdf"), ("spreadsheet", "~/r4/b.pdf"), ("libreoffice", "~/r4/c.html")):
+    r = act(app, "open", {"path": path})
+    check("R4.1 %s open of %s is told" % (app, path), told(r, path), r)
+    check("R4.1 %s open of %s, again, is done" % (app, path), act(app, "open", {"path": path})[2])
+for app, path in (("documents", "~/r4/letter.docx"), ("spreadsheet", "~/r4/sums.xlsx"), ("libreoffice", "~/r4/talk.odp"), ("documents", "~/r4/note.md")):
+    r = act(app, "open", {"path": path})
+    check("R4.2 %s open of its own %s is done as today" % (app, path), r[2] and not r[0].startswith("Not done:"), r)
+r = web_go("~/r4/caf\u00e9.html")
+check("R4.3 a name with an accent stands as it is written", "~/r4/caf\u00e9.html" in r[0] and "\\u00e9" not in r[0], r[0])
 
 print("\n%s" % ("all passed" if not FAILED else "%d failed" % len(FAILED)))
 sys.exit(1 if FAILED else 0)

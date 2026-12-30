@@ -16,7 +16,9 @@ import shlex
 import threading
 
 BROWSER_NAMES = {"browser", "chromium"}
-EDITORS = {"editor", "image-viewer"}
+EDITORS = {"editor", "text-editor", "image-viewer", "photos"}
+# Apps that open their own kind of file to work on it; what is not theirs (a page, a PDF) they are asked for only to show it.
+WORKERS = {"documents", "document-editor", "libreoffice", "spreadsheet", "presentation"}
 PAGES = (".html", ".htm", ".svg")                      # `show_file::PAGE_TYPES`
 OFFICE = (".docx", ".doc", ".odt", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp", ".rtf")
 SHOWN = PAGES + (".pdf",) + OFFICE + (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".txt", ".md", ".csv", ".json", ".log")
@@ -26,7 +28,7 @@ KEPT_WORDS = ("passw", "secret", "token", "credential", "private", "keyring", "s
               "id_rsa", "id_ed25519", "memory.db", "cookie", "history", "login", "keys")
 BROWSERS = {"xdg-open", "open", "gnome-open", "kde-open", "sensible-browser", "x-www-browser", "firefox", "chromium", "chromium-browser",
             "google-chrome", "google-chrome-stable", "chrome", "brave", "brave-browser", "epiphany", "falkon", "vivaldi", "librewolf"}
-TESTING = ("--headless", "--dump-dom", "--screenshot")   # a browser run as a test shows nothing and is no hint
+TESTING = ("headless", "dump-dom", "screenshot")   # a browser run as a test shows nothing and is no hint; with one dash or two
 SHELL_SYNTAX = re.compile(r"[;&|<>`$()\n\\*?{}]")
 
 SHOW = "os_act shell files_open %s"
@@ -78,7 +80,7 @@ def _command_file(command):
     if not words or words[0].rsplit("/", 1)[-1] not in BROWSERS and not (words[0] == "gio" and words[1:2] == ["open"]):
         return None
     rest = words[2:] if words[0] == "gio" else words[1:]
-    if any(w.split("=", 1)[0] in TESTING for w in rest):
+    if any(w.startswith("-") and w.lstrip("-").split("=", 1)[0] in TESTING for w in rest):
         return None
     files = [w for w in rest if not w.startswith("-")]
     return home_file(files[0]) if len(files) == 1 else None
@@ -98,8 +100,11 @@ def wanted(app, action, args):
             return None
         lower = path.lower()
         if lower.endswith(PAGES):
-            return path, (EDITOR_PAGE_WORDS if app == "editor" else OWN_TOOL_WORDS)
+            return path, (EDITOR_PAGE_WORDS if app in ("editor", "text-editor") else OWN_TOOL_WORDS)
         return (path, OWN_TOOL_WORDS) if lower.endswith((".pdf",) + OFFICE) else None
+    if app in WORKERS and action == "open":
+        path = home_file(args.get("path"))
+        return (path, OWN_TOOL_WORDS) if path and path.lower().endswith(PAGES + (".pdf",)) else None
     if (app, action) in (("terminal", "run"), ("shell", "agent_run")):
         path = _command_file(args.get("command"))
         return (path, BROWSER_WORDS) if path else None
@@ -114,14 +119,14 @@ def answer_for(conversation, app, action, args, told=None):
     if found is None:
         return None
     path, words = found
-    where = "editor" if app in EDITORS else "command" if app in ("terminal", "shell") else "browser"
+    where = "editor" if app in EDITORS or app in WORKERS else "command" if app in ("terminal", "shell") else "browser"
     key = (conversation, where, path)
     with _LOCK:
         record = _TOLD if told is None else told
         if key in record:
             return None
         record.add(key)
-    return words % json.dumps({"path": path})
+    return words % json.dumps({"path": path}, ensure_ascii=False)
 
 
 def forget():

@@ -128,12 +128,6 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // that skipped the bridge must not get a card for an action graded ABOVE
         // `tool_permission`, which no answer could satisfy. The grade is checked first,
         // because it is what the decision turns on and the one thing the caller declares.
-        // A move of an event: the calendar is asked for it here, before the grade and before any card exists, and what it said goes into
-        // the request that becomes the card (`plain_calendar`). The card is born plain or old and never changes.
-        let was = match (app.as_str(), action.as_str()) {
-            ("calendar", "update_event") if kind == RequestKind::Interactive => parsed["id"].as_str().and_then(crate::plain_calendar::known),
-            _ => None,
-        };
         let (grade, grade_note, published_purpose, naming, explained, params, take_backs) =
             match settle_grade(&app, &action, &grade, &parsed) {
                 Ok(settled) => settled,
@@ -314,6 +308,13 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // the store exactly as the caller sent it, because the grant is bound to those
         // bytes and this line must never become one more thing approved beside them.
         let target = target_line(&parsed, &naming);
+        // A move of an event: the calendar is asked for it now that a card is certain, and what it said goes into the request that becomes
+        // the card (`plain_calendar`): it is born plain or old and never changes. Not earlier: a call that is refused, or that runs
+        // unasked, does not wait for a calendar that hangs.
+        let was = match (app.as_str(), action.as_str()) {
+            ("calendar", "update_event") => parsed["id"].as_str().and_then(crate::plain_calendar::known),
+            _ => None,
+        };
         // And the app's sentence about this one call (#137): display only, like the naming
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
         let asked = approvals::request_moving(
@@ -1990,9 +1991,11 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
     let display = crate::approval_display::for_card(&card, caller_confirmed, destructive, &changes.exactly);
-    // A sentence the question already says stands once, not again as what the app says about this call.
+    // The line about a page stands once: where the question says it, on a line of its own, it is not said again as what the app says about
+    // this call. That line only: the question can hold the caller's own words, and those never take a sentence of the app away.
     let explained = approval_wording::visible_sentence(&card.explained);
-    let explained = if !explained.is_empty() && display.context.contains(explained.as_str()) { String::new() } else { explained };
+    let said = explained == yantrik_shell_core::show_file::PAGE_CARD_LINE && display.context.lines().any(|line| line == explained);
+    let explained = if said { String::new() } else { explained };
     // Worked out before `card`'s fields are moved into the row.
     let age_text = age_shown(&card);
     crate::ApprovalRequest {
