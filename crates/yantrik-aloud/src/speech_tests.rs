@@ -85,3 +85,27 @@ fn only_an_answer_in_english_is_rewritten() {
         assert_eq!(heard(s), [s], "{s}");
     }
 }
+
+/// Heard on a test machine: "Lunch with Asha twelve, zero, zero to one o'clock".
+#[test]
+fn a_full_hour_is_a_time_wherever_it_stands() {
+    for (written, said) in [
+        ("Lunch with Asha: 12:00 to 13:00.", "Lunch with Asha: noon to one o'clock in the afternoon."),
+        ("Lunch with Asha 12:00 \u{2013} 13:00.", "Lunch with Asha noon \u{2013} one o'clock in the afternoon."),
+        ("The gym, 10:00 to 11:30.", "The gym, ten o'clock to eleven thirty."),
+        ("Read John 3:16 and mix it 1:10.", "Read John 3:16 and mix it 1:10."),
+    ] {
+        assert_eq!(heard(written), [said], "{written}");
+    }
+}
+
+#[test]
+fn a_slash_between_two_plain_words_is_an_or() {
+    for (written, said) in [
+        ("Air scatters short light (blue/violet) much more.", "Air scatters short light blue or violet much more."),
+        ("Ask him and/or her, he/she knows.", "Ask him and or her, he or she knows."),
+        ("It runs at 90 km/h over TCP/IP and it is on 24/7.", "It runs at 90 kilometres per hour over TCP/IP and it is on 24/7."),
+    ] {
+        assert_eq!(heard(written), [said], "{written}");
+    }
+}

@@ -162,8 +162,8 @@ const BEFORE_TIME: &[&str] = &["at", "from", "until", "till", "by", "before", "a
 const NEAR_TIME: &[&str] = &["today", "tomorrow", "tonight", "yesterday", "morning", "evening", "noon", "midnight", "daily", "sharp"];
 
 /// A time `9:30`, `21:15`, `10:00-11:30`, with an `am`/`pm` that follows (`next`, or attached): its words, and whether `next` was used up.
-/// `near`: a word of a time or a day is beside it. Without a sign of a time (`near`, am/pm, a leading zero, an hour from 13 up, a range) it
-/// is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
+/// `near`: a word of a time or a day is beside it. Without a sign of a time (`near`, am/pm, a leading zero, an hour from 13 up, a range, the
+/// full hour: `12:00`) it is no time (`John 3:16`, `1:10`). The part of the day is said only with am/pm, a leading zero or an hour from 13 up.
 fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
     if let Some((from, to)) = core.split_once(['-', '\u{2013}']).filter(|(a, b)| a.contains(':') && b.contains(':')) {
         let (first, _) = time(from, None, true)?;
@@ -192,7 +192,7 @@ fn time(core: &str, next: Option<&str>, near: bool) -> Option<(String, bool)> {
         Some(_) => return None,
         None => {}
     }
-    if hour_of_day > 23 || m > 59 || !(zone.is_some() || clock24 || near) {
+    if hour_of_day > 23 || m > 59 || !(zone.is_some() || clock24 || near || m == 0) {
         return None;
     }
     if (hour_of_day, m) == (0, 0) {
@@ -243,6 +243,13 @@ fn chemical(core: &str) -> Option<String> {
         }
         out
     })
+}
+
+/// `blue/violet`, `he/she` as "blue or violet"; `and/or` as "and or". Two plain words only: no unit (`km/h`), no name (`TCP/IP`), no path.
+fn either(core: &str) -> Option<String> {
+    let (one, other) = core.split_once('/')?;
+    let plain = |w: &str| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_lowercase());
+    (plain(one) && plain(other) && unit(core).is_none()).then(|| if other == "or" { format!("{one} or") } else { format!("{one} or {other}") })
 }
 
 /// A number said in words when it is small (`5` is "five"), as it is after "minus".
@@ -299,7 +306,7 @@ pub fn say(sentence: &str) -> (String, bool) {
             continue;
         } else if let Some(said) = abbreviation(core, tail) {
             out.push(said);
-        } else if let Some(said) = chemical(core) {
+        } else if let Some(said) = chemical(core).or_else(|| either(core)) {
             out.push(format!("{said}{tail}"));
         } else if let Some((words, rest)) = [("\u{2265}", "at least"), ("\u{2264}", "at most"), ("\u{2248}", "about"), ("~", "about")].iter().find_map(|(sign, words)| core.strip_prefix(sign).map(|r| (*words, r))).filter(|(_, r)| r.is_empty() || r.starts_with(|c: char| c.is_ascii_digit())) {
             out.push(format!("{words}{}{rest}{tail}", if rest.is_empty() { "" } else { " " }));
