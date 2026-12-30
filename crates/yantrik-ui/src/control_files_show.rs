@@ -7,7 +7,7 @@
 //! of it, no second name for the file). Anyone else, and any other turn, gets the refusal that was always given.
 //!
 //! Who is asked: a picture, a text, a PDF or a file of our own apps is shown with no card. A page for the
-//! browser (`show_file::PAGE_TYPES`: HTML, HTM, SVG) can load things from the internet and send what is written in it,
+//! browser (`show_file::PAGE_TYPES`: HTML, HTM, SVG) can take the person to another address by itself and carry something out that way,
 //! so `declare` grades a call that names one `sensitive` (a card in Ask, by `Action::raised_for_types`, in any argument,
 //! however the file is spelled), and only such a call says that what it is given may leave the machine: a conversation that
 //! has read private state is asked about it in every mode but Bypass, which writes it down.
@@ -15,9 +15,12 @@
 //! What such a page can reach once it is open: it is not opened as a `file:` page but served by the shell's small server
 //! (`yantrik_shell_core::page_place`) on 127.0.0.1, one folder (the page's own) at a random address, with a policy that keeps
 //! its own loads on that address. The browser itself then keeps it from drawing or reading `file:` addresses; pictures, styles
-//! and script beside the page work, pictures from the internet do not. A page can still send the person's browser to another
-//! address by itself (`location = …`) and carry something out that way, so the card and `leaves_machine` stay. A viewer of
-//! our own that keeps a page off the network altogether is #2162.
+//! and script beside the page work, pictures from the internet do not. The page is sandboxed (`sandbox allow-scripts`): it has no
+//! origin of its own, so it cannot read a file beside it by `fetch`, has no storage, and cannot load its own data file (the act's
+//! description tells the mind to put the data into the page). Only a page is served; a PDF or anything else the browser opens
+//! goes by its path. Only a connection of the person's own account is answered, and none in Private mode or under the lock. A page can
+//! still send the person's browser to another address by itself (`location = …`) and carry something out that way, so the card and
+//! `leaves_machine` stay. A viewer of our own that keeps a page off the network altogether is #2162.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -25,7 +28,7 @@ use std::path::Path;
 use yantrik_shell_core::apps::DesktopEntry;
 use yantrik_shell_core::show_app::{gate, Situation};
 use yantrik_shell_core::page_place::{self, MayServe};
-use yantrik_shell_core::show_file::{decide as may_show, FileFacts, Opened, PAGE_CARD_LINE, PAGE_TYPES};
+use yantrik_shell_core::show_file::{decide as may_show, is_page, FileFacts, Opened, PAGE_CARD_LINE, PAGE_TYPES};
 
 use crate::control_files_mind as mind;
 use crate::control_files_open::Whole;
@@ -42,6 +45,13 @@ pub(crate) fn declare(action: yantrik_app_runtime::control::Action) -> yantrik_a
         true => PAGE_CARD_LINE.to_string(),
         false => "Opens in the person's own app.".to_string(),
     })
+}
+
+/// The shell's one small server, which answers nothing while Private mode is on or the lock is asked for or up.
+fn the_place() -> &'static page_place::PagePlace {
+    let place = page_place::shared();
+    place.shut_when(std::sync::Arc::new(|| crate::private_mode::is_on() || crate::session_lock::lock_asked_or_up()));
+    place
 }
 
 /// A file the shell has decided to show, and what to say of it.
@@ -139,10 +149,11 @@ pub(crate) fn decide(
 /// as the person's own launch, on their desktop and never in Mind View. Only after `decide`. What the
 /// browser opens is served by the shell's small server and opened by its address, never as a `file:` page.
 pub(crate) fn launch(approved: &Approved, whole: &Whole, home: &Path) -> Result<(), String> {
+    // Only a page is served; a PDF or anything else the browser opens goes by its path, as it did.
     let url = match approved.action {
-        FileAction::Browser => {
+        FileAction::Browser if is_page(&whole.name) => {
             let folder = whole.full.parent().ok_or_else(|| format!("{} has no folder", whole.name))?;
-            Some(page_place::shared().show(folder, &whole.name, may_serve(home))?)
+            Some(the_place().show(folder, &whole.name, may_serve(home))?)
         }
         _ => None,
     };
@@ -158,6 +169,10 @@ pub(crate) fn launch(approved: &Approved, whole: &Whole, home: &Path) -> Result<
 #[cfg(test)]
 #[path = "show_asks_tests.rs"]
 mod asks_tests;
+
+#[cfg(test)]
+#[path = "show_place_tests.rs"]
+mod place_tests;
 
 #[cfg(test)]
 mod tests {
@@ -196,7 +211,7 @@ mod tests {
         assert!(!src.contains("check_file") && !src.contains("page_reach") && !src.contains("read_to_string"));
         let launch = &src[src.find("pub(crate) fn launch(").unwrap()..];
         let launch = &launch[..launch.find("\n}\n").unwrap()];
-        let served = launch.find("page_place::shared().show(").expect("a page is served");
+        let served = launch.find("the_place().show(").expect("a page is served");
         let counted = launch.find("note_shown(").unwrap();
         assert!(served < counted, "a show that was refused is not counted");
         assert!(launch.contains("open_in_browser(url)"), "the browser is given the address, never a path");

@@ -410,6 +410,10 @@ pub fn here_verdict(label: &str, home: &Path) -> Result<(), String> {
 pub fn entry_verdict(label: &str, name: &str, home: &Path) -> Result<(), String> {
     here_verdict(label, home)?;
     let path = into(label, name);
+    // A name that spells a dot as `%2e` or hides a character is graded as what it looks like, not as what it opens.
+    if let Some(why) = yantrik_shell_core::show_file::odd_name(&path) {
+        return Err(format!("{path} is not a name a mind may open: {why}"));
+    }
     let answer = home_paths::stat(&path, home);
     match &answer["exists"] {
         serde_json::Value::Bool(true) => Ok(()),

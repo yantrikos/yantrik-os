@@ -97,7 +97,7 @@ fn the_page_types_are_what_opens_in_the_browser() {
 fn the_card_says_in_one_line_what_a_page_can_do() {
     let action = declare(Action::new("files_open", "Open a file."));
     let line = action.explainer.as_ref().expect("files_open explains each call").sentence(&json!({ "name": "~/site/a.html" }));
-    assert_eq!(line, "Opens in your browser. A web page can load things from the internet and send what is written in it.");
+    assert_eq!(line, "Opens in your browser. The page can show the pictures beside it and can take you to another address by itself.");
     let line = action.explainer.as_ref().unwrap().sentence(&json!({ "path": "~/site/a.png" }));
     assert!(!line.contains("web page"), "{line}");
 }
