@@ -11658,6 +11658,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-hearing"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "thiserror 2.0.18",
+ "yantrik-sandbox",
+ "zeroize",
+]
+
+[[package]]
 name = "yantrik-image-core"
 version = "0.1.0"
 dependencies = [

@@ -57,6 +57,7 @@ L3  crates/yantrik-os
 L3  crates/yantrik-gateway
 L3  crates/yantrik-egress
 L3  crates/yantrik-harness
+L3  crates/yantrik-hearing
 L3  crates/yantrik-agent-terminal
 L3  crates/yantrik-door
 L3  crates/yantrik-term

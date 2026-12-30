@@ -1,0 +1,14 @@
+[package]
+name = "yantrik-hearing"
+version = "0.1.0"
+edition = "2021"
+description = "Isolated push-to-talk recognizer and its private pipe"
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+yantrik-sandbox.workspace = true
+zeroize = "1"
+
+[build-dependencies]
+cc = "1"
