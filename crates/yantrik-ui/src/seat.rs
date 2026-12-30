@@ -174,10 +174,15 @@ pub fn give_to_helpers(turn: &Seat, helpers: &[AgentId]) {
 }
 
 /// The person chose another mind to answer in the same chat: it takes over the conversation with what the one before it had
-/// read and taken in, before its first word.
+/// read and taken in, before its first word. Where the mind it comes from does not say that it marks what it recalls (the old engine, the
+/// companion, any mind of no marks) answered in it, the chat it lands in is unmarked too: on the screen, until New chat (the scope
+/// holds it, `taint_scope::note_unmarked`, noted when that mind began to answer).
 pub fn between_minds(from: &str, to: &str) {
     if from != to && !from.is_empty() {
         carry(&Seat::Lens(from.to_string()), &Seat::Lens(to.to_string()));
+        if taint_scope::current(from).unmarked {
+            taint_scope::note_unmarked(to);
+        }
     }
 }
 

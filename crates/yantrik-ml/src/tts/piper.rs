@@ -73,23 +73,31 @@ impl PiperTTS {
         Self::new(&piper_bin, &model_path)
     }
 
+    /// The program that turns the text on its standard input into raw speech (16-bit mono samples) on its standard output, not
+    /// started and with no pipes set: for a caller that has to keep the process, to end it when a stop comes.
+    pub fn raw_command(&self) -> std::process::Command {
+        // Set LD_LIBRARY_PATH to piper's directory for shared libs
+        let lib_dir = self.piper_bin.parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let mut command = std::process::Command::new(&self.piper_bin); // fixed-program: piper
+        command
+            .args([
+                "--model", &self.model_path.to_string_lossy(),
+                "--output-raw",
+            ])
+            .env("LD_LIBRARY_PATH", &lib_dir);
+        command
+    }
+
     /// Synthesize text to raw PCM samples (i16, mono).
     pub fn synthesize_raw(&self, text: &str) -> Result<Vec<u8>> {
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
 
-        // Set LD_LIBRARY_PATH to piper's directory for shared libs
-        let lib_dir = self.piper_bin.parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        let output = std::process::Command::new(&self.piper_bin) // fixed-program: piper
-            .args([
-                "--model", &self.model_path.to_string_lossy(),
-                "--output-raw",
-            ])
-            .env("LD_LIBRARY_PATH", &lib_dir)
+        let output = self.raw_command()
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

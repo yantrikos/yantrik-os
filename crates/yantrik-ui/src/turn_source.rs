@@ -97,6 +97,26 @@ pub fn from_the_socket<R>(f: impl FnOnce() -> R) -> R {
     scoped(Source::Program, f)
 }
 
+/// How the turn that is being sent now began, to be taken to where it is sent later: a message held for the vault or for a change of
+/// model is still a spoken one when it is sent (`Carried::run`).
+#[derive(Clone, Copy)]
+pub struct Carried(Source);
+
+pub fn carried() -> Carried {
+    Carried(source())
+}
+
+impl Carried {
+    /// Run `f` as the turn it was carried from. A call on the control socket still wins.
+    pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        if source() == Source::Program {
+            f()
+        } else {
+            scoped(self.0, f)
+        }
+    }
+}
+
 /// Mark only the synchronous send of the runtime's transcript.
 pub fn spoken<R>(f: impl FnOnce() -> R) -> R {
     if source() == Source::Program {

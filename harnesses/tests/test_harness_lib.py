@@ -290,6 +290,13 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self.desktop.wait_closed(turn)[1], "complete")
         self.assertEqual(self.desktop.text(turn), "You said: what is open?")
 
+    def test_a_mind_says_that_it_marks_what_it_recalls_only_when_it_does(self):
+        self.start(Echo())
+        self.assertNotIn("marks_recall", self.desktop.attachments[0])
+        self.desktop.attachments.clear()
+        self.start(Echo(), marks_recall=True)
+        self.assertIs(self.desktop.attachments[0].get("marks_recall"), True)
+
     def test_a_mind_without_a_model_says_so_as_it_attaches(self):
         for none, said in ((True, True), (False, None)):
             self.desktop.attachments.clear()

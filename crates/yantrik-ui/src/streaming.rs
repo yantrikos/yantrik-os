@@ -172,11 +172,13 @@ struct Reply {
     /// `__REPLACE__` was seen: the next token is the whole reply (tool calls use it to strip raw
     /// XML from what was already streamed).
     replace_next: bool,
+    /// The answer to a spoken request is read aloud as it arrives (`aloud_shell`); `None` for every other turn.
+    aloud: Option<crate::aloud_shell::Listening>,
 }
 
 impl Reply {
-    fn new(bubble: Bubble) -> Reply {
-        Reply { bubble, whole: String::new(), replace_next: false }
+    fn new(bubble: Bubble, aloud: Option<crate::aloud_shell::Listening>) -> Reply {
+        Reply { bubble, whole: String::new(), replace_next: false, aloud }
     }
 
     /// Put one token where it belongs: in this answer's own bubble, and nowhere else.
@@ -206,8 +208,15 @@ impl Reply {
         }
         if let Some(mut bubble) = model.row_data(self.bubble.row) {
             if std::mem::take(&mut self.replace_next) {
+                // What the mind took back is not said any more: the replacement is read in its place, once.
+                if let Some(aloud) = self.aloud.as_mut() {
+                    aloud.replace(&token);
+                }
                 self.whole = token;
             } else {
+                if let Some(aloud) = self.aloud.as_mut() {
+                    aloud.push(&token);
+                }
                 self.whole.push_str(&token);
             }
             bubble.content = SharedString::from(crate::trail::without_trail(&self.whole));
@@ -289,10 +298,15 @@ pub fn stream_into(
     text: &str,
     streams: &Streams,
 ) {
+    // The turn begins here, on the thread that sent it: how it began is read now, and a new message ends what was said.
+    let aloud = crate::aloud_shell::begin(crate::turn_source::source());
+    if aloud.is_some() {
+        crate::aloud_shell::watch(&ui_weak);
+    }
     let Some(bubble) = open_bubbles(&ui_weak, Some(text), &Speaker::now()) else {
         return;
     };
-    pump(ui_weak, token_rx, bubble, streams);
+    pump(ui_weak, token_rx, bubble, streams, aloud);
 }
 
 /// Wait on the event loop, without blocking it, for what a worker sends back, and hand each message
@@ -419,10 +433,14 @@ pub fn offer(ui_weak: &slint::Weak<App>, asked: Option<&str>, said: &str, link: 
 
 /// Stream an answer into a bubble of its own, under a question already in the conversation.
 pub fn stream_answer(ui_weak: slint::Weak<App>, token_rx: crossbeam_channel::Receiver<String>, streams: &Streams) {
+    let aloud = crate::aloud_shell::begin(crate::turn_source::source());
+    if aloud.is_some() {
+        crate::aloud_shell::watch(&ui_weak);
+    }
     let Some(bubble) = open_bubbles(&ui_weak, None, &Speaker::now()) else {
         return;
     };
-    pump(ui_weak, token_rx, bubble, streams);
+    pump(ui_weak, token_rx, bubble, streams, aloud);
 }
 
 /// Start a proactive AI stream — only the assistant's response is shown (no user bubble).
@@ -437,7 +455,7 @@ pub fn start_proactive_stream(
     let Some(bubble) = open_bubbles(&ui_weak, None, &Speaker::companion()) else {
         return;
     };
-    pump(ui_weak, bridge.send_message(hidden_prompt.to_string()), bubble, streams);
+    pump(ui_weak, bridge.send_message(hidden_prompt.to_string()), bubble, streams, None);
 }
 
 /// Restore both sides even if a different mind is active during startup.
@@ -446,7 +464,7 @@ pub fn stream_saved(
 ) {
     let speaker = Speaker { mind: mind.to_string(), model: String::new() };
     if let Some(bubble) = open_bubbles(&ui, Some(prompt), &speaker) {
-        pump(ui, rx, bubble, streams);
+        pump(ui, rx, bubble, streams, None);
     }
 }
 
@@ -520,13 +538,14 @@ fn pump(
     token_rx: crossbeam_channel::Receiver<String>,
     bubble: Bubble,
     streams: &Streams,
+    aloud: Option<crate::aloud_shell::Listening>,
 ) {
     let done_flag = Rc::new(Cell::new(false));
     let finished = done_flag.clone();
     let mine = streams.clone();
     // Held so that it can be let go of: an answer whose bubble is gone stops being listened to.
     let receiver = RefCell::new(Some(token_rx));
-    let reply = RefCell::new(Reply::new(bubble));
+    let reply = RefCell::new(Reply::new(bubble, aloud));
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
@@ -550,6 +569,9 @@ fn pump(
         match took {
             Took::More => return,
             Took::Done => {
+                if let Some(aloud) = reply.borrow_mut().aloud.as_mut() {
+                    aloud.finish();
+                }
                 if let Some(model) = model {
                     reply.borrow().finish(model);
                 }
@@ -561,7 +583,13 @@ fn pump(
             }
             // Its conversation was emptied. Whatever it says next belongs to no bubble here, and
             // listening on would only keep the host from knowing the person left it.
-            Took::Gone => drop(receiver.borrow_mut().take()),
+            Took::Gone => {
+                drop(receiver.borrow_mut().take());
+                // Its conversation was emptied (a new chat): nothing of it is said any more.
+                if reply.borrow().aloud.is_some() {
+                    crate::aloud_shell::quiet();
+                }
+            }
         }
         // The pump's end. Its timer stops here, not when the next answer begins: this closure is
         // running out of a timer that is already let go of, and touches only its own locals below.
@@ -727,7 +755,7 @@ mod tests {
         assert_eq!(transcript.row_count(), 2);
         assert_eq!(transcript.row_data(0).unwrap().content, "Is it ready?");
         assert_eq!(transcript.row_data(1).unwrap().mind, "Hermes Agent");
-        let mut reply = Reply::new(bubble);
+        let mut reply = Reply::new(bubble, None);
         assert_eq!(reply.take(&transcript, "READY".into()), Took::More);
         assert_eq!(reply.take(&transcript, "__DONE__".into()), Took::Done);
         reply.finish(&transcript);
@@ -741,9 +769,9 @@ mod tests {
     fn two_minds_answering_at_once_each_fill_only_their_own_bubble() {
         let transcript = VecModel::<MessageData>::default();
         asked(&transcript, "compare flights to Denver");
-        let mut hermes = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")));
+        let mut hermes = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")), None);
         asked(&transcript, "what's on my calendar?");
-        let mut mind = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")));
+        let mut mind = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")), None);
 
         assert_eq!(hermes.take(&transcript, "\u{23f3} Working \u{2014} 3 min".into()), Took::More);
         assert_eq!(mind.take(&transcript, "You have ".into()), Took::More);
@@ -768,12 +796,12 @@ mod tests {
     fn an_answer_whose_conversation_was_emptied_never_writes_into_the_next_one() {
         let transcript = VecModel::<MessageData>::default();
         asked(&transcript, "book the flight");
-        let mut hermes = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")));
+        let mut hermes = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")), None);
         assert_eq!(hermes.take(&transcript, "\u{23f3} Working \u{2014} 3 min".into()), Took::More);
 
         clear(&transcript);
         asked(&transcript, "what's on my calendar?");
-        let mut mind = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")));
+        let mut mind = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")), None);
         assert_eq!(mind.bubble.row, hermes.bubble.row, "the new reply stands in the old one's row");
 
         assert_eq!(hermes.take(&transcript, " \u{2014} iteration 1/500, clarify".into()), Took::Gone);
@@ -792,7 +820,7 @@ mod tests {
     #[test]
     fn a_retry_clears_the_live_draft_before_the_first_new_word() {
         let transcript = VecModel::<MessageData>::default();
-        let mut reply = Reply::new(Bubble::open(&transcript, &speaker("Pi")));
+        let mut reply = Reply::new(Bubble::open(&transcript, &speaker("Pi")), None);
         reply.take(&transcript, "first 2422".into());
         reply.take(&transcript, "__REPLACE__".into());
         reply.take(&transcript, String::new());
@@ -807,8 +835,8 @@ mod tests {
     #[test]
     fn a_reply_keeps_its_run_link_and_replacements_in_its_own_bubble() {
         let transcript = VecModel::<MessageData>::default();
-        let mut first = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")));
-        let second = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")));
+        let mut first = Reply::new(Bubble::open(&transcript, &speaker("Hermes Agent")), None);
+        let second = Reply::new(Bubble::open(&transcript, &speaker("Yantrik Mind")), None);
         first.take(&transcript, "<tool_call>".into());
         first.take(&transcript, "__REPLACE__".into());
         first.take(&transcript, "Done.".into());

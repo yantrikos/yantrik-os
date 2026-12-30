@@ -782,6 +782,10 @@ export component App inherits Window {
     // Plain commands without AI (#1931)
     in-out property <bool> plain-commands: true;
     callback toggle-plain-commands();
+    in-out property <bool> answer-aloud: true;
+    in property <string> answer-aloud-note;
+    callback toggle-answer-aloud();
+    callback aloud-shown();
     // Resident (experimental, #1946)
     in-out property <bool> resident-on: false;
     callback toggle-resident();
@@ -2314,6 +2318,8 @@ export component App inherits Window {
                 incognito-mode <=> root.settings-incognito-mode;
                 dnd-mode <=> root.dnd-mode;
                 plain-commands <=> root.plain-commands;
+                answer-aloud <=> root.answer-aloud;
+                answer-aloud-note: root.answer-aloud-note;
                 resident-on <=> root.resident-on;
                 accent-color <=> root.settings-accent-color;
                 theme-id <=> root.settings-theme;
@@ -2326,6 +2332,8 @@ export component App inherits Window {
                 toggle-incognito-mode => { root.toggle-incognito-mode(); }
                 toggle-dnd-mode => { root.toggle-dnd-mode(); }
                 toggle-plain-commands => { root.toggle-plain-commands(); }
+                toggle-answer-aloud => { root.toggle-answer-aloud(); }
+                aloud-shown => { root.aloud-shown(); }
                 toggle-resident => { root.toggle-resident(); }
                 cycle-accent-color => { root.cycle-accent-color(); }
                 cycle-tool-permission => { root.cycle-tool-permission(); }

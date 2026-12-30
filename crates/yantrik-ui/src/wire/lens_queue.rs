@@ -252,6 +252,8 @@ pub struct Queued {
     /// Whether the person typed it, as `turn_source::typed()` said when it was put in the queue: a message a
     /// program on the socket sent stays one when it is sent later, from a timer.
     pub typed: bool,
+    /// Whether the person said it aloud: its answer is read aloud when it is sent, as it would have been at once.
+    pub spoken: bool,
     /// Whether it is the words of "Ask the Mind instead": sent with no files, whenever it is sent.
     pub bare: bool,
 }
@@ -278,8 +280,15 @@ impl Queue {
             held.during_switch = crate::picker::choose::changing();
             return true;
         }
-        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, bare: false });
+        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, spoken: false, bare: false });
         false
+    }
+
+    /// The message held was said aloud (or, by `false`, was not): kept with it, for the turn it will be.
+    pub fn mark_spoken(&mut self, spoken: bool) {
+        if let Some(held) = self.held.as_mut() {
+            held.spoken = spoken;
+        }
     }
 
     /// The message held is the words of "Ask the Mind instead": it goes with no files when it is sent.
@@ -387,6 +396,7 @@ pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) 
             })
             .unwrap_or(0)
         });
+        q.mark_spoken(crate::turn_source::source() == crate::turn_source::Source::Spoken);
         if crate::say_lane::sending_bare() {
             q.mark_bare();
         }
@@ -467,8 +477,8 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 }
 
 /// The queued message, if its mind has finished: its bubble becomes the person's ordinary one,
-/// and the words are handed back, with whether the person typed them and whether they go with no files, to be sent as a turn. Taken once.
-pub fn due(ui: &App) -> Option<(String, bool, bool)> {
+/// and the words are handed back, with whether the person typed them, whether they go with no files, and whether they were said aloud, to be sent as a turn. Taken once.
+pub fn due(ui: &App) -> Option<(String, bool, bool, bool)> {
     // Its mind may finish behind the lock: the vault is shut then, and the words wait for the person, and after the unlock for the
     // password they just typed to have been tried on the vault (a second or so).
     if crate::vault_unlock::screen_locked() || crate::vault_unlock::being_opened() {
@@ -482,7 +492,7 @@ pub fn due(ui: &App) -> Option<(String, bool, bool)> {
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;
     with_model(ui, |model| set_role(model, held.row, "user", None));
     publish(ui, false);
-    Some((held.text, held.typed, held.bare))
+    Some((held.text, held.typed, held.bare, held.spoken))
 }
 
 /// What the queued bubble says under the words: whose finishing sends it, and that a second

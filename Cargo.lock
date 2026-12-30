@@ -11162,6 +11162,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-aloud"
+version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "yantrik-app"
 version = "0.1.0"
 dependencies = [
@@ -12366,6 +12373,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "yantrik-agent-terminal",
+ "yantrik-aloud",
  "yantrik-app-runtime",
  "yantrik-bench",
  "yantrik-boot-key",

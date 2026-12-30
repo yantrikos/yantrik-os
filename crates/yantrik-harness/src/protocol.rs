@@ -192,6 +192,10 @@ pub struct Attach {
     pub tools: bool,
     #[serde(default)]
     pub memory: bool,
+    /// Marks what it recalls: every read of the person's memory is written as a mark of the chat (`memory_recall`, ...), so that the desktop
+    /// can judge what may be read aloud (#2111). A harness that does not say so, or that looks into its memory unmarked, is not read aloud.
+    #[serde(default)]
+    pub marks_recall: bool,
     /// Can hold more than one conversation at once, each with its own history. Without it every
     /// turn is in the one conversation, `main`, and the desktop says so rather than pretending.
     #[serde(default)]
@@ -454,6 +458,7 @@ mod tests {
             detail: Some("qwen2.5 on node1".into()),
             tools: true,
             memory: true,
+            marks_recall: true,
             conversations: true,
             handover_context: true,
             keeps_chat: false,
@@ -534,6 +539,7 @@ mod tests {
             detail: None,
             tools: false,
             memory: false,
+            marks_recall: false,
             conversations: true,
             handover_context: false,
             keeps_chat: false,

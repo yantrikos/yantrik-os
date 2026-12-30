@@ -347,6 +347,10 @@ mod private_file;
 mod programs;
 mod runs_on;
 mod trail;
+mod aloud_shell;
+mod aloud_voice;
+#[cfg(test)]
+mod aloud_shell_tests;
 // What protects the credential vault on this machine, and the honest answer when nothing does.
 mod vault_lane;
 mod vault_unlock;
@@ -571,7 +575,11 @@ fn main() {
     // frame: the software renderer has no frame callback to hang one on. A zero-delay timer runs
     // on that first pass.
     slint::Timer::single_shot(std::time::Duration::ZERO, || tracing::info!("shell-ready"));
-    last_words::on_term(|| agents::store().save_last(std::time::Duration::from_secs(2)));
+    // The last save first, then the voice (its programs are ended and waited for), at a clean end and when told to end alike.
+    last_words::on_term(|| {
+        agents::store().save_last(std::time::Duration::from_secs(2));
+        aloud_shell::shutdown();
+    });
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
 
     // Clean shutdown
@@ -579,6 +587,8 @@ fn main() {
     // What changed in the last seconds is not left for the timer: an answer that has just finished is finished in the file, and a New
     // chat pressed just before the power goes holds. The end does not wait for a disk that does not answer for more than three seconds.
     agents::store().save_last(std::time::Duration::from_secs(3));
+    // Whatever is being read aloud ends with the shell, after the last save: its programs are ended and waited for, a second at most.
+    aloud_shell::shutdown();
     // A harness's held poll must not keep the shell waiting out its 25 seconds (#1615).
     if let Some(host) = wire::harness::host() {
         host.release_held_polls();
