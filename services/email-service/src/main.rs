@@ -324,15 +324,18 @@ impl ServiceHandler for EmailHandler {
             yantrik_service_sdk::desktop_programs_only(peer, method)?;
         }
         // Only the shell may migrate a companion credential or read through the adapter.
-        if method == method::IMPORT_PASSWORD {
-            mail_index::shell_only(peer, method)?;
-            return setup::import_password(&self.store, params);
-        }
-        if mail_index::is_adapter_method(method) {
-            mail_index::shell_only(peer, method)?;
-            imap_text::check_params(&params)?;
-            let accounts = mail_index::accounts_for(method, || self.all_accounts())?;
-            return self.mail.call(method, &params, &accounts, &|id| self.get_account(id));
+        match method {
+            method::IMPORT_PASSWORD => {
+                mail_index::shell_only(peer, method)?;
+                return setup::import_password(&self.store, params);
+            }
+            _ if mail_index::is_adapter_method(method) => {
+                mail_index::shell_only(peer, method)?;
+                imap_text::check_params(&params)?;
+                let accounts = mail_index::accounts_for(method, || self.all_accounts())?;
+                return self.mail.call(method, &params, &accounts, &|id| self.get_account(id));
+            }
+            _ => {}
         }
         // A mail an agent asked about: no peer rule, the grant is its gate. The kernel's account of
         // the caller rides along for the shell's ownership check (an id is the asking agent's).
