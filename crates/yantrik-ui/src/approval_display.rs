@@ -23,15 +23,7 @@ fn field(row: &str, name: &str) -> Option<String> {
 }
 
 fn quoted_words(text: &str) -> String {
-    let mut out = String::new();
-    for c in visible(text).chars() {
-        if crate::approval_wording::is_quote(c) {
-            out.push_str(&format!("\\u{:04x}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    crate::plain_ask::quoted(text)
 }
 
 fn web_question(card: &Card) -> Option<(String, String)> {
@@ -69,6 +61,22 @@ fn web_question(card: &Card) -> Option<(String, String)> {
             }
             // control_web already applied the address rules. Do not shorten or decode it.
             Some(("Read this page?".into(), format!("{address}\nYou’re asked because {reason}.")))
+        }
+        _ => None,
+    }
+}
+
+// Showing a file, the mind's own browser and moving an event ask in plain words (#2166), only for a call
+// understood whole; the grant is bound to the same call, and the card keeps its rows and its explanation.
+fn plain_question(card: &Card, destructive: bool) -> Option<crate::plain_ask::Plain> {
+    if destructive || card.session || card.open_ended || !card.wording.asker.is_empty() || !card.wording.confirm.is_empty() {
+        return None;
+    }
+    match (card.app.as_str(), card.action.as_str()) {
+        ("shell", "files_open") => crate::plain_ask::open_file(&card.args),
+        ("browser", "go") => crate::plain_ask::browse(&card.args),
+        ("calendar", "update_event") => {
+            crate::plain_move::move_event(&card.args, &crate::plain_calendar::was, chrono::Local::now().date_naive())
         }
         _ => None,
     }
@@ -155,6 +163,15 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
             compact: trusted,
             web: true,
         };
+    }
+    if let Some(plain) = plain_question(card, destructive) {
+        let context = match (trusted, card.app.as_str()) {
+            (false, _) => plain.facts,
+            // An address stands on a line of its own, whole.
+            (true, "browser") if plain.title.starts_with("Let it open this page") => format!("{asker}\n{}", plain.facts),
+            (true, _) => format!("{asker} {}", plain.facts),
+        };
+        return Display { title: plain.title, context, action, compact: trusted, web: false };
     }
     // A published first sentence can lead, but cannot stand in for a binding.
     // Keep the original facts, warning, command and exact rows on every other card.

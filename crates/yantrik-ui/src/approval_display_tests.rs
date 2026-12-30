@@ -292,3 +292,78 @@ fn only_a_complete_calendar_binding_can_shorten_a_delete() {
         assert!(row_for(other).show_source, "{change}");
     }
 }
+
+fn of(app: &str, action: &str, args: serde_json::Value) -> Card {
+    let mut card = sample(action, "Whatever the app says first. And more.", args);
+    card.app = app.into();
+    card
+}
+
+#[test]
+fn showing_a_page_asks_in_plain_words_and_keeps_the_binding_in_view() {
+    let row = row_for(of("shell", "files_open", json!({"path": "~/lisbon.html"})));
+    assert_eq!(row.question, "Open “lisbon.html” in your browser?");
+    assert_eq!(
+        row.question_context,
+        "Yantrik Mind asks. The page is ~/lisbon.html. A web page can load things and send what is written in it."
+    );
+    assert!(row.compact_source && row.exactly.contains("~/lisbon.html"));
+    assert_eq!(row.confirm_label, "Allow once");
+    assert!(!row.destructive && !row.question.contains("Whatever"));
+    let row = row_for(of("shell", "files_open", json!({"path": "~/photo.jpg"})));
+    assert_eq!(row.question, "Open “photo.jpg”?");
+    assert_eq!(row.question_context, "Yantrik Mind asks. The file is ~/photo.jpg.");
+}
+
+#[test]
+fn a_caller_that_could_not_be_confirmed_gets_the_facts_and_no_name() {
+    let mut card = of("shell", "files_open", json!({"path": "~/lisbon.html"}));
+    card.verified.mind_by_pid = false;
+    let row = row_for(card);
+    assert_eq!(row.question, "Open “lisbon.html” in your browser?");
+    assert!(row.question_context.starts_with("The page is ~/lisbon.html."), "{}", row.question_context);
+    assert!(!row.question_context.contains("asks"));
+    assert!(!row.compact_source, "the long form stays under it");
+}
+
+#[test]
+fn a_call_not_understood_whole_keeps_the_card_it_had() {
+    for args in [json!({"name": "lisbon.html"}), json!({"path": "~/lisbon.html", "parent": "~/x"}), json!({"path": "lisbon.html"})] {
+        let row = row_for(of("shell", "files_open", args.clone()));
+        assert!(!row.question.starts_with("Open “"), "{args}: {}", row.question);
+    }
+}
+
+#[test]
+fn the_minds_own_browser_asks_for_a_file_and_for_an_address() {
+    let row = row_for(of("browser", "go", json!({"url": "~/lisbon.html"})));
+    assert_eq!(row.question, "Let it look at “lisbon.html” in its own browser?");
+    assert_eq!(row.question_context, "Yantrik Mind asks. The file is ~/lisbon.html.");
+    let row = row_for(of("browser", "go", json!({"url": "https://example.org/a"})));
+    assert_eq!(row.question, "Let it open this page in its own browser?");
+    assert_eq!(row.question_context, "Yantrik Mind asks.\nhttps://example.org/a");
+    assert!(row.exactly.contains("https://example.org/a"));
+    // Another app's `go` is not the browser's.
+    let row = row_for(of("third_party", "go", json!({"url": "https://example.org/a"})));
+    assert_ne!(row.question, "Let it open this page in its own browser?");
+}
+
+#[test]
+fn moving_an_event_names_it_by_what_the_calendar_says_of_the_id() {
+    let was = |title: &str| crate::plain_move::Was {
+        title: title.into(),
+        start: chrono::NaiveDate::from_ymd_opt(2030, 12, 30).unwrap().and_hms_opt(12, 0, 0).unwrap(),
+        all_day: false,
+    };
+    crate::plain_calendar::know("e1", was("Lunch with Asha"));
+    let args = json!({"id": "e1", "date": "2030-12-31", "time": "13:00", "title": "Caller's own words"});
+    let row = row_for(of("calendar", "update_event", args));
+    assert!(row.question.starts_with("Move “Lunch with Asha” to 13:00 on "), "{}", row.question);
+    assert!(row.question.ends_with("31 December 2030?") || row.question.ends_with("31 December?"), "{}", row.question);
+    assert!(row.question_context.contains("It is moved from 12:00 on "), "{}", row.question_context);
+    assert!(row.question_context.contains("its title to “Caller\u2019s own words”") || row.question_context.contains("its title to “Caller's own words”"));
+    assert!(!row.question.contains("Caller"), "the caller's title is not the event's");
+    // An id the calendar does not know: the card it had.
+    let row = row_for(of("calendar", "update_event", json!({"id": "nobody", "date": "2030-12-31"})));
+    assert!(!row.question.starts_with("Move “"), "{}", row.question);
+}
