@@ -88,12 +88,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         });
         if put_away {
             if !crate::toplevel_watch::minimize(w.id) {
-                tracing::warn!(window = w.id, "could not put away the selected window");
+                tracing::warn!("could not put away the selected window");
             }
         } else {
             crate::window_stack_live::app_brought_forward(w.id);
             if !crate::toplevel_watch::activate(w.id) {
-                tracing::warn!(window = w.id, "could not activate the selected window");
+                tracing::warn!("could not activate the selected window");
             }
         }
     });
@@ -179,11 +179,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
                 other => Err(format!("the taskbar menu has no action `{other}`")),
             };
-            if let Err(why) = result {
+            if result.is_err() {
                 // The window the menu was opened over is simply gone, usually: the poll had it,
                 // the compositor no longer does.
                 tracing::warn!(
-                    action = %id, window = %title, reason = %why,
+                    action = %id,
                     "the taskbar menu's action did not run"
                 );
             }

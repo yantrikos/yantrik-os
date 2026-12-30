@@ -152,8 +152,8 @@ impl ToolCache {
             // Embed the tool description
             let embedding = match db.embed(&embed_text) {
                 Ok(e) => e,
-                Err(e) => {
-                    tracing::warn!(tool = name, error = %e, "Failed to embed tool definition");
+                Err(_e) => {
+                    tracing::warn!(tool = name, "Failed to embed tool definition");
                     continue;
                 }
             };
@@ -187,11 +187,11 @@ impl ToolCache {
                 .collect();
             let removed = conn.execute(&sql, params.as_slice()).unwrap_or(0);
             if removed > 0 {
-                tracing::info!(removed, "Removed stale tool cache entries");
+                tracing::info!(removed_count = removed, "Removed stale tool cache entries");
             }
         }
 
-        tracing::info!(total = names.len(), updated, "Tool cache synced");
+        tracing::info!(total = names.len(), updated_count = updated, "Tool cache synced");
     }
 
     /// Select the most relevant tools for a user query using cosine similarity.
@@ -299,7 +299,7 @@ impl ToolCache {
 
         tracing::debug!(
             selected = selected.len(),
-            top_sim = scored.first().map(|s| s.0).unwrap_or(0.0),
+            score = scored.first().map(|s| s.0).unwrap_or(0.0),
             "Smart tool selection"
         );
 
@@ -366,7 +366,7 @@ impl ToolCache {
 
         tracing::debug!(
             returned = results.len(),
-            top_sim = scored.first().map(|s| s.0).unwrap_or(0.0),
+            score = scored.first().map(|s| s.0).unwrap_or(0.0),
             "Pure similarity tool selection"
         );
 
@@ -430,7 +430,7 @@ impl ToolCache {
 
         tracing::debug!(
             returned = scored.len(),
-            top_sim = scored.first().map(|s| s.0).unwrap_or(0.0),
+            score = scored.first().map(|s| s.0).unwrap_or(0.0),
             "Ranked tool selection with scores"
         );
 

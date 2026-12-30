@@ -84,7 +84,7 @@ impl Machine for Live {
             match kill_process_via_service(pid) {
                 Ok(()) => return Ok(Source::Service),
                 Err(e) => {
-                    tracing::warn!("Kill process {pid} via service failed: {e}");
+                    tracing::warn!(pid, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "kill via the service failed");
                     service_refused = Some(e);
                 }
             }

@@ -42,7 +42,7 @@ impl AppState {
                  PRIMARY KEY (app, key)
              );",
         )?;
-        tracing::info!("AppState opened at {path}");
+        tracing::info!("AppState opened");
         Ok(Self {
             inner: Arc::new(Mutex::new(AppStateInner { conn })),
         })
@@ -167,7 +167,7 @@ impl BackgroundJobManager {
                 while let Ok(job) = rx.recv() {
                     let id = job.id.clone();
                     let app = job.app.clone();
-                    tracing::debug!(job_id = %id, app = %app, desc = %job.description, "Running background job");
+                    tracing::debug!(job_id = %id, app = %app, "Running background job");
                     let result = (job.task)();
                     on_complete(id, app, result);
                 }
@@ -179,8 +179,8 @@ impl BackgroundJobManager {
 
     /// Submit a job for background execution.
     pub fn submit(&self, job: BackgroundJob) {
-        if let Err(e) = self.sender.try_send(job) {
-            tracing::warn!("Background job queue full or disconnected: {e}");
+        if self.sender.try_send(job).is_err() {
+            tracing::warn!("Background job queue full or disconnected");
         }
     }
 }

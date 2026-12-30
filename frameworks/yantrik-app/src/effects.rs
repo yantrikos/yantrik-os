@@ -289,7 +289,7 @@ impl<A: App> Effects<A> {
         if !id.is_framework() {
             return false;
         }
-        tracing::warn!(app = A::ID, timer = id.0, "fx.{what} ignored: the timer is the framework's own");
+        tracing::warn!(app = A::ID, timer_id = id.0, kind = what, "an fx call ignored: the timer is the framework's own");
         true
     }
 

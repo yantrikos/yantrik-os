@@ -256,7 +256,7 @@ pub fn tick(ui: &App) {
         let again = key.clone().is_some_and(|key| !TOASTED.with(|t| t.borrow_mut().insert(key)));
         if again {
             TOASTED.with(|t| t.borrow_mut().insert(n.id.clone()));
-            tracing::info!(key = ?key, id = %n.id, "a second card for a meeting stayed in the inbox");
+            tracing::info!(id = %n.id, "a second card for a meeting stayed in the inbox");
             act_retrying(NOTICE_SHOWN, serde_json::json!({ "id": n.id, "shown_as": "inbox" }), TOAST_REPORT_RETRIES);
         } else {
             toast(ui, n);
@@ -549,10 +549,9 @@ pub(crate) fn carry_out(ui: &App, key: &str, opening: Opening, say: Say) {
             }
         }
         Opening::Url { url, host } => {
-            let host2 = host.clone();
             let _ = std::thread::Builder::new().name("yos-notice-url".into()).spawn(move || {
-                if let Err(e) = crate::open_url::open(&url) {
-                    tracing::warn!(host = %host2, error = %e, "a card's link could not be opened");
+                if crate::open_url::open(&url).is_err() {
+                    tracing::warn!("a card's link could not be opened");
                 }
             });
             say(ui, key, &format!("Opened {host} in the browser."));

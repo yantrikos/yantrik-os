@@ -182,7 +182,7 @@ impl ChatProvider for IrcProvider {
             self.send_raw(&format!("JOIN {ch}"))?;
         }
 
-        tracing::info!(nick = %self.nick, channels = ?self.channels, server = %self.server, "IRC connected");
+        tracing::info!("IRC connected");
         self.health = ProviderHealth::Connected;
         Ok(())
     }

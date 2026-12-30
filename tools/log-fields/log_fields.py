@@ -233,7 +233,7 @@ def check_macro(args, allowed):
 
 def check_source(src, allowed):
     """[(line, text of the macro, [reasons])] for the macros of one source that carry unsafe words."""
-    cut = re.search(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+", src)
+    cut = re.search(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{", src)
     if cut:
         src = src[:cut.start()]
     code, ins = blank_comments(src)

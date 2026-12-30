@@ -83,7 +83,7 @@ fn poller_loop(
             true
         }
         Err(e) => {
-            tracing::warn!("Telegram voice disabled: {e}");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Telegram voice disabled");
             false
         }
     };
@@ -94,7 +94,7 @@ fn poller_loop(
     let mut digest_buffer: Vec<String> = Vec::new();
     let mut was_quiet = is_quiet_hours();
 
-    tracing::info!("Telegram poller started (poll_interval={}s)", poll_timeout);
+    tracing::info!(poll_secs = poll_timeout, "Telegram poller started");
 
     loop {
         // Check for shutdown signal
@@ -113,7 +113,7 @@ fn poller_loop(
                 digest_buffer.join("\n\n\u{2500}\u{2500}\u{2500}\n\n")
             );
             if let Err(e) = yantrik_companion::telegram::send_message(&config, &digest) {
-                tracing::warn!(error = %e, "Failed to send Telegram digest");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to send Telegram digest");
             } else {
                 tracing::info!(count, "Telegram daily digest sent");
             }
@@ -131,7 +131,7 @@ fn poller_loop(
                     "Telegram message buffered (quiet hours)"
                 );
             } else if let Err(e) = yantrik_companion::telegram::send_message(&config, &text) {
-                tracing::warn!(error = %e, "Failed to send outbound Telegram message");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to send outbound Telegram message");
             }
         }
 
@@ -259,7 +259,7 @@ fn poller_loop(
 
                     // Send response back to Telegram
                     if let Err(e) = yantrik_companion::telegram::send_message(&config, &response) {
-                        tracing::warn!(error = %e, "Failed to send Telegram response");
+                        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to send Telegram response");
                     }
 
                     // Add assistant response to desktop UI
@@ -286,7 +286,7 @@ fn poller_loop(
                 }
             }
             Err(e) => {
-                tracing::warn!(error = %e, "Telegram getUpdates failed");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Telegram getUpdates failed");
                 // Back off on error
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
@@ -308,7 +308,7 @@ fn handle_voice_message(
     };
 
     tracing::info!(
-        duration = voice.duration,
+        duration_secs = voice.duration,
         message_id = update.message_id,
         "Telegram voice message received"
     );
@@ -339,7 +339,7 @@ fn handle_voice_message(
     let file_path = match yantrik_companion::telegram::get_file(config, &voice.file_id) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!(error = %e, "Failed to get voice file path");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to get voice file path");
             let _ = yantrik_companion::telegram::send_message(
                 config, "(couldn't download your voice message)",
             );
@@ -349,7 +349,7 @@ fn handle_voice_message(
     };
 
     if let Err(e) = yantrik_companion::telegram::download_file(config, &file_path, &ogg_path) {
-        tracing::warn!(error = %e, "Failed to download voice file");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to download voice file");
         let _ = yantrik_companion::telegram::send_message(
             config, "(couldn't download your voice message)",
         );
@@ -364,7 +364,7 @@ fn handle_voice_message(
             samples
         }
         Err(e) => {
-            tracing::warn!(error = %e, "Failed to decode voice OGG");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to decode voice OGG");
             let _ = yantrik_companion::telegram::send_message(
                 config, "(couldn't decode your voice message)",
             );
@@ -394,7 +394,7 @@ fn handle_voice_message(
                 t
             }
             Err(e) => {
-                tracing::warn!(error = %e, "Whisper STT failed");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Whisper STT failed");
                 let _ = yantrik_companion::telegram::send_message(
                     config, "(speech recognition failed)",
                 );
@@ -495,7 +495,7 @@ fn handle_voice_message(
 
     // 7. Send text response
     if let Err(e) = yantrik_companion::telegram::send_message(config, &response) {
-        tracing::warn!(error = %e, "Failed to send text response");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to send text response");
     }
 
     // 8. Generate and send voice response
@@ -505,14 +505,14 @@ fn handle_voice_message(
     match yantrik_companion::audio_convert::text_to_ogg(&response, &reply_ogg, rate, pitch) {
         Ok(()) => {
             if let Err(e) = yantrik_companion::telegram::send_voice(config, &reply_ogg) {
-                tracing::warn!(error = %e, "Failed to send voice reply");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to send voice reply");
             } else {
                 tracing::info!("Voice reply sent");
             }
             let _ = std::fs::remove_file(&reply_ogg);
         }
         Err(e) => {
-            tracing::warn!(error = %e, "TTS failed, text-only response sent");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "TTS failed, text-only response sent");
         }
     }
 

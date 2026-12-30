@@ -133,7 +133,7 @@ impl SubAgent {
                             tracing::warn!(
                                 agent = %self.agent_id,
                                 attempt = attempt + 1,
-                                "Sub-agent LLM error (retrying): {e}"
+                                "Sub-agent LLM error (retrying)"
                             );
                             if attempt < 2 {
                                 std::thread::sleep(std::time::Duration::from_millis(
@@ -283,7 +283,7 @@ pub fn spawn_parallel_agents(
                 let _own = yantrik_ml::asked::adopt(own);
                 let result = match SubAgent::new(task.clone(), agent_id.clone(), llm, config) {
                     Ok(agent) => {
-                        tracing::info!(agent = %agent_id, task = %task, "Sub-agent started");
+                        tracing::info!(agent = %agent_id, len = task.len(), "Sub-agent started");
                         agent.run()
                     }
                     Err(e) => SubAgentResult {

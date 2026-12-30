@@ -50,7 +50,8 @@ fn the_mail_services_account_file_is_never_read_logged_or_written() {
     app.ui(|ui| ui.invoke_sync_emails());
     quiet(&app);
     // The server fails and says the sentinel: the app says so on the screen, and the log must say only of which kind.
-    mail.set("email.list_messages", Err(format!("NO {SENTINEL}")));
+    // `AUTHENTICATIONFAILED` makes the kind `sign-in`, which no other test of this binary logs: the line below is this test's own.
+    mail.set("email.list_messages", Err(format!("NO AUTHENTICATIONFAILED {SENTINEL}")));
     app.ui(|ui| ui.invoke_sync_emails());
     quiet(&app);
     app.run_writes();
@@ -71,7 +72,7 @@ fn the_mail_services_account_file_is_never_read_logged_or_written() {
     assert!(beside.iter().all(|n| n == "email.json" || n == "apps"), "nothing set aside or made beside it: {beside:?}");
     assert!(!paths.imported_record().exists(), "Email names no former file; the old place is not looked at");
     let lines = heard.lines();
-    assert!(lines.iter().any(|l| l.contains("email: a notice was shown")), "the failed sync was not caught, so the log was not heard: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("email: a notice was shown") && l.contains("kind=\"sign-in\"")), "the failed sync was not caught, so the log was not heard: {lines:?}");
     let log = lines.join("\n");
     assert!(!log.contains(SENTINEL), "the password never reaches the log");
     assert!(!log.contains("not in a shape") && !log.contains("not one this app wrote"), "the file is not even looked at");

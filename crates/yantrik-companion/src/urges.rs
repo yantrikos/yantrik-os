@@ -71,7 +71,7 @@ impl UrgeQueue {
                         params![new_urgency, urge_id],
                     )
                     .ok();
-                    tracing::debug!(urge_id, old_urgency, new_urgency, "Boosted pending urge");
+                    tracing::debug!(urge_id, urgency = new_urgency, "Boosted pending urge");
                 } else {
                     // Already delivered — recycle to pending only if enough time passed
                     // (2 hours cooldown prevents re-sending repeatedly)
@@ -100,13 +100,13 @@ impl UrgeQueue {
                         .ok();
                         tracing::info!(
                             urge_id,
-                            hours_since = format!("{hours_since:.1}"),
+                            hours_secs = format!("{:.0}", hours_since * 3600.0),
                             "Recycled delivered urge back to pending"
                         );
                     } else {
                         tracing::debug!(
                             urge_id,
-                            hours_since = format!("{hours_since:.1}"),
+                            hours_secs = format!("{:.0}", hours_since * 3600.0),
                             "Skipping push — delivered too recently"
                         );
                     }

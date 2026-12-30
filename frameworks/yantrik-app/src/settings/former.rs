@@ -56,7 +56,7 @@ pub fn import<T: Settings>(paths: &Paths) -> Imported {
         return Imported::Nothing;
     };
     let Some(former) = paths.former_config_file(name) else {
-        tracing::warn!(app = paths.id(), former = name, "the old settings file named is not one an app may read; it is not looked at");
+        tracing::warn!(app = paths.id(), "the old settings file named is not one an app may read; it is not looked at");
         return Imported::Nothing;
     };
     let new = paths.config_file();
@@ -75,7 +75,7 @@ pub fn import<T: Settings>(paths: &Paths) -> Imported {
         Err(SettingsError::NotOurs) => None,
         Err(e) => {
             // Unreadable now is not a decision; the look is taken again at the next start.
-            tracing::warn!(app = paths.id(), file = %former.display(), error = %e, "the settings from before could not be looked at");
+            tracing::warn!(app = paths.id(), "the settings from before could not be looked at");
             return Imported::Failed(e.to_string());
         }
     };
@@ -86,17 +86,17 @@ pub fn import<T: Settings>(paths: &Paths) -> Imported {
     let outcome = match recognised.map(|(schema, settings)| render_raw(paths.id(), schema, settings)) {
         Some(Ok(rendered)) => match written(rendered) {
             Ok(()) => {
-                tracing::info!(app = paths.id(), from = %former.display(), to = %new.display(), "the settings from before are brought across; the old file is kept as it was");
+                tracing::info!(app = paths.id(), "the settings from before are brought across; the old file is kept as it was");
                 Imported::Copied
             }
             Err(e) => {
-                tracing::warn!(app = paths.id(), from = %former.display(), to = %new.display(), error = %e, "the settings from before could not be brought across; the old file is as it was");
+                tracing::warn!(app = paths.id(), "the settings from before could not be brought across; the old file is as it was");
                 return Imported::Failed(e.to_string());
             }
         },
         Some(Err(e)) => return Imported::Failed(e.to_string()),
         None => {
-            tracing::warn!(app = paths.id(), file = %former.display(), "the file at the old settings place is not this app's; it is left as it is, unread, and not looked at again");
+            tracing::warn!(app = paths.id(), "the file at the old settings place is not this app's; it is left as it is, unread, and not looked at again");
             Imported::NotOurs
         }
     };
@@ -109,8 +109,8 @@ fn record(paths: &Paths, former: &Path, taken: bool) {
     let record = paths.imported_record();
     let said = serde_json::json!({ "from": former.display().to_string(), "taken": taken });
     let recorded = record.parent().map_or(Ok(()), private_dir).and_then(|()| write_atomically(&record, said.to_string().as_bytes()));
-    if let Err(e) = recorded {
-        tracing::warn!(app = paths.id(), file = %record.display(), error = %e, "the look at the old settings could not be recorded");
+    if let Err(_e) = recorded {
+        tracing::warn!(app = paths.id(), "the look at the old settings could not be recorded");
     }
 }
 

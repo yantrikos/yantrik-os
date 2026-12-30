@@ -86,14 +86,14 @@ impl State {
 /// Watch the seat until the Wayland connection ends. Without a compositor that offers idle
 /// notifications, say so once: auto-lock cannot fire on this session.
 pub fn run_idle_monitor(tx: Sender<SystemEvent>) {
-    let why = match watch(tx.clone()) {
+    let _why = match watch(tx.clone()) {
         Ok(()) => "the watch ended".to_string(),
         Err(why) => why,
     };
     WATCHING.store(false, Ordering::SeqCst);
     // Not left "away" forever by a watch that stopped mid-absence.
     let _ = tx.send(SystemEvent::UserResumed);
-    tracing::warn!(%why, "No idle signal from the compositor; auto-lock cannot fire (#412)");
+    tracing::warn!("No idle signal from the compositor; auto-lock cannot fire (#412)");
 }
 
 fn watch(tx: Sender<SystemEvent>) -> Result<(), String> {
@@ -117,7 +117,7 @@ fn watch(tx: Sender<SystemEvent>) -> Result<(), String> {
         .roundtrip(&mut state)
         .map_err(|e| format!("the compositor refused the idle notifications: {e}"))?;
     WATCHING.store(true, Ordering::SeqCst);
-    tracing::info!(thresholds = ?THRESHOLDS, "Watching the seat for the person (ext-idle-notify-v1)");
+    tracing::info!(count = THRESHOLDS.len(), "Watching the seat for the person (ext-idle-notify-v1)");
     loop {
         queue
             .blocking_dispatch(&mut state)

@@ -62,8 +62,8 @@ fn refresh_hibernate(weak: slint::Weak<App>) {
 /// passwordless sudo for everything (#397).
 fn request(verb: Verb) {
     std::thread::spawn(move || {
-        if let Err(why) = control_power::run(verb) {
-            tracing::warn!(?verb, error = %why, "the power action was refused");
+        if control_power::run(verb).is_err() {
+            tracing::warn!("the power action was refused");
         }
     });
 }

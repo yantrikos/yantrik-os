@@ -83,7 +83,6 @@ impl Tool for SpawnAgentsTool {
 
         tracing::info!(
             count = tasks.len(),
-            tasks = ?tasks,
             "Spawning parallel sub-agents"
         );
 

@@ -165,7 +165,7 @@ fn run_once(program: &Path, seat: &Seat) {
     set_record(start_time(pid).map(|started| Record { pid, started }));
     let ended = child.wait();
     clear_record_of(pid);
-    tracing::info!(?ended, "the Mind desk ended");
+    tracing::info!(ended_kind = ?ended, "the Mind desk ended");
 }
 
 #[cfg(test)]

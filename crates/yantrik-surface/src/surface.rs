@@ -212,9 +212,8 @@ impl Surface {
         let address = self.address();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         tracing::info!(
-            address = %address,
             app = %self.app_id(),
-            actions = self.registry.action_count(),
+            action_count = self.registry.action_count(),
             "Surface listening (app.describe / app.act)"
         );
         runtime.block_on(RpcServer::new(&address).serve(Arc::new(self)))

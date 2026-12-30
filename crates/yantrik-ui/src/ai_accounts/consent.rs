@@ -96,7 +96,7 @@ pub fn set(path: &Path, account: &str, sharing: Sharing) -> Result<(), String> {
     change(path, |c| {
         c.sharing.insert(account.to_string(), sharing);
     })?;
-    tracing::info!(account, sharing = sharing.as_str(), "private context for an account");
+    tracing::info!(mode = sharing.as_str(), "private context for an account");
     Ok(())
 }
 

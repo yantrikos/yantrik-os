@@ -140,8 +140,8 @@ pub fn load_or_make_sized(root: &Path, path: &Path, max_w: u32, max_h: u32) -> R
         Source::Blend => cut_blend(path, max_w, max_h)?,
     };
     // A cache that cannot be written is a slower desktop, not a missing picture.
-    if let Err(e) = keep(&cached, &thumb) {
-        tracing::debug!(error = %e, "A thumbnail could not be cached");
+    if keep(&cached, &thumb).is_err() {
+        tracing::debug!("A thumbnail could not be cached");
     }
     Ok(thumb)
 }

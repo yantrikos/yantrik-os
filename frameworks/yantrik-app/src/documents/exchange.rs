@@ -191,8 +191,8 @@ fn replace_by(
                             let _ = std::fs::remove_file(&temp);
                         }
                         _ => {
-                            let kept = keep_aside(&temp, path)?;
-                            tracing::warn!(file = %path.display(), kept = %kept.display(), "a file that arrived at the path as it was put back is kept beside it, unread");
+                            let _kept = keep_aside(&temp, path)?;
+                            tracing::warn!("a file that arrived at the path as it was put back is kept beside it, unread");
                         }
                     }
                     Guarded::Refused

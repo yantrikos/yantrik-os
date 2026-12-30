@@ -459,8 +459,8 @@ fn row_refusal(
 /// was started is logged, never shown — it is long, and the row is already streaming its output.
 fn report(ui: &App, id: &str, outcome: Result<String, String>) {
     match outcome {
-        Ok(command) => {
-            tracing::info!(harness = %id, command = %command, "started a harness job");
+        Ok(_) => {
+            tracing::info!(harness = %id, "started a harness job");
             ui.set_harness_error("".into());
         }
         Err(e) => ui.set_harness_error(format!("{id}: {e}").into()),
@@ -510,11 +510,11 @@ fn hand_over(host: &Host, chosen: &str, default: &str, default_proven: bool) -> 
     }
     match host.set_active(want) {
         Ok(()) => {
-            tracing::info!(harness = %want, by_default, "Answering again with the preferred mind");
+            tracing::info!(harness = %want, "Answering again with the preferred mind");
             Some(if by_default { Handover::ByDefault } else { Handover::Chosen })
         }
-        Err(e) => {
-            tracing::warn!(harness = %want, error = %e, "Could not restore the preferred mind");
+        Err(_) => {
+            tracing::warn!(harness = %want, "Could not restore the preferred mind");
             None
         }
     }
@@ -724,8 +724,8 @@ fn serve_socket(host: Host, ui: slint::Weak<App>) {
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
-                Err(e) => {
-                    tracing::warn!(error = %e, "No runtime; nothing can attach as a mind");
+                Err(_) => {
+                    tracing::warn!("No runtime; nothing can attach as a mind");
                     return;
                 }
             };
@@ -735,8 +735,8 @@ fn serve_socket(host: Host, ui: slint::Weak<App>) {
                 let notice = held_notice(std::path::Path::new(&address));
                 if notice != said {
                     match &notice {
-                        Some(n) => tracing::warn!(address = %address, "{n}; looking again every {}s", HELD_RETRY.as_secs()),
-                        None if said.is_some() => tracing::info!(address = %address, "Harness socket is free again; taking it"),
+                        Some(_) => tracing::warn!("The harness socket is held; looking again every {}s", HELD_RETRY.as_secs()),
+                        None if said.is_some() => tracing::info!("Harness socket is free again; taking it"),
                         None => {}
                     }
                     let shown = notice.clone().unwrap_or_default();
@@ -747,17 +747,17 @@ fn serve_socket(host: Host, ui: slint::Weak<App>) {
                     std::thread::sleep(HELD_RETRY);
                     continue;
                 }
-                tracing::info!(address = %address, "Harness socket listening (attach to answer)");
+                tracing::info!("Harness socket listening (attach to answer)");
                 let server = yantrik_ipc_transport::server::RpcServer::new(&address);
                 let service = HarnessService::new(host.clone());
                 let served = runtime.block_on(server.serve(Arc::new(service)));
                 match served {
                     // Taken between the look and the bind: say so and look again.
                     Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-                    Err(e) => {
+                    Err(_) => {
                         // Not fatal: a shell whose harness socket died still has its companion,
                         // and taking the desktop down over it would be the worse outcome.
-                        tracing::warn!(error = %e, "Harness socket stopped; only built-in minds remain");
+                        tracing::warn!("Harness socket stopped; only built-in minds remain");
                         return;
                     }
                     Ok(()) => return,

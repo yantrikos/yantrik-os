@@ -83,7 +83,7 @@ impl Ticket {
             while s.next < self.number {
                 let now = Instant::now();
                 if now >= deadline {
-                    tracing::warn!(ticket = self.number, waiting_on = s.next, "a command to mpv went ahead of one that never finished");
+                    tracing::warn!(id = self.number, waiting_id = s.next, "a command to mpv went ahead of one that never finished");
                     break;
                 }
                 s = self.lane.turned.wait_timeout(s, deadline - now).unwrap_or_else(|p| p.into_inner()).0;

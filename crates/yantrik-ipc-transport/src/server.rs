@@ -60,13 +60,13 @@ pub fn socket_dir() -> std::path::PathBuf {
             }
         }
         if !dir.is_dir() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                tracing::debug!(dir = %dir.display(), error = %e, "socket dir candidate: cannot create");
+            if std::fs::create_dir_all(dir).is_err() {
+                tracing::debug!(dir = %dir.display(), "socket dir candidate: cannot create");
                 continue;
             }
         }
-        if let Err(e) = harden(dir) {
-            tracing::debug!(dir = %dir.display(), error = %e, "socket dir candidate: cannot harden");
+        if harden(dir).is_err() {
+            tracing::debug!(dir = %dir.display(), "socket dir candidate: cannot harden");
             continue;
         }
         tracing::debug!(dir = %dir.display(), "socket dir chosen");
@@ -130,10 +130,9 @@ fn harden(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn private_socket_file(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+    if std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).is_err() {
         tracing::warn!(
             socket = %path.display(),
-            error = %e,
             "could not take the group and world bits off this socket; it stays at the umask \
              default. The directory's 0700 is still what keeps other users out."
         );
@@ -340,7 +339,7 @@ impl RpcServer {
                         let handler = crate::door_methods::hold_to(methods, handler.clone());
                         tokio::spawn(serve_door(door_listener, handler, crate::mind_door::is_mind));
                     }
-                    Err(e) => tracing::warn!(door = %door_path.display(), error = %e, "the mind door could not be opened; minds cannot reach this service"),
+                    Err(_) => tracing::warn!(door = %door_path.display(), "the mind door could not be opened; minds cannot reach this service"),
                 }
             }
         }
@@ -350,8 +349,8 @@ impl RpcServer {
             // moment, and ending this loop would end the service for the person.
             let stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
-                Err(e) => {
-                    tracing::warn!(error = %e, service = handler.service_id(), "accept failed; retrying");
+                Err(_) => {
+                    tracing::warn!(service = handler.service_id(), "accept failed; retrying");
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     continue;
                 }
@@ -460,7 +459,7 @@ async fn handle_connection<R, W>(
 
         let response = match serde_json::from_str::<RpcRequest>(&line) {
             Ok(req) => {
-                tracing::debug!(method = %req.method, peer = ?peer, "RPC request");
+                tracing::debug!(kind = %req.method, pid = peer.map(|p| p.pid).unwrap_or(0), "RPC request");
                 // Handlers are synchronous and may hold a call for as long as it takes — the
                 // companion's `ask` runs for ninety seconds. Run on a runtime worker, that call
                 // also held the I/O driver whenever its worker was the last to poll it: the other
@@ -471,14 +470,14 @@ async fn handle_connection<R, W>(
                 let id = req.id.clone();
                 match tokio::task::spawn_blocking(move || dispatch(&handler, req, peer)).await {
                     Ok(response) => response,
-                    Err(e) => {
-                        tracing::error!(error = %e, "RPC handler panicked");
+                    Err(_) => {
+                        tracing::error!("RPC handler panicked");
                         RpcResponse::error(id, RPC_INTERNAL_ERROR, "the service failed while answering".into())
                     }
                 }
             }
             Err(e) => {
-                tracing::warn!(error = %e, "Failed to parse RPC request");
+                tracing::warn!(len = line.len(), "Failed to parse RPC request");
                 RpcResponse::error(
                     serde_json::Value::Null,
                     RPC_PARSE_ERROR,
@@ -589,8 +588,8 @@ async fn serve_door(listener: tokio::net::UnixListener, handler: Arc<dyn Service
         let Ok(slot) = slots.clone().acquire_owned().await else { return };
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
-            Err(e) => {
-                tracing::warn!(error = %e, service = handler.service_id(), "accept at the mind door failed; retrying");
+            Err(_) => {
+                tracing::warn!(service = handler.service_id(), "accept at the mind door failed; retrying");
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 continue;
             }
@@ -606,7 +605,7 @@ async fn serve_door(listener: tokio::net::UnixListener, handler: Arc<dyn Service
                 });
             }
             other => {
-                tracing::warn!(uid = other.map(|p| p.uid), service = handler.service_id(), "refused a caller at the mind door that is not the mind account");
+                tracing::warn!(user_id = other.map(|p| p.uid), service = handler.service_id(), "refused a caller at the mind door that is not the mind account");
             }
         }
     }

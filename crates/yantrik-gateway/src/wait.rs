@@ -64,7 +64,7 @@ impl Gateway {
             times += 1;
             call.waited_ms = (named + PAD * times).as_millis() as u64;
             call.refused();
-            tracing::info!(account = %target.account, seconds = d.as_secs(), wait = times, "the provider named a wait on a 429; waiting it out");
+            tracing::info!(seconds = d.as_secs(), wait_count = times, "the provider named a wait on a 429; waiting it out");
             // Shown to the person while it lasts; gone when this turn of the loop ends, however.
             let _shown = self.holds.show_wait(call, &target.provider, d + PAD, crate::waiting::Why::Named);
             self.upstream.wait(d + PAD);

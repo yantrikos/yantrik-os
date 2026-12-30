@@ -142,7 +142,7 @@ impl Pick {
         self.commit(|| {
             if let Some(plan) = plan {
                 provider_handoff::apply(&super::home(), &plan).map_err(|e| {
-                    tracing::warn!(error=%e, "mind did not take the chosen model");
+                    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "mind did not take the chosen model");
                     format!("{} could not switch. Check that it is running and try again.", self.name)
                 })?;
             }

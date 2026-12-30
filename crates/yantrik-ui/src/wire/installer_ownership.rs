@@ -76,11 +76,11 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
                 give_perception_back(mount_dir);
                 return Ok(None);
             }
-            Ok(found) => tracing::warn!(left_open = %found, "the updater left part of /opt/yantrik open; locking it down"),
-            Err(e) => tracing::warn!(error = %e, "could not check /opt/yantrik after the updater; locking it down"),
+            Ok(_) => tracing::warn!("the updater left part of /opt/yantrik open; locking it down"),
+            Err(_) => tracing::warn!("could not check /opt/yantrik after the updater; locking it down"),
         }
-    } else if let Err(e) = &migrated {
-        tracing::error!(error = %e, "yantrik-update migrate-ownership failed on the target; locking /opt/yantrik down");
+    } else if migrated.is_err() {
+        tracing::error!("yantrik-update migrate-ownership failed on the target; locking /opt/yantrik down");
     }
 
     run_all(mount_dir, &lockdown_commands(owner, Found::read(mount_dir)))
@@ -110,8 +110,8 @@ pub(super) fn secure_target(mount_dir: &str, owner: &str) -> Result<Option<Strin
 fn give_perception_back(mount_dir: &str) {
     let args: Vec<String> = perception_grant();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if let Err(e) = chroot_cmd(mount_dir, &args) {
-        tracing::warn!(error = %e, "perception-service has no capabilities on the installed system; it will watch with PSI only");
+    if chroot_cmd(mount_dir, &args).is_err() {
+        tracing::warn!("perception-service has no capabilities on the installed system; it will watch with PSI only");
     }
 }
 

@@ -28,11 +28,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // window is behind it: from the Editor, the Apps button opened a launcher nobody
             // could see (#219). Bring the shell forward; when the compositor will not, say so
             // where a launcher that never appeared can be traced.
-            if let Err(why) = crate::windows::raise_shell() {
-                tracing::warn!(%why, "The launcher opened, but the shell could not be brought in front of the window over it");
+            if crate::windows::raise_shell().is_err() {
+                tracing::warn!("The launcher opened, but the shell could not be brought in front of the window over it");
             }
             let count = catalogue.refresh();
-            tracing::debug!(apps = count, "rescanned installed apps for the launcher");
+            tracing::debug!(count, "rescanned installed apps for the launcher");
             if let Some(ui) = weak.upgrade() {
                 // The search field is recreated on open, empty; the query and Running go with it.
                 super::launcher::reset(&ui);
@@ -100,8 +100,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let running = ui_weak
             .upgrade()
             .is_some_and(|ui| ui.get_grid_running().iter().any(|b| b.app_id == app_id));
-        if let Some(entry) = installed.iter().find(|e| e.app_id == app_id_str) {
-            tracing::info!(app = %entry.name, exec = %entry.exec, "Launching app from grid");
+        if installed.iter().find(|e| e.app_id == app_id_str).is_some() {
+            tracing::info!(app = %entry.name, "Launching app from grid");
             if let Some(ui) = ui_weak.upgrade() {
                 ui.invoke_launch_app(app_id);
             }

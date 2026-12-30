@@ -102,7 +102,7 @@ impl Lane {
     /// flight releases nothing: the one in flight is still talking to the service.
     pub fn landed(&mut self, change: Change) -> Option<Next> {
         if self.in_flight != Some(change) {
-            tracing::debug!(?change, in_flight = ?self.in_flight, "a landing for a change not in flight");
+            tracing::debug!(kind = ?change, state = ?self.in_flight, "a landing for a change not in flight");
             return None;
         }
         self.in_flight = None;

@@ -119,7 +119,7 @@ impl Tool for GetWeatherTool {
             return refusal;
         }
         // The switch's first yes in this run is logged with the line `describe shell` shows.
-        let on = location_consent::allowed_noting(|line| tracing::warn!("{line}"));
+        let on = location_consent::allowed_noting(|_line| tracing::warn!("location was switched on for this run"));
         let location = match resolve(location.trim(), location_consent::env_forbids(), on, ask_the_person) {
             Place::Fetch(place) => place,
             Place::Say(words) => return words,

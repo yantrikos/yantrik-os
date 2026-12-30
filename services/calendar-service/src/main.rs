@@ -179,7 +179,7 @@ impl ServiceHandler for CalendarHandler {
                 tracing::info!(
                     id = %event.id,
                     remote_id = %p.remote_id,
-                    known,
+                    state = known,
                     "Stored event from a remote calendar"
                 );
                 Ok(serde_json::to_value(event).unwrap())

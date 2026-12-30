@@ -145,7 +145,7 @@ impl ChatProvider for SignalProvider {
             }
         }
 
-        tracing::info!(account = %self.account, "Signal daemon started");
+        tracing::info!("Signal daemon started");
         self.health = ProviderHealth::Connected;
         Ok(())
     }

@@ -53,8 +53,8 @@ pub fn gather(meeting: &Meeting, sources: &Sources<'_>, own: &Own, now: i64) -> 
         }
         match run() {
             Ok(rows) => rows,
-            Err(why) => {
-                tracing::debug!(source, error = %why, "meeting brief: a source did not answer");
+            Err(_why) => {
+                tracing::debug!(kind = source, "meeting brief: a source did not answer");
                 complete = false;
                 Vec::new()
             }

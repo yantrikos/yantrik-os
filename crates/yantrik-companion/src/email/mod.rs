@@ -43,7 +43,7 @@ pub fn ensure_fresh_token(account: &mut EmailAccountConfig, config_path: Option<
         return Err("OAuth2 token expired and no refresh token available".to_string());
     }
 
-    tracing::info!("Refreshing OAuth2 access token for {}", account.email);
+    tracing::info!("Refreshing OAuth2 access token");
 
     let body = format!(
         "refresh_token={}&client_id={}&client_secret={}&grant_type=refresh_token",
@@ -69,17 +69,17 @@ pub fn ensure_fresh_token(account: &mut EmailAccountConfig, config_path: Option<
 
     // Persist refreshed token to config file
     if let Some(path) = config_path {
-        if let Err(e) = update_config_token(
+        if let Err(_e) = update_config_token(
             path,
             &account.email,
             account.oauth_access_token.as_deref().unwrap_or(""),
             account.oauth_token_expiry.unwrap_or(0.0),
         ) {
-            tracing::warn!("Failed to persist refreshed token: {}", e);
+            tracing::warn!("Failed to persist refreshed token");
         }
     }
 
-    tracing::info!("OAuth2 token refreshed for {}, expires in {}s", account.email, expires_in);
+    tracing::info!(expires_in_secs = expires_in, "OAuth2 token refreshed");
     Ok(())
 }
 

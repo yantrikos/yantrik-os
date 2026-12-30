@@ -97,7 +97,7 @@ pub fn plan_or_direct(
     // Quick bypass for very short queries (greetings, single words)
     let word_count = user_text.split_whitespace().count();
     if word_count <= 3 {
-        tracing::info!(words = word_count, "QueryPlanner: short query → direct");
+        tracing::info!(word_count, "QueryPlanner: short query → direct");
         return PlanDecision::Direct;
     }
 
@@ -115,8 +115,8 @@ pub fn plan_or_direct(
 
     let response = match llm.chat(&messages, &gen_config, None) {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("QueryPlanner LLM call failed: {e} → falling back to direct");
+        Err(_e) => {
+            tracing::warn!("QueryPlanner LLM call failed → falling back to direct");
             return PlanDecision::Direct;
         }
     };
@@ -125,10 +125,9 @@ pub fn plan_or_direct(
     let text = response.text.trim();
     let parsed: PlannerOutput = match serde_json::from_str(text) {
         Ok(p) => p,
-        Err(e) => {
+        Err(_e) => {
             tracing::warn!(
-                raw = text,
-                err = %e,
+                len = text.len(),
                 "QueryPlanner: invalid JSON → falling back to direct"
             );
             return PlanDecision::Direct;
@@ -195,7 +194,7 @@ pub fn plan_or_direct(
 
     tracing::info!(
         steps = recipe_steps.len(),
-        tools = ?tool_names,
+        tool_count = tool_names.len(),
         "QueryPlanner: recipe mode — {} tool steps + synthesis",
         step_count
     );

@@ -86,15 +86,14 @@ fn main() {
     yantrik_service_sdk::init_tracing("notifications");
 
     let store = Arc::new(store::Store::open(store::default_path()));
-    if let Some(notice) = store.load_notice() {
-        tracing::warn!("{notice}");
+    if let Some(_notice) = store.load_notice() {
+        tracing::warn!("the notification store had a notice when it opened");
     }
     let (showing, held) = store.held();
     tracing::info!(
-        path = %store.path().display(),
-        showing,
-        held,
-        revision = store.revision(),
+        showing_count = showing,
+        held_count = held,
+        revision_id = store.revision(),
         "notification store opened"
     );
 
@@ -202,14 +201,14 @@ impl NotificationsHandler {
                     if sender.desktop {
                         return Ok(self.store.add_notice(post, &home_dir()));
                     }
-                    tracing::warn!(sender = %who.line(), "a notice from a caller that is not the desktop; stored as a plain notification");
+                    tracing::warn!(pid = who.pid(), "a notice from a caller that is not the desktop; stored as a plain notification");
                 }
                 let stored = self.store.add_from(AddRequest { app, ..request }, Some(sender));
                 tracing::info!(
                     id = %stored.id,
                     app = %stored.app,
                     urgency = stored.urgency.as_str(),
-                    sender = %who.line(),
+                    pid = who.pid(),
                     "notification stored"
                 );
                 Ok(serde_json::to_value(stored).unwrap_or_default())
@@ -311,7 +310,7 @@ impl NotificationsHandler {
                 self.desktop_only(method, peer)?;
                 let harness = required_str(&params, "harness")?;
                 let forgotten = self.store.unbind(&harness).map_err(bad_request)?;
-                tracing::info!(harness = %harness, forgotten, "the person forgot a harness id's binding");
+                tracing::info!(harness = %harness, state = forgotten, "the person forgot a harness id's binding");
                 Ok(serde_json::json!({ "forgotten": forgotten }))
             }
 
@@ -491,7 +490,7 @@ fn notify(store: &store::Store, args: &serde_json::Value) -> Result<serde_json::
     tracing::info!(
         id = %stored.id,
         app = %stored.app,
-        sender = %who.line(),
+        pid = who.pid(),
         "notification stored by `notify`"
     );
     // The caller is told what it was filed under and what was recorded about it, so a mind that

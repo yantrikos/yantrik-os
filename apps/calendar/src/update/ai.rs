@@ -32,7 +32,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 m.ai.card = Some(match answer {
                     Ok(text) => answer_card(&m.ai.day, text),
                     Err(e) => {
-                        tracing::warn!(error = %e, "Companion call failed");
+                        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Companion call failed");
                         unanswered(&e)
                     }
                 });
@@ -55,7 +55,7 @@ fn rail_command(m: &mut Model, command: RailCommand, fx: &mut Fx) -> Result<(), 
             if suggestion == EXPLAIN {
                 m.ai.working = false;
                 if let Err(e) = &answer {
-                    tracing::warn!(error = %e, "Companion call failed");
+                    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Companion call failed");
                 }
                 fx.changed(PART_AI);
             }

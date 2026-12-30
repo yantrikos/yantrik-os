@@ -638,8 +638,8 @@ impl EventLog {
 
         let tx = match self.conn.transaction() {
             Ok(tx) => tx,
-            Err(e) => {
-                tracing::warn!("EventLog: failed to start transaction: {e}");
+            Err(_) => {
+                tracing::warn!("EventLog: failed to start transaction");
                 self.buffer.clear();
                 return;
             }
@@ -650,7 +650,7 @@ impl EventLog {
             let summary = event.summary();
             let parent = event.parent_trace.map(|t| t.as_u64() as i64);
 
-            if let Err(e) = tx.execute(
+            if let Err(_e) = tx.execute(
                 "INSERT INTO event_log (trace_id, parent_trace_id, event_type, source, timestamp, payload, summary)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params![
@@ -663,12 +663,12 @@ impl EventLog {
                     summary,
                 ],
             ) {
-                tracing::warn!("EventLog: failed to insert event: {e}");
+                tracing::warn!("EventLog: failed to insert event");
             }
         }
 
-        if let Err(e) = tx.commit() {
-            tracing::warn!("EventLog: failed to commit: {e}");
+        if tx.commit().is_err() {
+            tracing::warn!("EventLog: failed to commit");
         }
     }
 
@@ -847,7 +847,7 @@ impl EventLog {
             .unwrap_or(0);
 
         if deleted > 0 {
-            tracing::info!(deleted, "EventLog: compacted old events");
+            tracing::info!(deleted_count = deleted, "EventLog: compacted old events");
         }
     }
 

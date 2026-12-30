@@ -328,7 +328,7 @@ pub fn cancel(ui: &App) -> serde_json::Value {
                 let origin = origin.clone();
                 spawn("yos-switch-back", move || {
                     if !activate_origin(&origin) {
-                        tracing::warn!(window = %origin.title, "the switcher could not give that window back; it may have closed");
+                        tracing::warn!("the switcher could not give that window back; it may have closed");
                     }
                 });
             }
@@ -415,7 +415,7 @@ fn switch_to(weak: &Weak<App>, chosen: &Cell) -> Result<serde_json::Value, Strin
         left.unwrap_or(0)
     };
     republish(weak);
-    tracing::warn!(window = %chosen.title, "the switcher could not bring that window forward; it may have closed");
+    tracing::warn!("the switcher could not bring that window forward; it may have closed");
     Err(format!(
         "`{}` is no longer there and was taken off the card ({left} window{} left); choose another or put the switcher away",
         chosen.title,
@@ -464,14 +464,14 @@ pub fn wire(ui: &App) {
             if let Err(why) = crate::card_watch::hold_windows("switcher_commit") {
                 lock().take();
                 publish(&ui, None);
-                tracing::warn!(%why, "the switcher did not switch");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the switcher did not switch");
                 return;
             }
         }
         let weak = ui.as_weak();
         spawn("yos-switch", move || {
             if let Err(why) = switch_to(&weak, &chosen) {
-                tracing::warn!(%why, "the switcher did not switch");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the switcher did not switch");
             }
         });
     });

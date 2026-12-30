@@ -191,7 +191,7 @@ impl Store {
     /// [`Store::add_os_notice_at`] and from nowhere else, whoever is on the socket.
     pub fn add_notice(&self, post: NoticePost, home: &std::path::Path) -> serde_json::Value {
         if post.harness.id == notice::OS_HARNESS {
-            tracing::warn!(uid = ?post.harness.uid, program = %post.harness.program, "a notice posted under the desktop's own harness id; refused");
+            tracing::warn!(id = ?post.harness.uid, "a notice posted under the desktop's own harness id; refused");
             return answer::refused(&format!("`{}` is the id the desktop files its own notices under", notice::OS_HARNESS));
         }
         self.store_notice(post, home, false, Utc::now())
@@ -290,7 +290,7 @@ impl Store {
         // Before anything is said about what this id already holds.
         let reserved = self.reserved();
         if let Err(why) = check_binding(&mut state, &reserved, &harness.id, harness.uid, &harness.program, true) {
-            tracing::warn!(harness = %harness.id, uid = ?harness.uid, program = %harness.program, "a notice under a harness id bound to another program");
+            tracing::warn!(harness = %harness.id, id = ?harness.uid, "a notice under a harness id bound to another program");
             return answer::refused(&why);
         }
         let mine = |n: &Notification, id: &str| n.notice.as_ref().is_some_and(|x| x.harness.id == harness.id && x.notice_id == id);
@@ -465,7 +465,7 @@ impl Store {
             }
             return answer::retry(notice::RETRY_UNAVAILABLE_SECS, &format!("the store could not be written: {e}"));
         }
-        tracing::info!(id, notice = %checked.notice_id, app = %app, "notice stored");
+        tracing::info!(id, notice_id = %checked.notice_id, app = %app, "notice stored");
         let mut reply = answer::stored(&checked.notice_id, false, &checked.clamped);
         reply["id"] = id.to_string().into();
         reply
@@ -570,10 +570,10 @@ impl Store {
             let snapshot = snapshot(&mut state);
             let pending = Self::pending(&state, harness);
             drop(state);
-            if let Err(e) = self.persist(&snapshot) {
+            if let Err(_e) = self.persist(&snapshot) {
                 // The cursor is not on disk, so what was acknowledged may come again after a
                 // restart: at least once, never lost.
-                tracing::warn!(harness, error = %e, "the feedback cursor could not be written");
+                tracing::warn!(harness, "the feedback cursor could not be written");
             }
             return Ok(pending);
         }

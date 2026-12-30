@@ -129,7 +129,7 @@ pub fn run<A: App>() -> ExitCode {
     // the person's display (#978). An agent reaches the app through the service start instead.
     let service = boot.service;
     if let Some(said) = start_refusal::<A>(&boot) {
-        tracing::warn!(app = A::ID, "{said}");
+        tracing::warn!(app = A::ID, "the start was refused");
         eprintln!("{said}");
         return ExitCode::from(1);
     }
@@ -148,7 +148,7 @@ pub fn run<A: App>() -> ExitCode {
         }
         match launch::hand_over(&instance, &boot.launch) {
             Presented::Unanswered(why) => {
-                tracing::warn!(app = A::ID, "the running copy did not answer the hand-over: {why}");
+                tracing::warn!(app = A::ID, kind = yantrik_ipc_transport::service_kind(&why), "the running copy did not answer the hand-over");
                 *unanswered.borrow_mut() = Presented::Unanswered(why).sentence(A::ID);
                 Held::OwnerGone
             }
@@ -156,7 +156,14 @@ pub fn run<A: App>() -> ExitCode {
                 match answered.sentence(A::ID) {
                     None => tracing::info!(app = A::ID, "Already running; handed the launch to it"),
                     Some(said) => {
-                        tracing::warn!(app = A::ID, answer = ?answered, "{said}");
+                        tracing::warn!(
+                            app = A::ID,
+                            kind = match &answered {
+                                Presented::Refused(why) => yantrik_ipc_transport::service_kind(why),
+                                _ => "other",
+                            },
+                            "the running copy did not take the hand-over"
+                        );
                         eprintln!("{said}");
                     }
                 }
@@ -173,7 +180,7 @@ pub fn run<A: App>() -> ExitCode {
     };
 
     if let crate::settings::Health::Recovery(e) = &boot.settings_health {
-        tracing::warn!(app = A::ID, "{e}; running on the defaults");
+        tracing::warn!(app = A::ID, "the settings could not be used; running on the defaults");
         problems::record_failure(A::ID, "settings", &e.to_string());
     }
     let model = match A::model(&boot) {
@@ -259,8 +266,8 @@ pub fn run<A: App>() -> ExitCode {
             });
             // A logout or a shutdown (SIGTERM, SIGHUP) asks the app, so it can save, rather than
             // killing it (`quit`). Without the handler the signals keep their default.
-            if let Err(e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {
-                tracing::warn!(app = A::ID, "SIGTERM and SIGHUP will end the app unasked: {e}");
+            if let Err(_e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {
+                tracing::warn!(app = A::ID, "SIGTERM and SIGHUP will end the app unasked");
             }
             drain_on_ui_thread();
         })
@@ -328,7 +335,7 @@ fn startup_failed(id: &str, what: &str, sentence: &str) -> ExitCode {
 /// as the framework's own hand-over above: logged at info, exit 0, nothing filed.
 fn model_declined(id: &str, declined: &Startup, records: &Path) -> ExitCode {
     if declined.is_handed_over() {
-        tracing::info!(app = id, "{}", declined.sentence);
+        tracing::info!(app = id, "the app was already running; the start was handed over");
         return ExitCode::SUCCESS;
     }
     failed_into(records, id, "model", &declined.sentence)
@@ -336,7 +343,7 @@ fn model_declined(id: &str, declined: &Startup, records: &Path) -> ExitCode {
 
 fn failed_into(records: &Path, id: &str, what: &str, sentence: &str) -> ExitCode {
     eprintln!("{id}: {sentence}");
-    tracing::error!(app = id, what, "{sentence}");
+    tracing::error!(app = id, kind = what, "the start failed");
     problems::record_failure_in(records, id, what, sentence);
     ExitCode::from(1)
 }

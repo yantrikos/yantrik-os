@@ -516,7 +516,7 @@ fn pick_up_resumed(ui: &App, streams: &crate::streaming::Streams) {
             continue;
         }
         let lens = feed::main_agent(&host.active_id()) == r.agent;
-        tracing::info!(agent = %r.agent, lens, "A harness picked a turn back up after the restart");
+        tracing::info!(agent = %r.agent, "A harness picked a turn back up after the restart");
         let mind = feed::meta_for(&r.agent).mind;
         if let Some(answer) = feed::resumed(r.agent, &r.prompt, r.answer, lens) {
             crate::wire::chat::resume_in_lens(&ui.as_weak(), &mind, &r.prompt, answer, false, streams);
@@ -1679,8 +1679,8 @@ pub fn answer_question(agent: &str, request: &str, answer: &str, pressed: bool) 
         Ok(()) => {
             agents::store().question_answered(&id, request, answer);
         }
-        Err(why) => {
-            tracing::info!(agent = %id.0, request, why = %why, "a question's answer was refused; its card closes");
+        Err(_) => {
+            tracing::info!(agent = %id.0, "a question's answer was refused; its card closes");
             agents::store().question_closed(&id, request, crate::agents::model::Question::STOPPED_ASKING);
         }
     }

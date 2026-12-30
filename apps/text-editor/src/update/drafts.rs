@@ -186,7 +186,7 @@ fn archive_when_done(m: &mut Model, fx: &mut Effects<TextEditor>) {
 /// lane's drafts all the same, so the next start opens each once.
 pub fn legacy_archived(m: &mut Model, result: Result<(), String>) {
     m.legacy = Legacy::Done;
-    if let Err(why) = result {
-        tracing::warn!(error = %why, "the old recovery file could not be set aside; it is left as it was");
+    if let Err(_why) = result {
+        tracing::warn!("the old recovery file could not be set aside; it is left as it was");
     }
 }

@@ -132,8 +132,8 @@ pub fn all() -> &'static [Theme] {
             .iter()
             .filter_map(|text| match parse(text) {
                 Ok(theme) => Some(theme),
-                Err(e) => {
-                    tracing::error!(error = %e, "A shipped theme does not parse; it is left out");
+                Err(_) => {
+                    tracing::error!("A shipped theme does not parse; it is left out");
                     None
                 }
             })
@@ -184,15 +184,15 @@ pub fn apply_to_machine(t: &Theme) {
             // Only when the file changed: a start that finds its theme already written must not
             // make the compositor redraw every window for nothing.
             if written.themerc_changed {
-                if let Err(e) = run_for("labwc", &["--reconfigure"], Duration::from_secs(3)) {
-                    tracing::info!(error = %e, "labwc was not told to reload its theme; window frames change at the next start");
+                if run_for("labwc", &["--reconfigure"], Duration::from_secs(3)).is_err() {
+                    tracing::info!("labwc was not told to reload its theme; window frames change at the next start");
                 }
             }
         }
-        Err(e) => tracing::warn!(theme = %t.id, error = %e, "Not every theme file could be written"),
+        Err(_) => tracing::warn!("Not every theme file could be written"),
     }
-    if let Err(e) = run_for("gsettings", &["set", "org.gnome.desktop.interface", "color-scheme", gtk_scheme(t)], Duration::from_secs(3)) {
-        tracing::info!(error = %e, "gsettings did not take the colour scheme; GTK apps follow settings.ini");
+    if run_for("gsettings", &["set", "org.gnome.desktop.interface", "color-scheme", gtk_scheme(t)], Duration::from_secs(3)).is_err() {
+        tracing::info!("gsettings did not take the colour scheme; GTK apps follow settings.ini");
     }
 }
 
@@ -265,8 +265,8 @@ pub fn choose(ui: &App, id: &str) -> Result<&'static Theme, String> {
         format!("There is no theme called \"{id}\". The themes are: {}.", all().iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     apply_to_ui(ui, theme);
-    if let Err(e) = crate::wire::settings::record_theme(theme) {
-        tracing::warn!(error = %e, "The theme was applied but could not be saved");
+    if crate::wire::settings::record_theme(theme).is_err() {
+        tracing::warn!("The theme was applied but could not be saved");
     }
     std::thread::spawn(move || apply_to_machine(theme));
     crate::lock_wallpaper::refresh(&theme.wallpaper);
@@ -320,8 +320,8 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     ui.on_choose_theme(move |id| {
         let Some(ui) = weak.upgrade() else { return };
-        if let Err(e) = choose(&ui, id.as_str()) {
-            tracing::warn!(error = %e, "Theme not applied");
+        if choose(&ui, id.as_str()).is_err() {
+            tracing::warn!("Theme not applied");
         }
     });
 }

@@ -533,6 +533,8 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     p.answers(vec![Ans::Said(format!("not json {MARK}")), Ans::Failed]);
     let mut w = Wanted::default();
     let ((), lines) = yantrik_log_catch::logged(|| {
+        // The listener hears one line of its own first: a log that was never heard would be empty too.
+        tracing::warn!("mail judge test: the listener is awake");
         for n in 0..8 {
             w = round(&mem, &c, &p, noon() + n as f64);
         }
@@ -542,9 +544,11 @@ fn a_marker_in_the_subject_and_the_body_is_in_no_table_no_log_line_and_no_result
     });
     assert!(!w.cards.is_empty());
     assert!(p.asked.lock().unwrap().iter().any(|q| q.contains(MARK)), "the model is asked about it: that is the one place");
-    let logged = lines.join("\n");
     // The code writes no line at all for a model that fails or says nothing usable: that is checked, not assumed.
-    assert!(lines.is_empty(), "this run writes no line, and one that came would be new: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("the listener is awake")), "the listener heard nothing: {lines:?}");
+    let others: Vec<&String> = lines.iter().filter(|l| !l.contains("the listener is awake")).collect();
+    assert!(others.is_empty(), "this run writes no other line, and one that came would be new: {others:?}");
+    let logged = others.iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n");
     assert!(!logged.contains(MARK), "the log: {logged}");
     assert!(!format!("{w:?} {}", super::sync::params(&w, (1, 1))).contains(MARK), "the results: {w:?}");
     let tables = everything(&c);

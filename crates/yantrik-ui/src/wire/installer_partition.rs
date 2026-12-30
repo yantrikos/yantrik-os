@@ -87,15 +87,13 @@ pub fn scan() -> Scan {
                 out.segments.extend(classify::segments(&t, out.efi));
                 out.disks.push(ScannedDisk { name, title, fingerprint: t.fingerprint() });
             }
-            Ok(t) => tracing::info!(disk = %name, label = %t.label, "Installer: no GPT, nothing to install into"),
-            Err(e) => tracing::info!(disk = %name, error = %e, "Installer: could not read a partition table"),
+            Ok(_) => tracing::info!("Installer: no GPT, nothing to install into"),
+            Err(_) => tracing::info!("Installer: could not read a partition table"),
         }
     }
     tracing::info!(
         disks = out.disks.len(),
         eligible = out.segments.iter().filter(|s| s.eligible).count(),
-        efi = out.efi,
-        apple = out.apple,
         "Installer: partitions scanned"
     );
     out
@@ -174,7 +172,6 @@ pub fn prepare(
     progress(2, "Checking the disk has not changed...");
     let placed = apply::apply(&disk, spec, encrypt, efi_boot(), fingerprint, &run_ran)?;
     tracing::info!(
-        disk = %disk, target, root = %placed.root, esp = %placed.esp, boot = ?placed.boot,
         "Installer: partition made beside what is on the disk"
     );
     progress(8, "Partition ready");

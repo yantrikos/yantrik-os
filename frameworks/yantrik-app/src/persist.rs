@@ -205,8 +205,8 @@ impl Threaded {
                         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             perform(write, report.as_ref())
                         }));
-                        if let Err(what) = outcome {
-                            tracing::error!(?what, "a write panicked");
+                        if let Err(_what) = outcome {
+                            tracing::error!("a write panicked");
                         }
                         busy.fetch_sub(1, Ordering::AcqRel);
                     }

@@ -225,8 +225,8 @@ impl Link {
         // interface, not by being addressed, and unicasting to the well-known name would send
         // the signal to ourselves, which is where the previous implementation's `dbus-send
         // --dest=org.freedesktop.Notifications` was quietly delivering every one of these.
-        if let Err(e) = conn.emit_signal(None::<&str>, PATH, INTERFACE, signal, body).await {
-            tracing::warn!(signal, error = %e, "could not emit a freedesktop notification signal");
+        if let Err(_e) = conn.emit_signal(None::<&str>, PATH, INTERFACE, signal, body).await {
+            tracing::warn!(signal, "could not emit a freedesktop notification signal");
         }
     }
 }
@@ -280,7 +280,7 @@ impl Server {
             app = %stored.app,
             urgency = stored.urgency.as_str(),
             actions = stored.actions.len(),
-            expire_timeout,
+            expire_ms = expire_timeout,
             "freedesktop notification stored (expire_timeout is the sender's wish for the \
              popup; the shell decides how long a toast stays)"
         );
@@ -360,7 +360,7 @@ pub fn serve(store: Arc<Store>, link: Arc<Link>) -> Ended {
                 };
                 // Plainly, once. Not a retry loop: see the note at the top of this file.
                 tracing::warn!(
-                    "{why}. If the name is taken, this machine is probably still starting mako from its labwc autostart; \
+                    "the notification name is unavailable. If the name is taken, this machine is probably still starting mako from its labwc autostart; \
                      remove that line and restart the session. Notify-send and ordinary applications cannot reach this store; \
                      the service socket keeps working, so `yos notify` and our own apps still do."
                 );
@@ -370,8 +370,8 @@ pub fn serve(store: Arc<Store>, link: Arc<Link>) -> Ended {
         };
 
         tracing::info!(
-            unique_name = %connection.unique_name().map(|n| n.as_str().to_string()).unwrap_or_default(),
-            "serving {BUS_NAME}"
+            id = %connection.unique_name().map(|n| n.as_str().to_string()).unwrap_or_default(),
+            "serving the freedesktop notification name"
         );
         link.set_status(format!("serving {BUS_NAME}"));
         match link.connection.lock() {
@@ -387,7 +387,7 @@ pub fn serve(store: Arc<Store>, link: Arc<Link>) -> Ended {
 /// while `describe` still claims the name.
 async fn watch(link: &Link, connection: &zbus::Connection) -> Ended {
     connection.closed().await;
-    tracing::error!("the session bus connection went away; {BUS_NAME} is no longer served");
+    tracing::error!("the session bus connection went away; the freedesktop notification name is no longer served");
     link.set_status("unavailable — the session bus connection was lost".to_string());
     match link.connection.lock() {
         Ok(mut slot) => *slot = None,

@@ -79,7 +79,7 @@ pub fn picked(m: &mut Model, fx: &mut Effects<YSheets>, purpose: Dialog, choice:
             m.said = Some(Said { text: "Nothing was chosen, so nothing changed.".into(), problem: false, quotes_cells: false });
         }
         Choice::Unavailable(why) => {
-            tracing::warn!(%why, "No file picker; asking for a typed path");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "No file picker; asking for a typed path");
             m.dialog = purpose;
             m.dialog_message =
                 format!("The desktop's file picker could not be asked: {why}. Type the path instead (/ or ~/).");

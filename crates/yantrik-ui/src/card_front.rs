@@ -57,7 +57,6 @@ fn focus_toplevel(title: &str) {
         Ok(status) if status.success() => {}
         Ok(status) => tracing::warn!(
             code = status.code().unwrap_or(-1),
-            window = %title,
             "could not bring a window forward for an approval"
         ),
         Err(e) => tracing::warn!(error = %e, "could not run wlrctl for an approval"),

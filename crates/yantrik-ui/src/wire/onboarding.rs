@@ -609,8 +609,8 @@ fn update_saved(path: &Path, f: impl FnOnce(&mut Saved)) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string_pretty(&s) {
-        if let Err(e) = std::fs::write(path, text + "\n") {
-            tracing::warn!(error = %e, "first run: could not save the choice");
+        if std::fs::write(path, text + "\n").is_err() {
+            tracing::warn!("first run: could not save the choice");
         }
     }
 }
@@ -1076,8 +1076,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     ui.on_fr_show_key_help(|id| {
         if let Some(url) = key_page(&id) {
             // A page where a key is made: the browser apart from the desktop's own.
-            if let Err(e) = crate::open_url::open_apart(url) {
-                tracing::warn!(error = %e, "first run: could not open the key page");
+            if crate::open_url::open_apart(url).is_err() {
+                tracing::warn!("first run: could not open the key page");
             }
         }
     });
@@ -1230,7 +1230,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     crate::default_mind::settle_soon();
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "first run: the sharing choice was not saved");
+                    tracing::warn!("first run: the sharing choice was not saved");
                     let words = format!("Your choice could not be saved ({e}). Please try again.");
                     if let Some(ui) = weak.upgrade() {
                         ui.set_fr_sharing_words(words.into());
@@ -1426,8 +1426,8 @@ fn prove_and_pick(ui: &App) {
             }
             Err(_) => Ok(""),
         };
-        if let Err(e) = &picked {
-            tracing::warn!(error = %e, model = %entry.model, "first run: the model was not made the pick");
+        if picked.is_err() {
+            tracing::warn!(model = %entry.model, "first run: the model was not made the pick");
         }
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -1581,7 +1581,7 @@ pub fn first_chat_ended(weak: &slint::Weak<App>, outcome: Result<(), String>) {
                 ui.set_fr_chat_failure("".into());
             }
             Err(why) => {
-                tracing::info!(why = %why, "first run: the first reply was not an answer");
+                tracing::info!("first run: the first reply was not an answer");
                 ui.set_fr_chat_outcome("failed".into());
                 ui.set_fr_chat_failure(why.into());
             }
@@ -1715,8 +1715,8 @@ pub(crate) fn speak(text: String) {
             Ok(p) => p.speak(&text, None),
             Err(_) => yantrik_ml::TTSEngine::new().and_then(|t| t.speak(&text, None)),
         };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "first run: could not read the screen aloud");
+        if result.is_err() {
+            tracing::warn!("first run: could not read the screen aloud");
         }
     });
 }

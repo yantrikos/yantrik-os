@@ -526,7 +526,7 @@ fn focus_specs(title: &str, specs: &[String]) -> bool {
         let _ = run_first_matching(&specs.iter().map(|s| restore_command(s)).collect::<Vec<_>>());
         return run_first_matching(&commands_for("focus", specs)).is_ok();
     }
-    focused.inspect_err(|why| tracing::warn!(window = %title, reason = %why, "could not bring a window forward")).is_ok()
+    focused.inspect_err(|why| tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "could not bring a window forward")).is_ok()
 }
 
 /// Bring the window of one of our apps to the front, by the id the launcher knows it by.
@@ -578,7 +578,7 @@ pub fn raise_shell_as_stack() -> Result<(), String> {
 /// Restoring alone leaves the compositor free to focus chat beside an app.
 pub(crate) fn restore_shell() {
     if let Err(why) = ask_compositor(vec![restore_args(SHELL_WINDOW_TITLE)]) {
-        tracing::debug!(reason = %why, "nothing to un-minimize before raising the shell");
+        tracing::debug!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "nothing to un-minimize before raising the shell");
     }
 }
 

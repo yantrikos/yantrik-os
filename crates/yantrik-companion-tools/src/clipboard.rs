@@ -560,8 +560,8 @@ fn write_clipboard(text: &str) {
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "wl-copy failed");
+        Err(_) => {
+            tracing::warn!("wl-copy failed");
             return;
         }
     };

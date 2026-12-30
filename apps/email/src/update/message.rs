@@ -267,7 +267,7 @@ pub fn remove(m: &mut Model, key: i32, archive: bool, fx: &mut Effects<Email>) {
     let target = match target(m, &Pick::Key(key)) {
         Ok(target) => target,
         Err(e) => {
-            tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), "{} failed", if archive { "archive" } else { "delete" });
+            tracing::warn!(kind = %yantrik_ipc_transport::service_kind(&e), action = if archive { "archive" } else { "delete" }, "the mail action failed");
             return;
         }
     };
@@ -308,15 +308,15 @@ pub fn removed(
             Removal::Delete => format!("Could not delete \u{201c}{subject}\u{201d}: {e}"),
             Removal::Move(to) => format!("Could not move \u{201c}{subject}\u{201d} to {to}: {e}"),
         };
-        say(m, fx, text.clone());
-        return log_failure(&how, &text);
+        say(m, fx, text);
+        return log_failure(&how, "call", service_kind_of(&e));
     }
     let messages = match listed {
         Some(Ok(messages)) => messages,
         Some(Err(e)) => {
             let text = format!("The {what} was made and {read} could not be read back: {e}");
-            say(m, fx, text.clone());
-            return log_failure(&how, &text);
+            say(m, fx, text);
+            return log_failure(&how, "read back", service_kind_of(&e));
         }
         None => return,
     };
@@ -325,8 +325,8 @@ pub fn removed(
     // another mailbox is not mistaken for it.
     if messages.iter().any(|s| s.id == target.id) {
         let text = format!("The mail server reported the {what} of \u{201c}{subject}\u{201d} and it is still in {read}.");
-        say(m, fx, text.clone());
-        return log_failure(&how, &text);
+        say(m, fx, text);
+        return log_failure(&how, "still there", "other");
     }
     // Only if it was the message being read: the same message, in the same folder. Clearing the
     // pane for a row somebody deleted further down the list would take a message off the screen
@@ -350,12 +350,17 @@ pub fn removed(
     }
 }
 
-/// Already on screen; logged so the reason is in the app's own log too.
-fn log_failure(how: &Removal, text: &str) {
+/// Already on screen; logged so the failure is in the app's own log too: which step, and of which kind. The kind is
+/// taken from the error before the sentence is built; the sentence holds the subject and the folder.
+fn log_failure(how: &Removal, step: &str, kind: &str) {
     match how {
-        Removal::Delete => tracing::warn!(kind = %yantrik_ipc_transport::service_kind(text), "delete failed"),
-        Removal::Move(_) => tracing::warn!(kind = %yantrik_ipc_transport::service_kind(text), "archive failed"),
+        Removal::Delete => tracing::warn!(kind, step, "delete failed"),
+        Removal::Move(_) => tracing::warn!(kind, step, "archive failed"),
     }
+}
+
+fn service_kind_of(e: &impl std::fmt::Display) -> &'static str {
+    yantrik_ipc_transport::service_kind(&e.to_string())
 }
 
 /// Collapse or expand one message of the open thread.

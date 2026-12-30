@@ -212,7 +212,7 @@ pub fn get_updates(
         if msg_chat_id != allowed_chat_id {
             tracing::warn!(
                 msg_chat_id,
-                allowed = allowed_chat_id,
+                allowed_id = allowed_chat_id,
                 "Ignoring Telegram message from unauthorized chat"
             );
             continue;

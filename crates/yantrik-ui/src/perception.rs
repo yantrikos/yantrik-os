@@ -205,7 +205,7 @@ fn run(bridge: Arc<CompanionBridge>) {
         let page: Page = match page.ok().and_then(|v| serde_json::from_value(v).ok()) {
             Some(p) => {
                 if !announced {
-                    tracing::info!(socket = %address, "Perception connected; the OS can see");
+                    tracing::info!("Perception connected; the OS can see");
                     announced = true;
                 }
                 p
@@ -225,7 +225,7 @@ fn run(bridge: Arc<CompanionBridge>) {
         // here that bypasses every filter below, because a reader that quietly lost events is
         // indistinguishable from a machine where nothing happened.
         if page.missed > 0 {
-            tracing::warn!(missed = page.missed, "Perception ring overran; observations lost");
+            tracing::warn!(missed_count = page.missed, "Perception ring overran; observations lost");
             bridge.record_system_event(
                 format!(
                     "Perception lost {} observations before they could be read — \
@@ -243,7 +243,7 @@ fn run(bridge: Arc<CompanionBridge>) {
             if suppressed_this_minute > 0 {
                 // Counted, not silent — the same rule the service applies to its own eyelid.
                 tracing::debug!(
-                    suppressed = suppressed_this_minute,
+                    suppressed_count = suppressed_this_minute,
                     "Perception observations held back by the rate ceiling"
                 );
             }

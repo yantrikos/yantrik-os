@@ -50,7 +50,7 @@ pub fn apply(home: &Path, store: &Store) {
             Some(d) => match store::own_dir(home, Path::new(&d), false) {
                 Ok(()) => (var, Some(d)),
                 Err(e) => {
-                    tracing::error!(var, dir = %d, error = %e, "an account's directory is not the person's own; not using it");
+                    tracing::error!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "an account's directory is not the person's own; not using it");
                     (var, None)
                 }
             },
@@ -69,8 +69,8 @@ pub fn apply(home: &Path, store: &Store) {
         };
         match cmd.output() {
             Ok(o) if o.status.success() => {}
-            Ok(o) => tracing::warn!(var, status = %o.status, "the user manager did not take the account's variable"),
-            Err(e) => tracing::warn!(var, error = %e, "systemctl could not be run for the account's variable"),
+            Ok(o) => tracing::warn!(status = %o.status, "the user manager did not take the account's variable"),
+            Err(e) => tracing::warn!(error = %e, "systemctl could not be run for the account's variable"),
         }
     }
 }

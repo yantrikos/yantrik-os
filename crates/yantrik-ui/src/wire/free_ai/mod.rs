@@ -94,8 +94,8 @@ pub(crate) fn forget_kept(ids: &[&str]) {
 pub(crate) fn change_choices(change: impl FnOnce(&mut Choices)) {
     let mut c = lock(&CHOICES);
     change(&mut c);
-    if let Err(e) = choices::save(&choices::path(), &c) {
-        tracing::warn!(error = %e, "the free AI card's choices were not saved");
+    if choices::save(&choices::path(), &c).is_err() {
+        tracing::warn!("the free AI card's choices were not saved");
     }
 }
 
@@ -246,8 +246,8 @@ impl Wiring {
         let Some(s) = yantrik_ml::provider::pool::signup::signup(id) else { return };
         // Where the sign-up page is the key page too (Google's), there is nothing between them.
         let same = s.values.first().is_some_and(|v| v.url == s.signup_url);
-        if let Err(e) = crate::open_url::open_apart(s.signup_url) {
-            tracing::warn!(provider = id, error = %e, "the sign-up page could not be opened");
+        if crate::open_url::open_apart(s.signup_url).is_err() {
+            tracing::warn!(provider = id, "the sign-up page could not be opened");
         }
         let stage = if same { "waiting" } else { "sign-up-opened" };
         self.choose(|c| { c.stage.insert(id.to_string(), stage.to_string()); c.skipped.remove(id); });
@@ -259,8 +259,8 @@ impl Wiring {
         let pending = lock(&SESSION).pending_account.is_some();
         let next = s.values.iter().find(|v| !kept.contains_key(v.id) && !(v.id == "cloudflare_account" && pending)).or(s.values.last());
         if let Some(v) = next {
-            if let Err(e) = crate::open_url::open_apart(v.url) {
-                tracing::warn!(provider = id, error = %e, "the key page could not be opened");
+            if crate::open_url::open_apart(v.url).is_err() {
+                tracing::warn!(provider = id, "the key page could not be opened");
             }
         }
         lock(&SESSION).rejected.remove(id);
@@ -372,8 +372,8 @@ impl Wiring {
     fn chip(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let value_id = ui.global::<FreeAiState>().get_chip_value_id().to_string();
-        if let Err(e) = crate::windows::raise_shell() {
-            tracing::debug!(error = %e, "the shell could not be raised for the paste chip");
+        if crate::windows::raise_shell().is_err() {
+            tracing::debug!("the shell could not be raised for the paste chip");
         }
         ui.set_settings_category(1);
         ui.set_current_screen(7);

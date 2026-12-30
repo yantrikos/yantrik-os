@@ -4,7 +4,7 @@
 //! what failed and of which kind; the text stays out of it at every level.
 
 /// Of which kind is a failure of the service (the mail service, or the way to it)? One of `timed out`,
-/// `not running`, `refused`, `other`.
+/// `not running`, `sign-in` (a refused password), `refused`, `other`.
 pub fn service_kind(error: &str) -> &'static str {
     let e = error.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
@@ -12,6 +12,8 @@ pub fn service_kind(error: &str) -> &'static str {
         "timed out"
     } else if has(&["did not come up", "could not start", "could not ask the desktop", "not running", "no such file", "connection refused", "could not connect", "broken pipe"]) {
         "not running"
+    } else if has(&["authentication", "auth failed", "login failed", "invalid credentials", "bad credentials", "wrong password", "unauthorized", "not authenticated"]) {
+        "sign-in"
     } else if has(&["refused", "denied", "not allowed", "not permitted", "forbidden", "grant"]) {
         "refused"
     } else {

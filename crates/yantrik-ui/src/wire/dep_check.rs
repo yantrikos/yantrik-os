@@ -61,13 +61,10 @@ pub fn log_dep_summary() {
     }
 
     tracing::info!(
-        available = present,
+        count = present,
         missing = missing.len(),
         "Optional dependency check"
     );
-    for (cmd, usage) in &missing {
-        tracing::debug!(cmd, usage, "Optional tool not found");
-    }
 }
 
 /// Get a user-friendly message for a missing dependency.

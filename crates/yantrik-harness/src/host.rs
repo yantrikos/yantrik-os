@@ -251,7 +251,7 @@ impl Flight {
             return None;
         }
         let why = self.gone.words();
-        tracing::info!(harness, turn = turn_id, why, "the desktop is not waiting for this turn; what it sends is dropped");
+        tracing::info!(harness, turn = turn_id, kind = why, "the desktop is not waiting for this turn; what it sends is dropped");
         let line = format!("{harness} turn={turn_id} why={why}");
         #[cfg(test)]
         DROP_LINES.with(|l| l.borrow_mut().push(line.clone()));
@@ -885,15 +885,15 @@ impl Host {
     pub fn with_runs(self, store: Arc<RunStore>) -> Host {
         match store.orphan_unfinished() {
             Ok(0) => {}
-            Ok(n) => tracing::info!(runs = n, "runs left unfinished by the last start are orphaned"),
-            Err(e) => tracing::error!(error = %e, "could not orphan unfinished runs"),
+            Ok(n) => tracing::info!(run_count = n, "runs left unfinished by the last start are orphaned"),
+            Err(_) => tracing::error!("could not orphan unfinished runs"),
         }
         match store.next_run_id() {
             Ok(next) => {
                 let mut st = self.lock();
                 st.next_turn = st.next_turn.max(next);
             }
-            Err(e) => tracing::error!(error = %e, "could not read the next run id; turn ids may repeat old runs"),
+            Err(_) => tracing::error!("could not read the next run id; turn ids may repeat old runs"),
         }
         Host { runs: Arc::new(durable::Stores::from(store)), ..self }
     }
@@ -907,8 +907,8 @@ impl Host {
     /// losing its record is better than losing the turn.
     fn record<T>(&self, what: &str, run_id: u64, f: impl FnOnce(&RunStore) -> Result<T, RunError>) {
         if let Some(store) = self.runs.current.get() {
-            if let Err(e) = f(store) {
-                tracing::error!(run = run_id, what, error = %e, "run not recorded");
+            if f(store).is_err() {
+                tracing::error!(run = run_id, kind = what, "run not recorded");
             }
         }
     }
@@ -2322,7 +2322,7 @@ impl Host {
             Ok(event) => event,
             Err(e) => {
                 counts.malformed += 1;
-                tracing::warn!(harness = %who, turn = turn_id, kind, error = %e, "malformed event; refused");
+                tracing::warn!(harness = %who, turn = turn_id, kind, "malformed event; refused");
                 return Ok(refused(format!("a malformed `{kind}` event: {e}")));
             }
         };
@@ -2390,7 +2390,7 @@ impl Host {
         }
         if let Err(why) = flight.admit(&event) {
             counts.out_of_order += 1;
-            tracing::warn!(harness = %who, turn = turn_id, why = %why, "event out of order; refused");
+            tracing::warn!(harness = %who, turn = turn_id, "event out of order; refused");
             return Ok(refused(why));
         }
         if let Event::Request { request_id, prompt, options, .. } = &event {

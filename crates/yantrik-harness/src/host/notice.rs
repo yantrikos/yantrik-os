@@ -59,7 +59,7 @@ impl Host {
         // Checked here with the store's own rule, so a malformed notice is refused without a
         // round trip; the store checks it again, because it trusts no caller to have.
         if let Err(why) = notice::check(raw) {
-            tracing::info!(harness = %sender.harness, why = %why, "notice refused");
+            tracing::info!(harness = %sender.harness, "notice refused");
             return Ok(answer::refused(&why));
         }
         Ok(post(&*desk, &sender, raw.clone(), false))
@@ -72,7 +72,7 @@ impl Host {
         let desk = self.notice_desk.clone()?;
         let posted = post(&*desk, &sender, notice::from_text(text, &sender.name), true);
         Some(if posted["stored"] == true {
-            tracing::info!(harness = %sender.harness, notice = %posted["notice_id"], "notice with no turn in flight; stored");
+            tracing::info!(harness = %sender.harness, notice_id = %posted["notice_id"], "notice with no turn in flight; stored");
             serde_json::json!({ "kept": true, "stored": true, "notice_id": posted["notice_id"] })
         } else {
             // Not kept: the store could not take it. Said, so a harness that reads more than
@@ -94,9 +94,9 @@ impl Host {
         let desk = self.notice_desk.as_ref()?;
         let feedback = match desk.feedback(harness, pid, uid, ack) {
             Ok(items) => items,
-            Err(why) => {
+            Err(_) => {
                 // Not delivered this time, and still held: it comes on a later poll.
-                tracing::debug!(harness, why = %why, "notice feedback could not be read");
+                tracing::debug!(harness, "notice feedback could not be read");
                 Vec::new()
             }
         };
@@ -121,7 +121,7 @@ fn post(desk: &dyn NoticeDesk, sender: &Sender, notice: serde_json::Value, os_id
         // worth retrying, because the next try is judged the same way.
         Ok(_) => answer::refused("the notification store did not accept this desktop as the desktop; it was kept as a plain notification"),
         Err(why) => {
-            tracing::warn!(harness = %sender.harness, why = %why, "the notification store is not answering; notice not stored");
+            tracing::warn!(harness = %sender.harness, "the notification store is not answering; notice not stored");
             answer::retry(notice::RETRY_UNAVAILABLE_SECS, &format!("the notification store is not answering: {why}"))
         }
     }

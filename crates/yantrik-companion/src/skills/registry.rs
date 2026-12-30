@@ -65,8 +65,8 @@ impl SkillRegistry {
     fn load_manifests(&mut self) {
         let entries = match std::fs::read_dir(&self.skills_dir) {
             Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(dir = %self.skills_dir.display(), error = %e, "Cannot read skills directory");
+            Err(_e) => {
+                tracing::warn!("Cannot read skills directory");
                 return;
             }
         };
@@ -94,7 +94,7 @@ impl SkillRegistry {
             match SkillManifest::from_file(&manifest_path) {
                 Ok(manifest) => {
                     let id = manifest.id.clone();
-                    tracing::debug!(skill = %id, "Loaded skill manifest");
+                    tracing::debug!(skill_id = %id, "Loaded skill manifest");
                     self.skill_order.push(id.clone());
                     self.skills.insert(
                         id,
@@ -105,10 +105,8 @@ impl SkillRegistry {
                         },
                     );
                 }
-                Err(e) => {
+                Err(_e) => {
                     tracing::warn!(
-                        file = %manifest_path.display(),
-                        error = %e,
                         "Failed to parse skill manifest"
                     );
                 }
@@ -320,7 +318,6 @@ impl SkillRegistry {
         if !enabled_ids.is_empty() {
             tracing::info!(
                 count = enabled_ids.len(),
-                skills = ?enabled_ids,
                 "Auto-enabled skills matching configured services"
             );
         }

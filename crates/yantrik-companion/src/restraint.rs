@@ -42,7 +42,7 @@ pub fn note_reply(request: &str, reply: &str) -> bool {
         return false;
     }
     let n = FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
-    tracing::warn!(rule = RULE, restraint_failures = n, "restraint failure: a reply asked a personal question");
+    tracing::warn!(kind = RULE, failure_count = n, "restraint failure: a reply asked a personal question");
     true
 }
 

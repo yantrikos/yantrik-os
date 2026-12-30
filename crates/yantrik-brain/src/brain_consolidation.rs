@@ -98,11 +98,11 @@ pub fn run_consolidation(conn: &Connection, now: f64) -> ConsolidationReport {
     .ok();
 
     tracing::info!(
-        pruned_expectations = report.expectations_pruned,
-        decayed_expectations = report.expectations_decayed,
-        pruned_baselines = report.baselines_pruned,
-        adjusted_sources = report.sources_adjusted,
-        cleaned_feedback = report.feedback_cleaned,
+        pruned_expectations_count = report.expectations_pruned,
+        decayed_expectations_count = report.expectations_decayed,
+        pruned_baselines_count = report.baselines_pruned,
+        adjusted_sources_count = report.sources_adjusted,
+        cleaned_feedback_count = report.feedback_cleaned,
         "Brain consolidation complete"
     );
 

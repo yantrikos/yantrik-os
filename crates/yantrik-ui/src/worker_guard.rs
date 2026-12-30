@@ -33,7 +33,7 @@ pub fn guarded<T>(what: &str, turn: impl FnOnce() -> T) -> Option<T> {
         Ok(done) => Some(done),
         Err(payload) => {
             let why = panic_summary(payload.as_ref());
-            tracing::error!(turn = what, panic = %why, "{what} panicked; the worker carries on");
+            tracing::error!(turn = what, panic_len = why.len(), "a worker panicked; it carries on");
             None
         }
     }
@@ -45,7 +45,7 @@ pub fn spawn_named(name: &str, body: impl FnOnce() + Send + 'static) -> Option<s
     std::thread::Builder::new()
         .name(name.into())
         .spawn(body)
-        .map_err(|e| tracing::error!(error = %e, thread = name, "could not start the companion worker"))
+        .map_err(|e| tracing::error!(error = %e, "could not start the companion worker"))
         .ok()
 }
 

@@ -214,15 +214,15 @@ pub fn select_tools(
     let started = Instant::now();
     let routing = match ask(judge, query, earlier, &shortlist) {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(judge = judge.name(), error = %e, "judge unavailable; ordinary tool selection");
+        Err(_e) => {
+            tracing::warn!(provider = judge.name(), "judge unavailable; ordinary tool selection");
             return ordinary();
         }
     };
     let decision = decide(&routing, config.route_at);
     tracing::info!(
-        judge = judge.name(), ms = started.elapsed().as_millis() as u64,
-        pick = ?routing.pick, p = routing.p, multi_step = routing.multi_step, decision = ?decision,
+        provider = judge.name(), ms = started.elapsed().as_millis() as u64,
+        score = routing.p,
         "judge routed tools"
     );
     apply(decision, ordinary)

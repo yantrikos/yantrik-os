@@ -138,11 +138,8 @@ impl ChatProvider for TelegramProvider {
     fn connect(&mut self) -> Result<(), ChatError> {
         // Verify token by calling getMe
         let resp = self.api_call("getMe", &serde_json::json!({}))?;
-        let bot_name = resp.get("result")
-            .and_then(|r| r.get("username"))
-            .and_then(|u| u.as_str())
-            .unwrap_or("unknown");
-        tracing::info!(bot = bot_name, "Telegram bot connected");
+        let _ = resp;
+        tracing::info!("Telegram bot connected");
         self.health = ProviderHealth::Connected;
         Ok(())
     }
@@ -357,7 +354,7 @@ fn parse_telegram_message(
 
     // Security: only accept from configured chat
     if chat_id != allowed_chat_id {
-        tracing::warn!(chat_id, allowed = allowed_chat_id, "Ignoring unauthorized Telegram chat");
+        tracing::warn!(chat_id, "Ignoring unauthorized Telegram chat");
         return None;
     }
 

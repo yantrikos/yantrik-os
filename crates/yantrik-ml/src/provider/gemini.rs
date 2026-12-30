@@ -234,7 +234,7 @@ impl GoogleGeminiBackend {
     fn send_request(&self, url: &str, body: &serde_json::Value) -> Result<ureq::Body> {
         let body_str = serde_json::to_string(body)?;
 
-        tracing::debug!(body_bytes = body_str.len(), url = %yantrik_shown_address::address_of(url), "Gemini request");
+        tracing::debug!(body_bytes = body_str.len(), "Gemini request");
 
         let agent = self.build_agent();
         let resp = agent.post(url)

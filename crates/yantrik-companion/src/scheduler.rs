@@ -106,7 +106,7 @@ impl Scheduler {
 
         tracing::info!(
             task_id = %task_id,
-            schedule_type = %schedule_type,
+            kind = %schedule_type,
             "Scheduled task created"
         );
 
@@ -197,7 +197,7 @@ impl Scheduler {
 
         tracing::debug!(
             task_id,
-            next_invoke = ?next,
+            next_secs = ?next,
             "Scheduled task advanced"
         );
     }

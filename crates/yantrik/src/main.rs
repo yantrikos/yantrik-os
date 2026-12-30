@@ -102,7 +102,7 @@ fn main() {
 fn load_config(path: Option<PathBuf>) -> CompanionConfig {
     let config = match &path {
         Some(p) => {
-            tracing::info!(path = %p.display(), "Loading config");
+            tracing::info!("Loading config");
             CompanionConfig::from_yaml(p).expect("failed to load config")
         }
         None => {
@@ -129,7 +129,7 @@ fn load_config(path: Option<PathBuf>) -> CompanionConfig {
 fn build_companion(config: CompanionConfig) -> CompanionService {
     // Load embedder
     let embedder = if let Some(ref dir) = config.yantrikdb.embedder_model_dir {
-        tracing::info!(dir, "Loading embedder from directory");
+        tracing::info!("Loading embedder from directory");
         CandleEmbedder::from_dir(std::path::Path::new(dir))
             .expect("failed to load embedder from directory")
     } else {
@@ -153,8 +153,7 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
         let model = config.llm.api_model.as_deref()
             .expect("api_model required for API backend");
         tracing::info!(
-            backend = config.llm.backend,
-            base_url = %base_url,
+            provider = config.llm.backend,
             model,
             "Using API LLM backend"
         );
@@ -166,7 +165,7 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
         let gpu_layers = config.llm.fallback.as_ref()
             .map(|f| f.n_gpu_layers).unwrap_or(99);
         let ctx_size = config.llm.max_context_tokens as u32;
-        tracing::info!(gguf, gpu_layers, ctx_size, "Using llama.cpp backend");
+        tracing::info!(gpu_layers_count = gpu_layers, ctx_count = ctx_size, "Using llama.cpp backend");
         #[cfg(feature = "llamacpp")]
         { std::sync::Arc::new(LlamaCppLLM::from_gguf(
             std::path::Path::new(gguf), gpu_layers, ctx_size,
@@ -174,11 +173,11 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
         #[cfg(not(feature = "llamacpp"))]
         { panic!("llamacpp feature not enabled at compile time") }
     } else if let Some(ref dir) = config.llm.model_dir {
-        tracing::info!(dir, "Loading LLM from directory");
+        tracing::info!("Loading LLM from directory");
         std::sync::Arc::new(CandleLLM::from_dir(std::path::Path::new(dir))
             .expect("failed to load LLM from directory"))
     } else if let (Some(ref gguf), Some(ref tok)) = (&config.llm.gguf_path, &config.llm.tokenizer_path) {
-        tracing::info!(gguf, tok, "Loading LLM from explicit paths");
+        tracing::info!("Loading LLM from explicit paths");
         std::sync::Arc::new(CandleLLM::from_gguf(
             std::path::Path::new(gguf),
             std::path::Path::new(tok),
@@ -186,8 +185,7 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
         .expect("failed to load LLM"))
     } else {
         tracing::info!(
-            repo = config.llm.hub_repo,
-            gguf = config.llm.hub_gguf,
+            model = config.llm.hub_repo,
             "Downloading LLM from HuggingFace Hub"
         );
         let files = GGUFFiles::from_hub(
@@ -206,7 +204,7 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
             "llamacpp" => {
                 let path = fb_config.model_path.as_deref()
                     .expect("model_path required for llamacpp fallback");
-                tracing::info!(model = path, gpu_layers = fb_config.n_gpu_layers, "Fallback: llama.cpp");
+                tracing::info!(model = path, gpu_layers_count = fb_config.n_gpu_layers, "Fallback: llama.cpp");
                 FallbackConfig::LlamaCpp {
                     model_path: std::path::PathBuf::from(path),
                     n_gpu_layers: fb_config.n_gpu_layers,
@@ -217,7 +215,7 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
                 let url = fb_config.api_base_url.as_deref()
                     .expect("api_base_url required for API fallback");
                 let model = fb_config.api_model.as_deref().unwrap_or("default");
-                tracing::info!(url, model, "Fallback: API");
+                tracing::info!(model, "Fallback: API");
                 FallbackConfig::Api {
                     base_url: url.to_string(),
                     model: model.to_string(),
@@ -235,8 +233,6 @@ fn build_companion(config: CompanionConfig) -> CompanionService {
     db.set_embedder(Box::new(yantrik_companion::embedder_bridge::EmbedderBridge::new(embedder)));
 
     tracing::info!(
-        db_path = config.yantrikdb.db_path,
-        user = config.user_name,
         "Companion initialized"
     );
 
@@ -318,8 +314,8 @@ fn cmd_serve(config_path: Option<PathBuf>) {
 
                 let mut companion = match think_state.service.lock() {
                     Ok(guard) => guard,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "Failed to lock companion for think cycle");
+                    Err(_e) => {
+                        tracing::warn!("Failed to lock companion for think cycle");
                         continue;
                     }
                 };
@@ -341,7 +337,7 @@ fn cmd_serve(config_path: Option<PathBuf>) {
         .expect("failed to spawn think thread");
 
     let addr = format!("{host}:{port}");
-    tracing::info!(addr, "Starting Yantrik server with background cognition");
+    tracing::info!(port, "Starting Yantrik server with background cognition");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -352,7 +348,7 @@ fn cmd_serve(config_path: Option<PathBuf>) {
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .expect("failed to bind");
-        tracing::info!("Listening on {addr}");
+        tracing::info!(port, "Listening");
         axum::serve(listener, router.into_make_service())
             .with_graceful_shutdown(shutdown_signal())
             .await
@@ -435,7 +431,7 @@ fn run_headless_think_cycle(
         tracing::info!(
             triggers = triggers.len(),
             patterns = patterns.len(),
-            conflicts = conflicts_count,
+            conflict_count = conflicts_count,
             "Think cycle — caching cognition results"
         );
 
@@ -484,7 +480,7 @@ fn run_headless_think_cycle(
         urge_count = urge_specs.len(),
         triggers = state.pending_triggers.len(),
         patterns = state.active_patterns.len(),
-        idle_hours = %idle_hrs,
+        idle_hours_count = %idle_hrs,
         "Instinct evaluation complete"
     );
 
@@ -494,7 +490,7 @@ fn run_headless_think_cycle(
     if over_budget {
         tracing::info!(
             count = companion.daily_proactive_count,
-            budget = companion.daily_message_budget(),
+            budget_count = companion.daily_message_budget(),
             "Daily proactive budget exceeded, suppressing all urges"
         );
     }
@@ -503,7 +499,6 @@ fn run_headless_think_cycle(
         tracing::info!(
             instinct = %spec.instinct_name,
             urgency = spec.urgency,
-            reason = %spec.reason,
             "Urge generated"
         );
         if over_budget {
@@ -514,7 +509,7 @@ fn run_headless_think_cycle(
             let last = execute_cooldowns.get(&spec.cooldown_key).copied().unwrap_or(0.0);
             let jittered_cooldown = yantrik_companion::synthesis_gate::jitter_cooldown(execute_cooldown_secs);
             if now_ts - last < jittered_cooldown {
-                tracing::debug!(key = %spec.cooldown_key, "EXECUTE urge on cooldown, skipping");
+                tracing::debug!("EXECUTE urge on cooldown, skipping");
                 continue;
             }
             execute_urges.push(spec.clone());
@@ -537,7 +532,7 @@ fn run_headless_think_cycle(
             idle_seconds: state.idle_seconds,
         };
         if let Some(why) = yantrik_companion::urge_gate::closed_reason(&gate) {
-            tracing::info!(reason = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
+            tracing::info!(kind = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
             for u in &execute_urges {
                 companion.record_suppressed_urge(&u.cooldown_key, why);
             }
@@ -564,9 +559,9 @@ fn run_headless_think_cycle(
 
             tracing::info!(
                 count = execute_urges.len(),
-                picked = %exec_urge.instinct_name,
+                instinct = %exec_urge.instinct_name,
                 urgency = exec_urge.urgency,
-                serendipity = serendipity,
+                state = serendipity,
                 tier = exec_urge.time_sensitivity.tier(),
                 category = ?exec_urge.category,
                 "Processing EXECUTE urge (tier-softmax selector)"
@@ -624,18 +619,18 @@ fn run_headless_think_cycle(
 
         let gate_suppressed = matches!(gate_result, yantrik_companion::synthesis_gate::GateDecision::Suppress { .. });
         if let yantrik_companion::synthesis_gate::GateDecision::Suppress { ref reason } = gate_result {
-            tracing::info!(reason = %reason, len = msg.text.chars().count(), "Synthesis Gate suppressed proactive message");
+            tracing::info!(len = msg.text.chars().count(), "Synthesis Gate suppressed proactive message");
             companion.record_suppressed_urge(&delivery_key, reason);
         }
 
         if on_cooldown {
-            tracing::info!(key = %delivery_key, "Proactive message on per-key cooldown, skipping");
+            tracing::info!("Proactive message on per-key cooldown, skipping");
         } else if gate_suppressed {
             // Already logged
         } else {
             tracing::info!(
                 len = msg.text.chars().count(),
-                urges = ?msg.urge_ids,
+                urge_id = ?msg.urge_ids,
                 daily_count = companion.daily_proactive_count,
                 "Delivering proactive message"
             );
@@ -659,7 +654,7 @@ fn run_headless_think_cycle(
             if companion.config.telegram.enabled && companion.config.telegram.forward_proactive {
                 match yantrik_companion::telegram::send_message(&companion.config.telegram, &msg.text) {
                     Ok(_) => tracing::info!("Proactive message sent to Telegram"),
-                    Err(e) => tracing::warn!(error = %e, "Failed to send proactive to Telegram"),
+                    Err(_e) => tracing::warn!("Failed to send proactive to Telegram"),
                 }
             } else {
                 // Log to stdout if Telegram is not configured
@@ -672,7 +667,7 @@ fn run_headless_think_cycle(
         }
     } else {
         let pending = companion.urge_queue.count_pending(&companion.db.conn());
-        tracing::debug!(pending_urges = pending, "No proactive message this cycle");
+        tracing::debug!(pending_count = pending, "No proactive message this cycle");
     }
 
     // 8. Save adaptive user model
@@ -835,8 +830,8 @@ fn cmd_voice(config_path: Option<PathBuf>) {
     let mic_sample_rate = input_config.sample_rate().0;
     let mic_channels = input_config.channels() as usize;
     tracing::info!(
-        sample_rate = mic_sample_rate,
-        channels = mic_channels,
+        rate_count = mic_sample_rate,
+        channel_count = mic_channels,
         "Microphone configured"
     );
 
@@ -876,8 +871,8 @@ fn cmd_voice(config_path: Option<PathBuf>) {
                     buf.extend_from_slice(&mono);
                 }
             },
-            |err| {
-                tracing::error!("Microphone error: {err}");
+            |_err| {
+                tracing::error!("Microphone error");
             },
             None,
         )
@@ -985,8 +980,8 @@ fn cmd_voice(config_path: Option<PathBuf>) {
                         let profile = voice_profile_for_bond(&bond_level);
                         let params = profile.to_voice_params();
 
-                        if let Err(e) = tts.speak(&response_text, Some(&params)) {
-                            tracing::warn!("TTS failed: {e}");
+                        if let Err(_e) = tts.speak(&response_text, Some(&params)) {
+                            tracing::warn!("TTS failed");
                         }
                     }
                     Err(e) => {
@@ -1021,8 +1016,8 @@ fn resample(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
     let input = vec![samples.to_vec()];
     match resampler.process(&input, None) {
         Ok(output) => output.into_iter().next().unwrap_or_default(),
-        Err(e) => {
-            tracing::warn!("Resample failed: {e}, using original");
+        Err(_e) => {
+            tracing::warn!("Resample failed, using original");
             samples.to_vec()
         }
     }

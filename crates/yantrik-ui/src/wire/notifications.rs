@@ -462,7 +462,7 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
                 std::thread::sleep(Duration::from_millis(150));
             }
             if !yantrik_app_runtime::service::is_up(&address) {
-                tracing::warn!(address, action, "the app a notification button belongs to did not open");
+                tracing::warn!(action, "the app a notification button belongs to did not open");
                 tell_button_failed(&weak, ButtonFailure::DidNotOpen);
                 return;
             }
@@ -471,15 +471,12 @@ pub(crate) fn forward_to_app(ui: &App, app: &str, action: &str, args: Option<ser
                 .with_timeout(Duration::from_secs(4))
                 .call("app.act", serde_json::json!({ "action": action, "args": args }))
             {
-                Ok(reply) => tracing::info!(
-                    address,
+                Ok(_) => tracing::info!(
                     action,
-                    accepted = reply["accepted"].as_bool().unwrap_or(false),
-                    settled = reply["settled"].as_bool().unwrap_or(false),
                     "a notification button was carried out by the app that raised it"
                 ),
                 Err(e) => {
-                    tracing::warn!(address, action, error = %e.message, code = e.code,
+                    tracing::warn!(action, code = e.code,
                         "the app refused the action a notification button named");
                     tell_button_failed(&weak, call_failed(e.code));
                 }
@@ -722,13 +719,12 @@ fn start_poll(ui: &App) {
                             .unwrap_or(true);
                         if due {
                             last_start_attempt = Some(Instant::now());
-                            if let Err(e) = yantrik_app_runtime::service::ensure(SERVICE) {
-                                tracing::warn!(error = %e, "could not start the notifications service");
+                            if yantrik_app_runtime::service::ensure(SERVICE).is_err() {
+                                tracing::warn!("could not start the notifications service");
                             }
                         }
                         if !said_down {
                             tracing::warn!(
-                                error = %why,
                                 "the notifications service is not answering; the notification \
                                  centre will say so"
                             );
@@ -749,8 +745,8 @@ fn start_poll(ui: &App) {
             }
         });
 
-    if let Err(e) = spawned {
-        tracing::error!(error = %e, "could not start the notification poll; the desktop will \
+    if spawned.is_err() {
+        tracing::error!("could not start the notification poll; the desktop will \
                                      show no toasts and an empty notification centre");
     }
 }
@@ -893,13 +889,13 @@ fn watch_for_updates() {
             if let Some(dir) = marker.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(&marker, &to) {
+            if std::fs::write(&marker, &to).is_err() {
                 // Not fatal, but worth saying: without the marker this becomes once per boot,
                 // which is the thing it exists to avoid.
-                tracing::warn!(path = %marker.display(), error = %e,
+                tracing::warn!(
                     "could not record which version was announced; the update notice may repeat");
             }
-            tracing::info!(from = %from, to = %to, "told the person an update is waiting");
+            tracing::info!("told the person an update is waiting");
         });
 }
 
@@ -924,8 +920,8 @@ pub(crate) fn act_retrying(method: &'static str, params: serde_json::Value, retr
                 yantrik_app_runtime::service::ensure(SERVICE).map_err(super::call_retry::unheard)?;
                 SyncRpcClient::for_service(SERVICE).with_timeout(Duration::from_secs(2)).call(method, params.clone())
             });
-            if let Err(e) = sent {
-                tracing::warn!(method, error = %e.message, "a notification call failed");
+            if sent.is_err() {
+                tracing::warn!("a notification call failed");
             }
         });
 }
@@ -1243,7 +1239,6 @@ pub fn deliver_proactive(
     match route {
         ProactiveDelivery::Hold => {
             tracing::info!(
-                text,
                 "held a proactive message: a mind is in the middle of an answer"
             );
         }
@@ -1274,13 +1269,11 @@ fn deliver(
     match route {
         ProactiveDelivery::Hold => {
             tracing::info!(
-                text,
                 "held a proactive message: a mind is in the middle of an answer"
             );
         }
         ProactiveDelivery::NotifyOnly => {
             tracing::info!(
-                text,
                 "the answering mind is not the built-in companion, so its proactive message is \
                  a notification and not part of the conversation"
             );
@@ -1377,14 +1370,12 @@ pub fn take_companion_dismissals() -> u32 {
 fn notify_companion_thought(text: &str) -> bool {
     let Some(cleaned) = companion_notification_text(text).filter(|c| may_interrupt(c)) else {
         tracing::info!(
-            text,
             "an unprompted companion thought may not become a notification; leaving it to the Lens"
         );
         return false;
     };
     if !companion_cap_record() {
         tracing::info!(
-            cap = COMPANION_DAILY_CAP,
             "companion notification cap reached for today; not filing another"
         );
         return false;

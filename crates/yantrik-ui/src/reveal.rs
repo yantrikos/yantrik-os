@@ -276,7 +276,7 @@ fn round_on(turn: u64, seq: u64, started: Instant, first: bool) {
         tracing::info!(apps = apps.len(), answered = answered.len(), took_ms = started.elapsed().as_millis() as u64, "reveal: the last window told");
     }
     for r in reached.iter().filter(|r| r.windows.is_err()) {
-        tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app did not answer in time; its window follows the next renewal or its lease");
+        tracing::warn!(app = %r.app, kind = yantrik_ipc_transport::service_kind(&format!("{:?}", r.windows)), "reveal: an app did not answer in time; its window follows the next renewal or its lease");
     }
 }
 
@@ -325,9 +325,9 @@ fn release(turn: u64, seq: u64, started: Instant) {
     let answered = reached.iter().filter(|r| r.windows.is_ok()).count();
     shown_for(turn, |s| *s = Shown { on: false, count: 0, apps_told: answered, told: BTreeSet::new() });
     for r in reached.iter().filter(|r| r.windows.is_err()) {
-        tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app did not take the off; its lease ends the dim");
+        tracing::warn!(app = %r.app, kind = yantrik_ipc_transport::service_kind(&format!("{:?}", r.windows)), "reveal: an app did not take the off; its lease ends the dim");
     }
-    tracing::info!(apps = apps.len(), answered, took_ms = started.elapsed().as_millis() as u64, "reveal: off");
+    tracing::info!(apps = apps.len(), answered_count = answered, took_ms = started.elapsed().as_millis() as u64, "reveal: off");
 }
 
 /// Turn the reveal on (Y held) or off (let go). Returns at once: the calls go out on worker threads,

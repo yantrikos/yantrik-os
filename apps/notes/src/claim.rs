@@ -56,7 +56,7 @@ fn take(path: &Path) -> Result<Option<FileLock>, Held> {
         Ok(held) => Ok(Some(held)),
         Err(LockError::Held) => Err(Held),
         Err(LockError::Io(e)) => {
-            tracing::warn!(path = %path.display(), error = %e, "a library lock could not be taken; it guards nothing");
+            tracing::warn!(kind = ?e.kind(), "a library lock could not be taken; it guards nothing");
             Ok(None)
         }
     }

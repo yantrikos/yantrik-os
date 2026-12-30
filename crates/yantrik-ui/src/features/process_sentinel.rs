@@ -87,7 +87,7 @@ impl ProactiveFeature for ProcessSentinel {
                 });
             } else if is_new {
                 // New but low CPU — just note it, no urge
-                tracing::debug!(name, pid, cpu = cpu_percent, "New process seen (low CPU, no alert)");
+                tracing::debug!(pid, cpu = cpu_percent, "New process seen (low CPU, no alert)");
             }
         }
 
@@ -105,7 +105,7 @@ impl ProactiveFeature for ProcessSentinel {
             let parts: Vec<&str> = _urge_id.split(':').collect();
             if parts.len() >= 3 {
                 let name = parts[2].to_string();
-                tracing::info!(process = %name, "Process trusted by user");
+                tracing::info!("Process trusted by user");
                 self.trusted.insert(name);
             }
         }

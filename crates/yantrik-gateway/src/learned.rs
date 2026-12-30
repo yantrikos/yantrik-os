@@ -101,8 +101,8 @@ impl Learned {
             f.write_all(&text)?;
             std::fs::rename(&tmp, path)
         };
-        if let Err(e) = write() {
-            tracing::warn!(error = %e, "what the gateway learned of its accounts was not written");
+        if write().is_err() {
+            tracing::warn!("what the gateway learned of its accounts was not written");
         }
     }
 }

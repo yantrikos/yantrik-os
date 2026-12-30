@@ -26,7 +26,6 @@ impl<A: App> Core<A> {
                 (Some(_), Concurrency::RejectIfRunning) => {
                     tracing::debug!(
                         app = self.id,
-                        ?key,
                         "a job of this kind is running; this one is not started"
                     );
                     // The work was refused: an invocation waiting on it is told so, not told
@@ -129,12 +128,12 @@ impl<A: App> Core<A> {
                 }
             }
             Finished::Panicked { id, what } => {
-                tracing::error!(app = self.id, job = id.0, what, "a job panicked");
+                tracing::error!(app = self.id, job = id.0, "a job panicked");
                 problems::record_failure(self.id, "job", &what);
                 self.ended_without_result(id, format!("the work failed: {what}"));
             }
             Finished::Refused { id, why } => {
-                tracing::warn!(app = self.id, job = id.0, why, "a job was not started");
+                tracing::warn!(app = self.id, job = id.0, "a job was not started");
                 problems::record_failure(self.id, "job_refused", &why);
                 self.ended_without_result(id, format!("the work could not start: {why}"));
             }

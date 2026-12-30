@@ -29,8 +29,8 @@ pub fn run_think_cycle(service: &mut CompanionService) {
     let think_config = ThinkConfig::default();
     let think_result = match service.db.think(&think_config) {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("Think cycle failed: {e}");
+        Err(_e) => {
+            tracing::warn!("Think cycle failed");
             return;
         }
     };
@@ -93,8 +93,7 @@ pub fn run_think_cycle(service: &mut CompanionService) {
                 continue;
             }
             tracing::info!(
-                automation = %automation.name,
-                event = %event_type,
+                automation_id = %automation.automation_id,
                 "Event automation triggered"
             );
             AutomationStore::record_run(&service.db.conn(), &automation.automation_id);
@@ -162,7 +161,7 @@ pub fn run_think_cycle(service: &mut CompanionService) {
     // Brain-driven external fetch (if info-hungry and nothing interesting found)
     if brain_result.should_fetch_external {
         tracing::info!(
-            hunger = format!("{:.2}", brain_result.drives.information_hunger),
+            score = format!("{:.2}", brain_result.drives.information_hunger),
             "Brain requesting external data fetch"
         );
         // Future: trigger RSS/weather/news fetch here
@@ -288,9 +287,9 @@ pub fn run_think_cycle(service: &mut CompanionService) {
             let report = MemoryLifecycle::consolidate(&service.db.conn());
             if report.promoted > 0 || report.staled > 0 || report.archived > 0 {
                 tracing::info!(
-                    promoted = report.promoted,
-                    staled = report.staled,
-                    archived = report.archived,
+                    promoted_count = report.promoted,
+                    staled_count = report.staled,
+                    archived_count = report.archived,
                     "Memory lifecycle nightly consolidation"
                 );
             }
@@ -335,7 +334,7 @@ pub fn run_think_cycle(service: &mut CompanionService) {
     {
         let steps_run = crate::recipe_executor::tick(service);
         if steps_run > 0 {
-            tracing::debug!(steps_run, "Recipe executor processed steps");
+            tracing::debug!(step_count = steps_run, "Recipe executor processed steps");
         }
     }
 
@@ -349,10 +348,10 @@ pub fn run_think_cycle(service: &mut CompanionService) {
 
     tracing::debug!(
         patterns = patterns.len(),
-        conflicts = conflicts_count,
-        bond = service.bond_level().name(),
+        conflict_count = conflicts_count,
+        level = service.bond_level().name(),
         brain_emitted = brain_result.emitted_urges.len(),
-        brain_suppressed = brain_result.suppressed_count,
+        brain_suppressed_count = brain_result.suppressed_count,
         "Think cycle complete"
     );
 }
@@ -361,7 +360,7 @@ pub fn run_think_cycle(service: &mut CompanionService) {
 pub fn expire_urges(service: &mut CompanionService) {
     let expired = service.urge_queue.expire_old(&service.db.conn());
     if expired > 0 {
-        tracing::debug!(expired, "Expired old urges");
+        tracing::debug!(expired_count = expired, "Expired old urges");
     }
 }
 
@@ -483,8 +482,8 @@ fn generate_proactive_message(
             };
             service.set_proactive_message(msg);
         }
-        Err(e) => {
-            tracing::warn!("Failed to generate proactive message: {e}");
+        Err(_e) => {
+            tracing::warn!("Failed to generate proactive message");
         }
     }
 }

@@ -49,8 +49,8 @@ pub(crate) fn wire_again(home: &Path) {
         std::thread::sleep,
     );
     match tried {
-        Ok(wired) => tracing::info!(?wired, "the default mind was given the person's model at the start"),
-        Err(e) => tracing::info!(error = %e, "the default mind was not given a model at the start; the next start tries again"),
+        Ok(wired) => tracing::info!(wired_kind = ?wired, "the default mind was given the person's model at the start"),
+        Err(e) => tracing::info!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "the default mind was not given a model at the start; the next start tries again"),
     }
 }
 
@@ -197,7 +197,7 @@ pub fn settle() {
         record.answered = verdict.answered;
         record.default = decided_from_now_on(&record.default, file, &verdict, MIND);
         keep_record(&path, &record);
-        tracing::info!(answered = verdict.answered, "the default mind");
+        tracing::info!(state = verdict.answered, "the default mind");
     }
 }
 

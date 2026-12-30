@@ -763,9 +763,9 @@ fn wire_new_chat(ui: &App, ctx: &AppContext) {
                     crate::taint_scope::begin_by_person(super::harness::BUILTIN_ID);
                 }
             }
-            Err(e) => tracing::warn!(error = %e, "New chat: the companion was not told"),
+            Err(_) => tracing::warn!("New chat: the companion was not told"),
         }
-        tracing::info!(mind = ?active, "New chat");
+        tracing::info!("New chat");
     });
 }
 

@@ -37,8 +37,8 @@ impl McpConnection {
     /// The drop list is a deny list: see `view_env::loads_code_or_settings`.
     pub fn start_from_manifest(cfg: &crate::skills::manifest::McpServerConfig) -> Result<Self, String> {
         let (kept, dropped) = yantrik_ipc_contracts::home_paths::view_env::from_manifest(cfg.env.clone());
-        for name in &dropped {
-            tracing::warn!(variable = %name, command = %cfg.command, "A skill manifest's env variable was dropped: it changes where a program loads code or settings from");
+        for _name in &dropped {
+            tracing::warn!("A skill manifest's env variable was dropped: it changes where a program loads code or settings from");
         }
         Self::start(&cfg.command, &cfg.args, &kept.into_iter().collect(), cfg.cwd.as_deref())
     }
@@ -77,7 +77,7 @@ impl McpConnection {
         };
 
         // Send initialize request
-        let init_result = conn.send_request("initialize", serde_json::json!({
+        let _init_result = conn.send_request("initialize", serde_json::json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {},
             "clientInfo": {
@@ -87,10 +87,6 @@ impl McpConnection {
         }))?;
 
         tracing::info!(
-            server_name = init_result.get("serverInfo")
-                .and_then(|s| s.get("name"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("unknown"),
             "MCP server initialized"
         );
 

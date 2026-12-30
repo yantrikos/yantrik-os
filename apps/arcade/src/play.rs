@@ -99,8 +99,8 @@ pub(crate) fn ask_shell_for_browser() -> Result<(), String> {
                 e.message
             )
         })?;
-    if let Some(summary) = result.get("summary").and_then(|s| s.as_str()) {
-        tracing::debug!("shell answered open_app browser: {summary}");
+    if let Some(_summary) = result.get("summary").and_then(|s| s.as_str()) {
+        tracing::debug!("shell answered open_app browser");
     }
     Ok(())
 }

@@ -101,7 +101,7 @@ impl Host {
             Err(why) => {
                 state.events.redact_refused += 1;
                 // The reason only: never the needles, which are digests of what the person wants gone.
-                tracing::info!(harness, run = run_id, why = %why, "redact refused; nothing changed");
+                tracing::info!(harness, run = run_id, "redact refused; nothing changed");
                 refused(why)
             }
         }
@@ -141,7 +141,7 @@ impl Host {
             Some(redactor) => match redactor.prepare(&agent) {
                 Ok(plan) => Some(plan),
                 Err(why) => {
-                    tracing::error!(agent = %agent, run = run_id, why = %why, "the shell could not read the transcript to erase");
+                    tracing::error!(agent = %agent, run = run_id, "the shell could not read the transcript to erase");
                     shell_failed = Some(why);
                     None
                 }
@@ -178,16 +178,16 @@ impl Host {
                     places_in.push("transcript");
                 }
                 Err(why) => {
-                    tracing::error!(agent = %agent, run = run_id, why = %why, "the run store was erased and the transcript was not");
+                    tracing::error!(agent = %agent, run = run_id, "the run store was erased and the transcript was not");
                     shell_failed = Some(why);
                 }
             }
         }
         places_in.push("runs");
-        if let Err(e) = store.set_redaction_places(run_id, &request_id, places as u64) {
-            tracing::error!(run = run_id, error = %e, "the erasure's count was not recorded");
+        if store.set_redaction_places(run_id, &request_id, places as u64).is_err() {
+            tracing::error!(run = run_id, "the erasure's count was not recorded");
         }
-        tracing::info!(agent = %agent, run = run_id, places, masked, "erased at the person's request");
+        tracing::info!(agent = %agent, run = run_id, places_count = places, masked_count = masked, "erased at the person's request");
         let mut reply = serde_json::json!({ "redacted": places, "where": places_in });
         if masked > 0 {
             reply["masked"] = serde_json::json!(masked);

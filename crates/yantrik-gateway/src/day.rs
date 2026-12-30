@@ -125,12 +125,12 @@ impl Gateway {
         // The same account first (when its limit is per model), then the person's other accounts.
         let mark = call.asked.clone();
         if let Some(moved) = (!daily.per_account).then(|| self.model_with_room(grant, target, need, body, mark.as_deref(), true)).flatten() {
-            tracing::info!(account = %target.account, from = %target.model, to = %moved.0, "the day cannot take the call on this model; moved to a model with room");
+            tracing::info!(from_id = %target.model, to_id = %moved.0, "the day cannot take the call on this model; moved to a model with room");
             return Ok(Some(moved));
         }
         match self.move_on(grant, target, need, body, call, &daily, &today) {
             Ok(moved) => {
-                tracing::info!(account = %target.account, from = %target.model, to = %moved.0, how = ?call.moved_why, "the day cannot take the call; carried on with another model");
+                tracing::info!(from_id = %target.model, to_id = %moved.0, kind = ?call.moved_why, "the day cannot take the call; carried on with another model");
                 Ok(Some(moved))
             }
             Err(options) => Err(spent(target, &daily, &today, need).with_options(&options, need, today.resets_in.as_secs())),
@@ -236,7 +236,7 @@ impl Gateway {
         let from_context = context.map(|c| c.saturating_sub(prompt));
         if let Some(ceiling) = [from_day, from_context].into_iter().flatten().min() {
             if let Some((asked, now)) = clamp_answer(body, ceiling, min_answer(body)) {
-                tracing::info!(account = %target.account, asked, now, "the answer length asked for was more than the account can give; it was lowered");
+                tracing::info!(asked_count = asked, now_count = now, "the answer length asked for was more than the account can give; it was lowered");
             }
         }
         if !daily.is_none() {
@@ -276,7 +276,7 @@ impl Gateway {
         }
         let used = crate::budget::day_used(text);
         if used.tokens.is_some() || used.requests.is_some() {
-            tracing::info!(account = %target.account, tokens = ?used.tokens, requests = ?used.requests, "the account stated what it has counted today; the day's ledger now says the same");
+            tracing::info!(tokens_count = ?used.tokens, requests_count = ?used.requests, "the account stated what it has counted today; the day's ledger now says the same");
             self.holds.day.learn(rid, &daily.key(&target.account, &target.model), daily.end, used, retry_after);
         }
     }

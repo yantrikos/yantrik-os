@@ -247,7 +247,7 @@ pub fn open_in_mind_view() -> Result<(), String> {
 pub fn preflight(_side: Side) -> Result<(), String> {
     let stopped = procs::stop_mind_view_off_port();
     if stopped > 0 {
-        tracing::info!(stopped, "Stopped a Mind View browser an earlier build left on the person's port");
+        tracing::info!("Stopped a Mind View browser an earlier build left on the person's port");
     }
     match procs::mind_view_listening_now().first() {
         Some((pid, port)) => Err(format!(

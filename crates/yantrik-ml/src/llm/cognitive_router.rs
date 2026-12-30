@@ -507,8 +507,8 @@ impl CognitiveRouter {
 
         let embedding = match self.embedder.embed(&embed_text) {
             Ok(emb) => emb,
-            Err(e) => {
-                tracing::warn!(tool = name, err = %e, "Failed to embed tool, skipping");
+            Err(_) => {
+                tracing::warn!(tool = name, "Failed to embed tool, skipping");
                 return;
             }
         };
@@ -542,8 +542,8 @@ impl CognitiveRouter {
         let text_refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
         let embeddings = match self.embedder.embed_batch(&text_refs) {
             Ok(embs) => embs,
-            Err(e) => {
-                tracing::warn!(err = %e, "Batch embed failed, falling back to individual");
+            Err(_) => {
+                tracing::warn!("Batch embed failed, falling back to individual");
                 for &(name, desc, cat) in tools {
                     self.register_tool(name, desc, cat);
                 }
@@ -603,8 +603,8 @@ impl CognitiveRouter {
 
         let embedding = match self.embedder.embed(&embed_text) {
             Ok(emb) => emb,
-            Err(e) => {
-                tracing::warn!(recipe = id, err = %e, "Failed to embed recipe, skipping");
+            Err(_) => {
+                tracing::warn!(recipe_id = id, "Failed to embed recipe, skipping");
                 return;
             }
         };
@@ -639,8 +639,8 @@ impl CognitiveRouter {
         let text_refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
         let embeddings = match self.embedder.embed_batch(&text_refs) {
             Ok(embs) => embs,
-            Err(e) => {
-                tracing::warn!(err = %e, "Batch recipe embed failed, falling back to individual");
+            Err(_) => {
+                tracing::warn!("Batch recipe embed failed, falling back to individual");
                 for &(id, name, desc, cat, kws) in recipes {
                     self.register_recipe(id, name, desc, cat, kws);
                 }
@@ -793,8 +793,8 @@ impl CognitiveRouter {
         // ── Layer 0.7 + 1: Embedding similarity (tools AND recipes) ──
         let query_emb = match self.embedder.embed(query) {
             Ok(emb) => emb,
-            Err(e) => {
-                tracing::warn!(err = %e, "Failed to embed query");
+            Err(_) => {
+                tracing::warn!("Failed to embed query");
                 return RouteExplanation {
                     query: query.to_string(),
                     layer: RouteLayer::NeedsLLM,
@@ -855,8 +855,8 @@ impl CognitiveRouter {
         if recipe_score > tool_score && recipe_score >= self.similarity_threshold {
             let (id, name, score) = best_recipe.clone().unwrap();
             tracing::debug!(
-                recipe_id = %id, recipe_name = %name, score,
-                shape = ?shape, ms = t0.elapsed().as_millis(),
+                recipe_id = %id, score,
+                kind = ?shape, ms = t0.elapsed().as_millis(),
                 "Router: recipe match"
             );
             return RouteExplanation {
@@ -878,7 +878,7 @@ impl CognitiveRouter {
             if score >= self.similarity_threshold {
                 tracing::debug!(
                     tool = %name, score,
-                    shape = ?shape, ms = t0.elapsed().as_millis(),
+                    kind = ?shape, ms = t0.elapsed().as_millis(),
                     "Router: embedding match"
                 );
                 return RouteExplanation {
@@ -902,7 +902,7 @@ impl CognitiveRouter {
 
         // ── Layer 2: Below threshold → needs LLM ──
         tracing::debug!(
-            shape = ?shape, ms = t0.elapsed().as_millis(),
+            kind = ?shape, ms = t0.elapsed().as_millis(),
             "Router: needs LLM"
         );
         RouteExplanation {

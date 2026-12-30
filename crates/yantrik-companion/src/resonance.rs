@@ -494,23 +494,9 @@ impl ResonanceEngine {
         // ── Component Telemetry (v4) ─────────────────────────────────────
         tracing::debug!(
             instinct = %instinct_name,
-            novelty = %format!("{:.3}", novelty),
-            phase_raw = %format!("{:.3}", phase_alignment_raw),
-            phase_eff = %format!("{:.3}", phase_alignment),
-            evidence = %format!("{:.3}", evidence),
-            variety = %format!("{:.3}", variety),
-            depth = %format!("{:.3}", depth_fit),
-            desire = %format!("{:.3}", desire),
-            bond = %format!("{:.3}", bond_factor),
-            fatigue_inv = %format!("{:.3}", fatigue_inv),
-            quality = %format!("{:.3}", quality),
-            gate = %format!("{:.3}", gate),
-            suppress_mult = %format!("{:.3}", suppress_mult),
-            sparsity = %format!("{:.3}", sparsity),
-            gamma_eff = %format!("{:.3}", gamma_eff),
-            resonance = %format!("{:.4}", resonance),
-            final_score = %format!("{:.4}", score),
-            suppress = suppress,
+            signal = %format!("{:.4}", resonance),
+            score = %format!("{:.4}", score),
+            state = suppress,
             "Resonance component breakdown"
         );
 

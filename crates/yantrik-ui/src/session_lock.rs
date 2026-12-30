@@ -268,7 +268,7 @@ fn guard_catch_up(stale: bool) -> bool {
         return false;
     }
     let _ = std::fs::remove_file(&path);
-    tracing::warn!(?step, stale, "The sleep guard locked this session while the shell could not run");
+    tracing::warn!(?step, state = stale, "The sleep guard locked this session while the shell could not run");
     close_for_the_guard(step != CatchUp::VaultOnly);
     if step == CatchUp::VaultOnly {
         return true;
@@ -407,7 +407,7 @@ pub fn take_over_orphans(ui: &App) {
         return;
     }
     end_processes(&orphans);
-    tracing::warn!(?orphans, "A lock client from an earlier shell was holding the desktop; locking again from this one");
+    tracing::warn!(orphan_count = orphans.len(), "A lock client from an earlier shell was holding the desktop; locking again from this one");
     ui.invoke_lock_screen();
 }
 
@@ -448,7 +448,7 @@ pub fn lock_at_start(ui: &App, bridge: &std::sync::Arc<crate::bridge::CompanionB
     // watched). Only a root-owned marker counts; see lock::declared_open_at_boot.
     if crate::lock::declared_open_at_boot() {
         drop(typed);
-        tracing::warn!(marker = crate::lock::START_OPEN_MARKER, "This machine is declared open at boot; the desktop starts unlocked");
+        tracing::warn!("This machine is declared open at boot; the desktop starts unlocked");
         starts_open();
         return;
     }
@@ -474,8 +474,8 @@ pub fn lock_at_start(ui: &App, bridge: &std::sync::Arc<crate::bridge::CompanionB
         starts_open();
         return;
     }
-    if let crate::boot_unlock::Answer::Typed { user: other, .. } = &typed {
-        tracing::warn!(account = %other, "The disk was opened with another account's password; starting locked");
+    if let crate::boot_unlock::Answer::Typed { .. } = &typed {
+        tracing::warn!("The disk was opened with another account's password; starting locked");
     }
     drop(typed);
     tracing::info!("Starting locked: the account's password opens the desktop");
@@ -570,7 +570,7 @@ fn start_client(
     }
     let bin = lock_bin();
     if !bin.exists() {
-        tracing::warn!(path = %bin.display(), "No session-lock client; the shell's own screen is the lock");
+        tracing::warn!("No session-lock client; the shell's own screen is the lock");
         NO_SESSION_LOCK.store(true, Ordering::SeqCst);
         RUNNING.store(false, Ordering::SeqCst);
         return;
@@ -647,7 +647,7 @@ fn hold(
                 // Giving up would leave the person locked out of their own machine, so another is
                 // started, however many times it takes.
                 if starts <= 3 || starts % 60 == 0 {
-                    tracing::warn!(%why, starts, "The session-lock client ended without unlocking; starting it again");
+                    tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), start_count = starts, "The session-lock client ended without unlocking; starting it again");
                 }
                 std::thread::sleep(std::time::Duration::from_secs(u64::from(starts).min(MOST_PAUSE_SECS)));
                 if !WANTED.load(Ordering::SeqCst) {

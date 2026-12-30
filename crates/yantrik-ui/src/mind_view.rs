@@ -395,7 +395,7 @@ pub fn ensure() -> Result<Seat, String> {
         }
         // Gone: the person closed its window (its compositor outlived it), or it died. Only the
         // person's close sends the next one aside; a death is not theirs.
-        tracing::info!(closed_by_person = closed, "Mind View is gone; starting it again for the next app");
+        tracing::info!(state = closed, "Mind View is gone; starting it again for the next app");
         if closed {
             crate::mind_view_show::note_closed_by_person();
         }
@@ -417,7 +417,7 @@ pub fn ensure() -> Result<Seat, String> {
             if let Err(why) = record_mind_displays(&[seat.wayland.clone()]) {
                 let _ = nested.child.kill();
                 let _ = nested.child.wait();
-                tracing::warn!(reason = %why, "Mind View stopped: its display could not be recorded");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Mind View stopped: its display could not be recorded");
                 with_state(|state| state.unavailable = Some((why.clone(), Instant::now())));
                 return Err(why);
             }
@@ -426,7 +426,7 @@ pub fn ensure() -> Result<Seat, String> {
             Ok(seat)
         }
         Err(why) => {
-            tracing::warn!(reason = %why, "Mind View could not start; minds' apps are refused until it can");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Mind View could not start; minds' apps are refused until it can");
             with_state(|state| state.unavailable = Some((why.clone(), Instant::now())));
             Err(why)
         }

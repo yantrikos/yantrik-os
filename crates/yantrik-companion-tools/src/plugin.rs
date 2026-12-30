@@ -207,7 +207,6 @@ pub fn load_plugins(reg: &mut ToolRegistry) {
         match std::fs::read_to_string(&path) {
             Ok(content) => match serde_yaml::from_str::<PluginManifest>(&content) {
                 Ok(manifest) => {
-                    let plugin_name = manifest.name.clone();
                     let tool_count = manifest.tools.len();
 
                     for def in manifest.tools {
@@ -238,24 +237,23 @@ pub fn load_plugins(reg: &mut ToolRegistry) {
                     }
 
                     tracing::info!(
-                        plugin = plugin_name,
-                        tools = tool_count,
+                        tool_count,
                         "Loaded plugin"
                     );
                     loaded_count += tool_count;
                 }
-                Err(e) => {
-                    tracing::warn!(file = %name, error = %e, "Failed to parse plugin YAML");
+                Err(_) => {
+                    tracing::warn!("Failed to parse plugin YAML");
                 }
             },
-            Err(e) => {
-                tracing::warn!(file = %name, error = %e, "Failed to read plugin file");
+            Err(_) => {
+                tracing::warn!("Failed to read plugin file");
             }
         }
     }
 
     if loaded_count > 0 {
-        tracing::info!(total = loaded_count, "Plugin tools loaded");
+        tracing::info!(loaded_count, "Plugin tools loaded");
     }
 }
 

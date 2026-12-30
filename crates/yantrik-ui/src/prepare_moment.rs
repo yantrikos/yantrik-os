@@ -90,7 +90,7 @@ pub fn run(conn: &Connection, now: f64, switches: Switches) {
     for (c, at) in done.drain(..) {
         held(&IN_FLIGHT).retain(|e| *e != c.event_id);
         if let Err(e) = prepare::offered(conn, &c, at) {
-            tracing::warn!(error = %e, "the agenda could not write down an offered moment");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "the agenda could not write down an offered moment");
         }
     }
     for (event, outcome) in std::mem::take(&mut *held(&PRESSED)) {
@@ -106,7 +106,7 @@ pub fn run(conn: &Connection, now: f64, switches: Switches) {
         match post_with_retries(&c) {
             Answer::Done => held(&STORED).push((c, now)),
             Answer::Refused => {
-                tracing::warn!(event = %c.event_id, "the notifications service refused a prepare moment");
+                tracing::warn!(event_id = %c.event_id, "the notifications service refused a prepare moment");
                 held(&IN_FLIGHT).retain(|e| *e != c.event_id);
             }
             Answer::Later => held(&IN_FLIGHT).retain(|e| *e != c.event_id),

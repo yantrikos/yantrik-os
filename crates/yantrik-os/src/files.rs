@@ -20,8 +20,8 @@ pub fn run_file_watcher(tx: Sender<SystemEvent>, watch_dirs: &[String]) {
         }
     }) {
         Ok(w) => w,
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to create file watcher");
+        Err(_) => {
+            tracing::error!("Failed to create file watcher");
             return;
         }
     };
@@ -33,11 +33,11 @@ pub fn run_file_watcher(tx: Sender<SystemEvent>, watch_dirs: &[String]) {
         let path = PathBuf::from(&expanded);
         if path.exists() {
             match watcher.watch(&path, RecursiveMode::NonRecursive) {
-                Ok(()) => tracing::info!(dir = %expanded, "Watching directory"),
-                Err(e) => tracing::warn!(dir = %expanded, error = %e, "Failed to watch"),
+                Ok(()) => tracing::info!("Watching directory"),
+                Err(_) => tracing::warn!("Failed to watch"),
             }
         } else {
-            tracing::debug!(dir = %expanded, "Watch dir does not exist, skipping");
+            tracing::debug!("Watch dir does not exist, skipping");
         }
     }
 

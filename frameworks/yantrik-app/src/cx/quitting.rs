@@ -64,19 +64,19 @@ impl<A: App> Core<A> {
         let said = signal.map_or("the display went", Signal::name);
         if let Some(first) = self.logout.get() {
             if let (None, Some(signal)) = (first.signal, signal) {
-                tracing::info!(app = self.id, "{said} after the display went; the writes get its window");
+                tracing::info!(app = self.id, kind = said, "a signal came after the display went; the writes get its window");
                 self.logout.set(Some(LoggedOut { signal: Some(signal), at: Instant::now() }));
                 return;
             }
             let first = first.signal.map_or("the display going", Signal::name);
-            tracing::info!(app = self.id, "{said} while the app answers {first}; not asked again");
+            tracing::info!(app = self.id, kind = said, state = first, "a logout request came while the app answers one; not asked again");
             return;
         }
         if self.exit.get().is_some() {
             return;
         }
         self.logout.set(Some(LoggedOut { signal, at: Instant::now() }));
-        tracing::info!(app = self.id, "{said}: the app saves without asking and ends");
+        tracing::info!(app = self.id, kind = said, "the app saves without asking and ends");
         self.event(Event::ExitRequested(ExitReason::Logout));
     }
 
@@ -86,7 +86,7 @@ impl<A: App> Core<A> {
         if self.exit.get().is_some() {
             return;
         }
-        tracing::warn!(app = self.id, "the app had not ended in time after {}; ending it now", signal.name());
+        tracing::warn!(app = self.id, kind = signal.name(), "the app had not ended in time; ending it now");
         self.request_exit(ExitReason::Logout);
     }
 

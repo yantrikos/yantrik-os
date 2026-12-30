@@ -52,7 +52,7 @@ const UNSET_TIMEZONE: &str = "Etc/UTC";
 pub fn detect_in_background() {
     // If the switch is on, say so once per start, whoever wrote the file (the person's own tools
     // can write it too), so the log and `describe shell` agree about it.
-    yantrik_ipc_contracts::location_consent::allowed_noting(|line| tracing::warn!("{line}"));
+    yantrik_ipc_contracts::location_consent::allowed_noting(|_| tracing::warn!("Location lookup is switched on in the desktop's settings"));
     detect_if(yantrik_ipc_contracts::location_consent::allowed);
 }
 
@@ -89,7 +89,7 @@ fn settle(
     }
 
     if !allowed() {
-        tracing::info!("Location lookup is off: it runs only once the person turns it on. {}", yantrik_ipc_contracts::location_consent::ASK_DESKTOP);
+        tracing::info!("Location lookup is off: it runs only once the person turns it on");
         return;
     }
 
@@ -101,10 +101,6 @@ fn settle(
     };
 
     tracing::info!(
-        city = %place.city,
-        region = %place.region,
-        country = %place.country,
-        timezone = %place.timezone,
         "Located this machine"
     );
     record(place.clone());
@@ -157,11 +153,11 @@ fn apply_timezone(timezone: &str) {
     // checked against the shape of an IANA name and against the zone actually existing, because
     // the cheapest place to stop a bad value is before it becomes an argument at all.
     if !is_plausible_timezone(timezone) {
-        tracing::warn!(timezone, "Ignoring an implausible timezone");
+        tracing::warn!("Ignoring an implausible timezone");
         return;
     }
     if !std::path::Path::new("/usr/share/zoneinfo").join(timezone).exists() {
-        tracing::warn!(timezone, "This machine has no zoneinfo for that timezone");
+        tracing::warn!("This machine has no zoneinfo for that timezone");
         return;
     }
 
@@ -172,8 +168,6 @@ fn apply_timezone(timezone: &str) {
                 // desktop that quietly moves its own clock is a worse citizen than one that is
                 // out of date.
                 tracing::info!(
-                    current = %current,
-                    detected = %timezone,
                     "Timezone already set; leaving it alone"
                 );
             }
@@ -190,16 +184,13 @@ fn apply_timezone(timezone: &str) {
             // Said loudly, because the clock a person is looking at will not agree with this
             // until the shell restarts: `chrono` reads the zone once per process.
             tracing::info!(
-                timezone,
                 "Set the system timezone — the desktop clock picks it up on the next start"
             );
         }
-        Ok(out) => tracing::warn!(
-            timezone,
-            error = %String::from_utf8_lossy(&out.stderr).trim(),
+        Ok(_) => tracing::warn!(
             "Could not set the system timezone"
         ),
-        Err(e) => tracing::warn!(timezone, error = %e, "Could not run timedatectl"),
+        Err(_) => tracing::warn!("Could not run timedatectl"),
     }
 }
 

@@ -242,11 +242,11 @@ impl Backend for ComfyUi {
             &self.settings.model,
             &prefix,
         )?;
-        if let Some(missed) = filled.missed.first() {
+        if !filled.missed.is_empty() {
             // Not fatal — the picture may still be exactly what was asked for — but a person who
             // pointed Studio at their own graph and got something else deserves to know which
             // part of it did not take.
-            tracing::warn!("the ComfyUI graph did not take everything: {missed}");
+            tracing::warn!(count = filled.missed.len(), "the ComfyUI graph did not take everything");
         }
         let id = self.queue(&filled.graph)?;
         let found = self.wait(&id, cancel)?;

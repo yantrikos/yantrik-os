@@ -145,10 +145,10 @@ where
                     std::thread::sleep(deadline);
                     overdue(Heard::Overdue(signal));
                 });
-            if let Err(e) = spawned {
+            if let Err(_e) = spawned {
                 // Without the backstop the app still hears the signal; the system's kill is the
                 // end then, as it always was.
-                tracing::warn!("no thread for the quit deadline: {e}");
+                tracing::warn!("no thread for the quit deadline");
             }
         }
     }

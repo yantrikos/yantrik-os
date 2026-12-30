@@ -357,7 +357,7 @@ impl Store {
         // `stored` meanwhile.
         let mut blocked = None;
         let mut say = |said: String| {
-            tracing::error!("{said}");
+            tracing::error!("the notification store was not loaded whole");
             load_notice = Some(load_notice.take().map_or(said.clone(), |n| format!("{n}; {said}")));
         };
         // The sidecar's name before 2b38018 was `notices.json`; a store that ran that build reads
@@ -900,7 +900,7 @@ impl Store {
         }
         if let Some(dir) = self.path.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {
-                tracing::warn!(dir = %dir.display(), error = %e, "cannot create the notification store directory");
+                tracing::warn!(kind = ?e.kind(), "cannot create the notification store directory");
                 return Err(format!("cannot create {}: {e}", dir.display()));
             }
         }
@@ -908,7 +908,7 @@ impl Store {
         let (main, sidecar) = match (serde_json::to_string(&main), serde_json::to_string(&sidecar)) {
             (Ok(m), Ok(s)) => (m, s),
             (Err(e), _) | (_, Err(e)) => {
-                tracing::error!(error = %e, "cannot serialise the notification store");
+                tracing::error!("cannot serialise the notification store");
                 return Err(format!("cannot serialise the store: {e}"));
             }
         };
@@ -923,7 +923,7 @@ impl Store {
         if let Some(old) = legacy.take() {
             let aside = old.with_extension(format!("json.migrated-{}", Utc::now().timestamp()));
             if let Err(e) = std::fs::rename(&old, &aside) {
-                tracing::warn!(path = %old.display(), error = %e, "cannot put the old notice sidecar aside; will try again on the next write");
+                tracing::warn!(kind = ?e.kind(), "cannot put the old notice sidecar aside; will try again on the next write");
                 *legacy = Some(old);
             }
         }
@@ -980,12 +980,12 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     // half-written temp file over the real one.
     let temp = path.with_extension(format!("tmp{}", std::process::id()));
     if let Err(e) = archive::write_synced(&temp, bytes) {
-        tracing::warn!(path = %temp.display(), error = %e, "cannot write the notification store");
+        tracing::warn!(kind = ?e.kind(), "cannot write the notification store");
         let _ = std::fs::remove_file(&temp);
         return Err(format!("cannot write {}: {e}", temp.display()));
     }
     if let Err(e) = std::fs::rename(&temp, path) {
-        tracing::warn!(path = %path.display(), error = %e, "cannot replace the notification store");
+        tracing::warn!(kind = ?e.kind(), "cannot replace the notification store");
         let _ = std::fs::remove_file(&temp);
         return Err(format!("cannot replace {}: {e}", path.display()));
     }
@@ -1008,7 +1008,7 @@ fn archive_orphans(archive_path: &Path, orphans: Vec<(String, SidecarNotice)>) -
             Vec::new()
         }
         Err(e) => {
-            tracing::warn!(error = %e, "cannot archive notice records whose notification was gone; kept for the next start");
+            tracing::warn!(kind = ?e.kind(), "cannot archive notice records whose notification was gone; kept for the next start");
             orphans
         }
     }
@@ -1076,7 +1076,7 @@ pub(crate) fn prune(state: &mut OnDisk, archive_path: &Path) {
         state.notifications.iter().filter(|n| n.notice.is_some() && !is_mail(n) && leaving.contains(&n.id)),
     );
     if let Err(e) = &archived {
-        tracing::warn!(path = %archive_path.display(), error = %e, "cannot archive notices; they stay in the live store");
+        tracing::warn!(kind = ?e.kind(), "cannot archive notices; they stay in the live store");
     }
     let mut went = Vec::new();
     state.notifications.retain(|n| {

@@ -226,9 +226,9 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
                 tracing::info!("pactl is not installed; the shell will not follow volume changes made elsewhere");
                 return;
             }
-            Err(e) => {
+            Err(_) => {
                 if !warned {
-                    tracing::warn!(error = %e, "could not start `pactl subscribe`; retrying quietly");
+                    tracing::warn!("could not start `pactl subscribe`; retrying quietly");
                     warned = true;
                 }
                 std::thread::sleep(RETRY);

@@ -32,8 +32,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     publish(ui, backlight::read());
 
     let apply = yantrik_os::latest::spawn_latest("yos-brightness-set", |pct: u8| {
-        if let Err(e) = backlight::set(pct) {
-            tracing::warn!(error = %e, "brightness was not set");
+        if backlight::set(pct).is_err() {
+            tracing::warn!("brightness was not set");
         }
     });
     ui.on_brightness_changed(move |level| {

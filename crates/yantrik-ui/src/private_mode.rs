@@ -129,10 +129,10 @@ pub fn enforce(on: bool, bridge: &Arc<CompanionBridge>) {
     let _ = std::thread::Builder::new().name("private-mode".into()).spawn(move || {
         if on {
             match crate::private_freeze::freeze() {
-                Ok(frozen) if !frozen.is_empty() => tracing::warn!(units = ?frozen, "Private mode: agents frozen"),
+                Ok(frozen) if !frozen.is_empty() => tracing::warn!(unit_count = frozen.len(), "Private mode: agents frozen"),
                 Ok(_) => {}
                 Err(why) => {
-                    tracing::error!(reason = %why, "Private mode: an agent could not be frozen");
+                    tracing::error!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Private mode: an agent could not be frozen");
                     crate::wire::notifications::private_mode_notice(
                         "An agent is still running",
                         &format!("Private mode is on, but this could not be paused: {why}"),
@@ -167,7 +167,7 @@ pub fn watch() {
         if privacy::is_private() == on {
             return;
         }
-        tracing::error!(on, "private-mode/privacy.json was changed by something other than the shell; putting it back");
+        tracing::error!(state = on, "private-mode/privacy.json was changed by something other than the shell; putting it back");
         match privacy::publish(on, now()) {
             Ok(()) => {
                 FAILED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -213,10 +213,10 @@ fn set_door(closed: bool) {
         return;
     }
     match yantrik_ipc_transport::mind_door::close_door(&dir, closed) {
-        Ok(n) if n > 0 => tracing::info!(dir = %dir.display(), closed, sockets = n, "mind door"),
+        Ok(n) if n > 0 => tracing::info!(state = closed, socket_count = n, "mind door"),
         Ok(_) => {}
         Err(e) => {
-            tracing::error!(dir = %dir.display(), closed, error = %e, "the mind door could not be set");
+            tracing::error!(state = closed, error = %e, "the mind door could not be set");
             if closed && !TOLD.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 crate::wire::notifications::private_mode_notice(
                     "The mind door is still open",

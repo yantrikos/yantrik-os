@@ -41,7 +41,7 @@ pub fn load_skill_snapshot_with_services(skills_dir: &Path, config_services: &[S
     let conn = match Connection::open(&db_path) {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!(error = %e, "Cannot open skills.db — using empty skill snapshot");
+            tracing::warn!(kind = yantrik_kernel::store_kind(&e), "Cannot open skills.db — using empty skill snapshot");
             return SkillSnapshot::empty();
         }
     };

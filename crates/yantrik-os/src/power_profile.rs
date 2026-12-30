@@ -115,15 +115,15 @@ pub fn run_power_profile_monitor(tx: Sender<SystemEvent>) {
         tracing::info!("power-profiles-daemon not available: no power profile choice");
         return;
     };
-    tracing::info!(active = %last.active, "Power profile monitor started");
+    tracing::info!(kind = %last.active, "Power profile monitor started");
     let _ = tx.send(last.clone().into_event());
 
     // PropertiesChanged, not a poll: the daemon also changes when another tool sets a profile,
     // or when it drops to power-saver by itself on a low battery.
     let changes = match conn.properties_changed(name.0, name.1) {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "Cannot watch power profile changes");
+        Err(_) => {
+            tracing::warn!("Cannot watch power profile changes");
             return;
         }
     };

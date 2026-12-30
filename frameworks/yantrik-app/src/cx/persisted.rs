@@ -128,7 +128,7 @@ impl<A: App> Core<A> {
             // A newer write took its place; its outcome is the one that counts.
             (_, Err(e)) if e == SUPERSEDED => {}
             (PersistKey::Settings, Err(e)) => {
-                tracing::error!(app = self.id, error = %e, "the settings were not saved");
+                tracing::error!(app = self.id, "the settings were not saved");
                 self.event(Event::SettingsNotSaved(format!(
                     "the settings could not be written: {e}"
                 )));
@@ -141,7 +141,7 @@ impl<A: App> Core<A> {
                 }
             }
             (PersistKey::Draft(name), Err(why)) => {
-                tracing::error!(app = self.id, draft = %name, error = %why, "a draft was not saved");
+                tracing::error!(app = self.id, "a draft was not saved");
                 self.event(Event::DraftNotSaved { name, why });
             }
         }
@@ -169,7 +169,7 @@ impl<A: App> Core<A> {
                         mine: c.mine,
                     }),
                     Reloaded::Unusable(e) => {
-                        tracing::warn!(app = self.id, "{e}; the settings in memory stand");
+                        tracing::warn!(app = self.id, "the settings could not be used; the settings in memory stand");
                         crate::problems::record_failure(self.id, "settings", &e.to_string());
                     }
                 }

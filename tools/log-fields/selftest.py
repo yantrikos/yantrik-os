@@ -27,6 +27,7 @@ REFUSED = {
     "a call that makes a text": 'info!(count = 1, note = format!("{}", text), "said");',
     "the event macro": 'tracing::event!(Level::INFO, subject = %s, "x");',
     "a call in the message": 'warn!("failed: {}", describe(e));',
+    "a line below a test module declared in another file": '#[cfg(test)]\nmod tests;\nfn a() { info!(title = %t, "x"); }',
     "the log crate": 'log::warn!("failed: {}", e);',
 }
 

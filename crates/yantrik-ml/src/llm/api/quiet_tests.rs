@@ -54,10 +54,11 @@ fn asked(status: u16, quiet: bool) -> (String, String) {
 }
 
 #[test]
-fn without_the_setting_the_body_an_error_sends_back_is_logged() {
-    // The ordinary call keeps its first 200 characters in the log: that is what the setting is for.
+fn without_the_setting_the_body_an_error_sends_back_is_not_logged_either() {
+    // No call logs a reply's words (#2174); the setting is for what an error holds. The line about the error was caught.
     let (log, _) = asked(500, false);
-    assert!(log.contains(MARK), "this test must see the leak it guards against: {log}");
+    assert!(log.contains("its body is not logged"), "the line about the error was caught: {log}");
+    assert!(!log.contains(MARK), "{log}");
 }
 
 #[test]
@@ -230,22 +231,18 @@ fn a_quiet_call_logs_nothing_a_reply_said_and_its_error_holds_none_of_it() {
 }
 
 #[test]
-fn without_the_setting_what_a_reply_said_is_logged_as_it_was() {
-    // The places that log a reply's words when not quiet, and keep doing so: a call that is not about a mail.
+fn without_the_setting_what_a_reply_said_is_not_logged_but_still_said_in_an_error() {
+    // No log line holds a reply's words, quiet or not (#2174); what an error says is another matter: a call that is not about a mail.
     let mut leaks = Vec::new();
     for (what, status, kind, body, way) in replies() {
         let (log, back) = server_says(status, kind, body, way, false);
-        if log.contains(MARK) || back.contains(MARK) {
+        assert!(!log.contains(MARK), "{what}: a log line holds the reply: {log}");
+        if back.contains(MARK) {
             leaks.push(what);
         }
     }
-    for expected in [
-        "a whole answer whose tool call is not JSON",
-        "a streamed answer whose tool call is not JSON",
-        "an error event in a stream",
-        "an error body from the Ollama path",
-    ] {
-        assert!(leaks.contains(&expected), "{expected} is logged or said when not quiet, as before: {leaks:?}");
+    for expected in ["an error event in a stream"] {
+        assert!(leaks.contains(&expected), "{expected} is said when not quiet, as before: {leaks:?}");
     }
 }
 

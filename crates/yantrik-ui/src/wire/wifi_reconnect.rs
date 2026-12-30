@@ -54,7 +54,7 @@ struct ShellClient {
 impl WifiClient for ShellClient {
     fn set_radio(&self, on: bool) -> Result<bool, String> {
         let now = yantrik_os::network::set_wifi_enabled(on)?;
-        tracing::info!(asked_for = on, now, "Wi-Fi radio set from the Quick Settings tile");
+        tracing::info!(state = now, "Wi-Fi radio set from the Quick Settings tile");
         Ok(now)
     }
 
@@ -81,12 +81,12 @@ fn reading() -> Option<NetworkSnapshot> {
     yantrik_os::network::read_fresh().or_else(yantrik_os::network::latest)
 }
 
-fn log_outcome(outcome: &Reconnected, why: &str) {
+fn log_outcome(outcome: &Reconnected, _why: &str) {
     match outcome {
-        Reconnected::Joined(ssid) => tracing::info!(%ssid, why, "Wi-Fi rejoined"),
-        Reconnected::NothingInRange => tracing::info!(why, "Wi-Fi not rejoined: no saved network in range"),
-        Reconnected::Failed(ssid, reason) => tracing::info!(%ssid, %reason, why, "Wi-Fi rejoin did not complete"),
-        Reconnected::NotNeeded => tracing::debug!(why, "Wi-Fi rejoin not needed"),
+        Reconnected::Joined(_) => tracing::info!("Wi-Fi rejoined"),
+        Reconnected::NothingInRange => tracing::info!("Wi-Fi not rejoined: no saved network in range"),
+        Reconnected::Failed(..) => tracing::info!("Wi-Fi rejoin did not complete"),
+        Reconnected::NotNeeded => tracing::debug!("Wi-Fi rejoin not needed"),
     }
 }
 
@@ -130,7 +130,6 @@ pub fn wire(ui: &App) {
             };
             tracing::info!(
                 attempt = attempt.number,
-                ssid = %attempt.ssid,
                 "Wi-Fi has been down for a minute with the radio on and NetworkManager not trying; \
                  asking it to rejoin"
             );

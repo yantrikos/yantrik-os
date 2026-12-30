@@ -173,7 +173,7 @@ pub(crate) fn chat(wire: &dyn Wire, ctx: &Ctx, base_url: &str, key: Option<&str>
             // no error. Only an account that does not know the controls is remembered, by model.
             let trouble = binding::trouble(&words).filter(|t| plan.bind && !second_try && (*t != binding::Trouble::Controls || built.bound));
             if let (400, Some(trouble)) = (status, trouble) {
-                tracing::warn!(model = %model, why = trouble.word(), "thinking kept for this chat was left out and the call is sent again");
+                tracing::warn!(model = %model, kind = trouble.word(), "thinking kept for this chat was left out and the call is sent again");
                 if trouble == binding::Trouble::Controls {
                     ctx.refused.note(account);
                 }

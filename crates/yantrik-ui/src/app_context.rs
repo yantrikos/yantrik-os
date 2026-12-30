@@ -123,7 +123,7 @@ impl AppContext {
                             tracing::info!("Restored custom wallpaper");
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "Failed to restore wallpaper image, clearing");
+                            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to restore wallpaper image, clearing");
                             ui.set_wallpaper_path("".into());
                         }
                     }
@@ -436,8 +436,7 @@ impl AppContext {
                 reg.auto_enable_for_services(&conn, &enabled_services);
                 tracing::info!(
                     skills = reg.count(),
-                    enabled = reg.enabled_count(),
-                    dir = %skills_dir.display(),
+                    enabled_count = reg.enabled_count(),
                     "Skill Registry initialized"
                 );
                 Rc::new(RefCell::new(reg))
@@ -456,7 +455,7 @@ impl AppContext {
             let graph_path = format!("{}/.config/yantrik/entity_graph.db", home);
             match yantrik_os::EntityGraph::open(&graph_path) {
                 Ok(g) => {
-                    tracing::info!(path = %graph_path, "Entity graph initialized");
+                    tracing::info!("Entity graph initialized");
                     Arc::new(std::sync::Mutex::new(g))
                 }
                 Err(e) => {

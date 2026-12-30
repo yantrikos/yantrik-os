@@ -742,8 +742,8 @@ fn record_crash(name: &str, status: &std::process::ExitStatus, lived_ms: u64) {
     }
     let message = format!("{status} after {lived_ms} ms");
     let record = yantrik_app_runtime::problems::problem("crash", name, &message, None, None);
-    if let Some(path) = yantrik_app_runtime::problems::write(&record) {
-        tracing::info!(app = %name, path = %path.display(), "Problem record written for the crash");
+    if yantrik_app_runtime::problems::write(&record).is_some() {
+        tracing::info!(app = %name, "Problem record written for the crash");
     }
 }
 
@@ -806,8 +806,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // One decision, made in `resolve` where the tests can reach it. The shell's own route
         // is asked before the .desktop catalogue — see `resolve` for the Blender that taught us.
         let installed = catalogue.get();
-        if let Err(why) = crate::control_files_mind::may_launch(&app, &installed) {
-            tracing::warn!(app = %app, "{why}");
+        if crate::control_files_mind::may_launch(&app, &installed).is_err() {
+            tracing::warn!(app = %app, "A mind may not launch this app");
             return;
         }
         let offer = |id: &str, program: &str| {
@@ -816,12 +816,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             }
         };
         let launch = match resolve(&app, &installed) {
-            Resolved::Shelved(shelf) => {
-                tracing::warn!(
-                    app = %app,
-                    "{} is not part of this build: {}. It comes back when {}.",
-                    shelf.name, shelf.reason, shelf.returns_when
-                );
+            Resolved::Shelved(_) => {
+                tracing::warn!(app = %app, "This app is not part of this build");
                 return;
             }
             // Every arm below that starts a program asks `already_open` first: an app whose window
@@ -899,7 +895,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         spawn_persons_browser(by_person, bin, &args.iter().map(String::as_str).collect::<Vec<_>>())
                     })
                 }
-                None => tracing::error!("Cannot open the browser: none is installed (looked for {})", super::browser_launch::browser_names()),
+                None => tracing::error!("Cannot open the browser: none is installed"),
             },
             // Blender, above all: it has no single-instance guard of its own, so this check is
             // the only thing between a second launch and a second Blender.
@@ -922,8 +918,8 @@ fn open_blender(by_person: bool) {
             // a launch the shell reported and nobody saw. Debian's Blender speaks X11 only, so
             // without an X display it prints one GHOST line and exits, and `open_app` had
             // already answered "launching".
-            if let Err(why) = blender_display(std::env::var("DISPLAY").ok().as_deref()) {
-                tracing::error!("Cannot open Blender: {why}");
+            if blender_display(std::env::var("DISPLAY").ok().as_deref()).is_err() {
+                tracing::error!("Cannot open Blender: no X display for its window");
                 return;
             }
             let bin = bin.to_string_lossy().into_owned();
@@ -972,11 +968,13 @@ pub fn launch_entry_with_file(entry: &DesktopEntry, installed: &[DesktopEntry], 
     let by_person = asked_by_person();
     // The one funnel a file reaches an app's Exec line through (open-with, MIME launch, intents):
     // a mind opens files only in Yantrik's own apps (#942, #953).
-    if let Err(why) = crate::control_files_mind::may_open_in_default_app(
+    if crate::control_files_mind::may_open_in_default_app(
         &crate::mime_dispatch::FileAction::DesktopApp(entry.app_id.clone()),
         installed,
-    ) {
-        tracing::warn!(app = %entry.app_id, "{why}");
+    )
+    .is_err()
+    {
+        tracing::warn!(app = %entry.app_id, "A mind may not open a file in this app");
         return;
     }
     if entry.exec.is_empty() || entry.exec == "__builtin__" {
@@ -1201,7 +1199,7 @@ fn spawn_launch(
         crate::terminal_windows::forget_token(app_id);
         return;
     }
-    let Some((who, key)) = route.mind_view else {
+    let Some((_, key)) = route.mind_view else {
         return launch(app_id, bin, args, dir, adapter, None, route.raise_on_handover, persons_browser, by_person);
     };
     let (app_id, bin) = (app_id.to_string(), bin.to_string());
@@ -1232,7 +1230,7 @@ fn spawn_launch(
                         return crate::running::mark_launch_failed(&app_id, &bin, &said, 0);
                     }
                 }
-                tracing::info!(app = %app_id, mind = %who, display = %seat.wayland, "Opening in Mind View");
+                tracing::info!(app = %app_id, "Opening in Mind View");
                 launch(&app_id, &bin, &args, dir.as_deref(), adapter, Some((&seat, key.as_deref())), false, false, false);
             }
             // Already logged, and published in `describe shell`. The app does NOT open on the
@@ -1315,7 +1313,7 @@ pub(super) fn launch(
     // it: the shell hands it a line of its own, made here, served below as that child. After the
     // pipe's pre_exec, and a number of its own, so neither disturbs the other.
     let channel = match super::browser_launch::is_walled(&path, seat.is_some()) {
-        true => yantrik_ipc_transport::shell_channel::hand_down(&mut command).map_err(|e| tracing::warn!(app = app_id, error = %e, "No channel to the shell for this app")).ok(),
+        true => yantrik_ipc_transport::shell_channel::hand_down(&mut command).map_err(|_| tracing::warn!(app = app_id, "No channel to the shell for this app")).ok(),
         false => None,
     };
     match command
@@ -1333,12 +1331,12 @@ pub(super) fn launch(
                 crate::resident_host::attach(&mut child);
             }
             let pid = child.id();
-            tracing::info!(app = app_id, bin, pid, path = %path.display(), "App launched");
+            tracing::info!(app = app_id, pid, "App launched");
             // The child holds its end now; the shell keeps its own and answers on it as this app.
             if let Some((mine, theirs)) = channel {
                 drop(theirs);
-                if let Err(why) = yantrik_app_runtime::control::serve_channel(mine, pid) {
-                    tracing::warn!(app = app_id, error = %why, "Not serving the app's channel to the shell");
+                if yantrik_app_runtime::control::serve_channel(mine, pid).is_err() {
+                    tracing::warn!(app = app_id, "Not serving the app's channel to the shell");
                 }
             }
             pipe.map(|(role, pipe)| pipe.offer(pid, role));
@@ -1408,7 +1406,7 @@ pub(super) fn launch(
                             ExitVerdict::SecondCopy => {
                                 second_copy = true;
                                 tracing::info!(
-                                    app = %name, lived_ms, brought_forward,
+                                    app = %name, lived_ms,
                                     "A second copy handed over to the window already open"
                                 );
                             }
@@ -1431,14 +1429,14 @@ pub(super) fn launch(
                             }
                         } }
                     }
-                    Err(e) => tracing::warn!(app = %name, error = %e, "Could not wait for app"),
+                    Err(_) => tracing::warn!(app = %name, "Could not wait for app"),
                 }
                 crate::surfaces::app_exited(pid, second_copy);
                 crate::running::mark_exited(&id, pid);
                 crate::mind_view::mark_exited(pid); crate::mind_view_launched::forget(&unit);
             });
         }
-        Err(e) => { tracing::error!(app = app_id, bin, path = %path.display(), error = %e, "Failed to launch app"); if seat.is_some() { crate::running::mark_launch_failed(app_id, bin, &format!("{}could not start: {e}", crate::mind_landing::REFUSED), 0) } }
+        Err(e) => { tracing::error!(app = app_id, "Failed to launch app"); if seat.is_some() { crate::running::mark_launch_failed(app_id, bin, &format!("{}could not start: {e}", crate::mind_landing::REFUSED), 0) } }
     }
 }
 

@@ -69,6 +69,23 @@ fn a_notice_on_the_screen_is_logged_by_kind_and_not_by_its_words() {
     quiet(&app);
     let lines = heard.lines();
     assert!(notice(&app).contains(MARK), "the person reads the full text");
-    assert!(caught(&lines, "archive failed").contains("kind=timed out"), "{lines:?}");
+    assert!(caught(&lines, "archive failed").contains("kind=\"timed out\""), "{lines:?}");
     assert!(!lines.join("\n").contains(MARK), "the log: {lines:?}");
+}
+
+#[test]
+fn the_kind_comes_from_the_error_and_not_from_the_subject_in_the_sentence() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let titled = vec![message("101", "INBOX", "Session timeout policy", "Priya R. <priya@example.com>", false, false)];
+    let mail = with_inbox().answering("email.list_messages", json!(titled)).failing("email.delete_message", &format!("NO {MARK} not possible"));
+    let app = started(&mail);
+    let heard = yantrik_log_catch::everywhere();
+    app.ui(|ui| ui.invoke_delete_email(0));
+    quiet(&app);
+    let lines = heard.lines();
+    assert!(notice(&app).contains("Session timeout policy"), "the person reads the subject: {}", notice(&app));
+    let line = caught(&lines, "delete failed");
+    assert!(line.contains("kind=\"other\"") && line.contains("step=\"call\""), "{line}");
+    caught(&lines, "email: a notice was shown");
+    assert!(!lines.join("\n").contains("timed out") && !lines.join("\n").contains("Session"), "the log: {lines:?}");
 }

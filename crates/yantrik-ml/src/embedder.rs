@@ -86,8 +86,7 @@ impl CandleEmbedder {
         let model = BertModel::load(vb, &config).context("building BertModel")?;
 
         tracing::info!(
-            dim,
-            model_path = %files.weights.display(),
+            dim_count = dim,
             "CandleEmbedder loaded"
         );
 

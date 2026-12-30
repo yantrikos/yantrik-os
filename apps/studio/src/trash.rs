@@ -124,9 +124,8 @@ pub fn picture(image: &Path, root: &Path) -> Result<Vec<Moved>> {
             Ok(entry) => moved.push(entry),
             // The picture is already in the Trash at this point. Failing the whole action would
             // report a deletion that did not happen; reporting the leftover is the true account.
-            Err(problem) => tracing::warn!(
-                "{} went to Trash but its sidecar did not ({problem}); it is still beside where the picture was",
-                image.display()
+            Err(_problem) => tracing::warn!(
+                "a picture went to Trash but its sidecar did not; it is still beside where the picture was"
             ),
         }
     }

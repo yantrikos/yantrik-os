@@ -40,12 +40,12 @@ pub fn write_now(db_path: &str, id: &str, what: Press) {
     }
     let (path, id) = (db_path.to_string(), id.to_string());
     let spawned = std::thread::Builder::new().name("yos-meeting-brief-press".into()).spawn(move || {
-        if let Err(why) = write(&path, &id, what) {
-            tracing::debug!(error = %why, "a meeting brief press could not be written directly; the worker will");
+        if write(&path, &id, what).is_err() {
+            tracing::debug!("a meeting brief press could not be written directly; the worker will");
         }
     });
-    if let Err(e) = spawned {
-        tracing::debug!(error = %e, "could not start the meeting brief press writer");
+    if spawned.is_err() {
+        tracing::debug!("could not start the meeting brief press writer");
     }
 }
 

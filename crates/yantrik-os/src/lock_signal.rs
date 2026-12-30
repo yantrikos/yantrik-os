@@ -83,7 +83,7 @@ pub fn keep_listening<I>(
     let mut deaf_since: Option<Instant> = None;
     loop {
         let started = Instant::now();
-        let why = match connect() {
+        let _why = match connect() {
             Ok((own, signals)) => {
                 if let Some(since) = deaf_since.take() {
                     tracing::info!(deaf_for_s = since.elapsed().as_secs(), "Hearing logind's lock signal again");
@@ -101,7 +101,7 @@ pub fn keep_listening<I>(
         // Decided when the run ends, not after the wait: a drop after a healthy day is tried again in a second.
         wait = next_pause(wait, started.elapsed());
         deaf_since.get_or_insert_with(Instant::now);
-        tracing::warn!(%why, retry_in_s = wait.as_secs(), "Not hearing logind's lock signal; trying again");
+        tracing::warn!(retry_in_s = wait.as_secs(), "Not hearing logind's lock signal; trying again");
         if !pause(wait) {
             return;
         }

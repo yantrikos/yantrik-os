@@ -210,8 +210,8 @@ struct Wlrctl;
 fn call(what: &str, args: &[&str], shown: &[&str]) -> Option<std::process::Output> {
     let answer = wlrctl(args).ok().flatten();
     match &answer {
-        Some(o) => tracing::info!(what, args = %shown.join(" "), exit = ?o.status.code(), output = %String::from_utf8_lossy(&o.stdout).trim().chars().take(200).collect::<String>(), "Mind View wlrctl call"),
-        None => tracing::info!(what, args = %shown.join(" "), "Mind View wlrctl call: no answer (could not run, or past its deadline)"),
+        Some(o) => tracing::info!(action = what, code = ?o.status.code(), "Mind View wlrctl call"),
+        None => tracing::info!(action = what, "Mind View wlrctl call: no answer (could not run, or past its deadline)"),
     }
     answer
 }
@@ -243,7 +243,7 @@ impl Compositor for Wlrctl {
         let shell = title == crate::windows::SHELL_WINDOW_TITLE;
         let ok = if shell { crate::windows::raise_shell().is_ok() } else { crate::windows::present(title) };
         let target_window = if shell { "the shell" } else { "the keyboard's last holder" };
-        tracing::info!(target_window, ok, "Mind View gave the keyboard back");
+        tracing::info!(target_kind = target_window, state = ok, "Mind View gave the keyboard back");
         ok
     }
     fn forward(&self) -> bool {
@@ -269,7 +269,7 @@ impl Compositor for Wlrctl {
     fn minimise_mind_view(&self, path: &'static str) -> bool {
         let mut args = vec!["toplevel", "minimize"];
         args.extend_from_slice(&WINDOW_MATCH);
-        tracing::info!(path, "Mind View is being minimised");
+        tracing::info!(path_kind = path, "Mind View is being minimised");
         call("minimise", &args, &args).is_some_and(|o| o.status.success())
     }
     fn placing(&self) -> bool {
@@ -340,7 +340,7 @@ fn place(c: &dyn Compositor, landing: Landing, wait: Duration, poll: Duration, a
                 Action::HandBack(_) => "the keyboard's last holder is open",
                 Action::ToShell(why) => *why,
             };
-            tracing::info!(landing = ?landing, closed = landing == Landing::Aside, holder_known = held.is_some(), asked_for = asked, placed, action = action.name(), reason, "Mind View landing");
+            tracing::info!(landing_kind = ?landing, state = landing == Landing::Aside, holder_known = held.is_some(), asked_count = asked, placed_count = placed, action = action.name(), reason_kind = reason, "Mind View landing");
             let action_name = action.name();
             match action {
                 Action::Keep => {}
@@ -365,7 +365,7 @@ fn place(c: &dyn Compositor, landing: Landing, wait: Duration, poll: Duration, a
             // given. A set-aside window is minimised and stays down; a chip press already has it.
             if matches!(action_name, "hand_back" | "to_shell") {
                 let raised = c.raise_window();
-                tracing::info!(raised, after = action_name, "Mind View raised above the window the keyboard went to, not focused");
+                tracing::info!(state = raised, after_kind = action_name, "Mind View raised above the window the keyboard went to, not focused");
             }
             tracing::info!(held_ms = mapped.elapsed().as_millis() as u64, "Mind View held the keyboard from its map until the keyboard was settled");
             return;
@@ -412,7 +412,7 @@ fn serve_press(c: &dyn Compositor, asked: &AtomicBool, wait: Duration, poll: Dur
     // already running, so no `place` ever consumes it).
     let _asking = Asking::new(asked);
     if let Err(why) = c.ensure() {
-        tracing::warn!(reason = %why, "Mind View could not be started from the chip");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Mind View could not be started from the chip");
         return;
     }
     let deadline = Instant::now() + wait;

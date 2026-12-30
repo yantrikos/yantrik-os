@@ -294,7 +294,6 @@ fn gumbel_max_select(
         tracing::debug!(
             instinct = %urge.instinct_name,
             score = %format!("{:.3}", s),
-            perturbed = %format!("{:.3}", perturbed),
             tier = tier,
             "Log-linear score"
         );
@@ -426,8 +425,7 @@ pub fn process_execute_urges(
         category = ?selected.category,
         tier = selected.time_sensitivity.tier(),
         score = %format!("{:.3}", result.score),
-        serendipity = result.serendipity,
-        budget_remaining = budgets.remaining(selected.category),
+        budget_count = budgets.remaining(selected.category),
         "Urge selected by tier-softmax"
     );
 

@@ -233,15 +233,15 @@ impl Tool for ConnectServiceTool {
                     let conn = match rusqlite::Connection::open(&db_path) {
                         Ok(c) => c,
                         Err(e) => {
-                            tracing::error!(service = %svc, error = %e, "Failed to open DB for OAuth completion");
+                            tracing::error!(service = %svc, kind = yantrik_kernel::store_kind(&e), "Failed to open DB for OAuth completion");
                             return;
                         }
                     };
 
                     let state = match state_arc.lock() {
                         Ok(s) => s,
-                        Err(e) => {
-                            tracing::error!(service = %svc, error = %e, "Lock error during OAuth completion");
+                        Err(_e) => {
+                            tracing::error!(service = %svc, "Lock error during OAuth completion");
                             return;
                         }
                     };
@@ -294,13 +294,13 @@ impl Tool for ConnectServiceTool {
                                 s.pending_auth = None;
                             }
                         }
-                        Err(e) => {
-                            tracing::error!(service = %svc, error = %e, "Token exchange failed");
+                        Err(_e) => {
+                            tracing::error!(service = %svc, "Token exchange failed");
                         }
                     }
                 }
-                Err(e) => {
-                    tracing::warn!(service = %svc, error = %e, "OAuth callback listener timed out or failed");
+                Err(_e) => {
+                    tracing::warn!(service = %svc, "OAuth callback listener timed out or failed");
                     // Clear pending auth on failure
                     if let Ok(mut s) = state_arc.lock() {
                         if s.pending_auth.as_ref().map(|p| p.service.as_str()) == Some(svc.as_str()) {

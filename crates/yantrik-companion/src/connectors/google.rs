@@ -56,7 +56,7 @@ impl Connector for GoogleConnector {
                 tracing::info!(count = contacts.len(), "Google contacts synced");
                 entities.extend(contacts);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Google contacts"),
+            Err(_e) => tracing::warn!("Failed to fetch Google contacts"),
         }
 
         // 2. Fetch upcoming calendar events
@@ -65,7 +65,7 @@ impl Connector for GoogleConnector {
                 tracing::info!(count = events.len(), "Google calendar events synced");
                 entities.extend(events);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Google calendar"),
+            Err(_e) => tracing::warn!("Failed to fetch Google calendar"),
         }
 
         // 3. Fetch recent email senders (top contacts from Gmail)
@@ -74,7 +74,7 @@ impl Connector for GoogleConnector {
                 tracing::info!(count = contacts.len(), "Gmail contacts synced");
                 entities.extend(contacts);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Gmail contacts"),
+            Err(_e) => tracing::warn!("Failed to fetch Gmail contacts"),
         }
 
         Ok(entities)

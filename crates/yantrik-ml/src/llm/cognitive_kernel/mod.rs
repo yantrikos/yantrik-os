@@ -87,7 +87,7 @@ impl CognitiveKernelLLM {
     /// ```
     pub fn load(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
-        tracing::info!(path = %dir.display(), "Loading Cognitive Kernel");
+        tracing::info!("Loading Cognitive Kernel");
 
         let load_session = |name: &str| -> Result<Session> {
             let path = dir.join(format!("{name}.onnx"));
@@ -103,7 +103,7 @@ impl CognitiveKernelLLM {
                 .unwrap_or(0);
             tracing::info!(
                 model = name,
-                size_mb = (size + data_size) as f64 / 1e6,
+                size_bytes = size + data_size,
                 "Loaded ONNX model"
             );
             Ok(session)
@@ -125,7 +125,7 @@ impl CognitiveKernelLLM {
             tokenizer
                 .token_to_id(s)
                 .unwrap_or_else(|| {
-                    tracing::warn!(token = s, "Special token not found in tokenizer");
+                    tracing::warn!(kind = s, "Special token not found in tokenizer");
                     0
                 })
         };
@@ -145,7 +145,7 @@ impl CognitiveKernelLLM {
 
         let registry = ToolRegistry::new();
 
-        tracing::info!("Cognitive Kernel loaded: 5 models, {} tools", registry.tool_count());
+        tracing::info!(tool_count = registry.tool_count(), "Cognitive Kernel loaded: 5 models");
 
         Ok(Self {
             perceiver: Mutex::new(perceiver),
@@ -219,7 +219,7 @@ impl CognitiveKernelLLM {
             bus.path = "fast";
             tracing::debug!(
                 perceiver_ms,
-                intent = %bus.intent,
+                kind = %bus.intent,
                 path = "fast",
                 "Cognitive Kernel: conversation"
             );
@@ -453,7 +453,7 @@ impl LLMBackend for CognitiveKernelLLM {
 
         tracing::info!(
             tool = %bus.tool_match,
-            path = bus.path,
+            kind = bus.path,
             ms = elapsed.as_millis(),
             "Cognitive Kernel response"
         );

@@ -319,7 +319,7 @@ impl GenericOpenAIBackend {
         let body_str = serde_json::to_string(body)?;
 
         let tool_count = body.get("tools").and_then(|t| t.as_array()).map(|a| a.len()).unwrap_or(0);
-        tracing::debug!(body_bytes = body_str.len(), tools = tool_count, url = %yantrik_shown_address::address_of(&url), "GenericOpenAI Ollama request");
+        tracing::debug!(body_bytes = body_str.len(), tool_count, "GenericOpenAI Ollama request");
 
         let agent = self.build_agent();
         let mut req = agent.post(&url).header("Content-Type", "application/json");
@@ -331,7 +331,7 @@ impl GenericOpenAIBackend {
             .send(body_str.as_bytes())
             .map_err(crate::refusal::unanswered)
             .map_err(|e| {
-                tracing::error!(error = %e, "Ollama API request failed");
+                tracing::error!("Ollama API request failed");
                 e
             })
             .context("Ollama API request failed")?;

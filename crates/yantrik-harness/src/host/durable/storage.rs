@@ -31,8 +31,8 @@ impl Host {
         self.inputs = Some(inputs);
         self.runs = Default::default();
         if let Some(store) = store {
-            if let Err(e) = self.publish_runs(store) {
-                tracing::error!(error = %e, "could not recover accepted turns");
+            if self.publish_runs(store).is_err() {
+                tracing::error!("could not recover accepted turns");
             }
         }
         self
@@ -44,8 +44,8 @@ impl Host {
 
     pub fn with_retryable_runs(self, inputs: Arc<dyn Inputs>) -> Self {
         let host = self.with_required_runs(None, inputs.clone());
-        if let Err(why) = host.ensure_runs(inputs.as_ref()) {
-            tracing::warn!(%why, "storage unavailable, will retry on poll or send");
+        if host.ensure_runs(inputs.as_ref()).is_err() {
+            tracing::warn!("storage unavailable, will retry on poll or send");
         }
         host
     }
@@ -80,8 +80,8 @@ impl Host {
         }
         let _guard = self.runs.opening.lock().unwrap_or_else(|e| e.into_inner());
         if self.runs.current.get().is_none() {
-            self.publish_runs(inputs.reopen()?).map_err(|e| {
-                tracing::warn!(error = %e, "could not recover queued turns");
+            self.publish_runs(inputs.reopen()?).map_err(|_| {
+                tracing::warn!("could not recover queued turns");
                 "Could not restore saved messages. Check disk space and try sending again."
             })?;
         }

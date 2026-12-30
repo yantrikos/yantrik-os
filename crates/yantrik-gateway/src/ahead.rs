@@ -207,7 +207,7 @@ impl Gateway {
             Err(_) => 0,
         };
         // Not in the call log, which says what answered: nothing did.
-        tracing::info!(harness, account = %target.account, model = %target.model, status, ms = began.elapsed().as_millis() as u64, "gateway read ahead");
+        tracing::info!(harness, model = %target.model, status, ms = began.elapsed().as_millis() as u64, "gateway read ahead");
         status == 200
     }
 }

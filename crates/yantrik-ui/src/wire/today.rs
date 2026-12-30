@@ -69,15 +69,15 @@ pub(super) fn refresh_on_open(ui: &App) {
                     )));
                     state.set_events_state("ok".into());
                 }
-                Err(why) => {
-                    tracing::warn!(%why, "Today could not read the calendar");
+                Err(_) => {
+                    tracing::warn!("Today could not read the calendar");
                     state.set_events_state("unavailable".into());
                 }
             }
         });
     });
-    if let Err(why) = spawned {
-        tracing::warn!(%why, "Today could not start its calendar read");
+    if spawned.is_err() {
+        tracing::warn!("Today could not start its calendar read");
         ui.global::<TodayState>().set_events_state("unavailable".into());
     }
 }

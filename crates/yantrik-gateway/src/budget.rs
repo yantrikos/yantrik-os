@@ -271,8 +271,8 @@ impl Budget {
             f.write_all(&text)?;
             std::fs::rename(&tmp, path)
         };
-        if let Err(e) = write() {
-            tracing::warn!(error = %e, "the gateway's day ledger was not written");
+        if write().is_err() {
+            tracing::warn!("the gateway's day ledger was not written");
         }
     }
 }

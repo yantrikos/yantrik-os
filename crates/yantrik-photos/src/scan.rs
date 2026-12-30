@@ -79,7 +79,7 @@ pub fn studio_output_folder(config: &Path, home: &Path) -> Option<PathBuf> {
         return Some(path);
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| tracing::warn!(folder = %folder, "Studio's output folder is not a folder inside the home: it is not read by the library"));
+    ONCE.call_once(|| tracing::warn!("Studio's output folder is not a folder inside the home: it is not read by the library"));
     None
 }
 

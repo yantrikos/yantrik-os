@@ -84,7 +84,7 @@ pub fn run(verb: Verb) -> Result<(), String> {
     if verb.locks_first() {
         let confirmed = crate::session_lock::lock_and_confirm(yantrik_os::sleep_lock::MENU_WAIT);
         if let Err(why) = yantrik_os::sleep_lock::menu_may_sleep(confirmed) {
-            tracing::error!(?verb, "{why}");
+            tracing::error!(verb_kind = ?verb, "the menu may not sleep");
             return Err(why);
         }
     }
@@ -149,7 +149,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 };
                 let work = move || {
                     run(verb)?;
-                    tracing::info!(how = %how, "Sleep requested through the control surface");
+                    tracing::info!(how_kind = %how, "Sleep requested through the control surface");
                     Ok(serde_json::json!({ "requested": how, "note": "logind accepted the request" }))
                 };
                 answer_later(work).map(|()| serde_json::json!({ "answering": "off the UI thread" })).or_else(|work| work())
@@ -183,7 +183,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 }
                 let work = move || {
                     run(verb)?;
-                    tracing::warn!(how = %how, forced, "Session end requested through the control surface");
+                    tracing::warn!(how_kind = %how, state = forced, "Session end requested through the control surface");
                     Ok(serde_json::json!({ "requested": how, "note": "logind accepted the request" }))
                 };
                 answer_later(work).map(|()| serde_json::json!({ "answering": "off the UI thread" })).or_else(|work| work())

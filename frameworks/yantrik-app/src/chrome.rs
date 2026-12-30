@@ -24,7 +24,7 @@ pub fn drag(window: &slint::Window) {
     let moved = window.with_winit_window(|w| w.drag_window());
     match moved {
         Some(Ok(())) => {}
-        Some(Err(e)) => tracing::debug!(error = %e, "the compositor did not take the move"),
+        Some(Err(_e)) => tracing::debug!("the compositor did not take the move"),
         None => tracing::debug!("not a winit window, so nothing to move"),
     }
 }

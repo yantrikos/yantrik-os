@@ -55,7 +55,7 @@ impl Owner {
         let db = match RunStore::open_checked(&path) {
             Ok(db) => db,
             Err(e) => {
-                tracing::warn!(error = ?e, "could not open saved runs");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&format!("{:?}", e)), "could not open saved runs");
                 match e {
                     OpenError::Unavailable(_) => return Err(RETRY.into()),
                     OpenError::Migration(_) => return Err("Could not upgrade runs.db. Keep the file and check the installed shell version before retrying.".into()),
@@ -105,7 +105,7 @@ impl Owner {
             if let Err(e) = vault.sweep(db) {
                 *retry = Some(Instant::now() + Duration::from_secs(30));
                 self.dirty.store(true, Ordering::Release);
-                tracing::warn!(error = %e, "could not retire queued input");
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "could not retire queued input");
             }
         }
     }

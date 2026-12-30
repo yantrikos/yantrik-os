@@ -203,12 +203,12 @@ impl ActCall {
         tracing::info!(
             action = %self.action,
             id = %action_id,
-            ceiling = %authority.ceiling,
+            ceiling_kind = %authority.ceiling,
             mode = %authority.mode.name,
-            granted = authority.granted,
+            state = authority.granted,
             // Logged as a pair so a line in the journal says who as well as what.
-            caller_pid = who.map(|c| c.pid).unwrap_or(0),
-            caller_uid = who.map(|c| c.uid).unwrap_or(0),
+            pid = who.map(|c| c.pid).unwrap_or(0),
+            user_id = who.map(|c| c.uid).unwrap_or(0),
             // Whether one came, never the token itself.
             agent_token = self.agent_token.is_some(),
             "app.act"

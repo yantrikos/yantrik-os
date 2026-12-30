@@ -44,7 +44,7 @@ fn overridden(variable: &str) -> Option<PathBuf> {
         return None;
     }
     let value = std::env::var_os(variable).filter(|v| !v.is_empty())?;
-    tracing::warn!(variable, "a per-app path override is set; it is honoured for one release and then removed");
+    tracing::warn!(id = variable, "a per-app path override is set; it is honoured for one release and then removed");
     Some(PathBuf::from(value))
 }
 
@@ -96,11 +96,11 @@ pub fn import_legacy_draft(paths: &Paths, files: &Files, legacy: Option<&Path>) 
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::copy(legacy, &files.draft).map(|_| ()));
     if let Err(e) = copied {
-        tracing::warn!(error = %e, from = %legacy.display(), "the draft from before could not be brought across");
+        tracing::warn!(kind = ?e.kind(), "the draft from before could not be brought across");
         return;
     }
     let kept = PathBuf::from(format!("{}{LEGACY_SUFFIX}", legacy.display()));
     if let Err(e) = std::fs::rename(legacy, &kept) {
-        tracing::warn!(error = %e, from = %legacy.display(), "the draft was brought across and the old file could not be renamed");
+        tracing::warn!(kind = ?e.kind(), "the draft was brought across and the old file could not be renamed");
     }
 }

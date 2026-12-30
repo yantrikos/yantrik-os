@@ -468,7 +468,7 @@ pub fn new_agent(host: &Host, caller: &Caller, mind: &str, task: &str) -> Result
     };
     let how = launch::Start { before_first_turn: Some(&carry), ..Default::default() };
     let agent = launch::start_with(host, &mind, task, parent, how)?;
-    tracing::info!(agent = %agent, parent = ?parent.map(|p| p.to_string()), "an agent was started from the socket");
+    tracing::info!(agent = %agent, parent_id = ?parent.map(|p| p.to_string()), "an agent was started from the socket");
     let said = format!(
         "Started `{agent}` on {mind}{}. It is working on it now, in its own pane. `read_agent` with \
          agent `{agent}` shows how it is going; `send_to_agent` says more; `stop_agent` stops it. \
@@ -679,8 +679,8 @@ pub fn hand_off_as(
     let agent = launch::start_with(host, &mind, &role.first_turn(task, context), parent, how)?;
     watch_budget(host.clone(), agent.clone(), role.name.clone(), role.budget.minutes);
     tracing::info!(
-        agent = %agent, role = %role.id, mind = %mind, parent = ?parent.map(|p| p.to_string()),
-        recipe = ?recipe.map(|r| r.id.as_str()), "work was handed to a catalog role"
+        agent = %agent, role_id = %role.id, harness = %mind, parent_id = ?parent.map(|p| p.to_string()),
+        recipe_id = ?recipe.map(|r| r.id.as_str()), "work was handed to a catalog role"
     );
     Ok(Handed { agent, role: role.clone(), mind })
 }
@@ -1042,7 +1042,7 @@ fn watch_for(host: Host, agent: AgentId, name: String, minutes: u32, budget: Dur
         if live(&host) {
             let _ = launch::stop_on(&host, &agent);
             agents::store().note(&agent, &format!("Its budget of {minutes} minutes as the {name} ran out, so it was stopped."));
-            tracing::info!(agent = %agent, minutes, "a role's budget ran out; it was stopped");
+            tracing::info!(agent = %agent, minute_count = minutes, "a role's budget ran out; it was stopped");
         }
     });
     if let Err(e) = spawned {
