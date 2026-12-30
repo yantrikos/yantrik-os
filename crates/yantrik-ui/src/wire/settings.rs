@@ -804,6 +804,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let ui_weak = ui.as_weak();
     ui.on_aloud_shown(move || crate::aloud_shell::say_why_in_settings(ui_weak.clone()));
 
+    // "Try it" beside the voice that speaks (#2111, 1b): one sentence, in the queue, by the voice that the row names.
+    ui.on_try_aloud(|| {
+        let _ = std::thread::Builder::new().name("yos-aloud-try".into()).spawn(crate::aloud_shell::try_it);
+    });
+
     // Resident (experimental, #1946): off, and it is not listed, not started and nothing of it runs.
     let ui_weak = ui.as_weak();
     ui.on_toggle_resident(move || {

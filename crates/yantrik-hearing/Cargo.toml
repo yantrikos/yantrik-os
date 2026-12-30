@@ -8,6 +8,7 @@ description = "Isolated push-to-talk recognizer and its private pipe"
 libc.workspace = true
 thiserror.workspace = true
 yantrik-sandbox.workspace = true
+yantrik-sealed-pipe.workspace = true
 zeroize = "1"
 
 [build-dependencies]

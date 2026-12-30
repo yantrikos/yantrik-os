@@ -64,6 +64,8 @@ pub(super) struct Turn {
     // Dropping the turn (including a failed capture) cancels a load in progress.
     _live: Arc<()>,
     ready: Receiver<()>,
+    /// The signal of `ready` was seen (it comes once).
+    loaded: std::cell::Cell<bool>,
     send: SyncSender<Samples>,
     answer: Receiver<Answer>,
 }
@@ -128,6 +130,7 @@ pub(super) fn begin(
     Ok(Turn {
         _live: live,
         ready: loaded,
+        loaded: std::cell::Cell::new(false),
         send,
         answer,
     })
@@ -144,6 +147,14 @@ impl Turn {
         }
     }
 
+    /// Whether the ears are loaded (a failed load is not): the voice loads after them, not in the same second.
+    pub(super) fn loaded(&self) -> bool {
+        if !self.loaded.get() && self.ready.try_recv().is_ok() {
+            self.loaded.set(true);
+        }
+        self.loaded.get()
+    }
+
     pub(super) fn finish(self, pcm: Vec<f32>, ticket: Ticket, ui: &slint::Weak<App>) -> Answer {
         let pcm = Zeroizing::new(pcm);
         if !ticket.valid() {
@@ -152,7 +163,7 @@ impl Turn {
         if !(1..=480_000).contains(&pcm.len()) || !pcm.iter().all(|x| x.is_finite()) {
             return Err(INCOMPLETE);
         }
-        let waiting = self.ready.try_recv() == Err(TryRecvError::Empty);
+        let waiting = !self.loaded.get() && self.ready.try_recv() == Err(TryRecvError::Empty);
         progress(ui, ticket, TRANSCRIBING, if waiting { WAIT } else { "" });
         // If loading failed, the owner already has an explanation for us.
         let _ = self.send.send(Samples {

@@ -46,6 +46,7 @@ fn invalid_ticket_sends_no_samples() {
     let turn = Turn {
         _live: Arc::new(()),
         ready,
+        loaded: Default::default(),
         send,
         answer,
     };
@@ -69,6 +70,7 @@ fn incomplete_turn_never_reaches_either_model() {
         let turn = Turn {
             _live: Arc::new(()),
             ready,
+            loaded: Default::default(),
             send,
             answer,
         };
@@ -126,6 +128,7 @@ fn failed_load_ends_listening_before_the_next_frame() {
     let turn = Turn {
         _live: Arc::new(()),
         ready,
+        loaded: Default::default(),
         send,
         answer,
     };

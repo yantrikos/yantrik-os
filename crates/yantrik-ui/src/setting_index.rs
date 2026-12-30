@@ -77,6 +77,7 @@ index! {
         61 "privacy.quiet" "Do Not Disturb" ["do not disturb","dnd","mute notifications","notification interruptions","silence notifications"] "use Do Not Disturb to mute interruptions." "toggle-dnd-mode";
         62 "privacy.commands" "Plain commands without AI" ["plain commands","plain commands without ai","commands without ai","instant commands"] "look for Plain commands without AI." "toggle-plain-commands";
         67 "privacy.aloud" "Answer aloud when I ask aloud" ["answer aloud","read aloud","read answers aloud","speak answers","voice answers","talk back","speak back","answers by voice"] "look for Answer aloud when I ask aloud." "toggle-answer-aloud aloud-shown";
+        101 "privacy.voice" "Voice" ["voice","answer voice","natural voice","heart","lessac","try the voice","try it","how it sounds"] "look for Voice, and press Try it." "try-aloud";
         63 "privacy.resident" "Resident" ["resident","resident mode","resident experimental"] "look for Resident (experimental)." "toggle-resident";
         64 "privacy.lock" "Lock when away" ["lock when away","auto lock","auto-lock","idle lock","idle timeout","lock timeout","screen lock","lock screen timeout","automatic lock","lock","lock screen","screen timeout"] "review Lock when away." "cycle-auto-lock";
         65 "privacy.permissions" "Permissions" ["permissions","app permissions","pending permissions","outstanding requests","permission requests"] "review Permissions." "navigate-to(28)";
