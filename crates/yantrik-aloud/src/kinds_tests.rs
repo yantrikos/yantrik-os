@@ -7,9 +7,8 @@ const SAID: &[&str] = &[
     "notes.read_notes", "notes.open_note", "editor.read", "documents.open", "spreadsheet.get_range", "presentation.show", "image-viewer.open",
     "shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain",
 ];
-const THIS_ANSWER: &[&str] = &[
-    "a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window",
-];
+/// By its name alone nothing is of this answer: a command, a window and a screen are decided where the read happens (`looked`).
+const DECIDED_WHERE_READ: &[&str] = &["a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window"];
 const WHOLE_CHAT: &[&str] = &[
     "email.search", "email.read", "mail.read", "inbox", "vault.get", "browser.password_fill", "card.details", "read_agent", "shell.hand_off",
     "shell.agent_run", "contacts.list", "brand_new_tool", "some.new_thing", "", "an unreadable record of this conversation", "calendar",
@@ -26,9 +25,9 @@ fn what_is_said_is_nothing() {
 }
 
 #[test]
-fn the_ordinary_reads_keep_only_their_own_answer_on_the_screen() {
-    for read in THIS_ANSWER {
-        assert_eq!(kind_of(read), Kind::ThisAnswer, "{read}");
+fn what_is_decided_where_it_is_read_cannot_be_told_by_its_name_and_keeps_the_whole_chat() {
+    for read in DECIDED_WHERE_READ {
+        assert_eq!(kind_of(read), Kind::WholeChat, "{read}");
     }
 }
 
@@ -68,19 +67,22 @@ fn nothing_the_bridge_writes_is_let_through_that_no_list_names() {
     assert!(names.len() >= 8, "{names:?}");
     for name in &names {
         let kind = kind_of(name);
-        let named = SAID.contains(&name.as_str()) || THIS_ANSWER.contains(&name.as_str());
+        let named = SAID.contains(&name.as_str());
         assert!(kind == Kind::WholeChat || named, "{name} is let through ({kind:?}) and no list of the tests names it");
     }
     // And the other way: what a list lets through and the bridge does not know by that name is no entry from a guess.
-    for name in THIS_ANSWER {
+    for name in DECIDED_WHERE_READ {
         let (app, action) = name.split_once('.').unwrap_or((name, ""));
         assert!(name.contains(' ') || bridge.contains(action) || bridge.contains(app), "{name}");
     }
 }
 
 #[test]
-fn the_bridge_tells_the_desktop_which_app_a_describe_was_about() {
+fn the_bridge_tells_the_desktop_which_app_a_describe_was_about_and_which_kind_of_command_it_ran() {
     let bridge = include_str!("../../../deploy/yantrik-os/yos-mcp");
     assert!(bridge.contains("saw_private(tool[\"name\"], surface_name(args.get(\"app\")) if tool[\"name\"] == \"os_describe\" else None)"));
-    assert!(bridge.contains("{\"app\": app} if app else {}"));
+    assert!(bridge.contains("(\"app\", app), (\"command\", command)"));
+    // Only `agent_run` (`run_command`) is plain; with reach, sealed, a job, an input and the person's Terminal are not.
+    assert!(bridge.contains("saw_private(\"a command's output\", command=\"plain\" if args.get(\"action\") == \"agent_run\" else \"other\")"));
+    assert!(!bridge.contains("saw_private(\"a command's output\")\n"), "no mark of a command that does not say which kind it was");
 }

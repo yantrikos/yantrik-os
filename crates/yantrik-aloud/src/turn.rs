@@ -76,7 +76,7 @@ impl Turn {
     }
 
     /// Everything the chat has read so far, by name only (a read of the whole chat, or of this turn: the turn cannot be told here).
-        pub fn chat_reads<S: AsRef<str>>(&mut self, reads: &[S], kept: usize) {
+    pub fn chat_reads<S: AsRef<str>>(&mut self, reads: &[S], kept: usize) {
         let heard: Vec<Heard> = reads.iter().map(|r| Heard::new(r.as_ref(), marks::kind_of(r.as_ref()), 0, false)).collect();
         self.chat_heard(&heard, 0, reads.len() >= kept);
     }

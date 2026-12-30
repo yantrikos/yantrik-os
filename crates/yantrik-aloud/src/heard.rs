@@ -21,29 +21,29 @@ pub struct Heard {
 pub enum Why {
     Mail,
     Password,
+    Browser,
     Private,
 }
 
 impl Why {
-    /// Said once per chat, in words of ours: never a name that came from an app or a mind.
+    /// What the chat read, in words of ours: never a name that came from an app or a mind.
+    fn read(self) -> &'static str {
+        match self {
+            Why::Mail => "read your mail",
+            Why::Password => "seen your passwords",
+            Why::Browser => "read a page in the browser",
+            Why::Private => "read something private",
+        }
+    }
+
+    /// Said once per chat, in words of ours.
     pub fn notice(self) -> String {
-        let what = match self {
-            Why::Mail => "your mail",
-            Why::Password => "your passwords",
-            Why::Private => "something private",
-        };
-        let verb = if self == Why::Password { "seen" } else { "read" };
-        format!("This chat has {verb} {what}, so I answer on the screen. In a new chat I can speak.")
+        format!("This chat has {}, so I answer on the screen. In a new chat I can speak.", self.read())
     }
 
     /// The quiet line under an answer that was asked for aloud and not read.
     pub fn line(self) -> String {
-        let what = match self {
-            Why::Mail => "your mail",
-            Why::Password => "your passwords",
-            Why::Private => "something private",
-        };
-        format!("This chat has {} {what}, so answers stay on the screen. Start a new chat to hear them again.", if self == Why::Password { "seen" } else { "read" })
+        format!("This chat has {}, so answers stay on the screen. Start a new chat to hear them again.", self.read())
     }
 }
 
@@ -132,6 +132,8 @@ fn why_of(heard: &[Heard]) -> Why {
         Why::Mail
     } else if whole().any(|n| n.starts_with("vault") || n.contains("password")) {
         Why::Password
+    } else if whole().any(|n| n.starts_with("browser")) {
+        Why::Browser
     } else {
         Why::Private
     }
@@ -145,4 +147,10 @@ pub fn verdict(heard: &[Heard], turn: u64, full: bool) -> Verdict {
     }
     let counts = |h: &Heard| h.kind == Kind::ThisAnswer && (h.turn == turn || (h.loose && h.turn.saturating_add(1) == turn));
     if heard.iter().any(counts) { Verdict::ThisAnswer } else { Verdict::Clear }
+}
+
+/// Records loaded from disk after the desktop was started again: the turn count begins again, so what a read of this answer holds is of no turn
+/// that can be told (turn 0, loose: it counts for the running turn and the next). A read of the whole chat is kept as it is.
+pub fn after_restart(list: &[Heard]) -> Vec<Heard> {
+    list.iter().map(|h| if h.kind == Kind::ThisAnswer { Heard::new(&h.name, h.kind, 0, true) } else { h.clone() }).collect()
 }

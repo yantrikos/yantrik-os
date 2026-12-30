@@ -1439,8 +1439,8 @@ class Wiring(Rig):
                 mock.patch.dict(os.environ, {"YOS_BIN": self.yos.path}):
             self.ask(mind, "main", AGENT_TOKEN, CREDENTIAL, "what did I say")
         asked = self.yos.asked()
-        self.assertEqual(len(asked), 1, "the recall was marked")
-        self.assertEqual(asked[0]["token"], AGENT_TOKEN, "with this chat's agent token, never an empty one")
+        self.assertEqual(len(asked), 2, "the recall was marked, and the voice's second mark of a line that is no plain note")
+        self.assertEqual({a["token"] for a in asked}, {AGENT_TOKEN}, "with this chat's agent token, never an empty one")
         self.assertIn(SECRET_MEMORY, self.sent_to_the_model(1))
         mind.close()
 

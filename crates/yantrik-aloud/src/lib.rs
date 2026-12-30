@@ -12,6 +12,7 @@ pub mod ending;
 pub mod budget;
 pub mod codes;
 mod digits;
+mod mixed;
 pub mod heard;
 pub mod looked;
 pub mod marks;
@@ -21,6 +22,7 @@ pub mod sentence;
 pub mod speakable;
 mod speech;
 pub mod turn;
+pub mod windows;
 
 pub use queue::{Aloud, Gate, Sound, Voice};
 /// Whether a sentence is English: the natural voice speaks nothing else.
@@ -51,6 +53,10 @@ mod kinds_tests;
 mod looked_tests;
 #[cfg(test)]
 mod heard_tests;
+#[cfg(test)]
+mod round2_tests;
+#[cfg(test)]
+mod secrets_tests;
 #[cfg(test)]
 mod long_chat_tests;
 #[cfg(test)]

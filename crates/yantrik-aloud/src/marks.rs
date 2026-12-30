@@ -47,11 +47,6 @@ pub const OWN_APPS: &[&str] = &["notes", "editor", "documents", "spreadsheet", "
 /// The other reads of the same: a file looked at or opened for the person, and what the mind remembers of them.
 pub const OWN_READS: &[&str] = &["shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain"];
 
-/// Reads whose answer may be anybody's text: a command's output, a page in the mind's browser, the title of a window (a mail's subject). The
-/// answer of the turn that read them stays on the screen, the next one is read aloud again. By name; the reads that need a look at what is
-/// open (a screen, a describe) are in `looked`.
-pub const THIS_ANSWER_NAMES: &[&str] = &["a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window"];
-
 /// How long a read keeps the voice quiet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -64,14 +59,14 @@ pub enum Kind {
 }
 
 /// The kind of a read known by its name alone. The lists name what is let through; a name on none of them is of the third kind.
-/// (`os_describe` and the reads of the whole screen are decided where the read happens, by `looked`: here they cannot be told.)
+/// (`os_describe`, a command's output, the title of a window and the reads of the whole screen are decided where the read happens, by `looked`: here they cannot be told, and nothing is of this answer by its name.)
 pub fn kind_of(read: &str) -> Kind {
     let name = read.trim().to_ascii_lowercase();
-    if THIS_ANSWER_NAMES.contains(&name.as_str()) {
-        return Kind::ThisAnswer;
-    }
     let act = name.split_once('.').filter(|(app, action)| is_name(app) && is_name(action));
     let shows = act.is_some_and(|(app, action)| app == "shell" && SAID_SHELL_SHOWS.contains(&action));
     let own = act.is_some_and(|(app, _)| OWN_APPS.contains(&app)) || OWN_READS.contains(&name.as_str());
     if is_safe(&name) || shows || own { Kind::Said } else { Kind::WholeChat }
 }
+
+/// The second mark that goes with a recalled memory that is not one of the Mind's own plain notes (`mind_memory.py`): no list names it as said.
+pub const MEMORY_NOT_PLAIN: &str = "memory_recall_not_plain";

@@ -11,7 +11,12 @@
 //!   anywhere in the answer; in the text, a value within 100 characters after it or 40 before it. Nothing is taken out before this count
 //!   but a few harmless phrases (`error code`, `dress code`, `key points`).
 //!
-//! Named limits: it errs toward the screen ("pin it to the top", "Unicode 15 has 149,813 characters"). It misses a value said well before
+//! * a word of letters and digits that is no unit, version, time, ordinal or name of a thing in daily use ([`crate::mixed`]), anywhere;
+//! * `secret`, `login`, `username` (and the words of the other languages) with a value, as the weak words; and three digits or more, the single
+//!   ones in a row too, within 100 characters after `door`, `gate`, `alarm`, `safe`, `locker`, `router`, `wifi`, `garage` (a time or
+//!   a date is no code).
+//!
+//! Named limits: it errs toward the screen ("pin it to the top", "Unicode 15 has 149,813 characters"). It misses a value said before a door, gate, alarm or garage ("Flight 215, Gate 14" is a ticket), and a value said well before
 //! its word ("It is 4821. That is your locker code." is spoken up to the second sentence), a password after an everyday word ("pass is
 //! bluehorse"), a code of two digits, and a bank account number with letters in it. Number words are listed in English, German and Spanish
 //! only; dates and times that are real are not counted as runs. Two more: a code more than 100 characters after its word is not seen
@@ -19,7 +24,8 @@
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::digits::{ascii_digits, has_a_long_run, holds_a_value, words_in_a_row};
+use crate::digits::{ascii_digits, has_a_long_run, has_three_digits, holds_a_value, words_in_a_row};
+use crate::mixed::has_secret_shaped_word;
 
 /// Whole words and phrases (accents folded, any case) that introduce a secret, in the languages that ship with the desktop: English,
 /// German, Spanish, French and Portuguese for the words; digit words in English, German and Spanish only (the others are not checked).
@@ -44,7 +50,17 @@ const SECRET_RUN: &[&str] = &[
 ];
 
 /// Words that are a secret only when a value goes with them.
-const WEAK_SPACED: &[&str] = &["code", "codes", "key", "keys", "combination", "combinations", "combinacion", "verification", "codigo", "clave", "schlussel", "cle", "kombination"];
+const WEAK_SPACED: &[&str] = &["code", "codes", "key", "keys", "combination", "combinations", "combinacion", "verification", "codigo", "clave", "schlussel", "cle", "kombination",
+    // The words of a login (a value beside them is a secret): in the other languages of the lists too.
+    "secret", "secrets", "login", "logins", "username", "usernames", "geheim", "geheimnis", "benutzername", "nutzername", "anmeldename", "secreto", "secretos",
+    "usuario", "usuarios", "utilisateur", "identifiant", "segredo", "segredos", "utilizador"];
+/// Places a number opens or joins (`door`, `gate`, `alarm`, `safe`, `locker`, `router`, `wifi`, `garage`): three digits or more beside one is a code,
+/// the single ones in a row too. A time or a date is no code.
+const PLACE_WORDS: &[&str] = &[
+    "door", "doors", "gate", "gates", "alarm", "alarms", "safe", "locker", "lockers", "router", "routers", "wifi", "wlan", "garage", "garages",
+    "tur", "haustur", "wohnungstur", "kellertur", "eingangstur", "tor", "garagentor", "garagentur", "hoftor", "alarmanlage", "tresor", "spind", "garagenzugang",
+    "puerta", "porton", "alarma", "caja", "taquilla", "garaje", "porte", "portail", "alarme", "coffre", "casier", "portao", "garagem", "cofre", "porta", "armario",
+];
 /// The same as the end of a word, in every language (`keycode`, `Turcode`, `Zugangscode`, `Zahlenkombination`). `keyboard` is a word of its own.
 const WEAK_ENDS: &[&str] = &["code", "codes", "schlussel", "kombination"];
 const WEAK_RUN: &[&str] = &["\u{915}\u{94b}\u{921}", "\u{643}\u{631}\u{645}\u{632}", "\u{30b3}\u{30fc}\u{30c9}", "\u{ce54}\u{b4dc}", "\u{4ee3}\u{7801}", "\u{4ee3}\u{78bc}"];
@@ -129,7 +145,15 @@ fn without_harmless(text: &str) -> String {
 
 /// Where the weak words of a text are, as the characters before and after which a value counts: 40 before, 100 after.
 fn near_a_weak_word(text: &str, value: impl Fn(&str) -> bool) -> bool {
-    let text = without_harmless(text);
+    near(&without_harmless(text), value, |w| WEAK_SPACED.contains(&w) || WEAK_ENDS.iter().any(|e| w.ends_with(e)), WEAK_RUN, 40)
+}
+
+/// Whether three digits or more follow a place a number opens (within 100 characters). Not before it: "Flight 215, Gate 14" is a ticket.
+fn near_a_place(text: &str) -> bool {
+    near(&text.replace("wi-fi", "wifi"), has_three_digits, |w| PLACE_WORDS.contains(&w), &[], 0)
+}
+
+fn near(text: &str, value: impl Fn(&str) -> bool, is_weak: impl Fn(&str) -> bool, run_words: &[&str], before: usize) -> bool {
     let chars: Vec<char> = text.chars().collect();
     let mut words = Vec::new();
     let mut start = None;
@@ -138,7 +162,7 @@ fn near_a_weak_word(text: &str, value: impl Fn(&str) -> bool) -> bool {
             (true, None) => start = Some(i),
             (false, Some(s)) => {
                 let word: String = chars[s..i].iter().collect();
-                if WEAK_SPACED.contains(&word.as_str()) || WEAK_ENDS.iter().any(|e| word.ends_with(e)) {
+                if is_weak(&word) {
                     words.push((s, i));
                 }
                 start = None;
@@ -146,11 +170,11 @@ fn near_a_weak_word(text: &str, value: impl Fn(&str) -> bool) -> bool {
             _ => {}
         }
     }
-    for run in WEAK_RUN {
+    for run in run_words {
         let width = run.chars().count();
         words.extend(text.match_indices(run).map(|(b, _)| text[..b].chars().count()).map(|s| (s, s + width)));
     }
-    words.iter().any(|&(s, e)| value(&chars[s.saturating_sub(40)..(e + 100).min(chars.len())].iter().collect::<String>()))
+    words.iter().any(|&(s, e)| value(&chars[s.saturating_sub(before)..(e + 100).min(chars.len())].iter().collect::<String>()))
 }
 
 fn has_weak(text: &str) -> bool {
@@ -175,4 +199,6 @@ fn asked(question: &str, text: &str) -> bool {
         || words_in_a_row(text) >= 4
         || (has_weak(question) && holds_a_value(text))
         || near_a_weak_word(text, holds_a_value)
+        || near_a_place(text)
+        || has_secret_shaped_word(text)
 }

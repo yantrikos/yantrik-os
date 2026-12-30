@@ -57,8 +57,12 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .risk("safe")
             .arg(Param::text("read").describe("What was read, by the tool's name: os_describe, shell.read_screen"))
             .arg(Param::text("outside").optional().describe("The same name, when what was read is also text from outside (a page, a mail, a screen, a command's output): a list of its own, beside `read`, that only adds"))
-            .arg(Param::text("app").optional().describe("For a describe: the app that was described. Only the voice reads it (what it keeps quiet), and only after the shell has resolved it to an app it knows")),
-            move |args| mark_read_of(args["read"].as_str(), args.get("outside").and_then(|o| o.as_str()), args.get("app").and_then(|a| a.as_str())),
+            .arg(Param::text("app").optional().describe("For a describe: the app that was described. Only the voice reads it (what it keeps quiet), and only after the shell has resolved it to an app it knows"))
+            .arg(Param::text("command").optional().describe("For a command's output: `plain` when it was a plain command, anything else for every other kind. Only the voice reads it")),
+            move |args| {
+                let text = |key: &str| args.get(key).and_then(|v| v.as_str());
+                mark_read_of(args["read"].as_str(), text("outside"), text("app"), text("command"))
+            },
         )
 }
 
@@ -77,11 +81,12 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
 /// Also called directly by actions which return private contents, while the caller is in scope.
 /// `outside` is the same name when what was read is also text from outside (#2049): it is added beside `read`, never instead of it.
 pub(crate) fn mark_read(read: Option<&str>, outside: Option<&str>) -> Result<serde_json::Value, String> {
-    mark_read_of(read, outside, None)
+    mark_read_of(read, outside, None, None)
 }
 
-/// The same, for a read of an app that was described (`app`, only for the voice: it decides how long the answers stay on the screen).
-fn mark_read_of(read: Option<&str>, outside: Option<&str>, app: Option<&str>) -> Result<serde_json::Value, String> {
+/// The same, for a read of an app that was described (`app`) or of a command (`command`), both only for the voice: they decide how long the answers
+/// stay on the screen.
+fn mark_read_of(read: Option<&str>, outside: Option<&str>, app: Option<&str>, command: Option<&str>) -> Result<serde_json::Value, String> {
     Ok(match callers_conversation()? {
         Caller::Lens(harness) => {
             if let Some(what) = outside {
@@ -90,7 +95,7 @@ fn mark_read_of(read: Option<&str>, outside: Option<&str>, app: Option<&str>) ->
             }
             let what = read.unwrap_or_default();
             // The kind of the read is decided now, by what the shell knows at this moment, and kept with the mark (#2179).
-            answer(&harness, &taint_scope::mark_as(&harness, what, crate::voice_kind::when_read(what, app)))
+            answer(&harness, &taint_scope::mark_as(&harness, what, crate::voice_kind::when_read(what, app, command)))
         }
         Caller::Own(why) => own(why, read, outside),
     })

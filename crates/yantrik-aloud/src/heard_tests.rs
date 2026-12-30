@@ -96,17 +96,15 @@ fn a_record_that_cannot_be_read_is_the_whole_chat() {
 
 #[test]
 fn an_old_chat_keeps_the_third_kind_for_its_names_and_for_a_describe_without_an_app() {
-    let names: Vec<String> = ["calendar.list", "os_describe", "os_perception", "os_screen", "email.read", "terminal.run", "browser.go", "memory_recall", "brand_new_tool"].iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = ["calendar.list", "os_describe", "os_perception", "os_screen", "email.read", "terminal.run", "browser.go", "shell.read_screen", "memory_recall", "brand_new_tool"].iter().map(|s| s.to_string()).collect();
     let old = legacy(&names, 9);
     let kind = |n: &str| old.iter().find(|h| h.name == n).map(|h| h.kind);
     for n in ["calendar.list", "memory_recall"] {
         assert_eq!(kind(n), None, "{n}: said, so not kept");
     }
-    for n in ["os_describe", "os_perception", "os_screen", "email.read", "brand_new_tool"] {
+    for n in ["os_describe", "os_perception", "os_screen", "email.read", "brand_new_tool", "terminal.run", "browser.go"] {
         assert_eq!(kind(n), Some(Kind::WholeChat), "{n}");
     }
-    for n in ["terminal.run", "browser.go"] {
-        assert_eq!(kind(n), Some(Kind::ThisAnswer), "{n}");
-        assert!(old.iter().find(|h| h.name == n).unwrap().loose, "its turn is not known: this one and the next");
-    }
+    assert_eq!(kind("shell.read_screen"), Some(Kind::ThisAnswer));
+    assert!(old.iter().find(|h| h.name == "shell.read_screen").unwrap().loose, "its turn is not known: this one and the next");
 }

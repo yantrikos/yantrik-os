@@ -25,6 +25,12 @@ pub(crate) fn hear(scope: &mut Scope, harness: &str, what: &str, kind: Option<Ki
     true
 }
 
+/// The records of a scope read back from disk after the desktop was started again (`heard::after_restart`): kept as text, as they are in the scope.
+pub(crate) fn after_restart(voice: &[String]) -> Vec<String> {
+    let list: Vec<Heard> = voice.iter().map(|text| Heard::decode(text)).collect();
+    heard::after_restart(&list).iter().map(Heard::encode).collect()
+}
+
 /// A chat from before this account: made from the names it has, once (`heard::legacy`).
 pub(crate) fn migrate(scope: &mut Scope, harness: &str) {
     let (turn, _) = crate::voice_turns::stamp(harness);
@@ -61,6 +67,14 @@ mod tests {
         let second = scopes.mark_as("voice-marks-again", "terminal.run", Some(Kind::ThisAnswer));
         assert_eq!(second.read, first.read, "one name in `read`, as always");
         assert_eq!(records(&second).iter().map(|h| h.turn).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn a_chat_read_back_after_a_restart_has_no_turn_for_what_this_answer_read_and_keeps_the_whole_chat() {
+        let kept = vec![Heard::new("os_describe", Kind::ThisAnswer, 9, false).encode(), Heard::new("email.read", Kind::WholeChat, 4, false).encode()];
+        let back: Vec<Heard> = after_restart(&kept).iter().map(|text| Heard::decode(text)).collect();
+        assert_eq!((back[0].kind, back[0].turn, back[0].loose), (Kind::ThisAnswer, 0, true), "the running turn and the next");
+        assert_eq!((back[1].kind, back[1].turn, back[1].loose), (Kind::WholeChat, 4, false));
     }
 
     #[test]

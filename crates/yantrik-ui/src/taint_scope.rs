@@ -143,7 +143,8 @@ impl Scopes {
                     disk.scopes
                         .into_iter()
                         .filter(|(_, s)| valid_id(&s.id))
-                        .map(|(harness, s)| (harness, Scope { begun: Begun::Start, ..s }))
+                        // The turn count of the voice begins again with the desktop: what a read of this answer holds is of no turn that can be told.
+                        .map(|(harness, s)| (harness, Scope { begun: Begun::Start, voice: voice_marks::after_restart(&s.voice), ..s }))
                         .collect(),
                     false,
                 ),

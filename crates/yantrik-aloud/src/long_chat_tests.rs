@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::fake::desk;
 use crate::heard::{record, verdict, Heard, Verdict};
-use crate::looked::kind_when_read;
+use crate::looked::{kind_when_read, Seen};
 use crate::marks::Kind;
 use crate::turn::Origin;
 use crate::{Aloud, Why};
@@ -33,7 +33,7 @@ impl Chat {
     }
 
     fn read(&mut self, name: &str, app: Option<&str>) {
-        let kind = kind_when_read(name, app, true, Some(&self.open));
+        let kind = kind_when_read(name, app, &Seen { known: true, open: Some(&self.open), notices: Some(&[]), command: Some("plain") });
         record(&mut self.heard, Heard::new(name, kind, self.turn, false), 64);
     }
 
@@ -60,8 +60,8 @@ fn weather_in_a_new_chat_is_read_aloud() {
     chat.next();
     chat.read("os_describe", Some("weather"));
     chat.read("weather.refresh", None);
-    assert_eq!(kind_when_read("os_describe", Some("weather"), true, Some(&[])), Kind::Said, "a look at Weather is said");
-    assert_eq!(kind_when_read("weather.refresh", None, true, Some(&[])), Kind::Said);
+    assert_eq!(kind_when_read("os_describe", Some("weather"), &Seen { known: true, open: Some(&[]), notices: Some(&[]), command: None }), Kind::Said, "a look at Weather is said");
+    assert_eq!(kind_when_read("weather.refresh", None, &Seen { known: true, open: Some(&[]), notices: Some(&[]), command: None }), Kind::Said);
     assert_eq!(spoken(&aloud, &voice, &chat, "It is 21 degrees and sunny."), ["It is 21 degrees and sunny."]);
 }
 
@@ -69,14 +69,15 @@ fn weather_in_a_new_chat_is_read_aloud() {
 fn the_laptops_day_and_then_a_new_turn_that_reads_only_the_calendar_is_read_aloud() {
     let (aloud, voice, _) = desk();
     let mut chat = Chat::default();
-    let day: [(&str, Option<&str>); 14] = [
+    // The laptop's own list, without the two reads that are now of the whole chat (a page in the browser, a command in the person's Terminal).
+    let day: [(&str, Option<&str>); 12] = [
         ("os_describe", Some("shell")), ("a command's output", None), ("memory_recall", None), ("calendar.events_between", None),
-        ("weather.add_location", None), ("terminal.run", None), ("calendar.add_event", None), ("calendar.update_own_event", None),
-        ("shell.show_screen", None), ("shell.files_open", None), ("browser.go", None), ("shell.focus_window", None),
+        ("weather.add_location", None), ("calendar.add_event", None), ("calendar.update_own_event", None),
+        ("shell.show_screen", None), ("shell.files_open", None), ("shell.focus_window", None),
         ("shell.files_look", None), ("os_perception", None),
     ];
     // What each of them keeps on the screen: its own answer (`true`) or nothing.
-    let own = [false, true, false, false, false, true, false, false, false, false, true, true, false, true];
+    let own = [false, true, false, false, false, false, false, false, false, true, false, true];
     for ((name, app), own) in day.into_iter().zip(own) {
         chat.next();
         chat.read(name, app);
@@ -121,7 +122,7 @@ fn the_answer_of_the_turn_that_read_something_ordinary_stays_on_the_screen_and_t
     let (aloud, voice, _) = desk();
     let mut chat = Chat::default();
     chat.next();
-    chat.read("terminal.run", None);
+    chat.read("a command's output", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "The disk is half full."), [ON_SCREEN]);
     chat.next();
     assert_eq!(spoken(&aloud, &voice, &chat, "It is noon."), ["It is noon."]);
@@ -133,10 +134,10 @@ fn a_second_describe_in_a_later_turn_keeps_that_answer_on_the_screen() {
     let mut chat = Chat::default();
     chat.next();
     chat.read("os_perception", None);
-    chat.read("terminal.run", None);
+    chat.read("a command's output", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "Here is what is open."), [ON_SCREEN]);
     chat.next();
-    chat.read("terminal.run", None);
+    chat.read("a command's output", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "And more."), [ON_SCREEN], "the chat had read it before; this turn read it again");
     chat.next();
     assert_eq!(spoken(&aloud, &voice, &chat, "Fine."), ["Fine."]);
@@ -193,7 +194,7 @@ fn an_unknown_name_keeps_the_whole_chat_on_the_screen() {
     chat.next();
     chat.read("calendar.events_between", None);
     assert_eq!(spoken(&aloud, &voice, &chat, "Free at noon."), ["This chat has read something private, so I answer on the screen. In a new chat I can speak."]);
-    let kind = kind_when_read("some_tool_nobody_met", None, true, Some(&[]));
+    let kind = kind_when_read("some_tool_nobody_met", None, &Seen { known: true, open: Some(&[]), notices: Some(&[]), command: None });
     assert_eq!(kind, Kind::WholeChat);
 }
 
@@ -246,7 +247,7 @@ fn the_screen_is_told_why_for_a_question_asked_aloud_and_not_read() {
     let note = t.screen_note().expect("a line under the answer");
     assert!(note.whole_chat && note.line.contains("mail"), "{note:?}");
     chat.next();
-    chat.read("terminal.run", None);
+    chat.read("a command's output", None);
     let mut t = aloud.begin_turn(Origin::Spoken);
     let (aloud2, _, _) = desk();
     drop(aloud2);

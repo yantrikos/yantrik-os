@@ -139,3 +139,8 @@ pub fn holds_a_value(text: &str) -> bool {
     let mixed = text.split_whitespace().any(|w| w.chars().count() >= 3 && w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(char::is_alphabetic));
     mixed || words_in_a_row(text) >= 2 || runs(text).iter().any(|r| r.digits() >= 3)
 }
+
+/// Three digits or more in one run, singles in a row included (`4 8 2 1`), once the real dates and times are taken out: `alarm at 7:30` is a time.
+pub fn has_three_digits(text: &str) -> bool {
+    runs(&without_dates_and_times(text)).iter().any(|r| r.digits() >= 3)
+}
