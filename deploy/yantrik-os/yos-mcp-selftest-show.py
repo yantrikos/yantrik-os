@@ -194,6 +194,11 @@ for app, path in (("documents", "~/r4/ticket.pdf"), ("spreadsheet", "~/r4/b.pdf"
 for app, path in (("documents", "~/r4/letter.docx"), ("spreadsheet", "~/r4/sums.xlsx"), ("libreoffice", "~/r4/talk.odp"), ("documents", "~/r4/note.md")):
     r = act(app, "open", {"path": path})
     check("R4.2 %s open of its own %s is done as today" % (app, path), r[2] and not r[0].startswith("Not done:"), r)
+r = web_go("file:///home/pat/train%20ticket.pdf")
+check("R4.4 an address with a space written as %20 is told, with the name as it is", told(r, "/home/pat/train ticket.pdf"), r)
+for url in ("file:///home/pat/%2e%2e/other/a.html", "file:///home/pat/%2essh/a.html", "file:///home/pat/a%2520b.html", "file:///home/pat/a%0ab.html"):
+    r = web_go(url)
+    check("R4.4 %s gets today's way" % url, not r[0].startswith("Not done:"), r)
 r = web_go("~/r4/caf\u00e9.html")
 check("R4.3 a name with an accent stands as it is written", "~/r4/caf\u00e9.html" in r[0] and "\\u00e9" not in r[0], r[0])
 

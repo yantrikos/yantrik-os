@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import threading
+import urllib.parse
 
 BROWSER_NAMES = {"browser", "chromium"}
 EDITORS = {"editor", "text-editor", "image-viewer", "photos"}
@@ -50,7 +51,8 @@ def home_file(text):
     of what a mind is kept from. Said of the words only: nothing on disk is read."""
     if not isinstance(text, str):
         return None
-    path = text[len("file://"):] if text.lower().startswith("file://") else text
+    # An address writes a space as `%20`; a name with a real `%` in it is not answered here, as before.
+    path = urllib.parse.unquote(text[len("file://"):]) if text.lower().startswith("file://") else text
     if text != text.strip() or not path or any(ch in path for ch in "%?#\\") or path.startswith("//"):
         return None
     if any(not ch.isprintable() or (ch.isspace() and ch != " ") for ch in path):
