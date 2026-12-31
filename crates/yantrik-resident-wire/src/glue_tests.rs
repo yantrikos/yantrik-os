@@ -65,13 +65,21 @@ fn resident_is_among_the_apps_that_are_private_to_the_person() {
 }
 
 #[test]
-fn the_switch_is_off_by_default_is_saved_with_the_settings_and_sits_beside_the_lens_row() {
+fn the_switch_is_off_by_default_is_saved_and_follows_the_audio_rows_in_privacy() {
     let s = read("crates/yantrik-ui/src/wire/settings.rs");
     assert!(s.contains("resident_on: false,"));
     let slint = read("crates/yantrik-ui-slint/ui/settings.slint");
-    let plain = slint.find("Plain commands without AI").expect("the row beside which it sits");
-    let resident = slint.find("Resident (experimental)").expect("the row");
-    assert!(resident > plain && resident - plain < 1200, "next to the Lens row");
+    // Check neighbouring controls, independent of the amount of help text between them.
+    let page = slint.split_once("if root.active-category == 5 ").expect("Privacy & Security").1;
+    let page = code(page.split("if root.active-category == ").next().unwrap());
+    let labels: Vec<_> = page.split("label:").skip(1)
+        .filter_map(|tail| tail.trim_start().strip_prefix('"')?.split_once('"').map(|(label, _)| label.trim()))
+        .collect();
+    let group = [
+        "Plain commands without AI", "Answer aloud when I ask aloud", "Voice:",
+        "Microphone", "Speakers", "Resident (experimental)",
+    ];
+    assert!(labels.windows(group.len()).any(|rows| rows == group), "Privacy rows: {labels:?}");
     assert!(slint.contains("in-out property <bool> resident-on: false;"));
     assert!(read("crates/yantrik-ui-slint/ui/app.slint").contains("toggle-resident => { root.toggle-resident(); }"));
     assert!(read("crates/yantrik-ui/src/app_context.rs").contains("ui.set_resident_on(user_settings.resident_on);"));
