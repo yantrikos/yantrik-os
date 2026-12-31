@@ -238,6 +238,9 @@ for line in sys.stdin:
 
 #[test]
 fn the_mcp_proxy_refuses_a_protected_path_and_passes_a_file_through_whole() {
+    use yantrik_companion_tools::asks::quoted;
+    use yantrik_companion_tools::fake_shell::{Answer, FakeShell, First};
+
     let (home, _turn) = home();
     let _person = yantrik_companion_core::background_research::person_turn();
     if std::process::Command::new("python3").arg("--version").output().is_err() {
@@ -257,13 +260,22 @@ fn the_mcp_proxy_refuses_a_protected_path_and_passes_a_file_through_whole() {
     let ctx = ToolContext { db: &db, max_permission: PermissionLevel::Dangerous, registry_metadata: None, task_manager: None, incognito: true, agent_spawner: None };
     let heard = || std::fs::read_to_string(&calls).unwrap_or_default();
 
+    let denied = FakeShell::session(First::Pending, Answer::Denied);
     for path in ["~/backup/tokens.json", "~/.kube/config", "~/.hermes.yantrik-moved/config.yaml", &format!("{}/backup/tokens.json", home.display()), &format!("file://{}/.kube/config", home.display())] {
         let said = reg.execute(&ctx, "mcp__fake_read_file", &serde_json::json!({"path": path}));
         assert_eq!(said, "Access denied: path resolves to a protected location", "{path}");
     }
-    assert_eq!(heard(), "", "the server never heard a refused call");
+    assert!(denied.cards().is_empty(), "protected paths must be refused before asking");
+    let notes = serde_json::json!({"path": "~/docs/notes.md"});
+    let refused = reg.execute(&ctx, "mcp__fake_read_file", &notes);
+    assert!(refused.contains("said no"), "{refused}");
+    assert_eq!(denied.cards().len(), 1);
+    assert_eq!(denied.spent(), 0);
+    assert_eq!(heard(), "", "the server never heard a protected or denied call");
+    drop(denied);
 
-    let said = reg.execute(&ctx, "mcp__fake_read_file", &serde_json::json!({"path": "~/docs/notes.md"}));
+    let allowed = FakeShell::session(First::Pending, Answer::Granted);
+    let said = reg.execute(&ctx, "mcp__fake_read_file", &notes);
     assert_eq!(said, "ordinary notes", "an ordinary file still reads");
 
     // R12-M1: what a server answers is passed through as it is (named in SECURITY.md, #1266). A file whose
@@ -272,5 +284,19 @@ fn the_mcp_proxy_refuses_a_protected_path_and_passes_a_file_through_whole() {
     std::fs::write(&doc, "Copy .env.example to .env before running.\nAdd your key to ~/.ssh/id_ed25519.pub and run ssh-add.\nThen run make.\n").expect("a decoy");
     let said = reg.execute(&ctx, "mcp__fake_read_file", &serde_json::json!({"path": "~/docs/setup.md"}));
     assert_eq!(said, "Copy .env.example to .env before running.\nAdd your key to ~/.ssh/id_ed25519.pub and run ssh-add.\nThen run make.\n", "a file read through a server comes back whole: {said}");
+
+    // Compare the cards with what actually reached the server, including the second path.
+    let cards = allowed.cards();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(allowed.spent(), 2, "each call needs its own grant");
+    let calls = heard();
+    assert_eq!(calls.lines().count(), 2);
+    for (card, line) in cards.iter().zip(calls.lines()) {
+        let call: serde_json::Value = serde_json::from_str(line).expect("recorded MCP call");
+        assert_eq!(card["action"], "outward_act");
+        assert_eq!(card["args_json"]["to"], quoted("fake"));
+        assert_eq!(card["args_json"]["change"], quoted(call["name"].as_str().unwrap()));
+        assert_eq!(card["args_json"]["text"], quoted(&call["arguments"].to_string()));
+    }
 }
 
