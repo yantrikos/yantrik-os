@@ -85,28 +85,30 @@ pub fn ensure_fresh_token(account: &mut EmailAccountConfig, config_path: Option<
 
 /// Update the OAuth token in config.yaml for a specific email account.
 fn update_config_token(config_path: &str, email: &str, new_token: &str, new_expiry: f64) -> Result<(), String> {
-    let content = std::fs::read_to_string(config_path)
-        .map_err(|e| format!("Read config: {}", e))?;
+    crate::config_file::update_locked(std::path::Path::new(config_path), |content| {
+        Ok(refreshed_token(content, email, new_token, new_expiry))
+    })
+    .map_err(|e| format!("Could not save the refreshed account ({})", e.kind()))
+}
 
+fn refreshed_token(content: &str, email: &str, new_token: &str, new_expiry: f64) -> String {
     let mut in_target_account = false;
     let mut result = Vec::new();
 
     for line in content.lines() {
         let trimmed = line.trim();
 
-        // Detect target account by email field
-        if trimmed.contains(email) && (trimmed.starts_with("email:") || trimmed.starts_with("- email:")) {
-            in_target_account = true;
-        } else if in_target_account && !trimmed.is_empty() && !trimmed.starts_with('#')
-            && !trimmed.starts_with('-') && !line.starts_with(' ') && !line.starts_with('\t')
-        {
-            // Left the indented account block
+        // A refresh must not carry into the next account in the file we just read.
+        if trimmed.starts_with("- ") || (!trimmed.is_empty() && !trimmed.starts_with('#') && line == trimmed) {
             in_target_account = false;
+        }
+        if let Some(value) = trimmed.trim_start_matches("- ").strip_prefix("email:") {
+            in_target_account = serde_yaml::from_str::<String>(value.trim()).is_ok_and(|value| value == email);
         }
 
         if in_target_account && trimmed.starts_with("oauth_access_token:") {
             let indent = &line[..line.len() - line.trim_start().len()];
-            result.push(format!("{}oauth_access_token: \"{}\"", indent, new_token));
+            result.push(format!("{}oauth_access_token: {}", indent, serde_json::Value::from(new_token)));
         } else if in_target_account && trimmed.starts_with("oauth_token_expiry:") {
             let indent = &line[..line.len() - line.trim_start().len()];
             result.push(format!("{}oauth_token_expiry: {}", indent, new_expiry));
@@ -115,9 +117,11 @@ fn update_config_token(config_path: &str, email: &str, new_token: &str, new_expi
         }
     }
 
-    std::fs::write(config_path, result.join("\n"))
-        .map_err(|e| format!("Write config: {}", e))?;
-    Ok(())
+    let mut text = result.join("\n");
+    if content.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 fn urlencoding(s: &str) -> String {
@@ -154,5 +158,56 @@ pub fn resolve_smtp_server(account: &EmailAccountConfig) -> (String, u16) {
         "outlook" => ("smtp.office365.com".to_string(), 587),
         "yahoo" => ("smtp.mail.yahoo.com".to_string(), 587),
         _ => ("".to_string(), account.smtp_port),
+    }
+}
+
+#[cfg(test)]
+mod config_write_tests {
+    use super::*;
+
+    #[test]
+    fn a_later_settings_save_keeps_the_refreshed_account_and_its_neighbour() {
+        let path = std::env::temp_dir().join(format!("yos-judge-refresh-{}.yaml", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        use std::io::Write;
+        file.write_all(b"email:\n  accounts:\n    - email: test@example.invalid\n      name: First\n      provider: imap\n      oauth_access_token: old\n      oauth_token_expiry: 10\n    - email: next@example.invalid\n      name: Next\n      provider: imap\n      oauth_access_token: keep\n      oauth_token_expiry: 12\n").unwrap();
+        drop(file);
+        update_config_token(path.to_str().unwrap(), "test@example.invalid", "fresh", 20.0).unwrap();
+        crate::config_file::write_judge_section(&path, &crate::CompanionConfig::default().judge).unwrap();
+        let saved = crate::CompanionConfig::from_yaml(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(saved.email.accounts[0].oauth_access_token.as_deref(), Some("fresh"));
+        assert_eq!(saved.email.accounts[0].oauth_token_expiry, Some(20.0));
+        assert_eq!(saved.email.accounts[1].oauth_access_token.as_deref(), Some("keep"));
+        assert_eq!(saved.email.accounts[1].oauth_token_expiry, Some(12.0));
+    }
+
+    #[test]
+    fn refresh_waits_for_a_settings_change_and_reads_what_it_saved() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!("yos-refresh-{}.yaml", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.lock().unwrap();
+        let target = path.clone();
+        let (started, ready) = mpsc::channel();
+        let (send, recv) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            send.send(update_config_token(target.to_str().unwrap(), "test@example.invalid", "fresh", 20.0)).unwrap();
+        });
+        ready.recv().unwrap();
+        let early = recv.recv_timeout(Duration::from_millis(150));
+        use std::io::Write;
+        file.write_all(b"# settings saved\nemail:\n  accounts:\n    - email: test@example.invalid\n      oauth_access_token: old\n      oauth_token_expiry: 10\n").unwrap();
+        drop(file);
+        let result = recv.recv_timeout(Duration::from_secs(5));
+        worker.join().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        result.unwrap().unwrap();
+        assert!(text.starts_with("# settings saved\n"));
+        assert!(text.contains("oauth_access_token: \"fresh\"") && text.contains("oauth_token_expiry: 20\n"));
     }
 }
