@@ -110,7 +110,9 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
     """A `mark(read)` that sends the desktop `taint_mark`, as this conversation's agent.
 
     True only when the desktop's answer says this conversation follows the Lens and now holds the
-    read. No token, no answer, a refusal, or an answer without it: False.
+    read. No token, no answer, a refusal, or an answer without it: False. The mark that is only for
+    the voice is held in the voice's own list (`voice`), and never in `read`, where the recall itself must be:
+    so two answers about two chats never make one yes.
     """
 
     def mark(read: str) -> bool:
@@ -129,8 +131,12 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
         if done.returncode != 0:
             return False
         answer = _object(done.stdout or "")
-        return (isinstance(answer, dict) and answer.get("follows") is True
-                and isinstance(answer.get("read"), list) and read in answer["read"])
+        if not isinstance(answer, dict) or answer.get("follows") is not True:
+            return False
+        reads, voice = answer.get("read"), answer.get("voice")
+        if read == NOT_PLAIN_MARK:
+            return isinstance(voice, list) and read in voice and isinstance(reads, list) and PREFIX + "recall" in reads
+        return isinstance(reads, list) and read in reads
 
     return mark
 
