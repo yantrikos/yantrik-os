@@ -29,6 +29,9 @@ pub mod method {
     pub const TEST_ACCOUNT: &str = "email.test_account";
     /// Store an account the service will read from then on.
     pub const SAVE_ACCOUNT: &str = "email.save_account";
+    /// Shell only. An old companion password account (AccountSettings).
+    /// Success returns EmailAccountSummary after IMAP and SMTP sign-in from the vault.
+    pub const IMPORT_PASSWORD: &str = "email.import_password";
     /// Forget an account: take it out of the accounts file and its password and tokens out of the
     /// credential vault. A shut vault refuses, so a secret is never left behind by an account that
     /// is gone from the list.

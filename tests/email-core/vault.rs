@@ -597,3 +597,121 @@ fn the_mail_service_writes_no_secret_with_serde_and_never_formats_an_account() {
         assert!(!(line.contains("{:?}") && (line.contains("account") || line.contains("settings") || line.contains("secrets"))), "{line}");
     }
 }
+
+// A reply to the shell authorises removing the old credential from config.yaml.
+// Even a retry needs a successful sign-in with the vault value.
+#[test]
+fn import_checks_the_vault_credential_before_listing_a_new_mailbox() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a@example.org", PASSWORD);
+    let result = store.import_password(&form, |account| {
+        assert_eq!(account.password, kept(&vault, &account.id).password);
+        assert_eq!(account.password, PASSWORD);
+        assert!(!dir.file().exists());
+        true
+    }).unwrap();
+    assert_eq!(result.email, form.email);
+    assert!(!dir.text().contains(PASSWORD));
+    let resolved = store.resolve(store.accounts().unwrap().remove(0)).unwrap();
+    assert_eq!(resolved.password, PASSWORD);
+}
+
+#[test]
+fn import_never_confirms_a_failed_sign_in_even_for_an_existing_address() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a@example.org", PASSWORD);
+    assert!(store.import_password(&form, |_| false).is_err());
+    assert!(!dir.file().exists());
+    assert!(!vault.has(&vault_id("a-example-org")));
+    let saved = store.save_settings(&form).unwrap();
+    let before = (dir.text(), vault.writes());
+    assert!(store.import_password(&form, |_| false).is_err());
+    assert_eq!(store.import_password(&form, |_| true).unwrap().id, saved.id);
+    assert_eq!(before, (dir.text(), vault.writes()));
+    vault.shut(true);
+    assert!(store.import_password(&form, |_| panic!("locked")).is_err());
+}
+
+#[test]
+fn import_rejects_conflicting_accounts_before_any_login_or_write() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a.b@example.org", PASSWORD);
+    store.save_settings(&form).unwrap();
+    let before = (dir.text(), vault.writes());
+    for conflict in [
+        settings("a+b@example.org", PASSWORD),
+        settings("A.B@example.org", OTHER_PASSWORD),
+        AccountSettings { imap_server: "other.example.org".into(), ..form.clone() },
+        AccountSettings { smtp_port: 465, ..form.clone() },
+    ] {
+        let error = store.import_password(&conflict, |_| panic!("wrong account")).unwrap_err();
+        assert!(!format!("{error:?}").contains(PASSWORD));
+        assert_eq!(before, (dir.text(), vault.writes()));
+    }
+}
+
+#[test]
+fn import_needs_a_vault_that_can_read_back_what_it_wrote() {
+    for fault in ["shut", "refuse", "garble"] {
+        let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+        let store = store_in(&dir, &vault);
+        match fault {
+            "shut" => vault.shut(true),
+            "refuse" => vault.refuse_writes(true),
+            _ => vault.garble(true),
+        }
+        let form = settings("a@example.org", PASSWORD);
+        assert!(store.import_password(&form, |_| panic!("unverified")).is_err());
+        assert!(!dir.file().exists());
+        vault.shut(false);
+        vault.refuse_writes(false);
+        vault.garble(false);
+        assert!(store.import_password(&form, |_| true).is_ok());
+    }
+}
+
+#[test]
+fn import_cannot_resurrect_an_account_removed_during_sign_in() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a@example.org", PASSWORD);
+    store.save_settings(&form).unwrap();
+    let result = store.import_password(&form, |account| {
+        assert!(store.remove(&account.id).unwrap());
+        true
+    });
+    assert!(result.is_err());
+    assert!(accounts::load_file(&dir.file()).unwrap().is_empty());
+    assert!(!vault.has(&vault_id("a-example-org")));
+}
+
+#[test]
+fn import_does_not_undo_a_concurrent_save_even_on_failed_sign_in() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a@example.org", PASSWORD);
+    let result = store.import_password(&form, |_| {
+        store.save_settings(&settings("a@example.org", OTHER_PASSWORD)).unwrap();
+        false
+    });
+    assert!(result.is_err());
+    assert_eq!(kept(&vault, "a-example-org").password, OTHER_PASSWORD);
+    assert_eq!(accounts::load_file(&dir.file()).unwrap().len(), 1);
+}
+
+#[test]
+fn import_never_overwrites_an_unlisted_credential_and_can_resume_its_own() {
+    let (dir, vault) = (Dir::new(), Arc::new(MemoryVault::new()));
+    let store = store_in(&dir, &vault);
+    let form = settings("a@example.org", PASSWORD);
+    let key = vault_id("a-example-org");
+    vault.store(&key, &MailSecrets::from_settings(&form).to_json()).unwrap();
+    let other = settings("a@example.org", OTHER_PASSWORD);
+    assert!(store.import_password(&other, |_| panic!("wrong secret")).is_err());
+    let writes = vault.writes();
+    assert!(store.import_password(&form, |_| true).is_ok());
+    assert_eq!(vault.writes(), writes);
+}

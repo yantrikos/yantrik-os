@@ -339,9 +339,19 @@ pub fn from_env() -> Vec<Account> {
 /// Returns the id it was stored under, so the caller answers with what it did rather than with
 /// what it was asked to do.
 pub fn upsert(accounts: &mut Vec<Account>, settings: &AccountSettings) -> String {
-    let id = id_for(&settings.email);
-    let account = Account {
-        id: id.clone(),
+    let account = password_account(settings);
+    let id = account.id.clone();
+    match accounts.iter().position(|a| a.id == id) {
+        Some(at) => accounts[at] = account,
+        None => accounts.push(account),
+    }
+    id
+}
+
+/// A form converted to the same mailbox for a save or a legacy import.
+pub fn password_account(settings: &AccountSettings) -> Account {
+    Account {
+        id: id_for(&settings.email),
         email: settings.email.trim().to_string(),
         display_name: settings.display_name.trim().to_string(),
         provider: settings.provider.trim().to_string(),
@@ -356,12 +366,7 @@ pub fn upsert(accounts: &mut Vec<Account>, settings: &AccountSettings) -> String
         oauth_expires_at: None,
         from_env: false,
         in_file: false,
-    };
-    match accounts.iter().position(|a| a.id == id) {
-        Some(at) => accounts[at] = account,
-        None => accounts.push(account),
     }
-    id
 }
 
 /// Gmail's servers, which are the only ones a Google sign-in can be for.
