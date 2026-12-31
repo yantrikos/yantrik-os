@@ -1,7 +1,7 @@
 //! Email tools — full email management: check, list, read, send, reply, reply-all,
 //! forward, search, mark read/unread, flag/unflag, delete, move, archive.
 //!
-//! IMAP/SMTP operations are blocking and run on the calling thread.
+//! IMAP and mail service calls are blocking and run on the calling thread.
 //! The agent loop already runs tool executions on a worker, so this is fine.
 
 use std::sync::Arc;
@@ -9,20 +9,26 @@ use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
 use crate::config::EmailAccountConfig;
 use crate::email::{self, db, imap_client, smtp_client};
 
+#[cfg(all(test, unix))]
+mod sender_tests;
+
 /// Register all email tools (only if accounts are configured).
 pub fn register(reg: &mut ToolRegistry, accounts: Vec<EmailAccountConfig>) {
     if accounts.is_empty() {
         return;
     }
+    let identities: Arc<[MailIdentity]> = accounts.iter().map(|a| MailIdentity {
+        name: a.name.clone(), email: a.email.clone(), provider: a.provider.clone(),
+    }).collect();
     let accounts = Arc::new(accounts);
     reg.register(Box::new(EmailCheckTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailListTool { accounts: accounts.clone() }));
+    reg.register(Box::new(EmailListTool { accounts: identities.clone() }));
     reg.register(Box::new(EmailReadTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailSendTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailReplyTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailReplyAllTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailForwardTool { accounts: accounts.clone() }));
-    reg.register(Box::new(EmailSearchTool { accounts: accounts.clone() }));
+    reg.register(Box::new(EmailSendTool { accounts: identities.clone() }));
+    reg.register(Box::new(EmailReplyTool { accounts: identities.clone() }));
+    reg.register(Box::new(EmailReplyAllTool { accounts: identities.clone() }));
+    reg.register(Box::new(EmailForwardTool { accounts: identities.clone() }));
+    reg.register(Box::new(EmailSearchTool { accounts: identities.clone() }));
     reg.register(Box::new(EmailMarkReadTool { accounts: accounts.clone() }));
     reg.register(Box::new(EmailMarkUnreadTool { accounts: accounts.clone() }));
     reg.register(Box::new(EmailFlagTool { accounts: accounts.clone() }));
@@ -35,9 +41,31 @@ pub fn register(reg: &mut ToolRegistry, accounts: Vec<EmailAccountConfig>) {
 
 // ── Helpers ──
 
+/// Cache reads need the account metadata. Sends need only its address:
+/// email.send_asked authenticates in the service after the person is asked.
+/// Never give these tools the legacy password, refresh token or server settings.
+struct MailIdentity {
+    name: String,
+    email: String,
+    provider: String,
+}
+
+impl MailIdentity {
+    fn select<'a>(accounts: &'a [Self], name: Option<&str>) -> Result<&'a Self, String> {
+        find_account(accounts, name, |a| (&a.name, &a.email)).map(|(_, account)| account)
+    }
+
+    // A reply belongs to the cached message's exact mailbox. Never silently
+    // choose a default or a partial match when an account has been removed.
+    fn owner<'a>(accounts: &'a [Self], ctx: &ToolContext, id: i64) -> Option<&'a Self> {
+        let address = db::account_address(&ctx.db.conn(), id)?;
+        accounts.iter().find(|a| a.email == address)
+    }
+}
+
 /// Find an account and ensure OAuth token is fresh. Returns a cloned, refreshed account.
 fn get_fresh_account(accounts: &[EmailAccountConfig], name_or_idx: Option<&str>) -> Result<(usize, EmailAccountConfig), String> {
-    let (idx, account) = find_account(accounts, name_or_idx)?;
+    let (idx, account) = find_account(accounts, name_or_idx, |a| (&a.name, &a.email))?;
     let mut account = account.clone();
     // Try to find config path for persisting refreshed tokens
     let config_path = std::env::var("YANTRIK_CONFIG").ok()
@@ -52,7 +80,11 @@ fn get_fresh_account(accounts: &[EmailAccountConfig], name_or_idx: Option<&str>)
 }
 
 /// Find an account by name or index. Returns (index, account).
-fn find_account<'a>(accounts: &'a [EmailAccountConfig], name_or_idx: Option<&str>) -> Result<(usize, &'a EmailAccountConfig), String> {
+fn find_account<'a, T>(
+    accounts: &'a [T],
+    name_or_idx: Option<&str>,
+    fields: impl Fn(&T) -> (&str, &str),
+) -> Result<(usize, &'a T), String> {
     if accounts.is_empty() {
         return Err("No email accounts configured".to_string());
     }
@@ -68,12 +100,13 @@ fn find_account<'a>(accounts: &'a [EmailAccountConfig], name_or_idx: Option<&str
             // Try by name (case-insensitive)
             let lower = s.to_lowercase();
             for (i, acc) in accounts.iter().enumerate() {
-                if acc.name.to_lowercase().contains(&lower) || acc.email.to_lowercase().contains(&lower) {
+                let (name, address) = fields(acc);
+                if name.to_lowercase().contains(&lower) || address.to_lowercase().contains(&lower) {
                     return Ok((i, acc));
                 }
             }
             Err(format!("Account '{}' not found. Available: {}", s,
-                accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")))
+                accounts.iter().map(|a| fields(a).0).collect::<Vec<_>>().join(", ")))
         }
     }
 }
@@ -211,7 +244,7 @@ impl Tool for EmailCheckTool {
 // ── email_list ──
 
 struct EmailListTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailListTool {
@@ -251,7 +284,7 @@ impl Tool for EmailListTool {
         let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("INBOX");
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
 
-        let (_, account) = match get_fresh_account(&self.accounts, account_name) {
+        let account = match MailIdentity::select(&self.accounts, account_name) {
             Ok(a) => a,
             Err(e) => return e,
         };
@@ -384,7 +417,7 @@ fn format_full_email(email: &db::CachedEmail) -> String {
 // ── email_send ──
 
 struct EmailSendTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailSendTool {
@@ -433,12 +466,12 @@ impl Tool for EmailSendTool {
         let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
         let account_name = args.get("account").and_then(|v| v.as_str());
 
-        let (_, account) = match get_fresh_account(&self.accounts, account_name) {
+        let account = match MailIdentity::select(&self.accounts, account_name) {
             Ok(a) => a,
             Err(e) => return e,
         };
 
-        match smtp_client::send_email(&account, to, subject, body, None) {
+        match smtp_client::send_email(&account.email, to, subject, body, None) {
             Ok(()) => format!("Email sent to {} from {} — subject: \"{}\"", to, account.email, subject),
             Err(e) => format!("Send failed: {}", e),
         }
@@ -448,7 +481,7 @@ impl Tool for EmailSendTool {
 // ── email_reply ──
 
 struct EmailReplyTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailReplyTool {
@@ -497,22 +530,9 @@ impl Tool for EmailReplyTool {
             None => return format!("Email ID {} not found. Use email_check to sync.", email_id),
         };
 
-        // Find the account that owns this email and refresh token
-        let mut account = match self.accounts.iter().find(|a| {
-            db::ensure_account(&ctx.db.conn(), &a.name, &a.email, &a.provider) == cached.account_id
-        }) {
-            Some(a) => a.clone(),
-            None => return "Account not found for this email".to_string(),
+        let Some(account) = MailIdentity::owner(&self.accounts, ctx, cached.account_id) else {
+            return "Account not found for this email.".to_string();
         };
-
-        let config_path = std::env::var("YANTRIK_CONFIG").ok()
-            .or_else(|| {
-                let path = "/opt/yantrik/config.yaml";
-                if std::path::Path::new(path).exists() { Some(path.to_string()) } else { None }
-            });
-        if let Err(e) = email::ensure_fresh_token(&mut account, config_path.as_deref()) {
-            return format!("Token refresh failed: {}", e);
-        }
 
         let subject = if cached.subject.to_lowercase().starts_with("re:") {
             cached.subject.clone()
@@ -522,7 +542,7 @@ impl Tool for EmailReplyTool {
 
         let reply_to = if cached.message_id.is_empty() { None } else { Some(cached.message_id.as_str()) };
 
-        match smtp_client::send_email(&account, &cached.from_addr, &subject, body, reply_to) {
+        match smtp_client::send_email(&account.email, &cached.from_addr, &subject, body, reply_to) {
             Ok(()) => format!("Reply sent to {} — subject: \"{}\"", cached.from_addr, subject),
             Err(e) => format!("Reply failed: {}", e),
         }
@@ -532,7 +552,7 @@ impl Tool for EmailReplyTool {
 // ── email_search ──
 
 struct EmailSearchTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailSearchTool {
@@ -576,7 +596,7 @@ impl Tool for EmailSearchTool {
         let account_name = args.get("account").and_then(|v| v.as_str());
         let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
 
-        let (_, account) = match get_fresh_account(&self.accounts, account_name) {
+        let account = match MailIdentity::select(&self.accounts, account_name) {
             Ok(a) => a,
             Err(e) => return e,
         };
@@ -953,7 +973,7 @@ impl Tool for EmailDeleteTool {
 // ── email_reply_all ──
 
 struct EmailReplyAllTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailReplyAllTool {
@@ -1001,21 +1021,9 @@ impl Tool for EmailReplyAllTool {
             None => return format!("Email ID {} not found.", email_id),
         };
 
-        let mut account = match self.accounts.iter().find(|a| {
-            db::ensure_account(&ctx.db.conn(), &a.name, &a.email, &a.provider) == cached.account_id
-        }) {
-            Some(a) => a.clone(),
-            None => return "Account not found for this email.".to_string(),
+        let Some(account) = MailIdentity::owner(&self.accounts, ctx, cached.account_id) else {
+            return "Account not found for this email.".to_string();
         };
-
-        let config_path = std::env::var("YANTRIK_CONFIG").ok()
-            .or_else(|| {
-                let path = "/opt/yantrik/config.yaml";
-                if std::path::Path::new(path).exists() { Some(path.to_string()) } else { None }
-            });
-        if let Err(e) = email::ensure_fresh_token(&mut account, config_path.as_deref()) {
-            return format!("Token refresh failed: {}", e);
-        }
 
         let subject = if cached.subject.to_lowercase().starts_with("re:") {
             cached.subject.clone()
@@ -1042,7 +1050,7 @@ impl Tool for EmailReplyAllTool {
 
         // The recipients come from the message's own headers, which its sender wrote: one card
         // lists all of them, bound to exactly that set, and a no sends to none.
-        let outcomes = match smtp_client::send_email_to_each(&account, &recipients, &subject, body, reply_to) {
+        let outcomes = match smtp_client::send_email_to_each(&account.email, &recipients, &subject, body, reply_to) {
             Ok(outcomes) => outcomes,
             Err(refusal) => return format!("Reply-all failed: {}", refusal),
         };
@@ -1066,7 +1074,7 @@ impl Tool for EmailReplyAllTool {
 // ── email_forward ──
 
 struct EmailForwardTool {
-    accounts: Arc<Vec<EmailAccountConfig>>,
+    accounts: Arc<[MailIdentity]>,
 }
 
 impl Tool for EmailForwardTool {
@@ -1119,21 +1127,9 @@ impl Tool for EmailForwardTool {
             None => return format!("Email ID {} not found.", email_id),
         };
 
-        let mut account = match self.accounts.iter().find(|a| {
-            db::ensure_account(&ctx.db.conn(), &a.name, &a.email, &a.provider) == cached.account_id
-        }) {
-            Some(a) => a.clone(),
-            None => return "Account not found for this email.".to_string(),
+        let Some(account) = MailIdentity::owner(&self.accounts, ctx, cached.account_id) else {
+            return "Account not found for this email.".to_string();
         };
-
-        let config_path = std::env::var("YANTRIK_CONFIG").ok()
-            .or_else(|| {
-                let path = "/opt/yantrik/config.yaml";
-                if std::path::Path::new(path).exists() { Some(path.to_string()) } else { None }
-            });
-        if let Err(e) = email::ensure_fresh_token(&mut account, config_path.as_deref()) {
-            return format!("Token refresh failed: {}", e);
-        }
 
         let subject = if cached.subject.to_lowercase().starts_with("fwd:") {
             cached.subject.clone()
@@ -1166,7 +1162,7 @@ impl Tool for EmailForwardTool {
             )
         };
 
-        match smtp_client::send_email(&account, to, &subject, &body, None) {
+        match smtp_client::send_email(&account.email, to, &subject, &body, None) {
             Ok(()) => format!("Forwarded email [{}] \"{}\" to {}.", email_id, cached.subject, to),
             Err(e) => format!("Forward failed: {}", e),
         }
