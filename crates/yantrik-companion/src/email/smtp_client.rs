@@ -10,8 +10,6 @@ use yantrik_companion_tools::outward::{ask_person_before_sending, OutgoingMail, 
 use yantrik_ipc_contracts::email::{method, SendAskedRequest};
 use yantrik_ipc_transport::sync_client::SyncRpcClient;
 
-use crate::config::EmailAccountConfig;
-
 /// How long the service gets to hand a mail to the mail server.
 const SERVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
@@ -24,15 +22,15 @@ const SERVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 /// question is asked here, once, before anything is dialled; `tests::` pins that it comes first
 /// and that nothing but the email service speaks SMTP.
 pub fn send_email(
-    account: &EmailAccountConfig,
+    from: &str,
     to: &str,
     subject: &str,
     body: &str,
     in_reply_to: Option<&str>,
 ) -> Result<(), String> {
     let recipients = [recipient_address(to)?];
-    let permit = ask(&account.email, &recipients, &[], subject, body, in_reply_to, false)?;
-    let sent = deliver(account, &recipients, &[], subject, body, in_reply_to, &permit);
+    let permit = ask(from, &recipients, &[], subject, body, in_reply_to, false)?;
+    let sent = deliver(from, &recipients, &[], subject, body, in_reply_to, &permit);
     permit.finish(sent.is_ok());
     sent
 }
@@ -43,16 +41,16 @@ pub fn send_email(
 /// asked for (a grant is spent once). `Err` is the refusal to ask or the person's no: nothing was
 /// sent to anyone. Otherwise each recipient's outcome, which is the one mail's outcome.
 pub fn send_email_to_each(
-    account: &EmailAccountConfig,
+    from: &str,
     recipients: &[String],
     subject: &str,
     body: &str,
     in_reply_to: Option<&str>,
 ) -> Result<Vec<(String, Result<(), String>)>, String> {
-    let to = [account.email.clone()];
+    let to = [from.to_owned()];
     let bare = recipients.iter().map(|r| recipient_address(r)).collect::<Result<Vec<_>, _>>()?;
-    let permit = ask(&account.email, &to, &bare, subject, body, in_reply_to, true)?;
-    let outcome = deliver(account, &to, &bare, subject, body, in_reply_to, &permit);
+    let permit = ask(from, &to, &bare, subject, body, in_reply_to, true)?;
+    let outcome = deliver(from, &to, &bare, subject, body, in_reply_to, &permit);
     permit.finish(outcome.is_ok());
     Ok(bare.iter().map(|r| (r.clone(), outcome.clone())).collect())
 }
@@ -127,7 +125,7 @@ fn ask(
 /// Hand the mail and the id of the Allow to the email service. Private: the only ways in are the
 /// two functions above, which ask first.
 fn deliver(
-    account: &EmailAccountConfig,
+    from: &str,
     to: &[String],
     bcc: &[String],
     subject: &str,
@@ -136,7 +134,7 @@ fn deliver(
     permit: &Permit,
 ) -> Result<(), String> {
     let request = SendAskedRequest {
-        account: account.email.clone(),
+        account: from.to_owned(),
         to: to.to_vec(),
         cc: Vec::new(),
         bcc: bcc.to_vec(),
@@ -157,17 +155,10 @@ fn deliver(
 mod tests {
     use super::*;
 
-    fn account() -> EmailAccountConfig {
-        serde_json::from_value(serde_json::json!({
-            "name": "Ada", "email": "ada@example.com", "provider": "imap", "password": "not-a-real-password"
-        }))
-        .unwrap()
-    }
-
     /// With no desktop to ask, nothing is sent: an unreachable shell is a no.
     #[test]
     fn a_send_with_nobody_to_ask_sends_nothing() {
-        let err = send_email(&account(), "priya@example.com", "Hi", "Hello", None).unwrap_err();
+        let err = send_email("ada@example.com", "priya@example.com", "Hi", "Hello", None).unwrap_err();
         assert!(err.to_lowercase().contains("nothing was sent"), "{err}");
         assert!(!err.contains("Send failed"), "the question was not asked first: {err}");
     }
