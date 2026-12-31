@@ -271,6 +271,33 @@ pub struct CalendarEvent {
     pub reminder_minutes: u32,
 }
 
+/// Resolve a cancellation in one day of service results. The shell checks before
+/// asking and Calendar checks again under its write lock. All-day events and
+/// events spilling over from the previous day never match a timed request.
+pub fn event_at<'a>(events: &'a [CalendarEvent], title: &str, day: &str, time: &str) -> Result<&'a CalendarEvent, String> {
+    let start = format!("{day}T{time}");
+    let candidates: Vec<_> = events.iter().filter(|e| e.start.get(..10) == Some(day)).collect();
+    let matching: Vec<_> = candidates.iter().copied().filter(|e| {
+        !e.is_all_day && e.title == title && e.start.get(..16) == Some(start.as_str())
+    }).collect();
+    let (why, choices) = match matching.as_slice() {
+        [event] if !event.id.trim().is_empty() => return Ok(event),
+        [] => ("No event matches that title and time", candidates),
+        _ => ("No single event matches that title and time", matching),
+    };
+    let mut ids: Vec<_> = choices.iter().take(12).map(|e| {
+        let at = if e.is_all_day { "all day" } else { e.start.get(11..16).unwrap_or("unknown time") };
+        format!("{} at {at}", e.id)
+    }).collect();
+    if choices.len() > ids.len() {
+        ids.push("more in events_between".into());
+    }
+    if ids.is_empty() {
+        return Err(format!("{why} on {day}. The day has no starts."));
+    }
+    Err(format!("{why} on {day}. Check the event and choose by id: {}", ids.join(", ")))
+}
+
 /// An event attendee.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attendee {

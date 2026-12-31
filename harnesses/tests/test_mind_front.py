@@ -323,7 +323,7 @@ class Prompt(Rig):
         notes = read("apps/notes/src/intents/library.rs", "apps/notes/src/intents/writing.rs")
         shell = read("crates/yantrik-ui/src/control_files.rs")
         for source, acts, arguments in (
-                (calendar, ("events_between", "update_event", "update_own_event"), ("from", "to", "id", "title", "date", "time", "duration_min")),
+                (calendar, ("events_between", "update_event", "update_own_event", "delete_event", "delete_own_event"), ("from", "to", "id", "title", "date", "time", "duration_min")),
                 (notes, ("read_notes", "open_note", "append"), ("query", "title", "text")),
                 (shell, ("files_new_file", "files_new_folder"), ("path",))):
             for act in acts:
@@ -338,6 +338,52 @@ class Prompt(Rig):
         # The words the rule leans on are the ones the desktop says.
         self.assertIn("NOT ON THE PERSON'S SCREEN", yantrik_mind.OPEN_RULE)
         self.assertIn("NOT ON THE PERSON'S SCREEN", read("crates/yantrik-ipc-contracts/src/window_note.rs"))
+
+
+class CalendarCancellation(Rig):
+    def test_a_claim_is_not_shown_before_the_card_or_kept_after_a_refusal(self):
+        turn, recorder = self.turn("I cancelled the dentist appointment tomorrow at 16:00.")
+        seen = []
+
+        class CalendarTools(DesktopTools):
+            def as_openai_tools(self):
+                return super().as_openai_tools() + [{"type": "function", "function": {
+                    "name": "os_act", "description": "act", "parameters": {"type": "object", "properties": {}}
+                }}]
+
+            def call(self, name, arguments, timeout=None):
+                if name == "os_act":
+                    seen.append(said(recorder))
+                    return "REFUSED: the person declined", True
+                return super().call(name, arguments, timeout)
+
+        mind = self.front(tools=CalendarTools())
+        args = {"app": "calendar", "action": "delete_event",
+                "args": {"date": "2026-12-31", "time": "16:00", "title": "Dentist appointment"}}
+        self.provider.script = [
+            [frame({"content": "I removed "}), frame({"content": "it for you."})] + call_frames("os_act", args),
+            text_frames("The appointment is still there."),
+        ]
+        mind.answer(turn)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn("I removed", seen[0])
+        self.assertNotIn("I removed", said(recorder))
+        self.assertNotIn("I removed", json.dumps(self.provider.requests[-1]["messages"]))
+        self.assertIn("still there", said(recorder))
+
+    def test_only_the_calendar_cancellation_waits(self):
+        mind = self.front()
+        for request in ("I canceled my appointment", "DELETE the event", "I called off the meeting"):
+            self.assertTrue(mind._wait_for_calls(self.turn(request)[0]))
+        for request in ("What is on my calendar?", "Remove the first paragraph", "Call the dentist"):
+            self.assertFalse(mind._wait_for_calls(self.turn(request)[0]))
+
+    def test_a_question_without_a_call_still_appears_once(self):
+        mind = self.front()
+        turn, recorder = self.turn("Remove a meeting from my calendar.")
+        self.provider.script = [text_frames("Which meeting?")]
+        mind.answer(turn)
+        self.assertEqual(said(recorder), "Which meeting?")
 
 
 class Model(Rig):

@@ -5,6 +5,10 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 fn sample(action: &str, published: &str, args: serde_json::Value) -> Card {
+    sample_grade(action, published, args, "sensitive")
+}
+
+fn sample_grade(action: &str, published: &str, args: serde_json::Value, grade: &str) -> Card {
     let mut store = Store::new();
     let now = Instant::now();
     let verified = Verified {
@@ -19,7 +23,7 @@ fn sample(action: &str, published: &str, args: serde_json::Value) -> Card {
     let asked = Asked {
         app: "shell",
         action,
-        grade: "sensitive",
+        grade,
         purpose: "A caller-written title",
         published,
         target: "",
@@ -264,7 +268,9 @@ fn only_a_complete_calendar_binding_can_shorten_a_delete() {
     card.app = "calendar".into();
     card.requester = "Yantrik Mind 1.0".into(); // as the bridge sends it
     let row = row_for(card.clone());
-    assert_eq!(row.question, "Delete “Trip planning”, Jan 12, 2027, from Calendar?");
+    assert_eq!(row.question.as_str(), deletion(&card, true, chrono::Local::now().date_naive()).unwrap());
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    assert_eq!(deletion(&card, true, today).unwrap(), "Delete “Trip planning” on Tuesday, 12 January 2027?");
     assert!(row.compact_source && !row.show_source && row.destructive);
     assert!(row.undo.contains("not possible") && !row.can_session);
     assert!(row.exactly.contains("2027-01-12") && row.exactly.contains("Trip planning"));
@@ -290,6 +296,39 @@ fn only_a_complete_calendar_binding_can_shorten_a_delete() {
             _ => other.args[1] = format!("title: {}", "a".repeat(125)),
         }
         assert!(row_for(other).show_source, "{change}");
+    }
+}
+
+#[test]
+fn cancellation_shows_the_bound_time_and_keeps_the_id_in_details() {
+    let mut card = sample_grade(
+        "delete_own_event",
+        "Take an event this caller created itself off the calendar. Anything else is `delete_event`, which asks a person first",
+        json!({"date":"2027-01-12", "id":"ev-1", "time":"16:00", "title":"Dentist"}),
+        "standard",
+    );
+    card.app = "calendar".into();
+    card.requester = "Yantrik Mind 1.0".into();
+    let row = row_for(card.clone());
+    let today = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    assert_eq!(deletion(&card, false, today).unwrap(), "Delete “Dentist” on Tuesday, 12 January at 16:00?");
+    assert_eq!(row.question.as_str(), deletion(&card, false, chrono::Local::now().date_naive()).unwrap());
+    assert!(row.exactly.contains("ev-1") && row.compact_source);
+    assert_eq!(row.can_session, card.can_session);
+    // As the real card comes: with Calendar's own name for the id (seen on a test machine, where the question was not plain).
+    let plain = row.question.clone();
+    card.target = "id ev-1 is “Dentist, Tue 12 Jan 16:00”".into();
+    assert_eq!(row_for(card.clone()).question, plain);
+    assert!(row_for(card.clone()).compact_source);
+    // The id is another event than the one that the call names: the person sees everything.
+    for other in ["id ev-1 is “Lunch with Asha, Tue 12 Jan 12:00”", "title Dentist is “Dentist”", "Dentist"] {
+        card.target = other.into();
+        assert!(deletion(&card, false, today).is_none(), "{other}");
+    }
+    card.target = String::new();
+    for invalid in ["time: 25:00", "time: 9:00", "time: 00:00 tomorrow", "more: secret"] {
+        card.args[2] = invalid.into();
+        assert!(row_for(card.clone()).show_source);
     }
 }
 
@@ -440,4 +479,37 @@ fn nothing_keeps_the_calendars_answer_but_the_card_and_nothing_compares_at_the_p
     for gone in ["plain_press.rs", "plain_event.rs", "plain_event_tests.rs"] {
         assert!(!std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(gone).exists(), "{gone}");
     }
+}
+
+#[test]
+fn a_timed_cancellation_needs_no_opaque_id_for_a_plain_question() {
+    for (action, grade, purpose) in [
+        ("delete_event", "sensitive", "Take an event off the calendar. It is not recoverable"),
+        ("delete_own_event", "standard", "Take an event this caller created itself off the calendar"),
+    ] {
+        let today = chrono::Local::now().date_naive();
+        let mut card = sample_grade(action, purpose,
+            json!({"date":today.to_string(),"time":"16:00","title":"Dentist appointment"}), grade);
+        card.app = "calendar".into();
+        card.requester = "Yantrik Mind 1.0".into();
+        let row = row_for(card.clone());
+        let question = format!("Delete “Dentist appointment” on {} at 16:00?", today.format("%A, %-d %B"));
+        assert_eq!(row.question.as_str(), question);
+        assert!(row.compact_source && !row.show_source);
+        assert_eq!(row.destructive, action == "delete_event");
+        assert!(row.exactly.contains("16:00"));
+        card.args[1] = "time: 24:00".into();
+        assert!(row_for(card).show_source);
+    }
+}
+
+#[test]
+fn deletion_names_the_day_and_time_across_new_year() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let mut card = sample("delete_event", "Take an event off the calendar. It is not recoverable",
+        json!({"date":"2026-12-31","time":"16:00","title":"Dentist appointment"}));
+    card.app = "calendar".into();
+    assert_eq!(deletion(&card, true, today).unwrap(), "Delete “Dentist appointment” on Thursday, 31 December at 16:00?");
+    card.args = vec!["date: 2027-01-02".into(), "id: abc".into(), "title: Trip".into()];
+    assert_eq!(deletion(&card, true, today).unwrap(), "Delete “Trip” all day on Saturday, 2 January?");
 }

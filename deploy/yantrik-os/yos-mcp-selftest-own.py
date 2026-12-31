@@ -150,6 +150,17 @@ ANSWER = "Moved from 15:00 to 16:30\naccepted: True, settled: True\n{\"id\": \"e
 check("the state line is left out of a correction's answer", "state:" not in mcp.answer_of("calendar", "update_own_event", ANSWER) and "Therapy" not in mcp.answer_of("calendar", "update_own_event", ANSWER))
 check("and the result stays", mcp.answer_of("calendar", "update_own_event", ANSWER).startswith("Moved from 15:00 to 16:30\naccepted") and '{"id": "ev-1"}' in mcp.answer_of("calendar", "add_event", ANSWER))
 check("a make's answer too", "state:" not in mcp.answer_of("calendar", "add_event", ANSWER) and "more state" not in mcp.answer_of("calendar", "add_event", ANSWER))
+# Only the person's receipt can use the private take-back. A model gets the whole public call.
+for on in ["2027-01-12 16:00", "2027-01-12"]:
+    added = {"added": "Dentist", "id": "ev-1", "on": on, "all_day": " " not in on,
+             "take_back": {"action": "take_back_event", "args": {"id": "ev-1", "key": "receipt-only"}}}
+    answer = mcp.answer_of("calendar", "add_event", ANSWER.replace('{"id": "ev-1"}', mcp.json.dumps(added, indent=2)))
+    check("no private receipt or state reaches the model", not any(x in answer for x in ("take_back_event", "receipt-only", "Therapy")))
+    args = {"id": "ev-1", "title": "Dentist", "date": "2027-01-12"}
+    if not added["all_day"]:
+        args["time"] = "16:00"
+    result = mcp.json.loads(answer[answer.index("{"):])
+    check("the public call names the entry and its time", result.get("to_remove_it") == {"app":"calendar", "action":"delete_own_event", "args":args}, result)
 for app, action in [("calendar", "update_event"), ("calendar", "list_events"), ("notes", "add_event"), ("notes", "read_notes")]:
     check("%s.%s is answered as before" % (app, action), mcp.answer_of(app, action, ANSWER) == ANSWER)
 

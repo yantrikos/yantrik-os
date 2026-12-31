@@ -776,3 +776,70 @@ fn the_answer_for_a_repeated_event_says_that_every_one_changes() {
     let again = f.act("update_event", json!({ "id": plain["id"], "time": "11:00" })).unwrap();
     assert!(again.get("note").is_none(), "{again}");
 }
+
+
+#[test]
+fn cancellation_checks_the_words_on_the_card_before_removing_anything() {
+    let f = open(a_week());
+    let made = f.app.act_as(Call::new("add_event", json!({"title":"Dentist", "date":"2026-09-23", "time":"16:00"})).as_agent("mind:7")).unwrap();
+    let id = f.settled(made).unwrap()["id"].clone();
+    let args = json!({"id":id, "title":"Dentist", "date":"2026-09-23", "time":"16:00"});
+    for (key, value) in [("date", "2026-09-24"), ("time", "16:01"), ("title", "Lunch")] {
+        let mut stale = args.clone();
+        stale[key] = json!(value);
+        let call = f.app.act_as(Call::new("delete_own_event", stale).as_agent("mind:7")).unwrap();
+        assert!(f.settled(call).is_err(), "{key}");
+        assert!(f.store.asked_for("calendar.delete_event").is_empty());
+    }
+    let call = f.app.act_as(Call::new("delete_own_event", args).as_agent("mind:7")).unwrap();
+    assert_eq!(f.settled(call).unwrap(), json!({"deleted":"Dentist", "id":id}));
+}
+
+#[test]
+fn cancellation_without_id_uses_the_exact_start_and_never_guesses() {
+    let f = open(a_week().holding("later", "Standup", "2026-09-23T16:00:00", "2026-09-23T16:15:00"));
+    let at = |time: &str| json!({"title":"Standup", "date":"2026-09-23", "time":time});
+    for invalid in ["", "16", "9:30", "16:60", "24:00"] {
+        assert!(f.act("delete_event", at(invalid)).is_err(), "{invalid}");
+    }
+    let none = f.act("delete_event", at("16:01")).unwrap_err();
+    assert!(none.contains("ev-standup") && none.contains("later"), "{none}");
+    assert!(f.store.asked_for("calendar.delete_event").is_empty());
+    assert_eq!(f.act("delete_event", at("16:00")).unwrap()["id"], "later");
+    assert!(f.store.stored().iter().any(|e| e.id == "ev-standup"));
+
+    let f = open(a_week().holding("twin", "Standup", "2026-09-23T09:30:00", "2026-09-23T10:15:00"));
+    let many = f.act("delete_event", at("09:30")).unwrap_err();
+    assert!(many.contains("ev-standup") && many.contains("twin"), "{many}");
+    assert!(f.store.asked_for("calendar.delete_event").is_empty());
+}
+
+#[test]
+fn cancellation_without_id_still_checks_the_creator() {
+    let f = open(a_week());
+    let args = json!({"title":"Dentist appointment", "date":"2026-12-31", "time":"16:00"});
+    let made = f.app.act_as(Call::new("add_event", args.clone()).as_agent("mind:7")).unwrap();
+    let id = f.settled(made).unwrap()["id"].clone();
+    let remove = |agent: &str| f.app.act_as(Call::new("delete_own_event", args.clone()).as_agent(agent)).unwrap();
+    assert!(f.settled(remove("mind:8")).is_err());
+    assert!(f.store.asked_for("calendar.delete_event").is_empty());
+    assert_eq!(f.settled(remove("mind:7")).unwrap()["id"], id);
+}
+
+#[test]
+fn cancellation_without_id_keeps_an_event_rescheduled_during_lookup() {
+    let f = open(a_week());
+    f.store.after("calendar.events", 1, |s| s.edit("ev-standup", |e| e.start = "2026-09-23T10:00:00".into()));
+    let args = json!({"title":"Standup", "date":"2026-09-23", "time":"09:30"});
+    assert!(f.act("delete_event", args).is_err());
+    assert!(f.store.asked_for("calendar.delete_event").is_empty());
+}
+
+#[test]
+fn cancellation_without_id_never_treats_an_all_day_event_as_midnight() {
+    let f = open(a_week().holding("holiday", "Leave", "2026-09-23T00:00:00", "2026-09-23T23:59:59"));
+    f.store.edit("holiday", |e| e.is_all_day = true);
+    let args = json!({"title":"Leave", "date":"2026-09-23", "time":"00:00"});
+    assert!(f.act("delete_event", args).is_err());
+    assert!(f.store.asked_for("calendar.delete_event").is_empty());
+}

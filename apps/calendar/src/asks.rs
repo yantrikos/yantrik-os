@@ -135,18 +135,30 @@ impl AddAsk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NameAsk {
     Id(String),
-    Titled { title: String, date: String, day: NaiveDate },
+    Bound { id: String, title: String, date: String, time: Option<String> },
+    Titled { title: String, date: String, day: NaiveDate, time: Option<String> },
 }
 
 impl NameAsk {
     pub fn parse(args: &Value) -> Result<NameAsk, String> {
-        match (given(args, "id"), given(args, "title"), given(args, "date")) {
-            (Some(id), _, _) => Ok(NameAsk::Id(id)),
+        let time = given(args, "time");
+        if args.get("time").is_some() && !time.as_deref().is_some_and(|t| {
+            chrono::NaiveTime::parse_from_str(t, "%H:%M").is_ok_and(|at| at.format("%H:%M").to_string() == t)
+        }) {
+            return Err("give the start time as HH:MM".into());
+        }
+        let id = given(args, "id");
+        if args.get("id").is_some() && id.is_none() {
+            return Err("the event id is empty".into());
+        }
+        match (id, given(args, "title"), given(args, "date")) {
+            (Some(id), Some(title), Some(date)) => Ok(NameAsk::Bound { id, title, date, time }),
+            (Some(id), None, None) if time.is_none() => Ok(NameAsk::Id(id)),
             (None, Some(title), Some(date)) => {
                 looks_like_a_date(&date)?;
                 let day = NaiveDate::parse_from_str(&date, "%Y-%m-%d")
                     .map_err(|_| format!("`{date}` is not a date"))?;
-                Ok(NameAsk::Titled { title, date, day })
+                Ok(NameAsk::Titled { title, date, day, time })
             }
             _ => Err("name the event by `id`, or by `title` and `date` together".into()),
         }

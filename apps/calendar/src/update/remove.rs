@@ -43,7 +43,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Remove(Some(event.id.clone()))), move |_| {
                 let _one = record.exclusive();
-                let result = work::delete_through(api.as_ref(), &event.id);
+                let result = work::delete_through(api.as_ref(), &event.id, None);
                 Command::Removed(Box::new(Removed { id: event.id, named, result }))
             });
         }
@@ -80,7 +80,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                         }));
                     }
                 }
-                let result = work::delete_through(api.as_ref(), &id);
+                let result = work::delete_through(api.as_ref(), &id, Some(&ask));
                 Command::Removed(Box::new(Removed { id, named, result }))
             });
         }
@@ -108,7 +108,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                     return Command::Declined(format!("“{}” was not made by a helper, so it is not taken back from here.", event.title));
                 }
                 let named = format!("“{}”", event.title);
-                let result = work::delete_through(api.as_ref(), &id);
+                let result = work::delete_through(api.as_ref(), &id, None);
                 Command::Removed(Box::new(Removed { id, named, result }))
             });
         }

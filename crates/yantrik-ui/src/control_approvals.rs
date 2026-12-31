@@ -144,8 +144,8 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // act its reach refuses — its door would refuse it whatever the person pressed.
         // Held on the arguments the card would be bound to, since one act is decided by
         // them: a role may open an app its reach names (#195).
-        if let Some(Ok(agent)) = caller {
-            crate::control_agents::within_reach(&agent, &app, &action, &grade, &parsed)?;
+        if let Some(Ok(agent)) = &caller {
+            crate::control_agents::within_reach(agent, &app, &action, &grade, &parsed)?;
         }
         // `files_open` that would be refused, outside the person's turn or for a file it will not show, is refused before
         // any card: nobody is asked a question whose answer cannot matter (#2153).
@@ -288,6 +288,9 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         crate::make_words::push_notes(&mut verified.discrepancies, grade_note, &app, &action, declared.take_back);
         if let Some(n) = window_instance(&app) {
             verified.discrepancies.push(window_note(n));
+        }
+        if let ("calendar", Some(Ok(agent))) = (app.as_str(), &caller) {
+            crate::plain_calendar::before_delete(&action, &parsed, agent)?;
         }
         let agent = verified.agent.clone();
         // Who the notification below names: the verified asker, never `requester`, which

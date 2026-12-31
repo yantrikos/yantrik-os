@@ -124,7 +124,14 @@ pub fn reread(
 pub fn named_event(api: &dyn CalendarApi, ask: &NameAsk) -> Result<(String, String), String> {
     let (title, date, day) = match ask {
         NameAsk::Id(id) => return Ok((id.clone(), id.clone())),
-        NameAsk::Titled { title, date, day } => (title, date, *day),
+        // The final read in delete_through checks the card against this id.
+        NameAsk::Bound { id, title, .. } => return Ok((id.clone(), format!("“{title}”"))),
+        NameAsk::Titled { title, date, day, time: Some(time) } => {
+            let events = calls::service_events(api, *day, *day)?;
+            let event = yantrik_ipc_contracts::calendar::event_at(&events, title, date, time)?;
+            return Ok((event.id.clone(), format!("“{title}”")));
+        }
+        NameAsk::Titled { title, date, day, time: None } => (title, date, *day),
     };
     let on_that_day = calls::events_in_range(api, day, day)?;
     match views::named_on(&events::event_refs(&on_that_day), title, date) {
@@ -160,8 +167,19 @@ pub fn named_event(api: &dyn CalendarApi, ask: &NameAsk) -> Result<(String, Stri
 /// is gone" are different sentences, and a calendar that answered the first while meaning the
 /// second is the whole of `design/calendar-2026-09-20.md`. A read that cannot be made at all is
 /// not read as "gone" — see `calls::still_there`.
-pub fn delete_through(api: &dyn CalendarApi, event_id: &str) -> Result<String, String> {
+pub fn delete_through(api: &dyn CalendarApi, event_id: &str, ask: Option<&NameAsk>) -> Result<String, String> {
     let event = calls::get(api, event_id)?;
+    // The event may have moved after the day was listed. Check the same
+    // last read for an explicit id and an id resolved from a timed request.
+    if let Some(NameAsk::Bound { title, date, time, .. } | NameAsk::Titled { title, date, time: time @ Some(_), .. }) = ask {
+        let matches_time = match time {
+            Some(t) => !event.is_all_day && event.start.get(11..16) == Some(t.as_str()),
+            None => event.is_all_day,
+        };
+        if event.id != event_id || event.title != *title || event.start.get(..10) != Some(date.as_str()) || !matches_time {
+            return Err("The event no longer matches the name, day or time. Read the day again.".into());
+        }
+    }
     calls::delete(api, event_id)?;
     if calls::still_there(api, event_id)? {
         return Err(format!(

@@ -16,6 +16,8 @@
 //! falls on. The grid's dots and the list under it come from the same count, so they cannot disagree
 //! with each other or with the app.
 
+mod changes;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -157,7 +159,7 @@ fn when(event: &CalendarEvent) -> String {
 }
 
 // ── The desk's next rows (S18) ─────────────────────────────────────────────────────────────────
-// Today's events through a week on, read once a minute on a worker (the clock's tick starts it), kept
+// Today's events through a week on, read on change and at each minute on a worker, kept
 // here, and drawn under the sentence by `repaint_desk`. `None` is no calendar: no rows at all.
 
 /// How many rows the desk shows.
@@ -177,6 +179,7 @@ pub(crate) struct DeskRow {
 static DESK_EVENTS: Mutex<Option<Vec<CalendarEvent>>> = Mutex::new(None);
 static DESK_DRAWN: Mutex<Vec<DeskRow>> = Mutex::new(Vec::new());
 static DESK_READING: AtomicBool = AtomicBool::new(false);
+static DESK_DIRTY: AtomicBool = AtomicBool::new(false);
 
 /// The next rows from `events`: the person's own, not yet started, today or tomorrow, soonest
 /// first, never the event the sentence is about (by its card id, else by its name), at most three.
@@ -234,13 +237,22 @@ pub(super) fn refresh_desk(ui: &App) {
     let now = Local::now();
     ui.global::<DeskNextState>().set_now_minute(super::bridge::minute_of_day(now.hour(), now.minute()));
     if DESK_READING.swap(true, Ordering::SeqCst) {
+        DESK_DIRTY.store(true, Ordering::SeqCst);
         return;
     }
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("yos-desk-calendar".into()).spawn(move || {
+        changes::follow(&weak);
         let answer = fetch_days(Local::now().date_naive());
+        // If starting the service created its directory, close the gap before the watch.
+        let started = changes::follow(&weak);
         let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             DESK_READING.store(false, Ordering::SeqCst);
+            // Never paint an older read over a write that landed while it was in flight.
+            if DESK_DIRTY.swap(false, Ordering::SeqCst) || started {
+                refresh_desk(&ui);
+                return;
+            }
             // A calendar that does not answer is no calendar: no rows and no empty box.
             *DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = answer.ok();
             // The one line says what is so now ("Stand-up is on until 10:30."): it moves with the minute, as the rows do.

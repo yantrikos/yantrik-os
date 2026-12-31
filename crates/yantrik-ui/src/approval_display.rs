@@ -132,17 +132,28 @@ fn asker(card: &Card, confirmed: bool) -> Option<String> {
     Some(format!("{} asks.", visible(name)))
 }
 
-// Calendar accepts an id OR a title and date. Only the latter can be shown
-// completely as a short event question. Never guess a title from an opaque id.
-fn deletion(card: &Card, app: &str) -> Option<String> {
-    if card.app != "calendar" || card.action != "delete_event"
-        || !matches!(card.grade.as_str(), "sensitive" | "dangerous")
-        || !crate::approvals::unrecoverable(&card.purpose)
-        || card.can_session || !card.target.is_empty() || !card.explained.is_empty()
-    {
+// Only shorten a delete when Calendar checks every displayed fact against the
+// event. The opaque id alone is never a title. Keep the full request in Details.
+fn deletion(card: &Card, destructive: bool, today: chrono::NaiveDate) -> Option<String> {
+    if card.app != "calendar" || !card.explained.is_empty() {
         return None;
     }
-    let [date, title] = card.args.as_slice() else { return None };
+    match card.action.as_str() {
+        "delete_event" if destructive && !card.can_session && matches!(card.grade.as_str(), "sensitive" | "dangerous")
+            && crate::approvals::unrecoverable(&card.purpose) => {}
+        "delete_own_event" if card.grade == "standard" => {}
+        _ => return None,
+    }
+    let valid_id = |row: &str| row.strip_prefix("id: ").is_some_and(|id| !id.trim().is_empty() && !id.contains('…'));
+    // Title + date alone can name a timed event too. Only the complete
+    // id binding checks for all-day when the time is absent.
+    let (date, title, time, all_day) = match card.args.as_slice() {
+        [date, title] => (date, title, None, false),
+        [date, id, title] if valid_id(id) => (date, title, None, true),
+        [date, time, title] => (date, title, Some(time), false),
+        [date, id, time, title] if valid_id(id) => (date, title, Some(time), false),
+        _ => return None,
+    };
     let date = date.strip_prefix("date: ")?;
     let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     if day.to_string() != date {
@@ -152,7 +163,28 @@ fn deletion(card: &Card, app: &str) -> Option<String> {
     if title.trim().is_empty() || title.contains('…') {
         return None;
     }
-    let question = format!("Delete “{}”, {}, from {app}?", quoted_words(title), day.format("%b %-d, %Y"));
+    // On a real desktop a call with an id has Calendar's own name for that id beside it (`control_approvals::target_line`:
+    // id 01a2… is “Dentist, Thu 31 Dec 16:00”). It must be the event that the question names, else the long card stays.
+    let named = |line: &str| line.starts_with("id ") && line.split_once(" is “").is_some_and(|(_, name)| name.starts_with(title));
+    if !card.target.is_empty() && !named(&card.target) {
+        return None;
+    }
+    let when = if let Some(row) = time {
+        let clock = row.strip_prefix("time: ")?;
+        if chrono::NaiveTime::parse_from_str(clock, "%H:%M").ok()?.format("%H:%M").to_string() != clock {
+            return None;
+        }
+        format!(" at {clock}")
+    } else {
+        String::new()
+    };
+    let all_day = if all_day { " all day" } else { "" };
+    let date = if (0..=7).contains(&(day - today).num_days()) {
+        day.format("%A, %-d %B").to_string()
+    } else {
+        crate::plain_move::day_words(day, today)
+    };
+    let question = format!("Delete “{}”{all_day} on {date}{when}?", quoted_words(title));
     (question.chars().count() <= 120).then_some(question)
 }
 
@@ -195,8 +227,8 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
         && card.wording.asker.is_empty()
         && card.wording.confirm.is_empty();
     let app = shipped_name(&card.app);
-    if trusted && complete && destructive {
-        if let Some(title) = app.and_then(|name| deletion(card, name)) {
+    if trusted && complete {
+        if let Some(title) = deletion(card, destructive, chrono::Local::now().date_naive()) {
             return Display { title, context: asker, action, compact: true, web: false };
         }
     }

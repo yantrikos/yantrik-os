@@ -46,6 +46,7 @@ fn events_between_reads_the_store_and_moves_nothing() {
     assert_eq!(answer["count"], json!(2));
     let titles: Vec<&str> = answer["events"].as_array().unwrap().iter().map(|e| e["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["Dentist", "Harvest fair"]);
+    assert_eq!(answer["events"][0]["all_day"], json!(false));
     assert_eq!(answer["events"][0]["location"], json!(null));
     assert_eq!(answer["events"][1]["id"], json!("ev-oct"), "what a change of it takes");
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "September 2026", "no view changes");
