@@ -1,0 +1,5 @@
+[package]
+name = "yantrik-talk"
+version = "0.1.0"
+edition = "2021"
+description = "Pure rules for listening after a spoken answer (#2112 step 2)"

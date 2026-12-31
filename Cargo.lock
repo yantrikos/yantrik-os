@@ -11171,6 +11171,7 @@ dependencies = [
  "pty-process",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "vt100",
  "yantrik-harness",
@@ -12304,6 +12305,10 @@ dependencies = [
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
+
+[[package]]
+name = "yantrik-talk"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-term"

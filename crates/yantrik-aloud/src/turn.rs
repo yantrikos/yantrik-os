@@ -7,11 +7,12 @@
 use crate::allow;
 use crate::budget::{Admit, Budget, SENTENCES};
 use crate::codes;
+use crate::heard::{verdict, Heard, Verdict, Why};
 use crate::marks;
 use crate::prose::Prose;
 use crate::queue::Aloud;
 use crate::speakable::speak;
-use crate::{CODE_ON_SCREEN, PRIVATE_CHAT, THE_REST};
+use crate::{CODE_ON_SCREEN, ON_SCREEN, THE_REST, THIS_ANSWER_LINE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -29,8 +30,12 @@ pub struct Turn {
     budget: Budget,
     /// The chat holds a read that is not on the safe list: its answers stay on the screen.
     screen_only: bool,
-    /// The chat is told that it is private, once; the shell says when that has been done.
+    /// The chat is told why it is on the screen, once; the shell says when that has been done.
     announce: bool,
+    /// What was read in this turn keeps this answer on the screen (the chat as a whole is not).
+    this_answer: bool,
+    /// Why the whole chat is on the screen.
+    why: Option<Why>,
     /// The screen was named for what was left out of this answer.
     code_named: bool,
     /// The person's question, for the judge.
@@ -49,12 +54,18 @@ pub struct Turn {
     unmarked: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenNote {
+    pub line: String,
+    pub whole_chat: bool,
+}
+
 impl Aloud {
     /// A turn begins. Whatever was said ends; only a spoken turn is then read aloud.
     pub fn begin_turn(&self, origin: Origin) -> Turn {
         let epoch = self.begin();
         let aloud = (origin == Origin::Spoken).then(|| self.clone());
-        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, code_named: false, question: String::new(), waiting: Vec::new(), hidden: false, seen: 0, said_any: false, unmarked: false }
+        Turn { aloud, epoch, prose: Prose::default(), budget: Budget::default(), screen_only: false, announce: true, this_answer: false, why: None, code_named: false, question: String::new(), waiting: Vec::new(), hidden: false, seen: 0, said_any: false, unmarked: false }
     }
 }
 
@@ -64,12 +75,39 @@ impl Turn {
         self.announce = on;
     }
 
-    /// Everything the chat has read so far, by name: one that is not on the safe list keeps this answer, and every later
-    /// answer of the chat, on the screen. Say it again before each turn: the chat counts, not the turn.
+    /// Everything the chat has read so far, by name only (a read of the whole chat, or of this turn: the turn cannot be told here).
     pub fn chat_reads<S: AsRef<str>>(&mut self, reads: &[S], kept: usize) {
-        if marks::any_keeps_on_screen(reads, kept) {
-            self.keep_on_screen();
+        let heard: Vec<Heard> = reads.iter().map(|r| Heard::new(r.as_ref(), marks::kind_of(r.as_ref()), 0, false)).collect();
+        self.chat_heard(&heard, 0, reads.len() >= kept);
+    }
+
+    /// Every read of the chat as the shell kept it, and the number of the turn that is running (`full`: the list of marks the shell keeps is full): what was read in this turn keeps this
+    /// answer on the screen, mail, passwords and what nobody has named keep every answer of the chat there. Say it again with every piece:
+    /// a read that arrives while the answer is spoken stops it.
+    pub fn chat_heard(&mut self, heard: &[Heard], turn: u64, full: bool) {
+        match verdict(heard, turn, full) {
+            Verdict::Clear => {}
+            Verdict::ThisAnswer => {
+                self.this_answer = true;
+                self.keep_on_screen();
+            }
+            Verdict::WholeChat(why) => {
+                self.why = Some(why);
+                self.keep_on_screen();
+            }
         }
+    }
+
+    /// What to say quietly under the answer, once it has ended and was not read: for a question asked aloud (the shell does not ask for a
+    /// typed one). `None` when it was read, and for a mind that writes no marks.
+    pub fn screen_note(&self) -> Option<ScreenNote> {
+        if !self.screen_only || self.unmarked {
+            return None;
+        }
+        Some(match self.why {
+            Some(why) => ScreenNote { line: why.line(), whole_chat: true },
+            None => ScreenNote { line: THIS_ANSWER_LINE.to_string(), whole_chat: false },
+        })
     }
 
     /// The person's question, for the judge: a secret word in it keeps the whole answer on the screen.
@@ -134,9 +172,15 @@ impl Turn {
         if self.prose.dropped_a_call() && !self.said_any && !self.screen_only {
             self.name_the_screen();
         }
-        if self.screen_only && !self.unmarked && std::mem::take(&mut self.announce) {
-            self.notice(PRIVATE_CHAT.to_string());
-            return true;
+        if self.screen_only && !self.unmarked {
+            if let Some(why) = self.why {
+                if std::mem::take(&mut self.announce) {
+                    self.notice(why.notice());
+                    return true;
+                }
+            } else if self.this_answer {
+                self.notice(ON_SCREEN.to_string());
+            }
         }
         false
     }

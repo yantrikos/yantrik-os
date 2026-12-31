@@ -583,7 +583,8 @@ class PrivateRead(Rig):
     def test_a_read_is_marked_by_taint_mark_as_the_agent_before_the_model_sees_it(self):
         mind, _ = self.run_recall()
         asked = self.yos.asked()
-        self.assertEqual(len(asked), 1)
+        # The second mark is the voice's: what came back is no plain note of the Mind's own (#2179).
+        self.assertEqual([json.loads(a["stdin"])["read"] for a in asked], ["memory_recall", mind_memory.NOT_PLAIN_MARK])
         self.assertEqual(asked[0]["argv"], ["act", "shell", "taint_mark", "--args-stdin"])
         self.assertEqual(json.loads(asked[0]["stdin"]), {"read": "memory_recall"})
         self.assertEqual(asked[0]["token"], AGENT_TOKEN)
@@ -601,7 +602,7 @@ class PrivateRead(Rig):
         door.start()
         text, error = door.call("memory_recall", {"query": "x"})
         order.append("returned")
-        self.assertEqual(order, ["mark", "returned"])
+        self.assertEqual(order, ["mark", "mark", "returned"], "the read, then the voice's mark of a line that is no plain note; both before it is given")
         self.assertEqual(text, SECRET_MEMORY)
 
     def test_a_mark_that_cannot_be_made_withholds_the_result(self):
@@ -628,9 +629,9 @@ class PrivateRead(Rig):
             text, _ = door.call("memory_" + name, {"query": "x"})
             self.assertEqual(text, SECRET_MEMORY)
         self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()],
-                         ["memory_recall", "memory_beliefs", "memory_explain", "memory_forget"])
+                         ["memory_recall", mind_memory.NOT_PLAIN_MARK, "memory_beliefs", "memory_explain", "memory_forget"])
         door.call("memory_remember", {"text": "x"})
-        self.assertEqual(len(self.yos.asked()), 4)
+        self.assertEqual(len(self.yos.asked()), 5)
 
 
 MIND = {"mind": "mind", "via": "mcp", "at": 1}

@@ -51,6 +51,10 @@ PREFIX = "memory_"
 # What these return can hold what the person said, so they mark the conversation private-read.
 # `remember` returns only that it kept something. `forget` is a read too: it can echo the memory.
 READS = ("recall", "beliefs", "explain", "forget")
+# The second mark that goes with a recall that shows a line that is no plain note of the Mind's own (#2179). The desktop's voice reads aloud what the
+# person asked for and what the Mind noted before anything was read; a line made after reading, or by another mind, may hold mail, and no list of
+# the voice names this mark as said. The taint's own mark (`memory_recall`) is made as before: this one only adds.
+NOT_PLAIN_MARK = "memory_recall_not_plain"
 # The ones used every day, in few words and with the arguments that count; the rest as the engine describes them.
 IN_FEW_WORDS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "recall": ("What was noted on other days about the person, their work or a decision.", {"query": "a short question"}),
@@ -129,6 +133,22 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
                 and isinstance(answer.get("read"), list) and read in answer["read"])
 
     return mark
+
+
+def bridge_name(name: str, arguments: Any = None) -> str:
+    """The name the bridge writes in the chat's marks for a tool used, when it can be told (#2179): `calendar.list` for an act of the calendar, a
+    command's output for a command. A loop made again marks the chat with these, so that what the desktop's voice reads is told from what it does
+    not. What cannot be told keeps the tool's own name, which no list of the voice names: the third kind, as for any name nobody has met."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if name == "os_act":
+        app, action = args.get("app"), args.get("action")
+        if isinstance(app, str) and isinstance(action, str) and app.strip() and action.strip():
+            app = app.strip().lower()
+            return "%s.%s" % (app[4:] if app.startswith("app-") else app, action.strip().lower())
+        return name
+    if name in ("run_command", "run_command_with_reach", "run_sealed_command", "command_status", "command_input", "command_kill"):
+        return "a command's output"
+    return name
 
 
 def _object(text: str) -> Any:
@@ -260,6 +280,7 @@ class MemoryDoor:
                  reads: bool = True, read: bool = False) -> None:
         self._credential = credential
         self._mark = mark
+        self.non_plain_recall = False
         self.host, self.timeout = host, timeout
         self.port = PORT if port is None else port
         self.remember_timeout = REMEMBER_TIMEOUT if remember_timeout is None else remember_timeout
@@ -377,7 +398,13 @@ class MemoryDoor:
             text = recalled(text)
         # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
         # it saves, and a decision told to it would be filed as read (541, 23 December).
-        self.read = self.read or (tool in READS and not only_plain_notes(text))
+        plain = only_plain_notes(text)
+        if tool == "recall" and (failed or not plain):
+            if not self._mark(NOT_PLAIN_MARK):
+                return (WITHHELD, False)
+            # Keep the strongest classification for the turn, even after another, plain recall.
+            self.non_plain_recall = True
+        self.read = self.read or (tool in READS and not plain)
         return (text or "(the tool returned nothing)", failed)
 
     def close(self) -> None:
@@ -590,7 +617,8 @@ class MindTools:
         self._read = True
         return True
 
-    def _noted_read(self, name: str) -> None:
+    def _noted_read(self, name: str, arguments: Any) -> None:
+        name = bridge_name(name, arguments)
         if name not in self._reads:
             if len(self._reads) < MOST_READ_NAMES:
                 self._reads.append(name)
@@ -630,14 +658,16 @@ class MindTools:
             if self._door is None:
                 return ("%s is not a tool of this conversation" % name, True)
             if name[len(PREFIX):] in READS:
-                self._noted_read(name)
+                self._noted_read(name, None)
             result = self._door.call(name, arguments)
+            if name == "memory_recall" and self._door.non_plain_recall:
+                self._noted_read(NOT_PLAIN_MARK, None)
             self._read = self._read or self._door.read
             return result
         if name not in self.NOT_READING:
             # From here on a remember in this turn may be of what was read, not of what was said.
             self._read = True
-            self._noted_read(name)
+            self._noted_read(name, arguments)
             if self._door is not None:
                 self._door.read = True
         text, wrong = self.desktop.call(name, arguments, timeout)

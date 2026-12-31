@@ -138,7 +138,7 @@ pub(crate) fn spawn(
         // Not sealed: the outside view, in which the workshops root does not exist (#1120).
         None => {
             let home = yantrik_ipc_contracts::home_paths::outside_view::account_home().map_err(|e| format!("the command was not started: {e}"))?;
-            let words = ["--noprofile", "--norc", "-c", WRAPPER, "bash", command].map(String::from);
+            let words = ["--noprofile", "--norc", "-c", include_str!("outside_home.bash"), "bash", WRAPPER, command].map(String::from);
             // The allow list every door uses (`view_env`): `--clearenv` and the short list, no deny list.
             let env = yantrik_ipc_contracts::home_paths::view_env::allowed(env.iter().cloned(), &home, &[]);
             let (program, args, kept) = workshops::outside_command_with(&home, &cwd, reach, &env, bash, &words).map_err(|e| format!("the command was not started: {e}"))?;
