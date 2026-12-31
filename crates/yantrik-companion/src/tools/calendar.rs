@@ -46,6 +46,7 @@ pub fn register(reg: &mut ToolRegistry, accounts: Vec<EmailAccountConfig>, cal_a
         accounts,
         preferred: cal_account,
         backend: Arc::new(ServiceCalendar),
+        adds: AddWindow::default(),
     });
     reg.register(Box::new(CalendarTodayTool { cal: shared.clone() }));
     reg.register(Box::new(CalendarListEventsTool { cal: shared.clone() }));
@@ -59,6 +60,25 @@ struct Calendars {
     accounts: Vec<EmailAccountConfig>,
     preferred: Option<String>,
     backend: Arc<dyn CalendarBackend>,
+    adds: AddWindow,
+}
+
+// The companion creates through Calendar's add_event. That app uses the raw
+// service method, not the service's rate-limited surface (#342). Keep one
+// rolling window per registered companion, shared by its tool handles.
+#[derive(Default)]
+struct AddWindow(std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>);
+
+impl AddWindow {
+    fn admit(&self, now: std::time::Instant) -> bool {
+        let Ok(mut hits) = self.0.lock() else { return false };
+        hits.retain(|at| now.saturating_duration_since(*at) < std::time::Duration::from_secs(60));
+        if hits.len() >= 10 {
+            return false;
+        }
+        hits.push_back(now);
+        true
+    }
 }
 
 impl Calendars {
@@ -585,6 +605,10 @@ impl CalendarCreateEventTool {
             Err(e) => return e,
         };
 
+        if !self.cal.adds.admit(std::time::Instant::now()) {
+            return "NOT STORED: Too many calendar additions. Wait a minute before trying again.".into();
+        }
+
         // The service first, always. It owns the event, and its answer carries the id everything
         // else on this machine will name the event by.
         let stored = match self.cal.backend.make(&params) {
@@ -1050,7 +1074,7 @@ mod tests {
 
     /// The tools over a given calendar, with no Google account configured.
     fn calendars(backend: Arc<dyn CalendarBackend>) -> Arc<Calendars> {
-        Arc::new(Calendars { accounts: Vec::new(), preferred: None, backend })
+        Arc::new(Calendars { accounts: Vec::new(), preferred: None, backend, adds: AddWindow::default() })
     }
 
     fn create_args() -> serde_json::Value {
@@ -1133,6 +1157,33 @@ mod tests {
         assert_eq!(backend.events.lock().unwrap()[0].reminder_minutes, 45);
     }
 
+    #[test]
+    fn calendar_adds_regain_one_slot_at_a_time() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let window = AddWindow::default();
+        assert!(window.admit(start));
+        for _ in 1..10 {
+            assert!(window.admit(start + Duration::from_secs(5)));
+        }
+        assert!(!window.admit(start + Duration::from_secs(59)));
+        assert!(window.admit(start + Duration::from_secs(60)));
+        assert!(!window.admit(start + Duration::from_secs(60)));
+        assert!(window.admit(start + Duration::from_secs(65)));
+    }
+
+    #[test]
+    fn a_companion_burst_stops_before_the_eleventh_store() {
+        let backend = Arc::new(FakeCalendar::default());
+        let cal = calendars(backend.clone());
+        for _ in 0..10 {
+            let answer = CalendarCreateEventTool { cal: cal.clone() }.run(&create_args());
+            assert!(answer.contains("Event created:"), "{answer}");
+        }
+        let answer = CalendarCreateEventTool { cal }.run(&create_args());
+        assert!(answer.contains("NOT STORED"), "{answer}");
+        assert_eq!(backend.events.lock().unwrap().len(), 10);
+    }
     #[test]
     fn a_create_that_says_nothing_about_a_reminder_stores_the_default() {
         let backend = Arc::new(FakeCalendar::default());
