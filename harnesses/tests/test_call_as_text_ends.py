@@ -79,8 +79,9 @@ class JsonThatWasAskedForIsNotHeld(Rig):
 
         def before(i):
             if i == len(pieces) - 1:
-                for _ in range(40):
-                    if rec.deltas:
+                # Until enough of it is there, not until the first of it is: a slow runner had 80 of the 100 (31 December).
+                for _ in range(100):
+                    if len("".join(rec.deltas)) > 100:
                         break
                     time.sleep(0.05)
                 seen.append("".join(rec.deltas))
