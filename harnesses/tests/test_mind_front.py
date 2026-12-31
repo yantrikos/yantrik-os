@@ -191,6 +191,8 @@ elif mode == "unclear":
     print(json.dumps({"follows": "unclear", "scope": "a" * 16, "read": [read]}))
 elif mode == "other-conversation":
     print(json.dumps({"follows": False}))
+elif mode == "another-chat":
+    print(json.dumps({"follows": True, "scope": "b" * 16, "read": [r for r in held["read"] if r == read], "voice": held["voice"]}))
 elif mode == "forgot":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [], "voice": []}))
 else:

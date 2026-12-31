@@ -45,11 +45,18 @@ class SecondMark(Rig):
         """In `voice`, where the voice's own account is told: a look in `read` withheld every such recall (31 December)."""
         mark = mind_memory.desktop_mark(AGENT_TOKEN, yos=self.yos.path)
         self.assertIs(mark(NOT_PLAIN), True)
-        self.yos.set("forgot")
-        self.assertIs(mark(NOT_PLAIN), False)
+        for mode in ("forgot", "another-chat"):
+            self.yos.set(mode)
+            self.assertIs(mark(NOT_PLAIN), False, mode)
         here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", "..", "crates", "yantrik-ui", "src", "control_taint_scope.rs"), encoding="utf-8") as f:
             self.assertIn('"voice": crate::voice_marks::records(scope)', f.read(), "and the desktop's answer has that list")
+
+    def test_two_answers_about_two_chats_do_not_give_the_memory_out(self):
+        self.memory.text = AFTER_READING
+        self.yos.set("another-chat")
+        shown, error = self.door(mark=mind_memory.desktop_mark(AGENT_TOKEN, yos=self.yos.path)).call("memory_recall", {"query": "x"})
+        self.assertEqual((shown, error), (mind_memory.WITHHELD, False))
 
     def test_a_result_whose_second_mark_cannot_be_made_is_not_given(self):
         self.memory.text = AFTER_READING
