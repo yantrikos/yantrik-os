@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use super::binding::Refused;
-use super::log_catch::logged;
+use yantrik_log_catch::logged;
 use super::stand_in::*;
 use super::strict::DIFFERENT_CONVERSATION;
 use super::Kept;

@@ -457,17 +457,16 @@ fn five_failed_pumps_stop_the_asking_until_the_next_sync() {
 }
 
 /// 13. Nothing private in the stats or the log: an account whose id, address and error text hold a
-/// marker, and whose profile this build does not know.
+/// marker, and whose profile this build does not know. The log is heard at every level, and each line the
+/// check is about is first found by its own words.
 #[test]
 fn stats_hold_no_account_address_or_error_text_and_the_log_none_of_them() {
     let _t = turn();
-    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let subscriber = log_at_info(log.clone());
     let svc = Svc::new(vec![mail(1)]);
     svc.set(|s| s.fail.push("email.sync")); // the error text is on the account, the call fails too
     svc.install();
     let c = mem();
-    tracing::subscriber::with_default(subscriber, || {
+    let ((), lines) = yantrik_log_catch::logged(|| {
         assert_eq!(sync_once(), SyncOutcome::Failed);
         svc.set(|s| s.fail.clear());
         assert!(matches!(sync_once(), SyncOutcome::Synced { .. }));
@@ -479,40 +478,13 @@ fn stats_hold_no_account_address_or_error_text_and_the_log_none_of_them() {
     assert!(!said.contains(MARK), "stats: {said}");
     assert_eq!(st.vouching, ["other"]);
     assert_eq!((st.accounts, st.last_sync), (1, Some(1_799_999_000)));
-    let logged = String::from_utf8(log.lock().unwrap().clone()).unwrap();
-    assert!(!logged.is_empty() && !logged.contains(MARK), "the log: {logged}");
+    let seen = |words: &str| lines.iter().any(|l| l.contains(words));
+    assert!(seen("mail sense: a sync failed"), "the sync's line was not caught: {lines:?}");
+    assert!(seen("the pump stopped on a failed step"), "the pump's line was not caught: {lines:?}");
+    assert!(seen("kind="), "the lines say of which kind: {lines:?}");
+    let logged = lines.join("\n");
+    assert!(!logged.contains(MARK), "the log: {logged}");
     seam::remove();
-}
-
-/// A subscriber at info and above that writes to `sink`.
-fn log_at_info(sink: Arc<Mutex<Vec<u8>>>) -> impl tracing::Subscriber + Send + Sync {
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl tracing::Subscriber for Lines {
-        fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
-            *m.level() <= tracing::Level::INFO
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, e: &tracing::Event<'_>) {
-            struct V<'a>(&'a mut Vec<u8>);
-            impl tracing::field::Visit for V<'_> {
-                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                    use std::io::Write;
-                    let _ = write!(self.0, "{}={:?} ", f.name(), v);
-                }
-            }
-            let mut line = Vec::new();
-            e.record(&mut V(&mut line));
-            self.0.lock().unwrap().extend_from_slice(&line);
-            self.0.lock().unwrap().push(b'\n');
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-    Lines(sink)
 }
 
 /// The switch itself: set, and describe.
@@ -1197,4 +1169,5 @@ fn a_cleanup_request_carries_the_generation_of_its_off() {
     set_waker(Box::new(|| {}));
 }
 
+mod log;
 mod text;

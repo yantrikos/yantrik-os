@@ -65,9 +65,7 @@ fn public_door(value: Option<&str>) -> Result<SocketAddr, String> {
     match value.filter(|v| !v.is_empty()) {
         None => Ok(pinned),
         Some(v) if v.parse::<SocketAddr>().ok() == Some(pinned) => Ok(pinned),
-        Some(v) => Err(format!(
-            "EGRESS_PUBLIC_LISTEN is {v}, but the public door is pinned to {PUBLIC_DOOR}: the kernel's table and the Mind's status file name that port"
-        )),
+        Some(_) => Err(format!("the public door is pinned to {PUBLIC_DOOR}")),
     }
 }
 
@@ -145,20 +143,21 @@ fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
         Ok(r) => r,
-        Err(e) => {
-            tracing::error!(error = %e, "yantrik-egress could not start its runtime");
+        Err(_) => {
+            tracing::error!("yantrik-egress could not start its runtime");
             std::process::exit(1);
         }
     };
-    if let Err(e) = runtime.block_on(run()) {
-        tracing::error!(error = %e, "yantrik-egress stopped");
+    if runtime.block_on(run()).is_err() {
+        tracing::error!("yantrik-egress stopped");
         std::process::exit(1);
     }
 }
 
 async fn run() -> Result<(), String> {
     let listen = loopback("EGRESS_LISTEN", "127.0.0.1:7450")?;
-    let public_listen = public_door(std::env::var("EGRESS_PUBLIC_LISTEN").ok().as_deref())?;
+    let public_listen = public_door(std::env::var("EGRESS_PUBLIC_LISTEN").ok().as_deref())
+        .inspect_err(|_| tracing::error!("the public door is pinned to {PUBLIC_DOOR}"))?;
     if public_listen == listen {
         return Err("EGRESS_PUBLIC_LISTEN must not be EGRESS_LISTEN: the two doors are two ports".into());
     }
@@ -176,7 +175,7 @@ async fn run() -> Result<(), String> {
     let state = Arc::new(Mutex::new(state::State::load(&dir)));
     {
         let s = state.lock().map_err(|_| "state poisoned")?;
-        tracing::info!(mode = ?s.policy.mode, rules = s.policy.rules.len(), private = s.private, serve_uid, %listen, %public_listen, "yantrik-egress starting");
+        tracing::info!(mode = ?s.policy.mode, rules = s.policy.rules.len(), state = s.private, user_id = serve_uid, "yantrik-egress starting");
     }
 
     let _ = std::fs::remove_file(&control_path);
@@ -195,8 +194,8 @@ async fn run() -> Result<(), String> {
             loop {
                 tokio::time::sleep(FLUSH).await;
                 if let Ok(mut s) = state.lock() {
-                    if let Err(e) = s.save_ledger() {
-                        tracing::warn!(error = %e, "the ledger could not be written");
+                    if s.save_ledger().is_err() {
+                        tracing::warn!("the ledger could not be written");
                     }
                 }
             }
@@ -240,7 +239,8 @@ mod tests {
             assert_eq!(public_door(v), Ok(pinned), "{v:?}");
         }
         for v in ["127.0.0.1:7452", "127.0.0.2:7451", "[::1]:7451", "0.0.0.0:7451", "localhost:7451", "7451"] {
-            assert!(public_door(Some(v)).is_err(), "{v}");
+            let why = public_door(Some(v)).unwrap_err();
+            assert_eq!(why, format!("the public door is pinned to {PUBLIC_DOOR}"), "the rejected value stays private");
         }
     }
 }

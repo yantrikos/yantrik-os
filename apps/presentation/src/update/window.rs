@@ -17,7 +17,7 @@ fn settle<T>(m: &mut Model, outcome: Result<T, String>) {
     match outcome {
         Ok(_) => m.notice.clear(),
         Err(message) => {
-            tracing::warn!(error = %message, "yPresent could not do that");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&message), "yPresent could not do that");
             say(m, message);
         }
     }

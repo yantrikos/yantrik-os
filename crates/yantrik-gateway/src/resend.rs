@@ -87,7 +87,7 @@ impl Gateway {
         }
         let fresh = self.resolve_again(grant, asked, target)?;
         let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
-        tracing::info!(account = %target.account, "the model wrote a malformed tool call; sending the call once more");
+        tracing::info!("the model wrote a malformed tool call; sending the call once more");
         // The first try, as it ended: counts and names only.
         let mut first = call.clone();
         first.status = reply.status;

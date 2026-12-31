@@ -91,7 +91,7 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     check_launchable(target, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown(attached.as_ref());
-    tracing::info!(app = %shown.app_id, "{}", shown.receipt);
+    tracing::info!(app = %shown.app_id, "shown to the person");
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
@@ -2316,7 +2316,7 @@ pub fn publish(
                 let on = args["on"].as_bool().ok_or("`on` must be true or false")?;
                 crate::wire::settings::set_dnd_mode(on)?;
                 ui.set_dnd_mode(on);
-                tracing::info!(dnd = on, "Do Not Disturb set, and written to the settings file");
+                tracing::info!(state = on, "Do Not Disturb set, and written to the settings file");
                 // Read back out of the preference store, the way `pin_app` answers with the
                 // pinned list rather than with the flag it was given.
                 Ok(serde_json::json!({
@@ -2351,7 +2351,7 @@ pub fn publish(
                 let secs = i32::try_from(secs).unwrap_or(i32::MIN);
                 crate::wire::settings::set_auto_lock_secs(secs)?;
                 ui.set_settings_auto_lock_secs(secs);
-                tracing::info!(secs, "Idle lock set, and written to the settings file");
+                tracing::info!(idle_secs = secs, "Idle lock set, and written to the settings file");
                 Ok(serde_json::json!({
                     "auto_lock_secs": ui.get_settings_auto_lock_secs(),
                 }))
@@ -2383,7 +2383,7 @@ pub fn publish(
                 let work = move || {
                     let now = yantrik_os::power_profile::set(&profile)?;
                     crate::power_status::apply_profile_later(weak, Some(now.clone()));
-                    tracing::info!(profile = %now.active, "Power profile set");
+                    tracing::info!(mode = %now.active, "Power profile set");
                     Ok(serde_json::json!({
                         "power_profile": now.active,
                         "offered": now.offered,
@@ -3564,7 +3564,8 @@ mod open_is_one_step_tests {
         let f = &f[..f.find("\n}\n").unwrap()];
         assert!(f.contains("in_front_line("), "the answer settles it");
         assert!(f.contains("note_shown("), "the three-a-turn count and the receipt stay");
-        assert!(f.contains("tracing::info!(app = %shown.app_id, \"{}\", shown.receipt)"));
+        assert!(f.contains(r#"tracing::info!(app = %shown.app_id, "shown to the person")"#));
+        assert!(!f.lines().any(|line| line.contains("tracing::") && line.contains("shown.receipt")));
     }
 
     #[test]

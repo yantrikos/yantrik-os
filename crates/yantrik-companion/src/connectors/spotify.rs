@@ -53,7 +53,7 @@ impl Connector for SpotifyConnector {
                 tracing::info!(count = artists.len(), "Spotify top artists synced");
                 entities.extend(artists);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Spotify top artists"),
+            Err(_e) => tracing::warn!("Failed to fetch Spotify top artists"),
         }
 
         // 2. Recently played (current mood/activity)
@@ -62,7 +62,7 @@ impl Connector for SpotifyConnector {
                 tracing::info!(count = tracks.len(), "Spotify recent tracks synced");
                 entities.extend(tracks);
             }
-            Err(e) => tracing::warn!(error = %e, "Failed to fetch Spotify recent tracks"),
+            Err(_e) => tracing::warn!("Failed to fetch Spotify recent tracks"),
         }
 
         Ok(entities)

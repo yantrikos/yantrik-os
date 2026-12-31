@@ -264,7 +264,7 @@ fn spoken(answer: Result<String, AskError>) -> String {
     match answer {
         Ok(text) => text,
         Err(e) => {
-            tracing::warn!(error = %e, "companion call failed");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "companion call failed");
             e.to_string()
         }
     }
@@ -459,7 +459,7 @@ fn changed(m: &mut Model, outcome: Outcome, taken: Taken, fx: &mut Fx) {
 /// Puts a reading on screen unless a newer one is there already. Says whether it did.
 fn apply_reading(m: &mut Model, taken: Taken, fx: &mut Fx) -> bool {
     if taken.seq <= m.shown {
-        tracing::debug!(seq = taken.seq, shown = m.shown, "an older reading, dropped");
+        tracing::debug!(seq_id = taken.seq, shown_id = m.shown, "an older reading, dropped");
         return false;
     }
     m.shown = taken.seq;

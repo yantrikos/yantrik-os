@@ -102,19 +102,20 @@ impl<A: App> Core<A> {
         if let Some(why) = ignored {
             tracing::warn!(
                 app = self.id,
-                "fx.linger ignored: {why}; only the command that closes the last window lingers"
+                kind = why,
+                "fx.linger ignored; only the command that closes the last window lingers"
             );
             return;
         }
         if asked > MAX_LINGER {
-            tracing::warn!(app = self.id, ?asked, "a linger's backstop is capped at {MAX_LINGER:?}");
+            tracing::warn!(app = self.id, ms = asked.as_millis(), max_ms = MAX_LINGER.as_millis(), "a linger's backstop is capped");
         }
         let backstop = asked.min(MAX_LINGER);
         self.linger.set(Some(Lingering { since: Instant::now(), backstop }));
         self.timers.borrow_mut().after(LINGER, backstop, Box::new(|| Fired::LingerOver));
         tracing::info!(
             app = self.id,
-            ?backstop,
+            ms = backstop.as_millis(),
             "the last window closed; running on without one until the app ends"
         );
     }
@@ -145,7 +146,7 @@ impl<A: App> Core<A> {
         if self.logout.get().is_some() {
             tracing::warn!(
                 app = self.id,
-                backstop = ?lingered.backstop,
+                ms = lingered.backstop.as_millis(),
                 "the linger's backstop passed while the app answered a logout; ending it for the logout"
             );
             self.request_exit(ExitReason::Logout);
@@ -153,7 +154,7 @@ impl<A: App> Core<A> {
         }
         tracing::warn!(
             app = self.id,
-            backstop = ?lingered.backstop,
+            ms = lingered.backstop.as_millis(),
             "the app lingered without a window past its backstop and had not ended; ending it now"
         );
         self.request_exit(ExitReason::LastWindowClosed);

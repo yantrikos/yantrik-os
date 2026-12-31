@@ -355,8 +355,8 @@ impl State {
         }
         self.kept = Some(p);
         if let Some(file) = &self.file {
-            if let Err(e) = write_file(file, p) {
-                tracing::warn!(error = %e, "the see-through setting could not be kept");
+            if let Err(_e) = write_file(file, p) {
+                tracing::warn!("the see-through setting could not be kept");
             }
         }
         true

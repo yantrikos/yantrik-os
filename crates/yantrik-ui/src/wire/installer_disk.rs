@@ -302,12 +302,12 @@ pub fn verify_initramfs(mount_dir: &str) -> Result<(), String> {
                 "{image} has no {missing}; the encrypted disk would not open at boot"
             ));
         }
-        let prompt = super::installer_unlock::prompt_in(&listing, names_keyscript)
+        super::installer_unlock::prompt_in(&listing, names_keyscript)
             .map_err(|missing| format!("{image} has no {missing}; the encrypted disk would not open at boot"))?;
         let marker = super::installer_unlock::marker_in(&listing);
-        tracing::info!(%image, ?prompt, marker, "Installer: how the installed system asks for the disk's password");
+        tracing::info!("Installer: how the installed system asks for the disk's password");
         if names_keyscript && !marker {
-            tracing::warn!(%image, "Installer: no boot-unlock marker in the initramfs; the lock screen will ask after boot");
+            tracing::warn!("Installer: no boot-unlock marker in the initramfs; the lock screen will ask after boot");
         }
     }
     Ok(())
@@ -340,7 +340,7 @@ pub fn initramfs_missing(listing: &str) -> Option<&'static str> {
 /// Run `cmd` as root with `secret` on its standard input, and nothing of it anywhere else.
 fn with_secret(cmd: &str, args: &[&str], secret: &str) -> Result<(), String> {
     use std::io::Write;
-    tracing::debug!(cmd, args = ?args, "installer: running command with a secret on stdin");
+    tracing::debug!("installer: running command with a secret on stdin");
     let mut child = Command::new("sudo")
         .arg(cmd)
         .args(args)

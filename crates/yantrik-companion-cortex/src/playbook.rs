@@ -268,8 +268,8 @@ impl PlaybookEngine {
         if self.actions_this_hour.len() >= MAX_ACTIONS_PER_HOUR {
             tracing::debug!(
                 count = self.actions_this_hour.len(),
-                "Playbook global rate limit reached ({}/hour)",
-                MAX_ACTIONS_PER_HOUR
+                limit_count = MAX_ACTIONS_PER_HOUR,
+                "Playbook global rate limit reached"
             );
             return vec![];
         }
@@ -344,7 +344,7 @@ impl PlaybookEngine {
 
             if !conviction.should_fire(user_receptivity, playbook.conviction_threshold) {
                 tracing::debug!(
-                    playbook = playbook.id,
+                    playbook_id = playbook.id,
                     conviction = %format!("{:.3}", conviction.score(user_receptivity)),
                     helpful_rate = %format!("{:.3}", conviction.helpful_rate()),
                     ignore_streak = conviction.ignore_streak,
@@ -357,7 +357,7 @@ impl PlaybookEngine {
             // Check global rate limit again (in case multiple playbooks fire)
             if self.actions_this_hour.len() + candidates.len() > MAX_ACTIONS_PER_HOUR {
                 tracing::debug!(
-                    playbook = playbook.id,
+                    playbook_id = playbook.id,
                     "Playbook skipped — would exceed global rate limit"
                 );
                 continue;
@@ -365,7 +365,7 @@ impl PlaybookEngine {
 
             // All gates passed — emit actions
             tracing::info!(
-                playbook = playbook.id,
+                playbook_id = playbook.id,
                 action_count = candidates.len(),
                 conviction = %format!("{:.3}", conviction.score(user_receptivity)),
                 helpful_rate = %format!("{:.3}", conviction.helpful_rate()),
@@ -397,7 +397,7 @@ impl PlaybookEngine {
         if let Some(conv) = self.convictions.get_mut(playbook_id) {
             conv.record_outcome(outcome);
             tracing::info!(
-                playbook = playbook_id,
+                playbook_id,
                 outcome = ?outcome,
                 helpful_rate = %format!("{:.3}", conv.helpful_rate()),
                 ignore_streak = conv.ignore_streak,
@@ -424,7 +424,7 @@ impl PlaybookEngine {
     /// Mute or unmute a playbook (via user conversation).
     pub fn set_override(&mut self, playbook_id: &str, enabled: bool) {
         self.overrides.insert(playbook_id.to_string(), enabled);
-        tracing::info!(playbook = playbook_id, enabled, "Playbook override set");
+        tracing::info!(playbook_id, state = enabled, "Playbook override set");
     }
 
     /// Get diagnostic summary of all playbooks.

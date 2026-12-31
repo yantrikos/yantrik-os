@@ -98,8 +98,8 @@ fn show(ui: &App, titles: Vec<String>, open: Vec<String>) -> serde_json::Value {
     for title in titles {
         match crate::windows::minimise(&title) {
             Ok(()) => minimised.push(title),
-            Err(why) => {
-                tracing::warn!(window = %title, %why, "Show desktop could not put a window away");
+            Err(_) => {
+                tracing::warn!("Show desktop could not put a window away");
                 refused.push(title);
             }
         }
@@ -133,7 +133,7 @@ pub fn wire(ui: &App) {
             // on the surface, so nothing holds it.
             match press(&ui, || Ok(())) {
                 Ok(outcome) => tracing::info!(%outcome, "Show desktop pressed"),
-                Err(why) => tracing::warn!(%why, "Show desktop pressed and refused"),
+                Err(_) => tracing::warn!("Show desktop pressed and refused"),
             }
         }
     });

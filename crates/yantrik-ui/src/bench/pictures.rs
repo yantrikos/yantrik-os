@@ -52,7 +52,7 @@ impl Pictures {
                         Some(pixels)
                     }
                     Err(e) => {
-                        tracing::debug!(file = %req.name, error = %e, "No thumbnail for this file");
+                        tracing::debug!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "No thumbnail for this file");
                         None
                     }
                 };

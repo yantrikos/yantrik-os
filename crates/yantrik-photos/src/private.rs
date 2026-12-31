@@ -8,8 +8,8 @@ use std::path::Path;
 pub fn dir(dir: &Path) {
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
     let set = made.and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)));
-    if let Err(e) = set {
-        tracing::warn!(error = %e, folder = %dir.display(), "Could not make the folder private");
+    if set.is_err() {
+        tracing::warn!("Could not make the folder private");
     }
 }
 
@@ -17,7 +17,7 @@ pub fn dir(dir: &Path) {
 pub fn file(file: &Path) {
     let made = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(file);
     let set = made.and_then(|_| std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)));
-    if let Err(e) = set {
-        tracing::warn!(error = %e, file = %file.display(), "Could not make the file private");
+    if set.is_err() {
+        tracing::warn!("Could not make the file private");
     }
 }

@@ -50,7 +50,7 @@ pub fn load(path: &Path) -> Loaded {
         Some(_) => {}
         // A file that is not a picture, or one that has gone. Said on screen with its name; a
         // blank window with no explanation was the old behaviour for everything.
-        None => tracing::warn!(path = %path.display(), "could not load image"),
+        None => tracing::warn!("could not load image"),
     }
     Loaded {
         path: path.to_path_buf(),

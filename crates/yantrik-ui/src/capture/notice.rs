@@ -157,7 +157,7 @@ fn target(args: Option<&serde_json::Value>, from_desktop: bool, home: &Path) -> 
 pub fn press(ui: &crate::App, action_id: &str, args: Option<&serde_json::Value>, from_desktop: bool) {
     let home = names::home().unwrap_or_default();
     let Some(path) = target(args, from_desktop, &home) else {
-        tracing::warn!(action_id, from_desktop, "A capture button named no capture this desktop saved; nothing was done");
+        tracing::warn!(action_id, state = from_desktop, "A capture button named no capture this desktop saved; nothing was done");
         return;
     };
     let name = file_name(&path);
@@ -177,8 +177,8 @@ pub fn press(ui: &crate::App, action_id: &str, args: Option<&serde_json::Value>,
         DELETE => match crate::fileops::trash(&path, &crate::fileops::trash_root()) {
             // To the Trash, where Files can put it back: a button on a toast is too easy to
             // press by mistake for a delete that is final.
-            Ok(_) => tracing::info!(path = %path.display(), "A capture was moved to the Trash from its notification"),
-            Err(e) => tracing::warn!(path = %path.display(), error = %e, "A capture could not be moved to the Trash"),
+            Ok(_) => tracing::info!("A capture was moved to the Trash from its notification"),
+            Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "A capture could not be moved to the Trash"),
         },
         _ => {}
     }

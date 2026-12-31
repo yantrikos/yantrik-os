@@ -139,8 +139,8 @@ pub fn wire(ui: &App) {
     // radio off the air for a moment.
     state.on_scan_requested(|| {
         std::thread::spawn(|| {
-            if let Err(why) = yantrik_os::network::request_scan() {
-                tracing::debug!(%why, "Wi-Fi scan not started");
+            if yantrik_os::network::request_scan().is_err() {
+                tracing::debug!("Wi-Fi scan not started");
             }
         });
     });
@@ -148,8 +148,8 @@ pub fn wire(ui: &App) {
     // The Wi-Fi tile: the radio.
     state.on_set_radio(|on| {
         std::thread::spawn(move || match yantrik_os::network::set_wifi_enabled(on) {
-            Ok(now) => tracing::info!(asked_for = on, now, "Wi-Fi radio set"),
-            Err(why) => tracing::warn!(%why, "Wi-Fi radio could not be set"),
+            Ok(now) => tracing::info!(state = now, "Wi-Fi radio set"),
+            Err(_) => tracing::warn!("Wi-Fi radio could not be set"),
         });
     });
 
@@ -159,8 +159,8 @@ pub fn wire(ui: &App) {
         crate::wire::wifi_reconnect::person_left();
         // `true`: it is the person at the machine, who can plug the cable back in.
         std::thread::spawn(|| match yantrik_os::network::disconnect(true) {
-            Ok(device) => tracing::info!(%device, "Network disconnected"),
-            Err(why) => tracing::warn!(%why, "Could not disconnect"),
+            Ok(_) => tracing::info!("Network disconnected"),
+            Err(_) => tracing::warn!("Could not disconnect"),
         });
     });
 
@@ -236,9 +236,9 @@ pub(crate) fn start_join(weak: slint::Weak<App>, request: ConnectRequest) -> Res
     std::thread::spawn(move || {
         let outcome = yantrik_os::network::connect(request, true, slot);
         match &outcome {
-            Ok(_) => tracing::info!(%ssid, "Wi-Fi joined"),
+            Ok(_) => tracing::info!("Wi-Fi joined"),
             // The reason is words for a person and never contains the password.
-            Err(why) => tracing::info!(%ssid, %why, "Wi-Fi join did not complete"),
+            Err(_) => tracing::info!("Wi-Fi join did not complete"),
         }
         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };

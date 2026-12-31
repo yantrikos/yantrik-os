@@ -84,8 +84,8 @@ fn watch_upower(connection: &Connection, tx: &Sender<SystemEvent>) {
 
     let changes = match connection.properties_changed("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice") {
         Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "Cannot watch UPower");
+        Err(_) => {
+            tracing::warn!("Cannot watch UPower");
             return;
         }
     };
@@ -100,7 +100,7 @@ fn watch_upower(connection: &Connection, tx: &Sender<SystemEvent>) {
 fn watch_sysfs(tx: &Sender<SystemEvent>, root: &Path) {
     let mut last = battery_sysfs::read_at(root);
     let Some(first) = last else {
-        tracing::info!("No battery under {}; battery monitor off", root.display());
+        tracing::info!("No battery found; battery monitor off");
         return;
     };
     let _ = tx.send(first.into_event());

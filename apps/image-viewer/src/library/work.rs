@@ -56,7 +56,7 @@ pub fn sync(places: &Places, cancel: &Cancel) -> Result<(Vec<Picture>, bool), St
     if cancel.is_set() {
         return Err("the listing was stopped".into());
     }
-    tracing::info!(added = stats.added, changed = stats.changed, removed = stats.removed, capped = found.capped, "The photo library was brought up to date");
+    tracing::info!(added_count = stats.added, changed_count = stats.changed, removed_count = stats.removed, capped_count = u8::from(found.capped), "The photo library was brought up to date");
     let mut pics = index.pictures().map_err(|e| e.to_string())?;
     mark_agent_ok(&mut pics, cancel);
     Ok((pics, found.capped))
@@ -67,8 +67,8 @@ pub fn preview(places: &Places, id: u64, path: &Path) -> (Option<Pixels>, Result
     let verdict = crate::agent_rule::verdict(path);
     let pixels = match yantrik_photos::thumbs::preview(&places.thumbs, path) {
         Ok(t) => Some(Pixels(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&t.rgba, t.width, t.height))),
-        Err(e) => {
-            tracing::debug!(file = %path.display(), error = %e, "No preview for this picture");
+        Err(_e) => {
+            tracing::debug!("No preview for this picture");
             None
         }
     };
@@ -229,8 +229,8 @@ pub fn on_low_battery(root: &Path) -> bool {
 pub fn word_hits(places: &Places, terms: &[String], cancel: &Cancel) -> Vec<HashSet<u64>> {
     match Index::open_or_rebuild(&places.db).and_then(|ix| ix.word_hits(terms, &|| cancel.is_set())) {
         Ok(sets) => sets,
-        Err(e) => {
-            tracing::warn!(error = %e, "The words in pictures could not be searched");
+        Err(_e) => {
+            tracing::warn!("The words in pictures could not be searched");
             vec![HashSet::new(); terms.len()]
         }
     }

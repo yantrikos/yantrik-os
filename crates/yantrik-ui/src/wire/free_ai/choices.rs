@@ -26,8 +26,8 @@ pub fn path() -> PathBuf {
 /// The saved choices; a missing or unreadable file is none, which is logged and left alone.
 pub fn load(path: &Path) -> Choices {
     let mut c: Choices = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            tracing::warn!(path = %path.display(), error = %e, "the free AI card's choices could not be read; starting from none");
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| {
+            tracing::warn!("the free AI card's choices could not be read; starting from none");
             Choices::default()
         }),
         Err(_) => Choices::default(),

@@ -119,7 +119,7 @@ pub fn attach_for(command: &mut Command, args: &[&str], role: Option<Role>) -> O
         // A group of its own, so a Mind View browser nobody holds can be stopped with its helpers.
         command.process_group(0);
     }
-    attach(command).map_err(|e| tracing::warn!(error = %e, ?role, "No DevTools pipe for the browser")).ok().map(|h| (role, h))
+    attach(command).map_err(|_| tracing::warn!("No DevTools pipe for the browser")).ok().map(|h| (role, h))
 }
 
 /// Whether a launch of `role` asks for a pipe. The person's Browser's own launch carries the flag
@@ -217,8 +217,8 @@ impl Handoff {
                 clear_once_gone(holder, RETRY);
             }
         });
-        if let Err(e) = spawned {
-            tracing::error!(error = %e, "Could not start the thread that hands the Browser's pipe over");
+        if spawned.is_err() {
+            tracing::error!("Could not start the thread that hands the Browser's pipe over");
         }
     }
 }

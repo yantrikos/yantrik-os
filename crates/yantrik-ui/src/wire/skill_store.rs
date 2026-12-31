@@ -21,15 +21,15 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let reg2 = registry.clone();
     ui.on_toggle_skill(move |skill_id| {
         let id = skill_id.to_string();
-        tracing::info!(skill = %id, "Skill toggle requested");
+        tracing::info!(id = %id, "Skill toggle requested");
 
         // Open the skills.db to persist the change
         let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
         let db_path = format!("{}/.config/yantrik/skills.db", home);
         if let Ok(conn) = rusqlite::Connection::open(&db_path) {
             let mut reg = reg2.borrow_mut();
-            let (new_state, auto_deps) = reg.toggle(&conn, &id);
-            tracing::info!(skill = %id, enabled = new_state, auto_deps = ?auto_deps, "Skill toggled");
+            reg.toggle(&conn, &id);
+            tracing::info!(id = %id, "Skill toggled");
         }
 
         // Refresh UI

@@ -239,6 +239,10 @@ jobs:
             fail=1
           done < <(git ls-files -s)
           exit $fail
+      # What the person wrote or keeps, what a mind said to them and what a server answered in words stands in no
+      # log line, at any level (#2174). Read from the source, in seconds; tools/log-fields/log_fields.py says what it allows.
+      - name: Log lines carry only words that are on the list
+        run: python3 tools/log-fields/selftest.py && python3 tools/log-fields/log_fields.py
       - name: Parse every script
         run: |
           fail=0

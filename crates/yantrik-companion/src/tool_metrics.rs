@@ -193,8 +193,8 @@ impl ToolMetrics {
                 );
                 tracing::warn!(
                     tool = tool_name,
-                    success_rate = stats.success_rate,
-                    total_calls = stats.total_calls,
+                    score = stats.success_rate,
+                    call_count = stats.total_calls,
                     "Tool quarantined due to low reliability"
                 );
                 let _ = conn.execute(

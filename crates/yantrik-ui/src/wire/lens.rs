@@ -257,8 +257,8 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                     }
                 };
                 match std::process::Command::new(bin).args(args).spawn() {
-                    Ok(_) => tracing::info!(cmd, "App started"),
-                    Err(e) => tracing::error!(cmd, error = %e, "Failed to launch"),
+                    Ok(_) => tracing::info!("App started"),
+                    Err(_) => tracing::error!("Failed to launch"),
                 }
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_lens_open(false);
@@ -271,10 +271,10 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                 }
             }
             lens::LensAction::OpenUrl(url) => {
-                tracing::info!(%url, "Opening URL from Lens");
+                tracing::info!("Opening URL from Lens");
                 match crate::open_url::open(&url) {
-                    Ok(()) => tracing::info!(%url, "URL opened"),
-                    Err(e) => tracing::error!(%url, error = %e, "Failed to open URL"),
+                    Ok(()) => tracing::info!("URL opened"),
+                    Err(_) => tracing::error!("Failed to open URL"),
                 }
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_lens_open(false);
@@ -300,8 +300,8 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                             .spawn()
                         {
                             Ok(c) => c,
-                            Err(e) => {
-                                tracing::error!(error = %e, "Failed to run wl-copy");
+                            Err(_) => {
+                                tracing::error!("Failed to run wl-copy");
                                 return;
                             }
                         };
@@ -310,7 +310,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                             let _ = stdin.write_all(entry.content.as_bytes());
                         }
                         let _ = child.wait();
-                        tracing::info!(index, "Clipboard history entry restored");
+                        tracing::info!(id = index, "Clipboard history entry restored");
                     }
                 }
                 if let Some(ui) = ui_weak.upgrade() {
@@ -342,7 +342,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                 // closes when the copy is done, and stays open when it failed.
                 let ui_weak = ui_weak.clone();
                 super::reply_actions::copy_text(text, move |result| match result {
-                    Err(e) => tracing::error!(error = %e, "Failed to copy to clipboard"),
+                    Err(_) => tracing::error!("Failed to copy to clipboard"),
                     Ok(()) => {
                         tracing::info!("Calculator result copied to clipboard");
                         let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
@@ -430,8 +430,8 @@ fn wire_open_close(ui: &App, ctx: &AppContext) {
 
             // The live inset includes both margins only once chat mode is set.
             if ui.get_lens_open() && !super::dock::chat::focus_beside(&ui) {
-                if let Err(why) = crate::windows::raise_shell() {
-                    tracing::warn!(%why, "The chat opened, but the shell could not be brought in front of the window over it");
+                if crate::windows::raise_shell().is_err() {
+                    tracing::warn!("The chat opened, but the shell could not be brought in front of the window over it");
                 }
             }
 

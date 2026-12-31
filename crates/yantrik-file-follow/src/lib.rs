@@ -67,8 +67,8 @@ impl Watch {
         };
         match notify::recommended_watcher(handler) {
             Ok(watcher) => Self { watcher: Some(watcher), folder: None, file },
-            Err(e) => {
-                tracing::warn!(error = %e, "cannot watch the folder the open file is in");
+            Err(_) => {
+                tracing::warn!("cannot watch the folder the open file is in");
                 Self { watcher: None, folder: None, file }
             }
         }
@@ -96,7 +96,7 @@ impl Watch {
         // they own.
         match watcher.watch(&new, RecursiveMode::NonRecursive) {
             Ok(()) => self.folder = Some(new),
-            Err(e) => tracing::warn!(folder = %new.display(), error = %e, "folder is not watchable"),
+            Err(_) => tracing::warn!("folder is not watchable"),
         }
     }
 }

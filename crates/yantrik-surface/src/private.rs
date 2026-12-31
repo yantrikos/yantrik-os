@@ -162,8 +162,8 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
     /// whole value says nothing about the person — a unit, a CPU figure — never a title, a name,
     /// a path or a count of their things. A reserved or empty key is logged and not listed.
     pub fn show_in_private(&mut self, key: &str) {
-        if let Some(problem) = show_problem(key) {
-            tracing::warn!(app = %self.app_id(), "{problem}");
+        if show_problem(key).is_some() {
+            tracing::warn!(app = %self.app_id(), "a key shown in private mode was refused");
             return;
         }
         if !self.shown_in_private.iter().any(|k| k == key) {

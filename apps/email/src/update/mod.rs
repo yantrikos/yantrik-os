@@ -107,7 +107,19 @@ pub(crate) fn say(m: &mut Model, fx: &mut Effects<Email>, text: impl Into<String
     if m.notice == text {
         return;
     }
-    tracing::warn!(notice = %text, "email");
+    // The sentence holds what the person keeps (a subject, a folder) or what the server said about it: the log says only that one was shown.
+    tracing::warn!("email: a notice was shown");
+    m.notice = text;
+    fx.changed(part::STATUS);
+}
+
+/// `say`, for a failure: the log gives its kind, taken from the error itself, never from the sentence built round it.
+pub(crate) fn say_failed(m: &mut Model, fx: &mut Effects<Email>, why: &str, text: impl Into<String>) {
+    let text = text.into();
+    if m.notice == text {
+        return;
+    }
+    tracing::warn!(kind = yantrik_ipc_transport::service_kind(why), "email: a notice was shown");
     m.notice = text;
     fx.changed(part::STATUS);
 }

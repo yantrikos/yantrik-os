@@ -143,7 +143,7 @@ pub fn remove_profile(profile: &Path) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) if attempt < 2 => std::thread::sleep(std::time::Duration::from_millis(100)),
-            Err(e) => tracing::warn!(profile = %profile.display(), error = %e, "could not remove a browser profile"),
+            Err(e) => tracing::warn!(kind = ?e.kind(), "could not remove a browser profile"),
         }
     }
 }

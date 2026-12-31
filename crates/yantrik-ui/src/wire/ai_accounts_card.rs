@@ -289,8 +289,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let review = settings_accounts().into_iter().filter(|a| a.local).map(|a| a.id).collect();
         let note = match forwarded::start_again(&forwarded::path(), review) {
             Ok(name) => format!("Old answers kept as {name}. Home servers are marked for review. Turn off forwarding for servers you trust to keep requests here."),
-            Err(e) => {
-                tracing::warn!(error = %e, "could not reset sharing");
+            Err(_) => {
+                tracing::warn!("could not reset sharing");
                 "Could not start again. Check the file and its permissions.".into()
             }
         };
@@ -307,8 +307,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let Some(ui) = weak.upgrade() else { return };
         let Some(a) = shown(&id) else { return };
         if !a.local || forwards::judge(&a, "", &Default::default()).forwards { return; }
-        if let Err(e) = forwarded::set_passes_on(&forwarded::path(), &a.id, on) {
-            tracing::warn!(error = %e, "the server choice was not saved");
+        if forwarded::set_passes_on(&forwarded::path(), &a.id, on).is_err() {
+            tracing::warn!("the server choice was not saved");
         }
         crate::direct::refresh(&b);
         super::harness_provider::protect_assignments();
@@ -336,8 +336,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             crate::direct::refresh(&b);
             super::ai_status::refresh(&ui, &super::settings::ProviderStore::load());
         }
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "the private-context choice was not saved");
+        if result.is_err() {
+            tracing::warn!("the private-context choice was not saved");
         }
         // The row of a default Mind that could not answer sends the person here.
         crate::default_mind::settle_soon();
@@ -358,8 +358,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let Some(ui) = weak.upgrade() else { return };
         let local = forwards::lane_ok(&model, &ai_accounts::accounts());
         if local {
-            if let Err(e) = consent::set_lane(&consent::path(), Some(&model)) {
-                tracing::warn!(error = %e, "the private lane was not saved");
+            if consent::set_lane(&consent::path(), Some(&model)).is_err() {
+                tracing::warn!("the private lane was not saved");
             }
             crate::direct::refresh(&b);
             crate::default_mind::settle_soon();

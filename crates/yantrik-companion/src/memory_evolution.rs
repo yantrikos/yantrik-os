@@ -78,7 +78,7 @@ pub fn ensure_tables(conn: &Connection) {
         );
         INSERT OR IGNORE INTO evolution_state (id) VALUES (1);",
     )
-    .unwrap_or_else(|e| tracing::warn!("Failed to create evolution tables: {e}"));
+    .unwrap_or_else(|e| tracing::warn!(kind = yantrik_kernel::store_kind(&e), "Failed to create evolution tables"));
 }
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -258,7 +258,7 @@ pub fn smart_recall(
         primary = result.primary.len(),
         context = result.context.len(),
         cross_domain = result.cross_domain.len(),
-        confidence = format!("{:.2}", result.confidence),
+        score = format!("{:.2}", result.confidence),
         "Smart recall complete"
     );
 
@@ -522,8 +522,8 @@ pub fn run_consolidation(
     );
 
     tracing::info!(
-        merged = merged_count,
-        updated = updated_count,
+        merged_count = merged_count,
+        updated_count = updated_count,
         checked = recent.len(),
         "Consolidation cycle complete"
     );
@@ -696,7 +696,7 @@ pub fn detect_emerging_references(
                      VALUES (?1, 1.0, 1)",
                     rusqlite::params![ref_id],
                 );
-                tracing::info!(phrase = candidate.as_str(), "Auto-created shared reference");
+                tracing::info!(len = candidate.len(), "Auto-created shared reference");
             }
         }
     }
@@ -800,9 +800,9 @@ pub fn assign_memory_tier(
     );
 
     tracing::debug!(
-        rid = rid,
+        memory_id = rid,
         tier = tier.name(),
-        half_life_days = half_life / 86400.0,
+        half_life_secs = half_life,
         "Memory tier assigned"
     );
 }
@@ -870,10 +870,10 @@ pub fn backfill_tiers(conn: &Connection, config: &MemoryEvolutionConfig) {
 
     tracing::info!(
         total = memories.len(),
-        core = counts.get("core").unwrap_or(&0),
-        significant = counts.get("significant").unwrap_or(&0),
-        routine = counts.get("routine").unwrap_or(&0),
-        ephemeral = counts.get("ephemeral").unwrap_or(&0),
+        core_count = counts.get("core").unwrap_or(&0),
+        significant_count = counts.get("significant").unwrap_or(&0),
+        routine_count = counts.get("routine").unwrap_or(&0),
+        ephemeral_count = counts.get("ephemeral").unwrap_or(&0),
         "Backfilled memory tiers"
     );
 }
@@ -913,7 +913,7 @@ pub fn run_pruning(
         ) {
             Ok(s) => s,
             Err(e) => {
-                tracing::debug!("Pruning query failed: {e}");
+                tracing::debug!(kind = yantrik_kernel::store_kind(&e), "Pruning query failed");
                 update_pruning_time(conn);
                 return;
             }
@@ -1017,8 +1017,8 @@ pub fn run_pruning(
     );
 
     tracing::info!(
-        pruned = pruned,
-        summaries = summaries,
+        pruned_count = pruned,
+        summary_count = summaries,
         checked = stale.len(),
         "Pruning cycle complete"
     );
@@ -1060,7 +1060,7 @@ pub fn ensure_weaving_tables(conn: &Connection) {
         CREATE INDEX IF NOT EXISTS idx_weave_log_source ON weaving_log(source_rid);
         CREATE INDEX IF NOT EXISTS idx_weave_log_target ON weaving_log(target_rid);",
     )
-    .unwrap_or_else(|e| tracing::warn!("Failed to create weaving tables: {e}"));
+    .unwrap_or_else(|e| tracing::warn!(kind = yantrik_kernel::store_kind(&e), "Failed to create weaving tables"));
 }
 
 /// Check if a weaving cycle should run (based on interval and idle time).
@@ -1119,7 +1119,7 @@ pub fn run_weaving_cycle(
         ) {
             Ok(s) => s,
             Err(e) => {
-                tracing::debug!("Weaving batch query failed: {e}");
+                tracing::debug!(kind = yantrik_kernel::store_kind(&e), "Weaving batch query failed");
                 return;
             }
         };
@@ -1143,7 +1143,7 @@ pub fn run_weaving_cycle(
             "UPDATE weaving_state SET last_memory_offset = 0, last_weave_at = ?1 WHERE id = 1",
             [now_ts()],
         );
-        tracing::debug!("Weaving: no memories at offset {offset}, wrapping around");
+        tracing::debug!("Weaving: no memories at this offset, wrapping around");
         return;
     }
 
@@ -1210,8 +1210,8 @@ pub fn run_weaving_cycle(
 
         let response = match llm.chat(&messages, &gen_config, None) {
             Ok(r) => r,
-            Err(e) => {
-                tracing::debug!("Weaving LLM call failed: {e}");
+            Err(_e) => {
+                tracing::debug!("Weaving LLM call failed");
                 continue;
             }
         };
@@ -1266,8 +1266,8 @@ pub fn run_weaving_cycle(
                             rusqlite::params![rid, target.text, rel, confidence, now_ts()],
                         );
                     }
-                    Err(e) => {
-                        tracing::debug!("Weaving relate failed: {e}");
+                    Err(_e) => {
+                        tracing::debug!("Weaving relate failed");
                     }
                 }
             }
@@ -1287,9 +1287,9 @@ pub fn run_weaving_cycle(
     );
 
     tracing::info!(
-        links_created = total_links,
-        batch_size = batch.len(),
-        offset = offset,
+        link_count = total_links,
+        batch_len = batch.len(),
+        offset_count = offset,
         "Memory weaving cycle complete"
     );
 }

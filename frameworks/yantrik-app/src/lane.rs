@@ -42,7 +42,7 @@ impl<S: Send + 'static> Lane<S> {
             }
         });
         if let Err(e) = started {
-            tracing::error!(error = %e, lane = name, "the lane could not be started; every command will fail");
+            tracing::error!(kind = ?e.kind(), "the lane could not be started; every command will fail");
         }
         Lane { line }
     }

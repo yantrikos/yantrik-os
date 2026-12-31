@@ -39,8 +39,8 @@ pub fn mind_env(env: &HashMap<String, String>) -> Vec<(String, String)> {
     let (kept, mut dropped) = yantrik_ipc_contracts::home_paths::view_env::from_manifest(env.clone());
     let (kept, path): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(k, _)| k != "PATH");
     dropped.extend(path.into_iter().map(|(k, _)| k));
-    for name in &dropped {
-        tracing::warn!(variable = %name, "A script_run env variable was dropped: it changes where a program loads code or settings from");
+    for _ in &dropped {
+        tracing::warn!("A script_run env variable was dropped: it changes where a program loads code or settings from");
     }
     kept
 }

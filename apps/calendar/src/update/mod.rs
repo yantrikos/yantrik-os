@@ -229,7 +229,7 @@ pub(crate) fn apply(m: &mut Model, listing: Listing) -> bool {
             m.revision = revision;
         }
         Read::Failed(e) => {
-            tracing::warn!(error = %e, "could not read the calendar");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e), "could not read the calendar");
             m.events.clear();
             m.range = None;
             m.revision = None;

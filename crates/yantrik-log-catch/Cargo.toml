@@ -1,0 +1,9 @@
+[package]
+name = "yantrik-log-catch"
+version = "0.1.0"
+edition = "2021"
+description = "Test help: the log lines a piece of code writes, caught so a test can check what they say and that they were written (#2174). Only ever a dev-dependency."
+publish = false
+
+[dependencies]
+tracing = { workspace = true }

@@ -105,15 +105,15 @@ fn main() {
         Ok(fd) => Some(fd),
         Err(e) => {
             bus.push(Kind::SourceFailed { source: "processes".into(), reason: e.clone() }, None);
-            tracing::warn!(error = %e, "Process connector unavailable, no launch or exit events");
+            tracing::warn!("Process connector unavailable, no launch or exit events");
             None
         }
     };
     let fan = match sources::files::init_and_mark(&scope) {
         Ok(watches) => {
             tracing::info!(
-                marks = watches.marks,
-                renames = watches.renames.is_some(),
+                count = watches.marks,
+                state = watches.renames.is_some(),
                 "fanotify watching"
             );
             // The rename group can be missing on its own — an older kernel, or directories whose
@@ -125,13 +125,13 @@ fn main() {
                     Kind::SourceFailed { source: "file-renames".into(), reason: reason.clone() },
                     None,
                 );
-                tracing::warn!(reason = %reason, "Atomic-rename saves will not be seen");
+                tracing::warn!("Atomic-rename saves will not be seen");
             }
             Some(watches)
         }
         Err(e) => {
             bus.push(Kind::SourceFailed { source: "files".into(), reason: e.clone() }, None);
-            tracing::warn!(error = %e, "fanotify unavailable, no save or exec events");
+            tracing::warn!("fanotify unavailable, no save or exec events");
             None
         }
     };
@@ -170,11 +170,11 @@ fn main() {
     // ── 3. Hand the capabilities back ──
     let dropped = match caps::drop_all() {
         Ok(()) => {
-            tracing::info!(capabilities = %caps::effective(), "Capabilities dropped");
+            tracing::info!(state = %caps::effective(), "Capabilities dropped");
             caps::none_held()
         }
-        Err(e) => {
-            tracing::warn!(error = %e, "Could not drop capabilities");
+        Err(_e) => {
+            tracing::warn!("Could not drop capabilities");
             false
         }
     };

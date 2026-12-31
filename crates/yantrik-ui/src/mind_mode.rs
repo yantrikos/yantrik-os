@@ -289,8 +289,8 @@ fn bypass_seconds_override() -> Option<u64> {
             return None;
         }
         tracing::warn!(
-            secs,
-            env = BYPASS_SECONDS_ENV,
+            bypass_secs = secs,
+            env_kind = BYPASS_SECONDS_ENV,
             "a test hook is shortening every timed bypass on this shell"
         );
         Some(secs)
@@ -555,8 +555,7 @@ fn load_standing_rules() -> Vec<Rule> {
             if !rules.is_empty() {
                 let names: Vec<String> = rules.iter().map(|r| format!("{}.{}", r.app, r.action)).collect();
                 tracing::warn!(
-                    path = STANDING_RULES_PATH,
-                    rules = %names.join(", "),
+                    rule_count = names.len(),
                     "this machine's administrator allows these actions without a card, in auto and \
                      in a bypass, from the shell's start"
                 );
@@ -564,7 +563,7 @@ fn load_standing_rules() -> Vec<Rule> {
             rules
         }
         Err(why) => {
-            tracing::warn!(path = STANDING_RULES_PATH, "standing rules ignored entirely: {why}");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "standing rules ignored entirely");
             Vec::new()
         }
     }

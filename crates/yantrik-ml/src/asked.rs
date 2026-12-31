@@ -119,12 +119,12 @@ pub fn skip_self_started_then(what: &str, later: impl FnOnce() + Send + 'static)
     match wait {
         Wait::No => return false,
         Wait::TurnOpen => {
-            tracing::debug!(what, "paused while you're being answered");
+            tracing::debug!(kind = what, "paused while you're being answered");
             let mut l = LATER.lock().unwrap_or_else(|e| e.into_inner());
             l.retain(|(w, _)| w != what);
             l.push((what.to_string(), Box::new(later)));
         }
-        Wait::Tight | Wait::NoRoom => tracing::debug!(what, "not started: this account allows few requests and is kept for what you ask"),
+        Wait::Tight | Wait::NoRoom => tracing::debug!(kind = what, "not started: this account allows few requests and is kept for what you ask"),
     }
     true
 }

@@ -1,0 +1,149 @@
+# One line each: path | words of the log line (a piece of its text, spaces as one) | why it stays.
+apps/arcade/src/lib.rs | could not make the folder private | the folder is the app's own data folder; the error is the operating system's about it
+apps/resident/src/lib.rs | Resident cannot listen to the desktop | the error is the operating system's about the desktop's own socket
+apps/snippet-manager/src/lib.rs | YANTRIK_SNIPPETS_DIR is set | the path comes from the desktop's own environment variable, not from the person's files
+apps/snippet-manager/src/lib.rs | could not make the folder private | the folder is the app's own data folder; the error is the operating system's about it
+crates/yantrik-companion-cortex/src/playbook.rs | "Playbook fired" | numbers the desktop computed about its own playbook (rates, counts); no words of the person
+crates/yantrik-companion-cortex/src/playbook.rs | "Playbook outcome recorded" | numbers the desktop computed about its own playbook (rate, streak); no words of the person
+crates/yantrik-companion-cortex/src/playbook.rs | "Playbook suppressed by conviction" | numbers the desktop computed about its own playbook (rates, streak, threshold); no words of the person
+crates/yantrik-companion-tools/src/coder_promote.rs | old_copy = %old_copy.display() | the path of the desktop's own staging folder (not a file of the person), told to the person by pointing at this log
+crates/yantrik-companion/src/tool_mode.rs | Tools prefix: text- | backend_name() is one of the fixed backend names of this OS
+crates/yantrik-egress/src/proxy.rs | host, "a download that crawled | the egress log is the record of what left the machine: the host asked for
+crates/yantrik-egress/src/proxy.rs | host, port | the egress log is the record of what left the machine: the host asked for, and the door's decision
+crates/yantrik-ipc-transport/src/mind_door.rs | dir = %dir.display() | the desktop's own mind-door directory; no file of the person
+crates/yantrik-ipc-transport/src/privacy.rs | moved_to = %aside.display() | the desktop's own private-mode directory moved aside (a security event); no file of the person
+crates/yantrik-ipc-transport/src/server.rs | addr = %self.address | the dev TCP address of the desktop's own service (localhost); no word of the person
+crates/yantrik-ipc-transport/src/server.rs | candidates = ?candidates | the desktop's own socket directory candidates; no file of the person
+crates/yantrik-ipc-transport/src/server.rs | dir = %dir.display() | the desktop's own socket directory under the runtime dir (its candidates and the one chosen); no file of the person
+crates/yantrik-ipc-transport/src/server.rs | socket = %path.display() | the desktop's own socket file; no file of the person
+crates/yantrik-ipc-transport/src/server.rs | socket = %self.address | the desktop's own socket file the service listens on; no file of the person
+crates/yantrik-ml/src/hardware.rs | "hardware profile detected" | numbers and flags about this machine's own hardware (cores, memory, battery); no word of the person
+crates/yantrik-surface/src/registry.rs | "{problem}" | what is wrong with an app's declared actions, found from the app's own code (never from the person's words), logged once so its author hears of it
+crates/yantrik-ui/src/accounts/act.rs | systemctl could not be run for the account's variable | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/accounts/store.rs | accounts.json does not read as the desktop wrote it; starting from the | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/agents/feed.rs | could not follow a Lens turn for the Agents screen | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/agents/mod.rs | "Agents loaded" | dir is the desktop's own agents folder
+crates/yantrik-ui/src/agents/mod.rs | Could not save the agents' sessions | dir is the desktop's own agents folder; the error is the operating system's about it
+crates/yantrik-ui/src/agents/mod.rs | sessions are saved again | dir is the desktop's own agents folder
+crates/yantrik-ui/src/agents/reaches.rs | a turn from a phone could not be held | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/agents/reaches.rs | could not clear the agents' reach file | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/agents/reaches.rs | could not write the agents' reach after a stop | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/agents/reaches.rs | could not write the agents' reach after a turn from a phone | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/agents/store.rs | An agent's saved session could not be read; left as it is | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/ai_accounts/mod.rs | the model catalogue was not cached | the error is the operating system's about the desktop's own cache file
+crates/yantrik-ui/src/aloud_voice.rs | natural voice: seconds of sound for each second of work | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/answered_turns.rs | the turn's answering call was not noted | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/app_context.rs | Chat brain: recording event | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/app_context.rs | Event log attached to bus | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/app_context.rs | Failed to open app_state — using in-memory | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/app_context.rs | Failed to open entity graph — using in-memory | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/app_context.rs | Failed to open event log — events will not persist | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/app_context.rs | Failed to open skills.db — using empty registry | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/app_context.rs | Restored preset wallpaper | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/ask_window_always.rs | Always for a program was not kept | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/ask_window_always_ui.rs | a program could not be taken off the Always list | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/audit_store.rs | could not archive the oldest month of the mind audit | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/audit_store.rs | could not make the mind audit's own folder | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/audit_store.rs | could not move an earlier mind audit file into its own folder | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/audit_store.rs | could not store the whole arguments of an unasked action | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/audit_store.rs | could not write a note to the mind audit | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/mod.rs | The desktop could not be listed | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/mod.rs | The desktop folder could not be made | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/persist.rs | The desktop layout was not saved | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/persist.rs | The desktop's writer could not start; the layout will not be kept | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/bench/persist.rs | The last-opened record was not saved | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/pictures.rs | The thumbnail cache could not be trimmed | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bench/pictures.rs | The thumbnail worker could not start; icons keep their glyphs | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/boot_key.rs | The vault could not be made to open at the start now (busy); the next  | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/boot_key.rs | The vault could not be made to open at the start; the card asks for it | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/boot_key.rs | The vault's second key could not be looked at | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/bridge.rs | Instinct evaluation complete | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/bridge.rs | No embedder there — falling back to the default | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/bridge.rs | companion SendMessage | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/brief_tick.rs | could not start the meeting brief clock; briefs ride the companion's t | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/brief_tick.rs | meeting brief: the store could not be opened | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/capture/recorder.rs | The recording's unit did not stop cleanly | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/capture/shot.rs | Screenshot saved | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/capture/shot.rs | The screenshot was saved but not copied to the clipboard | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/card_front.rs | could not run wlrctl for an approval | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/clipboard.rs | wl-paste unavailable — clipboard watcher stopping | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/companion_rpc.rs | Companion RPC listening | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/companion_rpc.rs | Companion RPC stopped | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/companion_rpc.rs | Companion RPC: no runtime, apps cannot reach the companion | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/control_agents.rs | could not watch a role's budget | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/control_approvals.rs | where minds open apps was not saved | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/control_mind_desk.rs | could not watch the card a stop was asked on | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/control_switcher.rs | could not start a thread for the switcher | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/credential_door/mod.rs | Credential door listening | address is the desktop's own local socket
+crates/yantrik-ui/src/credential_door/mod.rs | Credential door stopped | the error is the operating system's about the desktop's own socket
+crates/yantrik-ui/src/credential_door/mod.rs | no runtime, the mail service cannot keep its passwords | the error is about starting a thread of the desktop, no data of the person
+crates/yantrik-ui/src/default_mind.rs | could not keep what was done about the default mind | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/default_mind.rs | could not write what was done about the default mind | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/default_mind.rs | no thread to set up the default mind | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/default_mind_now.rs | no thread to look at the default mind | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/features/process_sentinel.rs | New process seen (low CPU, no alert) | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/frecency.rs | Failed to persist frecency store | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/frecency.rs | Failed to serialize frecency store | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/gateway/auto.rs | the automatic-switch setting was not saved | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/gateway/mod.rs | gateway tokens were not marked as carrying private context | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/gateway/mod.rs | the model gateway is listening | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/gateway/mod.rs | the model gateway is not listening | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/gateway/windows.rs | could not persist what an account said of its size | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/harness_catalogue.rs | unreadable harness manifest | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/held_question.rs | no thread to send the question that waited for the vault | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/home_folders.rs | a standard folder was not made | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/i18n.rs | Embedded en.yaml failed to parse | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/i18n.rs | Failed to parse translation file | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/i18n.rs | Translation file not found, using English fallback | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/jobs.rs | no random bytes for a job ticket: it is not reachable from the socket | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/lock.rs | Cannot ask passwd about this account; the lock asks for the password | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/lock.rs | Cannot read the lock PIN file — refusing to unlock | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/lock_wallpaper.rs | Could not write the lock-screen valley | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/mail_tick.rs | could not settle the mail sense switch | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/mail_tick.rs | could not start the mail sense clock | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/main.rs | Ambient animation | renderer is one of the desktop's own fixed renderers
+crates/yantrik-ui/src/main.rs | Loading config | the path of the desktop's own config file
+crates/yantrik-ui/src/main.rs | Scanned service manifests | the desktop's own services folder
+crates/yantrik-ui/src/main.rs | navigating to startup screen | a fixed screen id given by the developer on the command line
+crates/yantrik-ui/src/memory_grants.rs | The memory grants file cannot be read as grants; no mind has memory un | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/memory_grants.rs | The memory grants file cannot be read; no mind has memory until it is  | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/memory_grants.rs | The memory grants file grants more than this desktop saved; the wideni | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/mind_mode.rs | could not publish the mind mode; apps will treat this desktop as `ask` | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/mind_mode.rs | could not write the mind audit log | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/mind_panel.rs | The mind panel's choice was not saved | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/mind_panel.rs | The mind panel's saved choice could not be read; using the defaults | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/mind_view.rs | Mind View started | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/mind_view.rs | Mind View's displays were not recorded | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/mind_view.rs | the person's display was not recorded | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/mind_view_desk.rs | could not start the Mind desk | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/mind_view_desk.rs | could not start the thread that keeps the Mind desk running | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/onboarding.rs | Failed to save onboarding profile to config: {e} | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/private_mode.rs | Private mode's file could not be moved to its directory | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/private_mode.rs | Private mode's file could not be put back | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/private_mode.rs | the mind door could not be set | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/question_desk.rs | the question book was not saved | error on the desktop's own database or store file: the database's own text, no person words
+crates/yantrik-ui/src/receipts.rs | could not compress a renamed receipts file | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/receipts.rs | could not write a receipt | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/receipts/made.rs | could not add an object to a receipt | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/receipts/made.rs | could not keep where the copy of an event went | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/receipts/web.rs | could not write a web receipt | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/session_lock.rs | Could not start the logind lock-signal watcher | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/session_lock.rs | Could not start the sleep-lock watcher | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/surfaces.rs | could not link an alias; callers holding it cannot reach the surface | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/surfaces.rs | could not start the adapter | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/surfaces.rs | could not watch the application directories; new apps appear when the  | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/surfaces.rs | lost track of the adapter | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/system_context.rs | Invalid system config, using defaults | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/taint_scope.rs | Taint scopes not saved | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/taint_scope.rs | Taint scopes unreadable: every conversation starts tainted | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
+crates/yantrik-ui/src/telegram.rs | No private directory for the voice file | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
+crates/yantrik-ui/src/terminal.rs | PTY reader error | failed run of a desktop program or the operating system: its own text, no person words
+crates/yantrik-ui/src/timer_census.rs | timer census: {line} | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/toplevel_watch.rs | could not start the thread that follows window focus | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/update_restart.rs | could not start the restart | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/vault_lane.rs | the vault lane did not start | failed start of a desktop thread or listener: the operating system's own text, no person words
+crates/yantrik-ui/src/voice.rs | Voice listening stopped | a number, flag or fixed word of the desktop itself; no person words
+crates/yantrik-ui/src/voice/input.rs | Microphone error: | the error is the sound system's about the microphone, no text of the person
+crates/yantrik-ui/src/worker_guard.rs | could not start the companion worker | failed start of a desktop thread or listener: the operating system's own text, no person words
+frameworks/yantrik-app/src/settings.rs | a file this app did not write | the app's own settings path (the app id is in it, not the person's files)
+frameworks/yantrik-app/src/settings.rs | the unusable settings file | the app's own settings path and the operating system's error about it

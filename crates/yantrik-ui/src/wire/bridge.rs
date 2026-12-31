@@ -392,8 +392,8 @@ pub(crate) fn refresh_lines(ui: &App) {
             }
         });
     });
-    if let Err(why) = spawned {
-        tracing::warn!(%why, "The Bridge could not start its receipts read");
+    if spawned.is_err() {
+        tracing::warn!("The Bridge could not start its receipts read");
     }
 }
 
@@ -417,8 +417,8 @@ pub(crate) fn wire(ui: &App) {
         }
         let _ = std::thread::Builder::new().name("yos-bridge-take-back".into()).spawn(move || {
             let outcome = crate::control_receipts::take_back_now(&id);
-            if let Err(why) = &outcome {
-                tracing::warn!(%why, "Take back from the Bridge was refused");
+            if outcome.is_err() {
+                tracing::warn!("Take back from the Bridge was refused");
             }
             let (summary, body) = take_back_words(&outcome);
             // The words are the person's: "the copy in Google Calendar is still there" is one.

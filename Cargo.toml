@@ -78,6 +78,8 @@ members = [
     # files_find: the walk that finds names by words, judged at every folder (#1907).
     "crates/yantrik-file-find",
     "crates/yantrik-say",
+    # Test help only: the log lines a test caught, so a "not in the log" check has seen the line (#2174).
+    "crates/yantrik-log-catch",
     # An answer to a spoken request, read aloud (#2111, 1a): no UI, no sound card.
     "crates/yantrik-aloud",
     "crates/yantrik-talk",
@@ -271,6 +273,7 @@ yantrik-foundation = { path = "frameworks/yantrik-foundation" }
 yantrik-file-follow = { path = "crates/yantrik-file-follow" }
 yantrik-file-find = { path = "crates/yantrik-file-find" }
 yantrik-say = { path = "crates/yantrik-say" }
+yantrik-log-catch = { path = "crates/yantrik-log-catch" }
 yantrik-hearing = { path = "crates/yantrik-hearing" }
 yantrik-aloud = { path = "crates/yantrik-aloud" }
 yantrik-talk = { path = "crates/yantrik-talk" }

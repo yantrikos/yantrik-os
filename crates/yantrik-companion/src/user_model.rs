@@ -221,10 +221,8 @@ impl UserModel {
             tracing::debug!(
                 instinct = %instinct_name,
                 category = %category,
-                delay_min = delay / 60.0,
-                reward = reward,
-                engagement_fast = m.fast_alpha / (m.fast_alpha + m.fast_beta),
-                engagement_slow = m.slow_alpha / (m.slow_alpha + m.slow_beta),
+                delay_secs = delay,
+                score = reward,
                 "UserModel: recorded proactive response"
             );
         }
@@ -380,12 +378,7 @@ impl UserModel {
 
         tracing::debug!(
             category = %category,
-            hour = hour,
-            cat_pref = %format!("{:.3}", cat),
-            time_recept = %format!("{:.3}", time),
-            backoff = %format!("{:.3}", backoff),
-            budget_mult = %format!("{:.3}", budget),
-            combined = %format!("{:.4}", mult),
+            score = %format!("{:.4}", mult),
             "UserModel urgency multiplier"
         );
 

@@ -155,8 +155,7 @@ impl ProactiveFeature for ErrorCompanion {
             };
 
             tracing::info!(
-                cmd = %entry.command,
-                exit_code = entry.exit_code,
+                code = entry.exit_code,
                 "Shell command failed"
             );
 
@@ -201,7 +200,7 @@ impl ProactiveFeature for ErrorCompanion {
             if let Ok(meta) = std::fs::metadata(&self.cmd_log_path) {
                 self.last_offset = meta.len();
                 tracing::debug!(
-                    offset = self.last_offset,
+                    offset_bytes = self.last_offset,
                     "ErrorCompanion initialized — skipping existing entries"
                 );
             }

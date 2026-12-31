@@ -95,7 +95,7 @@ pub fn tick(conn: &Connection, user_name: &str) {
             crate::prepare_moment::run(conn, now, switches);
             match agenda::describe(conn, now) {
                 Ok(d) => publish(d),
-                Err(e) => tracing::warn!(error = %e, "agenda describe failed"),
+                Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "agenda describe failed"),
             }
             let here = Local::now();
             crate::briefing::publish(agenda::told(conn, now, switches, |at| crate::briefing::when_words(at, here)));
@@ -104,7 +104,7 @@ pub fn tick(conn: &Connection, user_name: &str) {
             crate::briefing::publish(None);
             publish(json!({ "state": if private { "paused: private mode" } else { "off: the Brain switch" } }))
         }
-        Err(e) => tracing::warn!(error = %e, "agenda tick failed"),
+        Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "agenda tick failed"),
     }
 }
 
@@ -151,7 +151,7 @@ fn note_promises(conn: &Connection, now: f64, events: &[CalEvent], people: &yant
                 crate::receipts::made_own("notes", "promise_from_note", object);
             }
         }
-        Err(e) => tracing::warn!(error = %e, "promises from notes failed"),
+        Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "promises from notes failed"),
     }
 }
 
@@ -205,7 +205,7 @@ fn read_calendar_now() -> Option<Vec<CalEvent>> {
     let events = match ServiceCalendar.list(&params) {
         Ok(e) => e,
         Err(e) => {
-            tracing::debug!(error = %e, "agenda: calendar not readable this tick");
+            tracing::debug!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "agenda: calendar not readable this tick");
             return None;
         }
     };

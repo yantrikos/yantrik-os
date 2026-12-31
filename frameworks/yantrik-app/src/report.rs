@@ -45,7 +45,7 @@ impl Reporter {
         }
         match self.write_now(&report) {
             Ok(()) => *self.last.borrow_mut() = Some(report),
-            Err(e) => tracing::warn!(path = %self.path.display(), error = %e, "the windows report was not written"),
+            Err(e) => tracing::warn!(kind = ?e.kind(), "the windows report was not written"),
         }
     }
 

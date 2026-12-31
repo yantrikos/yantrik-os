@@ -35,7 +35,7 @@ pub fn hold(legacy: Option<&Path>) -> Result<Claim, Held> {
         Some(Ok(held)) => Some(held),
         Some(Err(LockError::Held)) => return Err(Held),
         Some(Err(LockError::Io(e))) => {
-            tracing::warn!(error = %e, "the editor's lock could not be taken; it guards nothing");
+            tracing::warn!(kind = ?e.kind(), "the editor's lock could not be taken; it guards nothing");
             None
         }
     };

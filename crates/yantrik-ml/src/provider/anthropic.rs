@@ -226,7 +226,7 @@ impl AnthropicBackend {
         let url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
         let body_str = serde_json::to_string(body)?;
 
-        tracing::debug!(body_bytes = body_str.len(), url = %yantrik_shown_address::address_of(&url), "Anthropic request");
+        tracing::debug!(body_bytes = body_str.len(), "Anthropic request");
 
         let agent = self.build_agent();
         let resp = agent.post(&url)

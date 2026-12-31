@@ -207,9 +207,9 @@ fn settle(card: &Card, press: Press) {
             if let Press::Switch { auto: true, .. } = press {
                 super::auto::set(&card.harness, true);
             }
-            tracing::info!(harness = %card.harness, wait = press == Press::Wait, "the person answered the spent-quota card");
+            tracing::info!(harness = %card.harness, state = press == Press::Wait, "the person answered the spent-quota card");
         }
-        Err(why) => tracing::info!(why, "the spent-quota card was not answered"),
+        Err(why) => tracing::info!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the spent-quota card was not answered"),
     }
 }
 

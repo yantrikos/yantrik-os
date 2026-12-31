@@ -120,15 +120,15 @@ impl AppContext {
                     match slint::Image::load_from_path(path) {
                         Ok(img) => {
                             ui.set_wallpaper_image(img);
-                            tracing::info!(wallpaper = %wp, "Restored custom wallpaper");
+                            tracing::info!("Restored custom wallpaper");
                         }
                         Err(e) => {
-                            tracing::warn!(path = %wp, error = %e, "Failed to restore wallpaper image, clearing");
+                            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Failed to restore wallpaper image, clearing");
                             ui.set_wallpaper_path("".into());
                         }
                     }
                 } else {
-                    tracing::warn!(path = %wp, "Saved wallpaper file not found, clearing");
+                    tracing::warn!("Saved wallpaper file not found, clearing");
                     ui.set_wallpaper_path("".into());
                 }
             } else {
@@ -337,9 +337,8 @@ impl AppContext {
                 crate::channels::from_phone(text, context, policy.max_reply_length, asker, outbox)
             }),
             // Brain callback: record events for cross-platform memory
-            Box::new(move |sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
+            Box::new(move |_sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
                 tracing::debug!(
-                    sender = sender_name,
                     provider,
                     content_type,
                     "Chat brain: recording event"
@@ -437,8 +436,7 @@ impl AppContext {
                 reg.auto_enable_for_services(&conn, &enabled_services);
                 tracing::info!(
                     skills = reg.count(),
-                    enabled = reg.enabled_count(),
-                    dir = %skills_dir.display(),
+                    enabled_count = reg.enabled_count(),
                     "Skill Registry initialized"
                 );
                 Rc::new(RefCell::new(reg))
@@ -457,7 +455,7 @@ impl AppContext {
             let graph_path = format!("{}/.config/yantrik/entity_graph.db", home);
             match yantrik_os::EntityGraph::open(&graph_path) {
                 Ok(g) => {
-                    tracing::info!(path = %graph_path, "Entity graph initialized");
+                    tracing::info!("Entity graph initialized");
                     Arc::new(std::sync::Mutex::new(g))
                 }
                 Err(e) => {

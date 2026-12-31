@@ -70,7 +70,7 @@ pub fn check(signup: &Signup, key: &str, account_id: Option<&str>) -> Verdict {
     match request.call() {
         Ok(response) => verdict(response.status().as_u16()),
         Err(e) => {
-            tracing::info!(provider = signup.id, host = check_host(signup), kind = %error_kind(&e), "a key check could not reach its provider");
+            tracing::info!(provider = signup.id, kind = %error_kind(&e), "a key check could not reach its provider");
             Verdict::Unreachable
         }
     }

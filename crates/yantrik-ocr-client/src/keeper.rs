@@ -150,7 +150,7 @@ fn forward(out: impl Read, tx: &SyncSender<String>) {
 
 fn log(err: std::process::ChildStderr, last: &Mutex<String>, done: &Sender<()>) {
     each_line(BufReader::new(err), |line| {
-        tracing::warn!(target: "text-reader", said = %line, "the text reader said");
+        tracing::warn!(target: "text-reader", len = line.len(), "the text reader said something");
         *held(last) = line;
     });
     let _ = done.send(());

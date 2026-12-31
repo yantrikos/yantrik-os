@@ -79,8 +79,7 @@ impl AutomationStore {
 
         tracing::info!(
             automation_id = %id,
-            name = %name,
-            trigger_type = %trigger_type,
+            kind = %trigger_type,
             "Automation created"
         );
 

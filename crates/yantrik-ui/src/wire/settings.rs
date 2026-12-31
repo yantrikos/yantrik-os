@@ -587,8 +587,8 @@ fn report_for(result: &Result<(), String>, can_retry: bool) {
             });
         }
     });
-    if let Err(e) = result {
-        tracing::warn!(error=%e,"Preferences were not saved");
+    if result.is_err() {
+        tracing::warn!("Preferences were not saved");
     }
 }
 fn validate_file<T: serde::de::DeserializeOwned>(path: &str) -> Result<(), String> {
@@ -677,7 +677,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         Err(_) => settings.lock().map(|s| s.agent_mode).unwrap_or(false),
     };
     ui.set_agent_mode(agent_mode);
-    tracing::info!(agent_mode, "Shell face selected");
+    tracing::info!(mode = agent_mode, "Shell face selected");
 
     let ui_weak = ui.as_weak();
     let mode_settings = settings.clone();
@@ -719,7 +719,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             st.accent_color = next_name.to_string();
         }
         persist(&s);
-        tracing::info!(from = %current, to = next_name, "Accent color changed");
+        tracing::info!("Accent color changed");
     });
 
     // Cycle tool permission: safe → standard → sensitive → safe
@@ -738,7 +738,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             st.tool_permission = next.to_string();
         }
         persist(&s);
-        tracing::info!(from = %current, to = next, "Tool permission level changed");
+        tracing::info!("Tool permission level changed");
     });
 
     // Incognito mode toggle — intentionally NO persistence (resets on boot)
@@ -749,7 +749,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let new_val = !ui.get_settings_incognito_mode();
         ui.set_settings_incognito_mode(new_val);
         bridge.set_incognito(new_val);
-        tracing::info!(incognito = new_val, "Incognito mode toggled");
+        tracing::info!(state = new_val, "Incognito mode toggled");
     });
 
     // Do Not Disturb toggle — persists across reboots
@@ -763,7 +763,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // purpose: this row has the save-status line under it, like every other row on the
         // screen, and a click has nowhere else to put an error.
         let _ = set_dnd_mode(new_val);
-        tracing::info!(dnd = new_val, "Do Not Disturb toggled");
+        tracing::info!(state = new_val, "Do Not Disturb toggled");
     });
 
     // Plain commands without AI (#1931): off, and the direct lane is never asked.
@@ -782,7 +782,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             st.plain_commands = new_val;
             let _ = save(&st);
         }
-        tracing::info!(plain_commands = new_val, "Plain commands without AI toggled");
+        tracing::info!(state = new_val, "Plain commands without AI toggled");
     });
 
     // Answer aloud when I ask aloud (#2111): off, and nothing the person asks by voice is answered by voice. The reason it cannot
@@ -793,11 +793,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // From the setting itself and not from the row; and the row shows what the setting is afterwards, whatever came of the press
         // (a note about the voice or the sound output stands beside it and never stands in for it).
         let new_val = !crate::aloud_shell::enabled();
-        if let Err(e) = crate::aloud_shell::set_enabled(new_val) {
-            tracing::warn!(error = %e, "Answer aloud: the setting was not saved");
+        if crate::aloud_shell::set_enabled(new_val).is_err() {
+            tracing::warn!("Answer aloud: the setting was not saved");
         }
         ui.set_answer_aloud(crate::aloud_shell::enabled());
-        tracing::info!(answer_aloud = crate::aloud_shell::enabled(), "Answer aloud toggled");
+        tracing::info!(state = crate::aloud_shell::enabled(), "Answer aloud toggled");
     });
 
     // The row is shown: the sound output is asked again, and the reason it cannot speak (if it cannot) is put in the row.
@@ -826,7 +826,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let _ = save(&st);
         }
         crate::resident_host::switched(new_val);
-        tracing::info!(resident = new_val, "Resident (experimental) toggled");
+        tracing::info!(state = new_val, "Resident (experimental) toggled");
     });
 
     // Cycle auto-lock timeout: 30s → 1m → 2m → 5m → 10m → never → 30s
@@ -841,7 +841,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             st.auto_lock_secs = next;
         }
         persist(&s);
-        tracing::info!(from = current, to = next, "Auto-lock timeout changed");
+        tracing::info!("Auto-lock timeout changed");
     });
 
     // Account adapters are not implemented. Never fabricate connection or sync results.
@@ -883,7 +883,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             persist(&s);
             // The lock screen shows this wallpaper, blurred once now rather than live.
             crate::lock_wallpaper::refresh(&wp);
-            tracing::info!(wallpaper = %wp, "Wallpaper changed (preset)");
+            tracing::info!("Wallpaper changed (preset)");
             return;
         }
 
@@ -899,10 +899,10 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     }
                     persist(&s);
                     crate::lock_wallpaper::refresh(&wp);
-                    tracing::info!(wallpaper = %wp, "Wallpaper changed (custom image)");
+                    tracing::info!("Wallpaper changed (custom image)");
                 }
-                Err(e) => {
-                    tracing::warn!(path = %wp, error = %e, "Failed to load wallpaper image");
+                Err(_) => {
+                    tracing::warn!("Failed to load wallpaper image");
                     if let Ok(saved) = s.lock() {
                         ui.set_wallpaper_path(saved.wallpaper.clone().into());
                     }
@@ -910,7 +910,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 }
             }
         } else {
-            tracing::warn!(path = %wp, "Wallpaper file not found");
+            tracing::warn!("Wallpaper file not found");
             if let Ok(saved) = s.lock() {
                 ui.set_wallpaper_path(saved.wallpaper.clone().into());
             }
@@ -933,7 +933,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
         persist(&s);
         bridge.rename_user(name.clone());
-        tracing::info!(user_name = %name, "User renamed");
+        tracing::info!("User renamed");
     });
 
     // Rename companion
@@ -949,7 +949,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
         persist(&s);
         bridge.rename_companion(name.clone());
-        tracing::info!(companion_name = %name, "Companion renamed");
+        tracing::info!("Companion renamed");
     });
 
     // Skill toggles are now handled by wire/skill_store.rs

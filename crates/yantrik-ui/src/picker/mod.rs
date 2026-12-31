@@ -294,6 +294,22 @@ pub fn files_sent(ui: &slint::Weak<App>) {
     }
 }
 
+// The read error can include the entire path. Only the person gets the detail.
+fn dropped_file(path: &std::path::Path) -> Result<(), String> {
+    add_file(path).inspect_err(|_| tracing::info!("a dropped file was not handed over"))
+}
+
+#[cfg(test)]
+#[test]
+fn dropped_file_keeps_the_path_out_of_the_log() {
+    let name = "synthetic-private-drop-2174";
+    let path = std::path::Path::new("/dev/null").join(name);
+    let (result, lines) = yantrik_log_catch::logged(|| dropped_file(&path));
+    assert!(result.unwrap_err().contains(name));
+    assert!(lines.iter().any(|line| line.contains("a dropped file was not handed over")));
+    assert!(lines.iter().all(|line| !line.contains(name)));
+}
+
 /// A file into the next message. A sentence when it cannot be.
 fn add_file(path: &std::path::Path) -> Result<(), String> {
     let mut files = lock(&FILES);
@@ -306,7 +322,7 @@ fn add_file(path: &std::path::Path) -> Result<(), String> {
     if files.iter().any(|f| f.path == a.path) {
         return Ok(());
     }
-    tracing::info!(size = a.size, inline = !a.content_b64.is_empty(), "a file was handed over for the next message");
+    tracing::info!(bytes = a.size, inline = !a.content_b64.is_empty(), "a file was handed over for the next message");
     files.push(a);
     Ok(())
 }
@@ -607,8 +623,8 @@ pub fn section_for_fix(fix: &str) -> Option<i32> {
 }
 
 fn save_choices() {
-    if let Err(e) = choices::save(&choices::path(), &lock(&CHOICES)) {
-        tracing::warn!(error = %e, "the picker's choices were not saved");
+    if choices::save(&choices::path(), &lock(&CHOICES)).is_err() {
+        tracing::warn!("the picker's choices were not saved");
     }
 }
 
@@ -719,8 +735,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 WindowEvent::HoveredFileCancelled => ui.global::<PickerState>().set_drop_hover(false),
                 WindowEvent::DroppedFile(path) => {
                     ui.global::<PickerState>().set_drop_hover(false);
-                    if let Err(e) = add_file(path) {
-                        tracing::info!(error = %e, "a dropped file was not handed over");
+                    if let Err(e) = dropped_file(path) {
+                        crate::streaming::say(&ui.as_weak(), None, "desktop", &format!("That file was not handed over: {e}"));
                     }
                     ui.set_lens_open(true);
                     render(&ui, &b);

@@ -49,14 +49,14 @@ impl CandleLLM {
         // - Metal: NOT supported for quantized GGUF (missing rms-norm kernel in candle 0.9)
         // - CPU + Accelerate: fallback on macOS (uses vecLib BLAS)
         #[cfg(feature = "cuda")]
-        let device = Device::new_cuda(0).unwrap_or_else(|e| {
-            tracing::warn!("CUDA unavailable ({e}), falling back to CPU");
+        let device = Device::new_cuda(0).unwrap_or_else(|_| {
+            tracing::warn!("CUDA unavailable, falling back to CPU");
             Device::Cpu
         });
         #[cfg(not(feature = "cuda"))]
         let device = Device::Cpu;
 
-        tracing::info!(device = ?device, "LLM device selected");
+        tracing::info!(kind = ?device, "LLM device selected");
 
         // Load GGUF model
         let mut file = std::fs::File::open(gguf_path)
@@ -65,8 +65,7 @@ impl CandleLLM {
             .context("reading GGUF content")?;
 
         tracing::info!(
-            gguf_path = %gguf_path.display(),
-            tensors = ct.tensor_infos.len(),
+            tensor_count = ct.tensor_infos.len(),
             "Loading quantized model"
         );
 
@@ -80,9 +79,9 @@ impl CandleLLM {
         let tokens = Qwen2Tokens::from_tokenizer(&tokenizer);
 
         tracing::info!(
-            im_start = tokens.im_start,
-            im_end = tokens.im_end,
-            eos = tokens.eos,
+            im_start_id = tokens.im_start,
+            im_end_id = tokens.im_end,
+            eos_id = tokens.eos,
             "CandleLLM loaded"
         );
 
@@ -346,7 +345,7 @@ impl CandleLLM {
         let prompt_tokens: Vec<u32> = encoding.get_ids().to_vec();
         let prompt_len = prompt_tokens.len();
 
-        tracing::info!(prompt_tokens = prompt_len, max_tokens = config.max_tokens, "Starting generation");
+        tracing::info!(prompt_count = prompt_len, max_count = config.max_tokens, "Starting generation");
 
         if prompt_len == 0 {
             anyhow::bail!("empty prompt after tokenization");

@@ -61,15 +61,14 @@ pub(crate) fn settle(
 ) {
     match on_desktop(app_id, program, open) {
         OnDesktop::Focus(open) => {
-            let title = &open.title;
             if raise(&open) {
                 tracing::info!(
-                    app = app_id, window = %title,
+                    app = app_id,
                     "Already open: brought forward, not launched again"
                 );
             } else {
                 tracing::warn!(
-                    app = app_id, window = %title,
+                    app = app_id,
                     "Already open, and could not be brought forward; not launched again"
                 );
             }
@@ -106,8 +105,8 @@ pub(crate) fn focus_or_start(app_id: &str, program: Option<&str>, start: impl Fn
             start,
         )
     });
-    if let Err(e) = spawned {
-        tracing::error!(error = %e, "Could not start a thread to open the app");
+    if spawned.is_err() {
+        tracing::error!("Could not start a thread to open the app");
     }
 }
 

@@ -858,7 +858,7 @@ impl ControlRpc {
                 let private = privacy::is_private();
                 let to = ReplyTo { pid: who.map(|c| c.pid), surface: &self.app_id };
                 let hold = Hold::for_caller(private, to);
-                tracing::info!(id = %action_id, caller_pid = who.map(|c| c.pid).unwrap_or(0), "app.press");
+                tracing::info!(id = %action_id, pid = who.map(|c| c.pid).unwrap_or(0), "app.press");
                 on_ui_thread(who, move |reg| {
                     let _agent = AgentTokenScope::enter(agent_token);
                     reg.press_in(&action, &args, expect_revision.as_deref(), &action_id, &authority, hold)
@@ -1082,16 +1082,15 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize, off_window: Arc<
                     .build()
                 {
                     Ok(rt) => rt,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "No runtime; app is not describable");
+                    Err(_) => {
+                        tracing::warn!("No runtime; app is not describable");
                         return;
                     }
                 };
                 runtime.block_on(async {
                     let address = RpcServer::default_address(&service_id);
                     tracing::info!(
-                        address = %address,
-                        actions = action_count,
+                        action_count,
                         "Control surface listening (app.describe / app.act)"
                     );
                     made::at_start(&app_id);
@@ -1100,7 +1099,7 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize, off_window: Arc<
                         .serve(handler)
                         .await
                     {
-                        tracing::warn!(error = %e, "Control surface stopped");
+                        tracing::warn!(kind = ?e.kind(), "Control surface stopped");
                         if mind_window && e.kind() == std::io::ErrorKind::AddrInUse {
                             // The start fails, and the shell tells the Mind (#1742, round 9).
                             std::process::exit(1);
@@ -1191,8 +1190,9 @@ fn link_other_names(app_id: &str) {
         return;
     }
     let dir = yantrik_ipc_transport::server::socket_dir();
-    for name in link_names(&dir, app_id, others) {
-        tracing::info!(name = %name, app = app_id, "Control surface also answers to this name");
+    let alias_count = link_names(&dir, app_id, others).len();
+    if alias_count > 0 {
+        tracing::info!(alias_count, app = app_id, "Control surface has other names");
     }
 }
 
@@ -1229,9 +1229,8 @@ fn link_names(dir: &std::path::Path, app_id: &str, others: &[&str]) -> Vec<Strin
         match std::os::unix::fs::symlink(&target, &link) {
             Ok(()) => linked.push((*name).to_string()),
             Err(e) => tracing::warn!(
-                name = *name,
                 app = app_id,
-                error = %e,
+                kind = ?e.kind(),
                 "Could not link one of this app's other names; callers holding it cannot reach it"
             ),
         }

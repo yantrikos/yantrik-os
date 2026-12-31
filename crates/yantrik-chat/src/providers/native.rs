@@ -245,16 +245,16 @@ fn acceptor_loop(
                 // Check max clients
                 let count = sessions.lock().map(|s| s.len()).unwrap_or(0);
                 if count >= max_clients {
-                    tracing::warn!(addr = %addr, max = max_clients, "Native: max clients reached, rejecting");
+                    tracing::warn!(max_count = max_clients, "Native: max clients reached, rejecting");
                     drop(stream);
                     continue;
                 }
 
-                tracing::info!(addr = %addr, "Native: new connection");
+                tracing::info!("Native: new connection");
 
                 // Set blocking mode for the accepted connection
-                if let Err(e) = stream.set_nonblocking(false) {
-                    tracing::error!(error = %e, "Failed to set blocking mode");
+                if stream.set_nonblocking(false).is_err() {
+                    tracing::error!("Failed to set blocking mode");
                     continue;
                 }
 
@@ -276,8 +276,8 @@ fn acceptor_loop(
                 // No pending connection — sleep briefly
                 thread::sleep(Duration::from_millis(100));
             }
-            Err(e) => {
-                tracing::error!(error = %e, "Native accept error");
+            Err(_) => {
+                tracing::error!("Native accept error");
                 thread::sleep(Duration::from_secs(1));
             }
         }
@@ -296,8 +296,8 @@ fn session_loop(
     // both reading (session thread) and writing (send_to_session).
     let ws = match accept(stream) {
         Ok(ws) => Arc::new(Mutex::new(ws)),
-        Err(e) => {
-            tracing::error!(error = %e, "Native WS handshake failed");
+        Err(_) => {
+            tracing::error!("Native WS handshake failed");
             return;
         }
     };
@@ -324,9 +324,8 @@ fn session_loop(
     }
 
     tracing::info!(
-        session = %session_id,
+        session_id = %session_id,
         client_id = %client_id,
-        client_name = %client_name,
         "Native: session authenticated"
     );
 
@@ -350,7 +349,7 @@ fn session_loop(
                 continue;
             }
             Ok(WsMessage::Close(_)) => {
-                tracing::info!(session = %session_id, "Native: client disconnected");
+                tracing::info!(session_id = %session_id, "Native: client disconnected");
                 break;
             }
             Ok(_) => continue,
@@ -363,8 +362,8 @@ fn session_loop(
                 if !alive { break; }
                 continue;
             }
-            Err(e) => {
-                tracing::warn!(session = %session_id, error = %e, "Native: WS read error");
+            Err(_) => {
+                tracing::warn!(session_id = %session_id, "Native: WS read error");
                 break;
             }
         };
@@ -372,8 +371,8 @@ fn session_loop(
         // Parse client message
         let client_msg: ClientMessage = match serde_json::from_str(&msg) {
             Ok(m) => m,
-            Err(e) => {
-                tracing::debug!(error = %e, raw = %msg, "Native: invalid client message");
+            Err(_) => {
+                tracing::debug!(len = msg.len(), "Native: invalid client message");
                 continue;
             }
         };
@@ -432,7 +431,7 @@ fn session_loop(
                     // Decode base64 to raw bytes
                     match base64_decode(&data) {
                         Ok(bytes) => acc.chunks.push(bytes),
-                        Err(e) => tracing::warn!(error = %e, "Native: bad base64 audio chunk"),
+                        Err(_) => tracing::warn!("Native: bad base64 audio chunk"),
                     }
                 }
             }
@@ -481,8 +480,8 @@ fn session_loop(
                                 break;
                             }
                         }
-                        Err(e) => {
-                            tracing::error!(error = %e, "Native: voice processing failed");
+                        Err(_) => {
+                            tracing::error!("Native: voice processing failed");
                             let _ = send_to_session(&ws_write, &ServerMessage::Text {
                                 id: format!("err_{}", chrono::Utc::now().timestamp_millis()),
                                 text: "Sorry, I couldn't understand the audio.".into(),
@@ -513,7 +512,7 @@ fn session_loop(
     if let Ok(mut map) = sessions.lock() {
         map.remove(&session_id_clone);
     }
-    tracing::info!(session = %session_id_clone, "Native: session ended");
+    tracing::info!(session_id = %session_id_clone, "Native: session ended");
 }
 
 // ── Auth handshake ──────────────────────────────────────────────────────────

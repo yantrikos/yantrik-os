@@ -80,8 +80,8 @@ fn load_brain_state(conn: &rusqlite::Connection) -> BrainState {
 fn save_brain_state(conn: &rusqlite::Connection, state: &BrainState) {
     let json = match serde_json::to_string(state) {
         Ok(j) => j,
-        Err(e) => {
-            tracing::warn!("Failed to serialize BrainState: {e}");
+        Err(_e) => {
+            tracing::warn!("Failed to serialize BrainState");
             return;
         }
     };
@@ -217,7 +217,7 @@ pub fn run_brain_loop(service: &CompanionService) -> BrainLoopResult {
     // 9. If brain had no candidates and info hunger is high, mark data event as stale
     if tick_result.should_fetch_external {
         tracing::info!(
-            hunger = tick_result.drives_snapshot.information_hunger,
+            score = tick_result.drives_snapshot.information_hunger,
             "Brain is information-hungry — external fetch recommended"
         );
     }
@@ -230,7 +230,7 @@ pub fn run_brain_loop(service: &CompanionService) -> BrainLoopResult {
         let report = brain_consolidation::run_consolidation(conn, now);
         if report.expectations_pruned > 0 || report.baselines_pruned > 0 {
             tracing::info!(
-                pruned = report.expectations_pruned + report.baselines_pruned,
+                pruned_count = report.expectations_pruned + report.baselines_pruned,
                 "Brain nightly consolidation"
             );
         }
@@ -238,14 +238,11 @@ pub fn run_brain_loop(service: &CompanionService) -> BrainLoopResult {
 
     // 11. Log brain diagnostics
     tracing::debug!(
-        tick = brain_state.tick_count,
+        tick_count = brain_state.tick_count,
         emitted = tick_result.emitted.len(),
-        suppressed = tick_result.suppressed_count,
-        threshold = format!("{:.2}", brain_state.drives.surfacing_threshold()),
-        info_hunger = format!("{:.2}", tick_result.drives_snapshot.information_hunger),
-        tension = format!("{:.2}", tick_result.drives_snapshot.tension_pressure),
-        usefulness = format!("{:.2}", tick_result.drives_snapshot.usefulness_pressure),
-        next_tick = format!("{:.0}s", tick_result.next_tick_secs),
+        suppressed_count = tick_result.suppressed_count,
+        score = format!("{:.2}", brain_state.drives.surfacing_threshold()),
+        next_tick_secs = format!("{:.0}", tick_result.next_tick_secs),
         "Brain tick complete"
     );
 
@@ -557,7 +554,7 @@ pub fn seed_from_existing_data(conn: &rusqlite::Connection) {
     }
 
     if seeded > 0 {
-        tracing::info!(seeded, "Brain seeded entity expectations from existing data");
+        tracing::info!(seeded_count = seeded, "Brain seeded entity expectations from existing data");
     }
 }
 

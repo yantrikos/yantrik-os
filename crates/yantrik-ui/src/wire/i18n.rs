@@ -168,5 +168,5 @@ pub fn push_translations(ui: &App, i18n: &I18n) {
     tr.set_packages_remove(i18n.tr("packages.remove").into());
     tr.set_packages_search(i18n.tr("packages.search").into());
 
-    tracing::info!(locale = %i18n.locale(), "Translations pushed to Slint UI");
+    tracing::info!("Translations pushed to Slint UI");
 }

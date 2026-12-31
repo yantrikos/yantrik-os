@@ -177,13 +177,13 @@ impl CallLog {
 
     pub fn record(&self, call: Call) {
         tracing::info!(
-            harness = %call.harness, account = %call.account, model = %call.model, status = call.status,
-            outcome = %call.outcome, prompt_tokens = call.prompt_tokens, cached_tokens = call.cached_tokens, dropped_thinking = call.dropped_thinking, completion_tokens = call.completion_tokens,
-            ms = call.ms, waited_ms = call.waited_ms, shrunk_results = call.shrunk.map_or(0, |s| s.results), shrunk_bytes = call.shrunk.map_or(0, |s| s.bytes), asked = call.asked.as_deref().unwrap_or(""), class = call.class.as_deref().unwrap_or(""), "gateway call"
+            harness = %call.harness, model = %call.model, status = call.status,
+            outcome = %call.outcome, prompt_count = call.prompt_tokens, cached_count = call.cached_tokens, dropped_thinking_count = call.dropped_thinking, completion_count = call.completion_tokens,
+            ms = call.ms, waited_ms = call.waited_ms, shrunk_results_count = call.shrunk.map_or(0, |s| s.results), shrunk_bytes = call.shrunk.map_or(0, |s| s.bytes), asked_kind = call.asked.as_deref().unwrap_or(""), class_kind = call.class.as_deref().unwrap_or(""), "gateway call"
         );
         if let Some(path) = &self.path {
-            if let Err(e) = append(path, &call) {
-                tracing::warn!(error = %e, "the gateway's call log was not written");
+            if append(path, &call).is_err() {
+                tracing::warn!("the gateway's call log was not written");
             }
         }
         let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());

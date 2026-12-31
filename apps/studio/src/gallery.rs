@@ -93,8 +93,8 @@ impl Sidecar {
         let text = std::fs::read_to_string(Self::path_for(image)).ok()?;
         match serde_json::from_str::<Sidecar>(&text) {
             Ok(sidecar) => Some(sidecar),
-            Err(e) => {
-                tracing::warn!("{} is not a sidecar this version can read ({e})", image.display());
+            Err(_e) => {
+                tracing::warn!("a sidecar is not one this version can read");
                 None
             }
         }

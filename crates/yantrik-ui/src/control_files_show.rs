@@ -158,7 +158,7 @@ pub(crate) fn launch(approved: &Approved, whole: &Whole, home: &Path) -> Result<
         _ => None,
     };
     crate::turn_source::note_shown(approved.attached.as_ref());
-    tracing::info!(file = %whole.name, "{}", approved.opened.receipt);
+    tracing::info!("a file was shown to the person");
     crate::mind_view::as_persons_launch(|| match &url {
         Some(url) => crate::wire::open_with::open_in_browser(url),
         None => crate::wire::open_with::launch(&approved.action, &whole.name, &whole.full, None),

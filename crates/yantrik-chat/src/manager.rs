@@ -151,8 +151,8 @@ fn provider_loop(
                 backoff = Duration::from_secs(1);
                 consecutive_errors = 0;
             }
-            Err(e) => {
-                tracing::error!(provider = id, error = %e, "Connection failed, retrying");
+            Err(_) => {
+                tracing::error!(provider = id, "Connection failed, retrying");
                 update_health(id, ProviderHealth::Error, statuses, router_tx);
                 increment_errors(id, statuses);
                 thread::sleep(backoff);
@@ -177,11 +177,11 @@ fn provider_loop(
                     }
                 }
                 Err(ChatError::RateLimited(secs)) => {
-                    tracing::warn!(provider = id, secs, "Rate limited");
+                    tracing::warn!(provider = id, wait_secs = secs, "Rate limited");
                     thread::sleep(Duration::from_secs(secs));
                 }
-                Err(ChatError::Network(msg)) => {
-                    tracing::warn!(provider = id, error = msg, "Network error, reconnecting");
+                Err(ChatError::Network(_)) => {
+                    tracing::warn!(provider = id, "Network error, reconnecting");
                     consecutive_errors += 1;
                     increment_errors(id, statuses);
                     if consecutive_errors > 10 {
@@ -189,8 +189,8 @@ fn provider_loop(
                     }
                     break; // Break inner loop → reconnect
                 }
-                Err(e) => {
-                    tracing::error!(provider = id, error = %e, "Poll error");
+                Err(_) => {
+                    tracing::error!(provider = id, "Poll error");
                     consecutive_errors += 1;
                     increment_errors(id, statuses);
                     if consecutive_errors > 5 {

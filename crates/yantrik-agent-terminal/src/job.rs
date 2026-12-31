@@ -542,7 +542,7 @@ fn worker(
                     job.changed.notify_all();
                 }
                 job.waiting.store(false, Ordering::Release);
-                tracing::info!(agent = %job.agent, job = %job.id, ?end, "agent command ended");
+                tracing::info!(agent = %job.agent, job = %job.id, "agent command ended");
                 let sinks = shared.on_finish.read().unwrap_or_else(|e| e.into_inner()).clone();
                 if !sinks.is_empty() {
                     let answer = job.answer(&limits);
@@ -571,7 +571,7 @@ fn worker(
             if last_disk.is_none_or(|t| t.elapsed() >= crate::sealed_disk::EVERY) {
                 last_disk = Some(Instant::now());
                 if let Some(why) = crate::sealed_disk::verdict(&s.workshop, &s.caps) {
-                    tracing::warn!(agent = %job.agent, job = %job.id, "sealed command stopped: {why}");
+                    tracing::warn!(agent = %job.agent, job = %job.id, "sealed command stopped");
                     job.feed(format!("\r\n[stopped by the desktop: {why}]\r\n").as_bytes(), &shared);
                     job.terminate();
                 }

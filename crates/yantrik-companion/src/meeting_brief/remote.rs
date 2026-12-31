@@ -200,7 +200,7 @@ fn read_calendar(shared: &Mutex<Snapshot>, calendar_in: &Condvar, calendar: &dyn
             shared.lock().unwrap_or_else(|e| e.into_inner()).events = Some((events, asked));
             calendar_in.notify_all();
         }
-        Err(why) => tracing::debug!(error = %why, "meeting brief: the calendar did not answer"),
+        Err(_why) => tracing::debug!("meeting brief: the calendar did not answer"),
     }
 }
 
@@ -219,7 +219,7 @@ fn refresh(shared: &Mutex<Snapshot>, backends: &Backends, request: Request) {
             Ok(hits) => {
                 snap.notes.insert(query, (hits, Instant::now()));
             }
-            Err(why) => tracing::debug!(error = %why, "meeting brief: a notes search did not answer"),
+            Err(_why) => tracing::debug!("meeting brief: a notes search did not answer"),
         }
     }
     snap.notes.retain(|_, (_, at)| at.elapsed() < FRESH);
@@ -239,7 +239,7 @@ fn walk(shared: &Mutex<Snapshot>, files: &dyn FileSource, wanted: Vec<Vec<String
             Ok(rows) => {
                 snap.files.insert(key, (rows, Instant::now()));
             }
-            Err(why) => tracing::debug!(error = %why, "meeting brief: a file search did not answer"),
+            Err(_why) => tracing::debug!("meeting brief: a file search did not answer"),
         }
     }
     snap.files.retain(|_, (_, at)| at.elapsed() < FRESH);
@@ -261,8 +261,8 @@ fn serve<T: Send + 'static>(name: &str, requests: Receiver<T>, work: impl Fn(T) 
             }
         }
     });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "meeting brief: could not start its {name} thread");
+    if let Err(_e) = spawned {
+        tracing::warn!(kind = name, "meeting brief: could not start a service thread");
     }
 }
 

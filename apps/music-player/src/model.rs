@@ -216,8 +216,8 @@ impl Model {
         let inbox = self.inbox.clone();
         let forward: Forward = Arc::new(move |player, event| {
             if let Some(Inbox(post)) = &inbox {
-                if let Err(e) = post.post(Inbound::Command(crate::Command::Mpv { player, event })) {
-                    tracing::debug!(?e, "a report from the player was not taken");
+                if let Err(_e) = post.post(Inbound::Command(crate::Command::Mpv { player, event })) {
+                    tracing::debug!("a report from the player was not taken");
                 }
             }
         });

@@ -355,10 +355,10 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
 
     /// A listing that did not work leaves the model as stale as it was, and a reader should be
     /// able to see that (#1257 review, L7): it is counted, and said once per run of failures.
-    fn listing_did_not_work(&mut self, why: &str) {
+    fn listing_did_not_work(&mut self, _why: &str) {
         self.sight.count_failed_listing();
         if !self.listing_failed {
-            tracing::warn!(why, "Could not list the windows; the model keeps what it had, and will try again");
+            tracing::warn!("Could not list the windows; the model keeps what it had, and will try again");
         }
         self.listing_failed = true;
         // The model is as stale as it was, and a complete one is not any more.
@@ -395,7 +395,7 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             self.registry = owner;
         }
         let registered = register(self.runtime, self.questions);
-        tracing::info!(events = registered, "The accessibility registry restarted; registered again");
+        tracing::info!(count = registered, "The accessibility registry restarted; registered again");
         self.apply(Fact::Gap);
         self.relists.want();
     }
@@ -508,8 +508,8 @@ pub fn register(runtime: &tokio::runtime::Runtime, questions: &impl Questions) -
     for event in EVENTS {
         match within(runtime, CALL_LIMIT, questions.register(event)) {
             Some(Ok(())) => registered += 1,
-            Some(Err(e)) => tracing::warn!(event, error = %e, "The registry refused an event"),
-            None => tracing::warn!(event, "The registry did not answer in time"),
+            Some(Err(_e)) => tracing::warn!(kind = event, "The registry refused an event"),
+            None => tracing::warn!(kind = event, "The registry did not answer in time"),
         }
     }
     registered

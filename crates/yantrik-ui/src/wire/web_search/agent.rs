@@ -125,7 +125,7 @@ pub fn set_from_agent(service: &str, url: &str, ui: &App) -> Result<String, Stri
                     let Some(ui) = ui.upgrade() else { return };
                     let g = ui.global::<WebSearchState>();
                     if !probe.ok {
-                        tracing::info!(summary = %probe.summary, "an agent's web search address was not saved");
+                        tracing::info!(len = probe.summary.chars().count(), "an agent's web search address was not saved");
                         g.set_save_error(format!("Not saved (asked by an agent): {}", probe.summary).into());
                         return;
                     }

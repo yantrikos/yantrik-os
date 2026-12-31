@@ -11,7 +11,7 @@ use std::time::Duration;
 use yantrik_app::timers::TimerId;
 use yantrik_ipc_contracts::email::WAITING_FOR_VAULT;
 
-use super::{clear_notice, say};
+use super::{clear_notice, say, say_failed};
 use crate::backend::{calls, look::{self, Loaded}};
 use crate::command::{Command, Listing, Look, Work};
 use crate::describe::counts_json;
@@ -123,7 +123,7 @@ fn show_mailbox(m: &mut Model, why: Look, folder: &str, loaded: Loaded, fx: &mut
     match (&loaded.state, &loaded.mailbox_error) {
         (MailState::Ready { .. }, Some(e)) => {
             m.sync_status = "Mailbox did not open".into();
-            say(m, fx, format!("The account is configured and the mailbox did not open: {e}"));
+            say_failed(m, fx, &e.to_string(), format!("The account is configured and the mailbox did not open: {e}"));
         }
         (MailState::Ready { .. }, None) => {
             m.sync_status = "Synced".into();
@@ -281,7 +281,7 @@ pub fn listed(m: &mut Model, why: Listing, folder: String, outcome: Result<Vec<E
         }
         Err(e) => {
             m.sync_status = "Mailbox did not open".into();
-            say(m, fx, format!("Could not open {folder}: {e}"));
+            say_failed(m, fx, &e.to_string(), format!("Could not open {folder}: {e}"));
             fx.settle(Err(Refused::new("not_listed", e)));
         }
     }
@@ -373,7 +373,7 @@ pub fn searched(m: &mut Model, query: &str, outcome: Result<Vec<EmailSummary>, S
         }
         Err(e) => {
             let text = format!("Could not search for \u{201c}{query}\u{201d}: {e}");
-            say(m, fx, text.clone());
+            say_failed(m, fx, &e.to_string(), text.clone());
             fx.settle(Err(Refused::new("not_searched", text)));
         }
     }

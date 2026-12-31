@@ -403,10 +403,10 @@ fn pass(vault: &dyn KeyVault, store: &Mutex<ProviderStore>, save: &SaveFile, whe
     let report = migrate_with(vault, store, &mut |s: &mut ProviderStore| save(s));
     if report != Migration::default() {
         tracing::info!(
-            moved = report.moved,
-            waiting_for_the_vault = report.waiting,
-            failed = report.failed,
-            when,
+            moved_count = report.moved,
+            waiting_count = report.waiting,
+            failed_count = report.failed,
+            when_id = when,
             "Saved providers' keys moved into the credential vault"
         );
     }

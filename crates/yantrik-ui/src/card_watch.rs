@@ -269,7 +269,7 @@ fn raise(title: &str) {
                 }
                 tracing::info!("brought the shell back in front of a window that covered a waiting card");
             }
-            Err(why) => tracing::warn!(%why, "a card is waiting behind another window and the shell could not come back in front"),
+            Err(why) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a card is waiting behind another window and the shell could not come back in front"),
         }
     });
 }

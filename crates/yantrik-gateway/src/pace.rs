@@ -235,7 +235,7 @@ impl Gateway {
         let mut left = None;
         loop {
             let pace = self.holds.take(key, call.rid, need, per_minute, steady);
-            tracing::info!(account = %target.account, wait_ms = pace.wait.as_millis() as u64, left = ?pace.left, decided = pace.decided.as_str(), "a call's wait for room in the minute");
+            tracing::info!(wait_ms = pace.wait.as_millis() as u64, left_count = ?pace.left, decided_kind = pace.decided.as_str(), "a call's wait for room in the minute");
             // What was left when the call came, and the reckoning that let it go.
             if waited.is_zero() {
                 left = pace.left;
@@ -287,7 +287,7 @@ impl Gateway {
             // Refused by a little, and told when: that is no reason to doubt it. Refused again after that wait is
             // ([`Self::wait_out_429`]), and so is a refusal that names none.
             429 if reply.retry_after.is_none() && call.paced.as_ref().is_some_and(|p| p.decided == Decided::Account.as_str()) => {
-                tracing::info!(account = %target.account, "the account refused a call its own count had room for; its count is not believed for five minutes");
+                tracing::info!("the account refused a call its own count had room for; its count is not believed for five minutes");
                 self.holds.doubt(&key);
             }
             429 => self.holds.unsay(&key),

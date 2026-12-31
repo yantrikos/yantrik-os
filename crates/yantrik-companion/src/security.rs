@@ -85,7 +85,7 @@ impl SecurityGuard {
         let count = learned_patterns.len();
         if count > 0 {
             tracing::info!(
-                patterns = count,
+                pattern_count = count,
                 "SecurityGuard loaded learned patterns from memory"
             );
         }
@@ -237,7 +237,7 @@ impl SecurityGuard {
         if self.learned_patterns.contains(&phrase) || self.learned_patterns.len() >= 100 {
             return;
         }
-        tracing::info!(pattern = phrase, "SecurityGuard learned new attack pattern");
+        tracing::info!(len = phrase.len(), "SecurityGuard learned new attack pattern");
         self.learned_patterns.push(phrase.clone());
 
         // Persist to DB as a security memory
@@ -291,11 +291,10 @@ impl SecurityGuard {
         );
 
         tracing::warn!(
-            event_type = event.event_type.as_str(),
-            source = event.source,
-            session_attacks = self.session_attack_count,
-            sensitivity = self.sensitivity,
-            threat_level = self.threat_level(),
+            kind = event.event_type.as_str(),
+            session_attack_count = self.session_attack_count,
+            score = self.sensitivity,
+            level = self.threat_level(),
             "Security event recorded"
         );
     }

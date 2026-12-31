@@ -138,8 +138,8 @@ Write an updated diary entry (150-200 words, first person). This is your interna
                     );
                 }
             }
-            Err(e) => {
-                tracing::debug!("Narrative update failed: {e}");
+            Err(_e) => {
+                tracing::debug!("Narrative update failed");
             }
         }
     }

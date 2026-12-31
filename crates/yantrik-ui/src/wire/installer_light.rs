@@ -127,8 +127,8 @@ pub(super) fn start(ui: &App, name: &str) -> Writing {
     let spawned = std::thread::Builder::new().name("yos-install-light".into()).spawn(move || run(weak, &name, (w, h), reduced, &mine, &theirs, id));
     match spawned {
         Ok(_) => watch(ui, id, &writing, &shared),
-        Err(e) => {
-            tracing::warn!(error = %e, "Installer: the light could not start; the plain progress is shown");
+        Err(_) => {
+            tracing::warn!("Installer: the light could not start; the plain progress is shown");
             writing.quit.store(true, Ordering::Relaxed);
         }
     }

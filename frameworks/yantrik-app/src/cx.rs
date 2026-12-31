@@ -385,7 +385,8 @@ impl<A: App> Core<A> {
         if !self.pending.borrow().is_empty() && !self.continue_posted.replace(true) {
             tracing::warn!(
                 app = self.id,
-                "{PENDING_PER_DRAIN} queued commands applied in one wake; the rest wait for the next"
+                count = PENDING_PER_DRAIN,
+                "queued commands applied in one wake; the rest wait for the next"
             );
             if self.post.post_control(Inbound::Continue(Continuation(()))).is_err() {
                 self.continue_posted.set(false);
@@ -417,7 +418,7 @@ impl<A: App> Core<A> {
             }
             Err(refused) => {
                 // Nothing it asked for runs; the sentence is the person's and the Mind's.
-                tracing::warn!(app = self.id, kind = refused.kind, "{}", refused.sentence);
+                tracing::warn!(app = self.id, kind = refused.kind, "a command was refused");
                 if refused.is_internal() {
                     problems::record_failure(self.id, refused.kind, &refused.sentence);
                 }
@@ -463,7 +464,7 @@ impl<A: App> Core<A> {
                 }
                 Request::StopTimer(id) => self.timers.borrow_mut().stop(id),
                 Request::Report { what, error } => {
-                    tracing::error!(app = self.id, what, error, "a failure the app survived");
+                    tracing::error!(app = self.id, kind = what, len = error.len(), "a failure the app survived");
                     problems::record_failure(self.id, what, &error);
                 }
                 Request::Settle(result) => {
@@ -597,7 +598,7 @@ impl<A: App> Core<A> {
 
     /// A refusal raised before a command existed (a converter in `try_cmd1` could not make one).
     fn refuse(&self, refused: Refused) {
-        tracing::warn!(app = self.id, kind = refused.kind, "{}", refused.sentence);
+        tracing::warn!(app = self.id, kind = refused.kind, "a command was refused");
         *self.last_refusal.borrow_mut() = Some(refused);
     }
 }

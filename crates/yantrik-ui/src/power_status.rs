@@ -137,7 +137,7 @@ pub(crate) fn wire(ui: &App) {
         std::thread::spawn(move || {
             let answer = yantrik_os::power_profile::set(&profile);
             if let Err(why) = &answer {
-                tracing::warn!(%profile, %why, "Power profile not changed");
+                tracing::warn!(profile_kind = %profile, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "Power profile not changed");
             }
             // On failure, show what is really in effect, so a refused choice does not stay lit.
             let now = answer.ok().or_else(yantrik_os::power_profile::read);

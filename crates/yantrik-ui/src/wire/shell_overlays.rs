@@ -381,8 +381,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // is in front of it: from Notes the bar's power button "worked" and showed nothing,
         // like the launcher before it (#219). A Wayland client cannot raise itself, so it asks;
         // when the compositor will not, say so where a panel that never appeared can be traced.
-        if let Err(why) = crate::windows::raise_shell() {
-            tracing::warn!(%kind, %why, "A panel opened, but the shell could not be brought in front of the window over it");
+        if crate::windows::raise_shell().is_err() {
+            tracing::warn!(%kind, "A panel opened, but the shell could not be brought in front of the window over it");
         }
         if kind == "clipboard" {
             if let Some(ui) = weak.upgrade() {

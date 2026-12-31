@@ -76,7 +76,7 @@ impl ToolTraces {
 
         tracing::debug!(
             trace_id,
-            goal,
+            goal_len = goal.len(),
             steps = chain_summary.len(),
             outcome,
             "Recorded tool trace"

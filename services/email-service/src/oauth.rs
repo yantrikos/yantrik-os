@@ -141,7 +141,7 @@ impl Flows {
             }
         });
 
-        tracing::info!(port, flow = %flow_id, "Google sign-in started; waiting for the browser");
+        tracing::info!(port, flow_id = %flow_id, "Google sign-in started; waiting for the browser");
         Ok(OAuthBeginResult {
             flow_id,
             auth_url,

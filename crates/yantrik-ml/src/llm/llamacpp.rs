@@ -69,10 +69,9 @@ impl LlamaCppLLM {
             .with_n_gpu_layers(n_gpu_layers);
 
         tracing::info!(
-            gguf_path = %gguf_path.display(),
-            n_gpu_layers,
-            context_size,
-            gpu_offload = backend.supports_gpu_offload(),
+            gpu_layers_count = n_gpu_layers,
+            context_count = context_size,
+            kind = backend.supports_gpu_offload(),
             "Loading GGUF model via llama.cpp"
         );
 
@@ -80,8 +79,8 @@ impl LlamaCppLLM {
             .map_err(|e| anyhow::anyhow!("loading GGUF model: {e}"))?;
 
         tracing::info!(
-            vocab_size = model.n_vocab(),
-            n_embd = model.n_embd(),
+            vocab_count = model.n_vocab(),
+            embd_count = model.n_embd(),
             "LlamaCppLLM loaded"
         );
 

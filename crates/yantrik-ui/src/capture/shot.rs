@@ -123,7 +123,7 @@ pub fn take(shot: Shot) -> Result<Taken, String> {
                     tracing::warn!(error = %e, "The screenshot was saved but not copied to the clipboard");
                 }
             }
-            tracing::info!(path = %path.display(), by = %shot.who.words(), display = shot.display.name(), "Screenshot saved");
+            tracing::info!(by = %shot.who.words(), display = shot.display.name(), "Screenshot saved");
             Ok(Taken::Saved(path))
         }
     }

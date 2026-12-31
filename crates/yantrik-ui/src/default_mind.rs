@@ -485,8 +485,8 @@ impl Machine for Here {
     }
     fn install(&self) -> Result<(), String> {
         let id = self.which();
-        crate::wire::harness::install(id).map(|command| {
-            tracing::info!(harness = id, command = %command, "setting up the default mind");
+        crate::wire::harness::install(id).map(|_command| {
+            tracing::info!(harness = id, "setting up the default mind");
         })
     }
     fn refuse(&self, why: &str) {
@@ -562,7 +562,7 @@ pub fn start(when: When) {
             std::thread::sleep(WAIT_FOR_SENTENCE);
             outcome = begin(&here, when);
         }
-        tracing::info!(harness = here.which(), ?when, ?outcome, "default mind");
+        tracing::info!(harness = here.which(), when_kind = ?when, ?outcome, "default mind");
         // A Mind that is set up but not yet on the person's model gets it; then it is looked at, and
         // its row says why not until it can answer (later changes ask again: `settle`).
         if which() == MIND {

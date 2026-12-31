@@ -87,7 +87,7 @@ pub fn load(conn: &rusqlite::Connection) {
     *BOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(book);
     if let Some(days) = std::env::var(SHIFT_ENV).ok().and_then(|v| parse_shift(&v)) {
         SHIFT_DAYS.store(days, Ordering::Relaxed);
-        tracing::info!(days, "the question book's calendar is shifted for a test walk");
+        tracing::info!(day_count = days, "the question book's calendar is shifted for a test walk");
     }
 }
 
@@ -112,7 +112,7 @@ pub fn refresh_shift() {
     let path = std::path::Path::new(&dir).join(SHIFT_FILE);
     if let Some(days) = std::fs::read_to_string(path).ok().and_then(|t| parse_shift(&t)) {
         if SHIFT_DAYS.swap(days, Ordering::Relaxed) != days {
-            tracing::info!(days, "the question book's calendar was shifted for a test walk");
+            tracing::info!(day_count = days, "the question book's calendar was shifted for a test walk");
         }
     }
 }
@@ -205,7 +205,7 @@ pub fn reconcile(live_card_ids: &[String]) {
     }
     let gone = peek(|b| b.questions.iter().find(|q| b.is_showing(&q.card_id()) && !live_card_ids.contains(&q.card_id())).map(|q| q.card_id())).flatten();
     if let Some(card) = gone {
-        tracing::info!(card = %card, "a question card is gone; taken as a skip");
+        tracing::info!(card_id = %card, "a question card is gone; taken as a skip");
         withdrawn(&card);
     }
 }
@@ -240,9 +240,9 @@ pub fn think(gate: GateInputs, quiet_secs: f64, input_idle_secs: f64) {
         Ok(()) => {
             *DELIVERED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             let _ = with_book(|b| b.deliver(&card.id, today));
-            tracing::info!(card = %card.id, "a question was asked");
+            tracing::info!(card_id = %card.id, "a question was asked");
         }
-        Err(why) => tracing::info!(card = %card.id, why, "a question was not posted; it stays due"),
+        Err(why) => tracing::info!(card_id = %card.id, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a question was not posted; it stays due"),
     }
 }
 

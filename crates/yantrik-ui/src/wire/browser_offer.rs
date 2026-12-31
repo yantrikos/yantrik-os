@@ -32,7 +32,7 @@ impl Leader {
         // SAFETY: pidfd_open takes a pid and flags; the result is a new fd of ours or -1.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint) };
         if fd < 0 {
-            tracing::warn!(pid, error = %std::io::Error::last_os_error(), "No pidfd for the browser; it is watched by its pid");
+            tracing::warn!(pid, "No pidfd for the browser; it is watched by its pid");
             return Leader { pid, fd: None };
         }
         // SAFETY: `fd` is a new descriptor and ours.
@@ -89,8 +89,8 @@ pub(super) fn keep_offered(path: &Path, mine: &OwnedFd, leader: &Leader, holder:
     while leader.alive() {
         let identity = match identity() {
             Ok(identity) => identity,
-            Err(e) => {
-                tracing::error!(pid, error = %e, "Cannot tell which process is the browser service; the Browser's pipe is not offered");
+            Err(_) => {
+                tracing::error!(pid, "Cannot tell which process is the browser service; the Browser's pipe is not offered");
                 if role == Role::MindView {
                     stop_unheld(leader, "nothing can say which process is the browser service");
                 }
@@ -109,7 +109,7 @@ pub(super) fn keep_offered(path: &Path, mine: &OwnedFd, leader: &Leader, holder:
                 if role == Role::MindView {
                     return stop_unheld(leader, &why);
                 }
-                return tracing::warn!(pid, %why, "The Browser's DevTools pipe was not handed over, and will not be offered again; the Browser cannot be driven until it is opened again");
+                return tracing::warn!(pid, "The Browser's DevTools pipe was not handed over, and will not be offered again; the Browser cannot be driven until it is opened again");
             }
             Err(Refusal::Retry(why)) => {
                 if unheld_since.elapsed() > bound {
@@ -118,10 +118,10 @@ pub(super) fn keep_offered(path: &Path, mine: &OwnedFd, leader: &Leader, holder:
                     }
                     if !said {
                         said = true;
-                        tracing::warn!(pid, %why, "The browser service has not taken the Browser's DevTools pipe yet; still offering it");
+                        tracing::warn!(pid, "The browser service has not taken the Browser's DevTools pipe yet; still offering it");
                     }
                 }
-                tracing::debug!(%why, "The browser service did not take the pipe yet");
+                tracing::debug!("The browser service did not take the pipe yet");
             }
         }
         std::thread::sleep(RETRY);
@@ -162,8 +162,8 @@ pub(super) fn find_holder(leader: &Leader, role: Role, every: Duration, bound: D
 /// pidfd, so never another process that reused the number) and leads a group of its own
 /// (`attach_for`), so its helpers go with it. The next `browser` call opens one
 /// the service takes.
-pub(super) fn stop_unheld(leader: &Leader, why: &str) {
-    tracing::warn!(pid = leader.pid, %why, "Mind View's browser was not taken by the browser service; stopping it, since nothing holds or fences it");
+pub(super) fn stop_unheld(leader: &Leader, _why: &str) {
+    tracing::warn!(pid = leader.pid, "Mind View's browser was not taken by the browser service; stopping it, since nothing holds or fences it");
     leader.kill();
 }
 

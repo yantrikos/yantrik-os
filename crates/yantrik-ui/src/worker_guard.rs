@@ -33,7 +33,7 @@ pub fn guarded<T>(what: &str, turn: impl FnOnce() -> T) -> Option<T> {
         Ok(done) => Some(done),
         Err(payload) => {
             let why = panic_summary(payload.as_ref());
-            tracing::error!(turn = what, panic = %why, "{what} panicked; the worker carries on");
+            tracing::error!(turn = what, panic_len = why.len(), "a worker panicked; it carries on");
             None
         }
     }
@@ -45,42 +45,25 @@ pub fn spawn_named(name: &str, body: impl FnOnce() + Send + 'static) -> Option<s
     std::thread::Builder::new()
         .name(name.into())
         .spawn(body)
-        .map_err(|e| tracing::error!(error = %e, thread = name, "could not start the companion worker"))
+        .map_err(|e| tracing::error!(error = %e, "could not start the companion worker"))
         .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
 
     #[test]
     fn a_panic_is_logged_without_the_text_it_was_holding() {
-        let log = Log::default();
-        let said = log.clone();
-        let subscriber = tracing_subscriber::fmt().with_writer(move || said.clone()).with_ansi(false).finish();
-        let held = tracing::subscriber::with_default(subscriber, || {
+        let (held, lines) = yantrik_log_catch::logged(|| {
             guarded("EXECUTE urge", || {
                 let s = String::from("é-SECRET-TEXT");
                 s[0..1].len()
             })
         });
         assert_eq!(held, None);
-        let text = String::from_utf8(log.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
-        assert!(text.contains("EXECUTE urge panicked") && text.contains("byte index 1 is not a char boundary"), "{text:?}");
+        let text = lines.join("\n");
+        assert!(text.contains("a worker panicked") && text.contains("EXECUTE urge") && text.contains("panic_len=") && !text.contains("byte index"), "{text:?}");
         assert!(!text.contains("SECRET"), "the held text reached the log: {text:?}");
     }
 
@@ -88,16 +71,13 @@ mod tests {
     /// log must be clean under either, so the quoting form is spelled out here.
     #[test]
     fn a_panic_that_quotes_the_string_it_cut_is_logged_without_the_quote() {
-        let log = Log::default();
-        let said = log.clone();
-        let subscriber = tracing_subscriber::fmt().with_writer(move || said.clone()).with_ansi(false).finish();
-        tracing::subscriber::with_default(subscriber, || {
+        let (_, lines) = yantrik_log_catch::logged(|| {
             guarded("EXECUTE urge", || -> () {
                 panic!("byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2) of `é-SECRET-TEXT`")
             })
         });
-        let text = String::from_utf8(log.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
-        assert!(text.contains("byte index 1 is not a char boundary"), "{text:?}");
+        let text = lines.join("\n");
+        assert!(text.contains("panic_len=") && !text.contains("byte index"), "{text:?}");
         assert!(!text.contains("SECRET"), "the held text reached the log: {text:?}");
     }
 
@@ -111,17 +91,14 @@ mod tests {
 
     #[test]
     fn a_panicking_turn_is_logged_and_the_worker_answers_the_next_one() {
-        let log = Log::default();
-        let said = log.clone();
-        let subscriber = tracing_subscriber::fmt().with_writer(move || said.clone()).with_ansi(false).finish();
-        let (first, second) = tracing::subscriber::with_default(subscriber, || {
+        let ((first, second), lines) = yantrik_log_catch::logged(|| {
             let first = guarded("EXECUTE urge", || -> String { panic!("boom") });
             let second = guarded("EXECUTE urge", || "hello".to_string());
             (first, second)
         });
         assert_eq!(first, None, "the panic must not leave the helper");
         assert_eq!(second.as_deref(), Some("hello"), "the next turn is taken");
-        let text = String::from_utf8(log.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
-        assert!(text.contains("EXECUTE urge panicked") && text.contains("boom"), "the panic is in the log: {text:?}");
+        let text = lines.join("\n");
+        assert!(text.contains("a worker panicked") && text.contains("EXECUTE urge") && text.contains("panic_len=4") && !text.contains("boom"), "the panic is in the log: {text:?}");
     }
 }

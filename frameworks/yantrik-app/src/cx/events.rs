@@ -41,7 +41,7 @@ impl<A: App> Core<A> {
             (None, Event::SettingsConflict { mine, .. }) => {
                 let why = "the settings file was edited outside the app while a save was \
                            pending; the app's value stands and was written over the edit";
-                tracing::warn!(app = self.id, why);
+                tracing::warn!(app = self.id, "the settings file was edited outside the app while a save was pending; the app's value stands");
                 problems::record_failure(self.id, "settings_conflict", why);
                 self.resolve_settings(mine);
             }

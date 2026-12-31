@@ -244,7 +244,7 @@ pub fn check_unlock(input: &str) -> Verdict {
         Secret::Pin => check_pin(input).then_some(Secret::Pin),
     });
     if !matches!(verdict, Verdict::Open(_)) {
-        tracing::info!(?verdict, failures = tries.ledger.failures(), "Unlock refused");
+        tracing::info!(verdict_kind = ?verdict, failure_count = tries.ledger.failures(), "Unlock refused");
     }
     verdict
 }
@@ -277,7 +277,7 @@ pub fn ensure_pin_file() {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
-    tracing::info!("Created default lock PIN at {}", path.display());
+    tracing::info!("Created default lock PIN");
 }
 
 /// Check if the given input matches the stored PIN.

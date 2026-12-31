@@ -136,7 +136,6 @@ impl TaskManager {
         tracing::info!(
             task_id = %task_id,
             pid = pid,
-            command = %command,
             "Background task spawned"
         );
 
@@ -158,8 +157,8 @@ impl TaskManager {
                         Some((id.clone(), code))
                     }
                     Ok(None) => None, // Still running
-                    Err(e) => {
-                        tracing::warn!(task_id = %id, error = %e, "Error polling task");
+                    Err(_e) => {
+                        tracing::warn!(task_id = %id, "Error polling task");
                         Some((id.clone(), -1))
                     }
                 }
@@ -174,7 +173,7 @@ impl TaskManager {
                 rusqlite::params![status_str, code, now, id],
             )
             .ok();
-            tracing::info!(task_id = %id, exit_code = code, status = status_str, "Background task finished");
+            tracing::info!(task_id = %id, code = code, status = status_str, "Background task finished");
             completed.push(id);
         }
 

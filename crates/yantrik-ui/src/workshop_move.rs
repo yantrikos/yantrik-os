@@ -141,7 +141,7 @@ fn move_all(chain: &[OwnedFd], new_fd: RawFd, done: &mut Moved) {
                 }
                 Err(e) => {
                     remove_at(to.as_raw_fd(), &shop, 0);
-                    tracing::info!("workshops: {mind_name:?}/{shop_name:?} stays where it was: {e}");
+                    tracing::info!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "workshops: a workshop stays where it was");
                     done.left.push(format!("{mind_name}/{shop_name}"));
                 }
             }
@@ -338,17 +338,13 @@ fn run(home: &Path, _turn: std::sync::MutexGuard<'_, ()>) {
     match migrate(home) {
         Ok(None) => DONE.store(true, Ordering::SeqCst),
         Ok(Some(m)) => {
-            tracing::info!(
-                "workshops: copied {} workshop(s) into {}, with no grant (grant each again with workshop_create); left in place: {:?}",
-                m.landed.len(),
-                workshops::root(home).display(),
-                m.left
-            );
+            tracing::info!(landed_count = m.landed.len(),
+                "workshops: copied workshops into the new root, with no grant (grant each again with workshop_create)");
             // The marker is written, with the notice in it: `once` sends it until it is heard.
             DONE.store(true, Ordering::SeqCst);
         }
         // No usable root yet: the old content stays where it is, and the grants refuse meanwhile.
-        Err(why) => tracing::warn!("workshops: the old folder was not moved: {why}"),
+        Err(why) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "workshops: the old folder was not moved"),
     }
 }
 

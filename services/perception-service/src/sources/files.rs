@@ -235,7 +235,7 @@ pub fn run(bus: Bus, scope: &Resolved, fd: libc::c_int) {
                     Kind::SourceFailed { source: "files".into(), reason: e.to_string() },
                     None,
                 );
-                tracing::warn!(error = %e, "fanotify stopped");
+                tracing::warn!(kind = ?e.kind(), "fanotify stopped");
                 return;
             }
         };
@@ -309,7 +309,7 @@ pub fn run_renames(bus: Bus, scope: &Resolved, fd: libc::c_int, dirs: DirMap) {
                     Kind::SourceFailed { source: "file-renames".into(), reason: e.to_string() },
                     None,
                 );
-                tracing::warn!(error = %e, "fanotify rename group stopped");
+                tracing::warn!(kind = ?e.kind(), "fanotify rename group stopped");
                 return;
             }
         };
@@ -595,7 +595,7 @@ fn mark_tree(
     let Ok(entries) = std::fs::read_dir(dir) else { return placed };
     for entry in entries.flatten() {
         if placed >= MAX_MARKS {
-            tracing::warn!(limit = MAX_MARKS, "fanotify mark limit reached; deeper paths unwatched");
+            tracing::warn!(count = MAX_MARKS, "fanotify mark limit reached; deeper paths unwatched");
             break;
         }
         let path = entry.path();

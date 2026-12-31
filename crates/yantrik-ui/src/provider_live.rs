@@ -87,7 +87,7 @@ pub(crate) fn sync_at(live: &Mutex<ProviderStore>, path: &str) -> bool {
             return false;
         }
         Err(why) => {
-            tracing::warn!(%why, "providers.yaml could not be read again");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "providers.yaml could not be read again");
             return false;
         }
     }

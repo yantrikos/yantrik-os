@@ -7,7 +7,6 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::{Mutex, Once};
 
 use yantrik_app::{App as _, Paths};
 
@@ -17,39 +16,6 @@ use crate::Email;
 
 const SENTINEL: &str = "SENTINEL-EMAIL-PASSWORD-7f3a";
 
-/// Everything this test binary logs, at every level, from every thread.
-static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-struct Sink;
-
-impl std::io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        LOG.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capture_the_log() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(|| Sink)
-            .finish();
-        // Another test of this binary may have set one first; then this one sees nothing, and
-        // the assertion on the log below would pass vacuously, so it is checked to be ours.
-        assert!(tracing::subscriber::set_global_default(subscriber).is_ok(), "the log is captured");
-    });
-}
-
-fn logged() -> String {
-    String::from_utf8_lossy(&LOG.lock().unwrap_or_else(|p| p.into_inner())).to_string()
-}
-
 /// `<config>/yantrik/email.json` under the test's own root: where the service keeps it.
 fn account_file(paths: &Paths) -> PathBuf {
     let apps = paths.config_file().ancestors().nth(3).expect("the settings sit three folders under the shared config folder");
@@ -58,7 +24,7 @@ fn account_file(paths: &Paths) -> PathBuf {
 
 #[test]
 fn the_mail_services_account_file_is_never_read_logged_or_written() {
-    capture_the_log();
+    let heard = yantrik_log_catch::everywhere();
     let paths = Paths::temporary(Email::ID);
     let account = account_file(&paths);
     std::fs::create_dir_all(account.parent().unwrap()).unwrap();
@@ -76,10 +42,16 @@ fn the_mail_services_account_file_is_never_read_logged_or_written() {
     assert_eq!(paths.former_config_file("email.json"), None, "never an app's to read");
     assert_ne!(paths.config_file(), account.as_path(), "Email's settings are not the account file");
 
-    let (app, _) = start_at(paths.clone(), &FakeMail::ready(), yantrik_app::mind::fake::FakeMind::new());
+    let mail = FakeMail::ready();
+    let (app, _) = start_at(paths.clone(), &mail, yantrik_app::mind::fake::FakeMind::new());
     quiet(&app);
     let shown = format!("{} {}", app.describe(), summary(&app));
     assert!(!shown.contains(SENTINEL), "nothing of the account file reaches the model");
+    app.ui(|ui| ui.invoke_sync_emails());
+    quiet(&app);
+    // The server fails and says the sentinel: the app says so on the screen, and the log must say only of which kind.
+    // `AUTHENTICATIONFAILED` makes the kind `sign-in`, which no other test of this binary logs: the line below is this test's own.
+    mail.set("email.list_messages", Err(format!("NO AUTHENTICATIONFAILED {SENTINEL}")));
     app.ui(|ui| ui.invoke_sync_emails());
     quiet(&app);
     app.run_writes();
@@ -99,7 +71,9 @@ fn the_mail_services_account_file_is_never_read_logged_or_written() {
         .collect();
     assert!(beside.iter().all(|n| n == "email.json" || n == "apps"), "nothing set aside or made beside it: {beside:?}");
     assert!(!paths.imported_record().exists(), "Email names no former file; the old place is not looked at");
-    let log = logged();
+    let lines = heard.lines();
+    assert!(lines.iter().any(|l| l.contains("email: a notice was shown") && l.contains("kind=\"sign-in\"")), "the failed sync was not caught, so the log was not heard: {lines:?}");
+    let log = lines.join("\n");
     assert!(!log.contains(SENTINEL), "the password never reaches the log");
     assert!(!log.contains("not in a shape") && !log.contains("not one this app wrote"), "the file is not even looked at");
 }

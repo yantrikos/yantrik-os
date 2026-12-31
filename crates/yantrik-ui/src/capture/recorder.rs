@@ -252,7 +252,7 @@ pub fn start(target: Target, audio: Audio, who: Who) -> Result<PathBuf, String> 
     let enc = encoder::probe();
     let unit = next_unit();
     launch(&unit, &wayland, &target, audio, &enc, &path, &who)?;
-    tracing::info!(unit, path = %path.display(), encoder = enc.name(), records = target.word(), "Recording started");
+    tracing::info!(unit, tool = enc.name(), mode = target.word(), "Recording started");
     *state() = Some(Running {
         unit: unit.clone(),
         path: path.clone(),
@@ -316,7 +316,7 @@ pub fn stop(why: Why, only_by: Option<&Who>) -> Result<Option<PathBuf>, String> 
 fn finished(rec: &Running, why: &Why) {
     let size = std::fs::metadata(&rec.path).map(|m| m.len()).unwrap_or(0);
     let length = rec.started.elapsed();
-    tracing::info!(unit = rec.unit, path = %rec.path.display(), bytes = size, secs = length.as_secs(), ?why, "Recording finished");
+    tracing::info!(unit = rec.unit, bytes = size, secs = length.as_secs(), outcome = ?why, "Recording finished");
     super::notice::recording_finished(&rec.path, size, length, why);
 }
 

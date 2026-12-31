@@ -71,8 +71,8 @@ impl Paths {
     pub fn resolve(id: &str, home: Option<&Path>, profile: Option<&str>) -> Paths {
         let home = match home {
             Some(h) if h.is_absolute() => Some(h),
-            Some(h) => {
-                tracing::warn!(app = id, home = %h.display(), "$YANTRIK_HOME is not an absolute path; ignored");
+            Some(_h) => {
+                tracing::warn!(app = id, "$YANTRIK_HOME is not an absolute path; ignored");
                 None
             }
             None => None,
@@ -83,13 +83,13 @@ impl Paths {
             .map(str::to_string);
         let profile = match (asked, home) {
             (None, _) => DEFAULT_PROFILE.to_string(),
-            (Some(p), None) => {
-                tracing::warn!(app = id, profile = %p, "$YANTRIK_PROFILE without $YANTRIK_HOME would share the default profile's files; running the default profile");
+            (Some(_p), None) => {
+                tracing::warn!(app = id, "$YANTRIK_PROFILE without $YANTRIK_HOME would share the default profile's files; running the default profile");
                 DEFAULT_PROFILE.to_string()
             }
             (Some(p), Some(_)) if p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && p.len() <= 64 => p,
-            (Some(p), Some(_)) => {
-                tracing::warn!(app = id, profile = %p, "$YANTRIK_PROFILE is not a name (letters, digits, - and _, up to 64); running the default profile");
+            (Some(_p), Some(_)) => {
+                tracing::warn!(app = id, "$YANTRIK_PROFILE is not a name (letters, digits, - and _, up to 64); running the default profile");
                 DEFAULT_PROFILE.to_string()
             }
         };

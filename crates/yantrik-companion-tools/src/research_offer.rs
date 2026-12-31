@@ -36,10 +36,10 @@ pub fn offer(wanted_by: &str) {
     let spawned = std::thread::Builder::new().name("research-offer".into()).spawn(move || {
         let answer = act_asking(&Desk::session(), APP, ACTION, &serde_json::json!({}), "", &why);
         if let Err(said) = &answer {
-            tracing::info!(%said, "the background-research offer was not accepted");
+            tracing::info!("the background-research offer was not accepted");
             if said.contains("said no") {
-                if let Err(e) = background_research::decline() {
-                    tracing::warn!("a No to background research could not be saved ({e}); it is kept until restart");
+                if background_research::decline().is_err() {
+                    tracing::warn!("a No to background research could not be saved; it is kept until restart");
                 }
             }
         }

@@ -51,9 +51,7 @@ impl PiperTTS {
         };
 
         tracing::info!(
-            bin = %piper_bin.display(),
-            model = %model_path.display(),
-            sample_rate,
+            rate_count = sample_rate,
             "PiperTTS initialized"
         );
 

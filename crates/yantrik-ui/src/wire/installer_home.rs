@@ -39,8 +39,8 @@ pub(super) fn give_commands(username: &str, under_home: &str) -> Vec<Vec<String>
 pub(super) fn give_to_person(mount_dir: &str, username: &str, under_home: &str) {
     for command in give_commands(username, under_home) {
         let args: Vec<&str> = command.iter().map(String::as_str).collect();
-        if let Err(e) = chroot_cmd(mount_dir, &args) {
-            tracing::warn!(error = %e, folder = ?command.last(), "installer: a folder in the person's home could not be given to them");
+        if chroot_cmd(mount_dir, &args).is_err() {
+            tracing::warn!("installer: a folder in the person's home could not be given to them");
         }
     }
 }

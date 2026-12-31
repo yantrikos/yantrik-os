@@ -50,7 +50,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let Some(ui) = w.upgrade() else { return };
         if let Some((path, _)) = nth(ui.get_problem_selected()) {
             let _ = std::fs::remove_file(&path);
-            tracing::info!(path = %path.display(), "Problem record deleted by the person");
+            tracing::info!("Problem record deleted by the person");
         }
         ui.set_problem_selected(-1);
         ui.set_problem_json("".into());
@@ -149,7 +149,7 @@ fn tell_slept_unlocked(ui: &slint::Weak<App>, failure: &yantrik_ui_kit::lock_sha
         .map(|t| t.format("%H:%M").to_string())
         .unwrap_or_default();
     let message = yantrik_ui_kit::lock_shared::failure_message(&hhmm, failure.kind, &failure.why);
-    tracing::error!(%message, "The sleep guard's report");
+    tracing::error!("The sleep guard's report");
     let record = problems::problem("sleep-guard", "yantrik-sleep-guard", &message, None, None);
     let _ = problems::write(&record);
     let title = match failure.kind {
@@ -270,7 +270,7 @@ pub(crate) fn when_of(unix: u64) -> String {
 
 /// The one thing that sends: a POST of the record and the note, off the UI thread, with the
 /// outcome — where it landed, or why it did not — written back into the screen's status line.
-pub(crate) fn send_from_ui(ui: &App, path: PathBuf, problem: Problem, note: String) {
+pub(crate) fn send_from_ui(ui: &App, _path: PathBuf, problem: Problem, note: String) {
     ui.set_problem_sending(true);
     ui.set_problem_status("Sending…".into());
     let weak = ui.as_weak();
@@ -281,12 +281,12 @@ pub(crate) fn send_from_ui(ui: &App, path: PathBuf, problem: Problem, note: Stri
             ui.set_problem_sending(false);
             match outcome {
                 Ok(sent) => {
-                    tracing::info!(record = %path.display(), issue = %sent.issue_url, "Problem report sent");
+                    tracing::info!("Problem report sent");
                     ui.set_problem_status(SharedString::from(sent.sentence()));
                     ui.set_problem_note("".into());
                 }
                 Err(why) => {
-                    tracing::warn!(record = %path.display(), %why, "Problem report not sent");
+                    tracing::warn!("Problem report not sent");
                     ui.set_problem_status(
                         format!("Not sent: {why}. The record is still here; try again later.").into(),
                     );

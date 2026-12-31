@@ -200,8 +200,8 @@ fn source_stamp(source: &str) -> String {
 pub fn refresh(source: &str) {
     let source = source.to_string();
     std::thread::spawn(move || match build(&source, &cache_dir()) {
-        Ok(()) => tracing::info!(wallpaper = %source, "Lock-screen wallpaper blurred"),
-        Err(e) => tracing::warn!(wallpaper = %source, error = %e, "Could not make the lock-screen wallpaper"),
+        Ok(()) => tracing::info!("Lock-screen wallpaper blurred"),
+        Err(e) => tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Could not make the lock-screen wallpaper"),
     });
 }
 

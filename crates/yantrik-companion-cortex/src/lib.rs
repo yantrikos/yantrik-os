@@ -108,12 +108,12 @@ impl ContextCortex {
             let resolved_entities = self.entity_resolver.resolve_pulse_entities(conn, pulse);
 
             // Store pulse and entity links
-            if let Err(e) = schema::store_pulse(conn, pulse, &resolved_entities) {
-                tracing::warn!(error = %e, "Failed to store cortex pulse");
+            if schema::store_pulse(conn, pulse, &resolved_entities).is_err() {
+                tracing::warn!("Failed to store cortex pulse");
             }
             // Derive relationships from pulse
-            if let Err(e) = schema::derive_relationships(conn, pulse, &resolved_entities) {
-                tracing::warn!(error = %e, "Failed to derive cortex relationships");
+            if schema::derive_relationships(conn, pulse, &resolved_entities).is_err() {
+                tracing::warn!("Failed to derive cortex relationships");
             }
 
             // Feed baseline tracker with metrics from this pulse
@@ -248,17 +248,17 @@ impl ContextCortex {
                 seed.identifier.to_lowercase().replace(' ', "-")
             );
 
-            if let Err(e) = schema::upsert_entity(
+            if schema::upsert_entity(
                 conn,
                 &canonical_id,
                 &seed.display_name,
                 entity_type,
                 source,
                 &seed.external_id,
-            ) {
+            )
+            .is_err()
+            {
                 tracing::warn!(
-                    entity = %canonical_id,
-                    error = %e,
                     "Failed to seed connector entity"
                 );
             }

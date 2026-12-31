@@ -52,26 +52,26 @@ pub fn detect_layout() -> String {
 /// switch still installs the right layout.
 pub fn apply_to_live_session(layout: &str) {
     if !is_plausible_layout(layout) {
-        tracing::warn!(layout, "Not applying an implausible keyboard layout");
+        tracing::warn!("Not applying an implausible keyboard layout");
         return;
     }
-    if let Err(e) = super::installer::run_cmd(
+    if super::installer::run_cmd(
         "/opt/yantrik/bin/yantrik-session-install",
         &["--set-layout", layout],
-    ) {
-        tracing::warn!(error = %e, "Could not write the live session's keyboard layout");
+    )
+    .is_err()
+    {
+        tracing::warn!("Could not write the live session's keyboard layout");
         return;
     }
     match Command::new("labwc").arg("--reconfigure").env("PATH", PATH).output() {
         Ok(out) if out.status.success() => {
-            tracing::info!(layout, "Keyboard layout applied to the live session")
+            tracing::info!("Keyboard layout applied to the live session")
         }
-        Ok(out) => tracing::warn!(
-            layout,
-            error = %String::from_utf8_lossy(&out.stderr).trim(),
+        Ok(_) => tracing::warn!(
             "labwc did not reconfigure; the layout applies to the installed system only"
         ),
-        Err(e) => tracing::warn!(layout, error = %e, "Could not run labwc --reconfigure"),
+        Err(_) => tracing::warn!("Could not run labwc --reconfigure"),
     }
 }
 
@@ -86,8 +86,8 @@ pub fn configure_target_keyboard(mount_dir: &str, layout: &str) -> Result<(), St
         .iter()
         .any(|p| Path::new(mount_dir).join(p).exists());
     if has_setupcon {
-        if let Err(e) = super::installer::chroot_cmd(mount_dir, &["setupcon", "--save-only"]) {
-            tracing::warn!(error = %e, "setupcon could not cache the console keymap");
+        if super::installer::chroot_cmd(mount_dir, &["setupcon", "--save-only"]).is_err() {
+            tracing::warn!("setupcon could not cache the console keymap");
         }
     }
     Ok(())
@@ -100,7 +100,7 @@ pub fn configure_target_timezone(mount_dir: &str, timezone: &str) -> Result<Stri
     let zone = if timezone_problem(timezone, Path::new(&zoneinfo)).is_none() {
         timezone
     } else {
-        tracing::warn!(timezone, "The installed system has no such zone; using UTC");
+        tracing::warn!("The installed system has no such zone; using UTC");
         FALLBACK_TIMEZONE
     };
     super::installer::run_cmd(

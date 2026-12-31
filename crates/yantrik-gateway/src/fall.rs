@@ -172,7 +172,7 @@ impl Gateway {
         if cause.remembered() {
             self.health.failed(&target.account, cause.retry_after);
         }
-        tracing::info!(account = %target.account, to = %to.1.account, status = ?cause.status, "the account cannot take the call; answering from {}", if to.2 { "another account" } else { "the private lane" });
+        tracing::info!(status = ?cause.status, kind = if to.2 { "another account" } else { "the private lane" }, "the account cannot take the call; answering from elsewhere");
         self.answer_from(grant, target, to, pristine, call, cause).map(Some)
     }
 
@@ -189,7 +189,7 @@ impl Gateway {
                 self.holds.refuse(&account, None);
                 let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
                 let Some((id, next)) = self.model_with_room(grant, target, need, pristine, call.asked.as_deref(), false) else { return Err(first) };
-                tracing::info!(account = %target.account, failed = %account, to = %next.account, "the account the call moved to refused it; trying the next one");
+                tracing::info!("the account the call moved to refused it; trying the next one");
                 let fall = self.answer_once(grant, target, (id, next, true), pristine, call, cause)?;
                 call.moved_via = Some(failed);
                 Ok(fall)

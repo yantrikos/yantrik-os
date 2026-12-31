@@ -146,8 +146,8 @@ mod tests {
 fn run_here(llm: Arc<dyn yantrik_ml::LLMBackend>, config: &crate::config::CompanionConfig, item: &Item, start: &Start, settings: &Settings) -> Outcome {
     let db = match yantrikdb_core::YantrikDB::new(&config.yantrikdb.db_path, config.yantrikdb.embedding_dim) {
         Ok(db) => db,
-        Err(e) => {
-            tracing::warn!(error = %e, "a preparation could not open its database");
+        Err(_) => {
+            tracing::warn!("a preparation could not open its database");
             return Outcome::Waiting;
         }
     };

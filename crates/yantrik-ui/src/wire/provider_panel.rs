@@ -51,7 +51,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
     ui.on_provider_preset_selected(move |preset| {
         let Some(ui) = ui_weak.upgrade() else { return };
         let (name, url) = provider_preset(&preset);
-        tracing::info!(preset = %preset, name, url, "Provider preset selected");
+        tracing::info!("Provider preset selected");
         clear_models(&ui, &l);
         ui.set_settings_provider_form_name(name.into());
         ui.set_settings_provider_form_url(url.into());
@@ -135,7 +135,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
         let Some(ui) = ui_weak.upgrade() else { return };
         // The same check an agent's `add_provider` gets.
         if let Err(why) = crate::ai_accounts::added::check_address(url.as_str()) {
-            tracing::warn!(%why, "provider not saved");
+            tracing::warn!("provider not saved");
             ui.set_settings_provider_test_result(why.into());
             return;
         }
@@ -179,7 +179,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                     Err(sentence) => {
                         // The reason is written down too: a refusal that showed only in a panel
                         // that had closed left nothing to find (4 Dec). No key is in it.
-                        tracing::warn!(reason = %sentence, edited = !editing.is_empty(), "provider not saved");
+                        tracing::warn!(edited = !editing.is_empty(), "provider not saved");
                         ui.set_settings_provider_test_result(sentence.into());
                         return;
                     }
@@ -190,10 +190,8 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                 ui.set_settings_provider_panel_open(false);
                 ui.set_settings_provider_test_result(SharedString::default());
                 tracing::info!(
-                    provider_type = %saved.provider_type,
                     model = %saved.model,
                     edited = !editing.is_empty(),
-                    has_key = saved.has_key(),
                     "Saving provider"
                 );
                 ui.set_settings_editing_provider_id(SharedString::default());
@@ -281,8 +279,8 @@ pub(crate) fn start_or_defer(
                 return;
             }
             if let Some(primary) = primary_now() {
-                if let Err(why) = reload_now(&primary, &*send) {
-                    tracing::warn!(?why, "The companion was not moved onto the saved provider after the vault opened");
+                if reload_now(&primary, &*send).is_err() {
+                    tracing::warn!("The companion was not moved onto the saved provider after the vault opened");
                 }
             }
         });
@@ -310,7 +308,7 @@ fn reload_primary_then(
             reload_now(&entry, &*send)
         };
         if let Err(why) = outcome {
-            tracing::warn!(?why, "The companion was not moved onto the saved provider: its key could not be had");
+            tracing::warn!("The companion was not moved onto the saved provider: its key could not be had");
             refused(why, &entry);
         }
     });

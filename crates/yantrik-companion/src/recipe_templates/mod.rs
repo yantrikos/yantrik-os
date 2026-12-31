@@ -130,7 +130,7 @@ pub fn start(
     }
     let (template, run) = RecipeStore::start_run(conn, &recipe.id, vars)?;
     RecipeStore::allow_agents(conn, &run, leave);
-    tracing::info!(recipe_id = %run, name = %template.name, by = %leave.by, agent = ?leave.agent, "A formation was started");
+    tracing::info!(recipe_id = %run, "A formation was started");
     Ok((template, run))
 }
 

@@ -83,7 +83,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                     }
                 }
                 Err(why) => {
-                    tracing::warn!(error = %why, "could not open the picture");
+                    tracing::warn!("could not open the picture");
                     fx.settle(Err(Refused::new("not_opened", why)));
                     // The window is left as it was. A step this open replaced is taken up again,
                     // so the folder's current picture is the one on screen.

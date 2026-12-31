@@ -9,16 +9,20 @@
 //! Nothing here logs an address, a subject, an identity or an error's text above debug level.
 
 pub mod adapter;
+pub mod kind;
 pub mod mail;
 pub mod pump;
 
 #[cfg(test)]
 mod fake;
 #[cfg(test)]
+mod kind_tests;
+#[cfg(test)]
 mod tests_mail;
 #[cfg(test)]
 mod tests_pump;
 
+pub use kind::{service_kind, store_kind};
 pub use adapter::{Adapter, Described, Error, Pending, Result, SyncState, Synced, Vouch};
 pub use mail::{Bounded, MailAdapter, Names, Rpc};
 pub use pump::{busy_waits, pump, pump_with, Budget, Run, Whole, Deadline, Report, Step, Stop};

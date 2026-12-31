@@ -121,6 +121,8 @@ yantrik-service-sdk = { workspace = true }
 yantrik-surface = { workspace = true }
 # A desktop folder to list and arrange in the Bench's tests (src/bench).
 tempfile = "3"
+# What a test hears of the log, line by line (#2174).
+yantrik-log-catch = { workspace = true }
 
 [features]
 default = ["claude-cli"]

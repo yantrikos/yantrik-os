@@ -12,7 +12,7 @@ use crate::{App, CheatRowData};
 pub fn wire(ui: &App) {
     let problems = crate::cheat_sheet::shipped_problems();
     if !problems.is_empty() {
-        tracing::error!(?problems, "rc.xml has bindings the cheat sheet cannot describe");
+        tracing::error!("rc.xml has bindings the cheat sheet cannot describe");
     }
     let weak = ui.as_weak();
     ui.on_cheat_sheet_search(move |query| {

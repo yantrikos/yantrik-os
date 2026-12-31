@@ -96,9 +96,9 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore
     loop {
         let (mut stream, peer) = match listener.accept().await {
             Ok(c) => c,
-            Err(e) => {
+            Err(_) => {
                 // Out of file descriptors, say: back off rather than spin.
-                tracing::warn!(error = %e, "accept failed");
+                tracing::warn!("accept failed");
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
@@ -118,7 +118,7 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore
         let refusing = refusing.clone();
         tokio::spawn(async move {
             if let Err(why) = one(&proxy, &mut stream, peer, permit, &refusing).await {
-                tracing::debug!(door = proxy.door.name(), %peer, why, "connection ended");
+                tracing::debug!(door = proxy.door.name(), kind = why, "connection ended");
             }
         });
     }
@@ -187,7 +187,7 @@ fn keepalive(s: &TcpStream) {
                 )
             };
             if rc != 0 {
-                tracing::debug!(name, "a keepalive option was not taken");
+                tracing::debug!(kind = name, "a keepalive option was not taken");
             }
         };
         set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
@@ -290,7 +290,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
         (early, _) => early.map(|(v, _)| (v, Outcome::Refused)),
     };
     if let Some((Verdict::Refuse(why), outcome)) = early {
-        tracing::info!(door = proxy.door.name(), host, port, why, "refused");
+        tracing::info!(door = proxy.door.name(), host, port, kind = why, "refused");
         proxy.record(&host, port, outcome, false, http, &why);
         refuse(stream, 403, &why).await;
         return Err("refused before resolving");
@@ -308,7 +308,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
     if addrs.is_empty() {
         // Counted, but never a proposal: no rule makes a name resolve.
         let why = format!("{host} did not resolve");
-        tracing::info!(door = proxy.door.name(), host, port, why, "refused");
+        tracing::info!(door = proxy.door.name(), host, port, kind = why, "refused");
         proxy.record(&host, port, Outcome::Never, false, http, &why);
         refuse(stream, 502, &why).await;
         return Err("did not resolve");
@@ -320,7 +320,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
     let by_range = addrs.iter().all(|a| crate::policy::place_of(a.ip()) == Place::Forbidden);
     let Some(net) = net.or_else(|| by_range.then(crate::local::Net::default)) else {
         let why = "this machine's network could not be read, so where this leads cannot be told; try again";
-        tracing::warn!(door = proxy.door.name(), host, port, why, "refused");
+        tracing::warn!(door = proxy.door.name(), host, port, kind = why, "refused");
         proxy.record(&host, port, Outcome::Refused, false, http, why);
         refuse(stream, 503, why).await;
         return Err("no network");
@@ -346,7 +346,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
     if let Verdict::Refuse(why) = &verdict {
         let outcome = Outcome::of(&verdict, place, private);
         proxy.record(&host, port, outcome, place == Place::Lan, http, why);
-        tracing::info!(door = proxy.door.name(), host, port, ?outcome, why, "decided");
+        tracing::info!(door = proxy.door.name(), host, port, ?outcome, kind = why, "decided");
         refuse(stream, 403, why).await;
         return Err("refused");
     }
@@ -370,7 +370,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: to
     if let Err(late) = after_connect(proxy, &host, port, http, place, &net, to, from) {
         drop(upstream);
         proxy.record(&host, port, late.outcome, late.place == Place::Lan, http, &late.why);
-        tracing::warn!(door = proxy.door.name(), host, port, outcome = ?late.outcome, why = late.why, "refused once connected");
+        tracing::warn!(door = proxy.door.name(), host, port, outcome = ?late.outcome, kind = late.why, "refused once connected");
         refuse(stream, late.code, &late.why).await;
         return Err("refused once connected");
     }

@@ -106,7 +106,7 @@ impl Gateway {
         }
         let fresh = self.resolve_again(grant, asked, target)?;
         let bytes = serde_json::to_vec(&again).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
-        tracing::info!(account = %target.account, "thinking took the whole output budget and left no answer; sending the call once more at the lowest effort");
+        tracing::info!("thinking took the whole output budget and left no answer; sending the call once more at the lowest effort");
         let mut first = call.clone();
         first.outcome = EMPTY_ANSWER.into();
         // The first try was billed in full, a whole output budget of thinking among it: counted in the

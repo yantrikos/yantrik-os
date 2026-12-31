@@ -121,7 +121,7 @@ pub fn make_picture(
         Ok(shot) => {
             let seconds = attempt.elapsed().as_secs_f64();
             let saved = save_as(root, &shot, &request, seconds, made_from, backend.kind()).map_err(Some)?;
-            tracing::info!("{} made in {seconds:.1}s by {}", saved.record.path.display(), backend.kind());
+            tracing::info!(ms = (seconds * 1000.0) as u64, kind = backend.kind(), "a picture was made");
             Ok(saved)
         }
         Err(problem) if problem == "cancelled" => Err(None),

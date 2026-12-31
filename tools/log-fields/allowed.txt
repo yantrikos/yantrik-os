@@ -1,0 +1,44 @@
+# Names a log line may use for a field or in its message (tools/log-fields/log_fields.py, #2174).
+# Each names a kind, an id, a number, a flag or one of the desktop's own words (an app, a tool, a provider): never
+# what the person wrote or keeps. A name that ends in _id, _count, _len, _ms, _bytes, _secs or _kind is allowed too.
+# Fixed loopback endpoint compiled into yantrik-egress, never an environment value.
+PUBLIC_DOOR
+kind
+id
+count
+len
+ms
+bytes
+status
+step
+level
+code
+app
+tool
+provider
+harness
+model
+service
+agent
+pid
+port
+tier
+mode
+door
+surface
+outcome
+urgency
+score
+round
+turn
+run
+job
+unit
+instinct
+category
+action
+state
+phase
+attempt
+version
+signal

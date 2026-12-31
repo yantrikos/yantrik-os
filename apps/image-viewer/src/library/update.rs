@@ -89,8 +89,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                     }
                     fx.changed(PART_ROWS);
                 }
-                Err(why) => {
-                    tracing::warn!(error = %why, "the photo library could not be read");
+                Err(_why) => {
+                    tracing::warn!("the photo library could not be read");
                     m.library.ready = true;
                     fx.changed(PART_LIBRARY);
                 }
@@ -274,9 +274,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                     m.library.reading = false;
                     m.library.unread = 0;
                 }
-                End::Failed(why) => {
+                End::Failed(_why) => {
                     m.library.read_failures += 1;
-                    tracing::warn!(error = %why, tries = m.library.read_failures, "The words in a picture could not be read");
+                    tracing::warn!(attempt = m.library.read_failures, "The words in a picture could not be read");
                     if m.library.read_failures < MOST_FAILURES {
                         fx.after(READ_LATER, READ_RETRY, Command::ReadNext { run });
                     } else {
@@ -334,7 +334,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             // As the Downloads app does it: the folder, in whatever the system opens folders with.
             if let Some(dir) = path.parent() {
                 if let Err(e) = std::process::Command::new("xdg-open").arg(dir).spawn() {
-                    tracing::warn!(error = %e, folder = %dir.display(), "could not open the folder");
+                    tracing::warn!(kind = ?e.kind(), "could not open the folder");
                 }
             }
         }

@@ -146,7 +146,7 @@ impl<A: App> Core<A> {
         // person's desktop at an act's request (#978 L9). The app hears it as a window not opened.
         if !self.person_has_started() || self.windows_open().is_empty() {
             let why = "a window is opened only while the person has one of this app open".to_string();
-            tracing::warn!(app = self.id, "{why}");
+            tracing::warn!(app = self.id, "a window is opened only while the person has one of this app open");
             self.event(Event::WindowNotOpened { window: id, why });
             return;
         }
@@ -154,7 +154,7 @@ impl<A: App> Core<A> {
             Ok(ui) => ui,
             Err(e) => {
                 let why = format!("a window could not be made: {e}");
-                tracing::warn!(app = self.id, "{why}");
+                tracing::warn!(app = self.id, "a window could not be made");
                 problems::record_failure(self.id, "window", &why);
                 self.event(Event::WindowNotOpened { window: id, why });
                 return;
@@ -182,7 +182,7 @@ impl<A: App> Core<A> {
         if let Err(e) = ui.show() {
             // Not on screen, so not open: the app hears of it as of a window never made.
             let why = format!("a window could not be shown: {e}");
-            tracing::warn!(app = self.id, "{why}");
+            tracing::warn!(app = self.id, "a window could not be shown");
             problems::record_failure(self.id, "window", &why);
             self.windows.borrow_mut().more.remove(&id);
             slint::Timer::single_shot(Duration::ZERO, move || drop(ui));
@@ -261,9 +261,9 @@ impl<A: App> Core<A> {
         if was == Some(window) {
             return false;
         }
-        if let Err(dropped) = self.post.post(Inbound::Event(Event::Activated(window))) {
+        if let Err(_dropped) = self.post.post(Inbound::Event(Event::Activated(window))) {
             // Not heard, so not counted: the window manager's next word about it tries again.
-            tracing::debug!(app = self.id, ?dropped, "an activation was not queued");
+            tracing::debug!(app = self.id, "an activation was not queued");
             self.windows.borrow_mut().active = was;
             return false;
         }

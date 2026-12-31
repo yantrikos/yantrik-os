@@ -201,19 +201,18 @@ impl Resolved {
                     self.watch.len(),
                     socket_dir.display()
                 );
-                tracing::info!(abi, paths = self.watch.len(), "Landlock applied");
+                tracing::info!(version = abi, count = self.watch.len(), "Landlock applied");
                 if privacy_dir.is_none() || privacy_dir.as_ref().is_some_and(|d| skipped.contains(d)) {
                     // A skipped watch folder is a smaller view; a skipped Private-mode directory
                     // is a service that cannot tell, and so records nothing.
                     tracing::error!(
-                        path = ?privacy_dir,
                         "Landlock could not grant Private mode's directory; perception cannot read Private mode"
                     );
                 }
             }
             Err(e) => {
                 self.enforcement = format!("landlock unavailable ({e}) — this process can read anything");
-                tracing::warn!(error = %e, "Landlock not applied; perception is unrestricted");
+                tracing::warn!("Landlock not applied; perception is unrestricted");
             }
         }
     }
@@ -322,10 +321,10 @@ mod landlock {
 
         let mut skipped = Vec::new();
         for path in readable {
-            if let Err(e) = allow(ruleset, path, READ_FILE | READ_DIR | EXECUTE) {
+            if let Err(_e) = allow(ruleset, path, READ_FILE | READ_DIR | EXECUTE) {
                 // One unreadable directory in the policy must not leave the process unrestricted:
                 // skip it, keep the rest, and let it be absent from what we can see.
-                tracing::warn!(path = %path.display(), error = %e, "Landlock: skipping path");
+                tracing::warn!("Landlock: skipping path");
                 skipped.push(path.clone());
             }
         }
@@ -333,8 +332,8 @@ mod landlock {
         // EXECUTE), and only if it is the person's plain directory. A link there could be made to
         // point at `~/.config/yantrik` or `~`, and the rule would follow it and grant the vault.
         if let Some(dir) = privacy_dir {
-            if let Err(e) = allow_private_dir(ruleset, dir) {
-                tracing::error!(path = %dir.display(), error = %e, "Landlock: not granting Private mode's directory");
+            if let Err(_e) = allow_private_dir(ruleset, dir) {
+                tracing::error!("Landlock: not granting Private mode's directory");
                 skipped.push(dir.to_path_buf());
             }
         }

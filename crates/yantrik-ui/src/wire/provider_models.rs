@@ -124,24 +124,24 @@ pub(crate) fn list_with_source(kind: &str, base_url: &str, api_key: Option<&str>
                 // when the body happens to look like the native response.
                 let native = shape && url.ends_with("/api/tags");
                 for model in &mut models { model.native = native; }
-                tracing::info!(host = %host, count = models.len(), "Provider listed its models");
+                tracing::info!(count = models.len(), "Provider listed its models");
                 return Ok((models, native));
             }
             // Only a missing path is worth another try; everything else is the answer.
             Err(ureq::Error::Status(404, _)) => last = ListError::NoModelList,
             Err(ureq::Error::Status(code, _)) => {
                 let err = if code == 401 || code == 403 { ListError::KeyRefused } else { ListError::Status(code) };
-                tracing::warn!(host = %host, status = code, "Provider refused the model list");
+                tracing::warn!(status = code, "Provider refused the model list");
                 return Err(err);
             }
             Err(ureq::Error::Transport(t)) => {
                 let err = transport_error(&t, &host);
-                tracing::warn!(host = %host, kind = ?t.kind(), "Could not list the provider's models");
+                tracing::warn!(kind = ?t.kind(), "Could not list the provider's models");
                 return Err(err);
             }
         }
     }
-    tracing::warn!(host = %host, tried = paths.len(), "No model list at the provider's address");
+    tracing::warn!(tried = paths.len(), "No model list at the provider's address");
     Err(last)
 }
 
@@ -285,15 +285,15 @@ fn check_key_noting(base_url: &str, api_key: &str, model: &str, note: &dyn Fn(&u
     };
     match answer {
         Ok(Ok(())) | Err((429, _)) => {
-            tracing::info!(host = %host, "Provider accepted the key on a test request");
+            tracing::info!("Provider accepted the key on a test request");
             KeyCheck::Works
         }
         Err((code, _)) if code == 401 || code == 403 => {
-            tracing::warn!(host = %host, status = code, "Provider refused the key on a test request");
+            tracing::warn!(status = code, "Provider refused the key on a test request");
             KeyCheck::Refused
         }
         Err((code, said)) => {
-            tracing::warn!(host = %host, status = code, "A test request could not confirm the key");
+            tracing::warn!(status = code, "A test request could not confirm the key");
             let reason = yantrik_ml::refusal::provider_message(&said)
                 .map(|m| format!(": {}", yantrik_ml::refusal::excerpt(&m, Some(api_key)).trim_end_matches('.')))
                 .unwrap_or_default();

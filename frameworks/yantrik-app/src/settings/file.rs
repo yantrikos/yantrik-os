@@ -260,8 +260,8 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     match replace_if(path, bytes, MAX_BYTES, &judge, |theirs| is_marked(theirs, &app)) {
         Ok(Guarded::Placed) => Ok(()),
         Ok(Guarded::Refused) => Err(refused(path)),
-        Ok(Guarded::KeptAside(kept)) => {
-            tracing::warn!(app = %app, file = %path.display(), kept = %kept.display(), "a file this app did not write arrived as its settings were saved; it is kept beside them, unread");
+        Ok(Guarded::KeptAside(_kept)) => {
+            tracing::warn!(app = %app, "a file this app did not write arrived as its settings were saved; it is kept beside them, unread");
             Ok(())
         }
         Err(e) => Err(e.to_string()),

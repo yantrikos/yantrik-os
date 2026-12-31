@@ -629,8 +629,8 @@ fn chrome_args(headless: bool, profile: &std::path::Path, url: &str) -> Vec<Stri
 /// `launch_browser`'s work, also what `open_url` does when no browser is up yet. The caller has judged the address.
 fn launch_browser(args: &serde_json::Value) -> String {
     // Run watchdog check before launch — kill zombies from previous sessions
-    if let Some(warning) = super::browser_lifecycle::watchdog_check() {
-        tracing::info!("launch_browser pre-flight: {}", warning);
+    if super::browser_lifecycle::watchdog_check().is_some() {
+        tracing::info!("launch_browser pre-flight found a leftover browser");
     }
 
     let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank");

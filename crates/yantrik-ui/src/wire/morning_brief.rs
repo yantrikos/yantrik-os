@@ -270,7 +270,7 @@ fn wire_brief_section_action(ui: &App, ctx: &AppContext) {
             };
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_current_screen(screen_id);
-                tracing::info!(screen = screen_name, "Morning brief section navigated");
+                tracing::info!(surface = screen_name, "Morning brief section navigated");
             }
         }
     });

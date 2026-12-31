@@ -99,7 +99,7 @@ pub(crate) fn gate_and_send(
                 return Err(refuse(GRANT_REFUSED, refusal_in_our_words("no approval request")));
             }
             authority.spend(id, SEND_MAIL_APP, SEND_MAIL_ACTION, SEND_MAIL_GRADE, &args, caller).map_err(|why| {
-                tracing::debug!(%why, "the shell would not spend the approval for a mail");
+                tracing::debug!(kind = yantrik_ipc_transport::service_kind(&why), "the shell would not spend the approval for a mail");
                 if why.starts_with("CEILING:") {
                     return refuse(NO_GRANT, &why);
                 }
@@ -112,7 +112,7 @@ pub(crate) fn gate_and_send(
             // Honoured only where the mode asks nobody, and then written down BEFORE the mail goes.
             unasked::decide_with(&authority, SEND_MAIL_APP, SEND_MAIL_ACTION, SEND_MAIL_GRADE, SEND_MAIL_PURPOSE, &args, |r| record(r))
                 .map_err(|why| {
-                    tracing::debug!(%why, "a mail without an approval was refused");
+                    tracing::debug!(kind = yantrik_ipc_transport::service_kind(&why), "a mail without an approval was refused");
                     if why.starts_with("NOT RUN:") {
                         refuse(NOT_RECORDED, NOT_WRITTEN)
                     } else if why.starts_with("CEILING:") {

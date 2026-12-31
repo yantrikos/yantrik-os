@@ -86,10 +86,10 @@ impl I18n {
             .unwrap_or(false);
 
         tracing::info!(
-            locale,
+            locale_kind = locale,
             keys = strings.len(),
             fallback_keys = fallback.len(),
-            rtl,
+            state = rtl,
             "Loaded translations"
         );
 
@@ -119,7 +119,7 @@ impl I18n {
             inner.rtl = rtl;
         }
 
-        tracing::info!(locale, "Switched locale");
+        tracing::info!(locale_kind = locale, "Switched locale");
     }
 
     /// Translate a key. Returns: translated string > English fallback > key itself.
@@ -225,16 +225,16 @@ impl I18n {
                 match serde_yaml::from_str::<HashMap<String, String>>(&content) {
                     Ok(map) => map,
                     Err(e) => {
-                        tracing::warn!(locale, error = %e, "Failed to parse translation file");
+                        tracing::warn!(locale_kind = locale, error = %e, "Failed to parse translation file");
                         HashMap::new()
                     }
                 }
             }
             Err(e) => {
                 if locale != "en" {
-                    tracing::debug!(locale, error = %e, "Translation file not found, using English fallback");
+                    tracing::debug!(locale_kind = locale, error = %e, "Translation file not found, using English fallback");
                 } else {
-                    tracing::warn!("English translation file not found at {:?}", path);
+                    tracing::warn!("English translation file not found");
                 }
                 HashMap::new()
             }

@@ -48,7 +48,7 @@ pub fn register_email(
                 register_person_if_needed(&g, from);
                 return Some(id);
             }
-            Err(e) => tracing::warn!("entity_bridge: email register failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: email register failed"),
         }
     }
     None
@@ -92,7 +92,7 @@ pub fn register_calendar_event(
                 }
                 return Some(id);
             }
-            Err(e) => tracing::warn!("entity_bridge: calendar register failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: calendar register failed"),
         }
     }
     None
@@ -117,7 +117,7 @@ pub fn register_note(
     if let Ok(g) = graph.lock() {
         match g.upsert_object(&obj) {
             Ok(id) => return Some(id),
-            Err(e) => tracing::warn!("entity_bridge: note register failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: note register failed"),
         }
     }
     None
@@ -147,7 +147,7 @@ pub fn register_file(
     if let Ok(g) = graph.lock() {
         match g.upsert_object(&obj) {
             Ok(id) => return Some(id),
-            Err(e) => tracing::warn!("entity_bridge: file register failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: file register failed"),
         }
     }
     None
@@ -173,7 +173,7 @@ pub fn register_task(
     if let Ok(g) = graph.lock() {
         match g.upsert_object(&obj) {
             Ok(id) => return Some(id),
-            Err(e) => tracing::warn!("entity_bridge: task register failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: task register failed"),
         }
     }
     None
@@ -312,7 +312,7 @@ fn upsert_locked(graph: &SharedEntityGraph, obj: &UniversalObject) -> Option<Str
     if let Ok(g) = graph.lock() {
         match g.upsert_object(obj) {
             Ok(id) => return Some(id),
-            Err(e) => tracing::warn!("entity_bridge: upsert failed: {e}"),
+            Err(_) => tracing::warn!("entity_bridge: upsert failed"),
         }
     }
     None

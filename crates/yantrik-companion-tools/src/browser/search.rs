@@ -180,7 +180,7 @@ fn through_the_browser(
         let up = *started.get_or_insert_with(|| match start() {
             Ok(()) => true,
             Err(why) => {
-                tracing::info!(%why, "the search browser did not start");
+                tracing::info!("the search browser did not start");
                 trouble.push(not_started(&why));
                 false
             }
@@ -201,20 +201,20 @@ fn through_the_browser(
                 }
                 // All of them were its own pages or ads: that page said nothing about the words, so it is unread (the other engine
                 // may have results), never "nothing found".
-                tracing::info!(engine = engine.name(), "the search page showed only ads or its own pages");
+                tracing::info!(provider = engine.name(), "the search page showed only ads or its own pages");
                 trouble.push(format!("{}'s page could not be read", engine.name()));
             }
             Ok(Verdict::Challenge) => {
-                tracing::info!(engine = engine.name(), "the search page was a bot check");
+                tracing::info!(provider = engine.name(), "the search page was a bot check");
                 trouble.push(format!("{} asked for a bot check", engine.name()));
             }
             Ok(Verdict::Nothing) => said_none = Some(engine.name()),
             Ok(Verdict::Unread) => {
-                tracing::info!(engine = engine.name(), "the search page had no results and did not say it had none");
+                tracing::info!(provider = engine.name(), "the search page had no results and did not say it had none");
                 trouble.push(format!("{}'s page could not be read", engine.name()));
             }
             Err(why) => {
-                tracing::info!(engine = engine.name(), %why, "the browser could not read the search page");
+                tracing::info!(provider = engine.name(), "the browser could not read the search page");
                 trouble.push(format!("{}'s page could not be read", engine.name()));
                 // No browser at all: the other engine would fail the same way.
                 if why.contains("did not start") || why.contains("no browser found") {

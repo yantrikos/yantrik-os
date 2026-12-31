@@ -35,8 +35,7 @@ pub fn check_at_start() -> bool {
     match &read {
         Ok(_) => tracing::info!("Private mode is readable from inside the sandbox"),
         Err(e) => tracing::error!(
-            path = ?e.path,
-            error = %e.error,
+            kind = ?e.error.kind(),
             "perception cannot read Private mode from inside its sandbox: it will take the person to be \
              private, record nothing and refuse every caller"
         ),

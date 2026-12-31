@@ -131,7 +131,7 @@ pub(crate) fn smtp_send(account: &Account, compose: &ComposeRequest, alternative
 
     // Nothing about the mail (who, what) is written above debug: a log is not the person's mail.
     let recipients = compose.to.len() + compose.cc.len() + compose.bcc.len();
-    tracing::info!(recipients, "Email sent");
+    tracing::info!(count = recipients, "Email sent");
     Ok(())
 }
 

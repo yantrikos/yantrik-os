@@ -66,8 +66,8 @@ pub fn start_chat(
 
     let conn = match Connection::open(&chat_db_path) {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to open chat database");
+        Err(_e) => {
+            tracing::error!("Failed to open chat database");
             return None;
         }
     };
@@ -242,27 +242,26 @@ pub fn start_chat(
         .spawn(move || {
             while let Ok(event) = event_rx.recv() {
                 match event {
-                    RouterEvent::MessageReceived { provider, sender_name, content_preview, replied, .. } => {
+                    RouterEvent::MessageReceived { provider, content_preview, replied, .. } => {
                         tracing::info!(
                             provider = %provider,
-                            sender = %sender_name,
-                            replied,
-                            "Chat: {}",
-                            &content_preview[..content_preview.floor_char_boundary(60)],
+                            outcome = replied,
+                            len = content_preview.chars().count(),
+                            "Chat: a message came",
                         );
                     }
                     RouterEvent::ProviderStatus { provider, health } => {
-                        tracing::info!(provider = %provider, health = ?health, "Chat provider status");
+                        tracing::info!(provider = %provider, state = ?health, "Chat provider status");
                     }
                     RouterEvent::AiReplied { provider, response_preview, .. } => {
-                        tracing::debug!(provider = %provider, "Chat AI: {}", response_preview);
+                        tracing::debug!(provider = %provider, len = response_preview.chars().count(), "Chat AI replied");
                     }
                 }
             }
         })
         .expect("Failed to spawn chat events thread");
 
-    tracing::info!(providers = started, "Chat system started");
+    tracing::info!(count = started, "Chat system started");
 
     Some(ChatHandle {
         _router_thread: Some(router_handle),

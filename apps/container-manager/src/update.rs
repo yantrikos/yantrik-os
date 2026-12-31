@@ -127,7 +127,7 @@ fn start_job(m: &mut Model, fx: &mut Effects<Containers>, job: Job) {
     fx.changed(PART_NOTICE);
     if let Some(argv) = job.argv() {
         if fx.origin() == Origin::Local && m.in_flight.contains(&argv) {
-            tracing::debug!(?argv, "already asked; this press is the same request");
+            tracing::debug!(len = argv.len(), "already asked; this press is the same request");
             return;
         }
         m.in_flight.push(argv);
@@ -221,7 +221,7 @@ fn landed_job(m: &mut Model, fx: &mut Effects<Containers>, landed: Landed) {
 /// A listing, unless the one on screen was read in a later turn: then this one is stale.
 fn adopt(m: &mut Model, fx: &mut Effects<Containers>, listing: Listing) {
     if listing.turn <= m.listed_turn {
-        tracing::debug!(turn = listing.turn, shown = m.listed_turn, "a stale listing, dropped");
+        tracing::debug!(turn = listing.turn, shown_id = m.listed_turn, "a stale listing, dropped");
         return;
     }
     // The state of the machine, said on screen. A command's own failure is more specific than

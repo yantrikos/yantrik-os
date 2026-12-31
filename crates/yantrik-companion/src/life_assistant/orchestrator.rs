@@ -318,20 +318,12 @@ pub fn search_multiple_sources(
         let encoded_query = url_encode(query);
         let search_url = source.search_url.replace("{query}", &encoded_query);
 
-        tracing::info!(
-            source = %source.name,
-            url = %search_url,
-            "Searching source"
-        );
+        tracing::info!("Searching source");
 
         let result = search_source(&source.name, &search_url);
 
         if !result.success {
-            tracing::warn!(
-                source = %source.name,
-                error = ?result.error,
-                "Source search failed, trying next"
-            );
+            tracing::warn!("Source search failed, trying next");
         }
 
         results.push(result);
@@ -1118,8 +1110,8 @@ Page text:
     let url = format!("{}/api/chat", ollama_base);
     let output = match yantrik_companion_tools::pipe::post_json(&url, 60, payload.to_string().into_bytes()) {
         Ok(o) => o,
-        Err(e) => {
-            tracing::warn!("LLM curl failed: {e}, falling back to heuristic");
+        Err(_e) => {
+            tracing::warn!("LLM curl failed, falling back to heuristic");
             return extract_from_text(page_text, fields, source, max);
         }
     };
@@ -1131,8 +1123,8 @@ Page text:
 
     let response: Value = match serde_json::from_slice(&output.stdout) {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("LLM response not JSON: {e}, falling back to heuristic");
+        Err(_e) => {
+            tracing::warn!("LLM response not JSON, falling back to heuristic");
             return extract_from_text(page_text, fields, source, max);
         }
     };
@@ -1159,8 +1151,8 @@ Page text:
     // Validate it's a JSON array
     let items: Vec<Value> = match serde_json::from_str(&json_str) {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("LLM returned invalid JSON array: {e}, falling back to heuristic");
+        Err(_e) => {
+            tracing::warn!("LLM returned invalid JSON array, falling back to heuristic");
             return extract_from_text(page_text, fields, source, max);
         }
     };

@@ -1337,7 +1337,7 @@ fn background_name(agent: &str, shown: &str) -> String {
 /// person when a token came and was not believed. Never the token: only the agent it names.
 fn agent_fact(calling: Option<Result<crate::agents::AgentId, String>>) -> (String, Option<String>) {
     if let Some(Err(why)) = &calling {
-        tracing::info!(reason = %why, "an agent token came with a request and was not believed");
+        tracing::info!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "an agent token came with a request and was not believed");
     }
     // A card the shell raises for the turn an agent is answering (`control_web`) is that agent's: Hermes calls as its gateway.
     crate::asked_as::card_agent(calling.map(|c| c.map(|agent| agent.to_string())), crate::asked_as::current().as_deref())
@@ -1468,7 +1468,7 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
     if caller.uid != own_uid() && !yantrik_ipc_transport::mind_door::is_mind(caller.uid) {
         tracing::warn!(
             pid = caller.pid,
-            uid = caller.uid,
+            caller_id = caller.uid,
             "a request arrived on the control socket from another user"
         );
     }
@@ -1600,14 +1600,14 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         // A press this soon after the shell came forward over another window may be a click
         // meant for that window landing on Allow (card_watch). The card stays up to be answered.
         if crate::card_watch::just_raised() {
-            tracing::info!(request = %id, "ignored Allow pressed right after the shell came forward");
+            tracing::info!(request_id = %id, "ignored Allow pressed right after the shell came forward");
             return;
         }
         match approvals::grant(&id) {
-            Ok(()) => tracing::info!(request = %id, "a person allowed one action, once"),
+            Ok(()) => tracing::info!(request_id = %id, "a person allowed one action, once"),
             // Not fatal and not silent: the usual cause is a double click, or a card that
             // expired between the paint and the press.
-            Err(e) => tracing::info!(request = %id, reason = %e, "Allow did not apply"),
+            Err(e) => tracing::info!(request_id = %id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Allow did not apply"),
         }
         if let Some(ui) = allow_ui.upgrade() {
             sync(&ui);
@@ -1624,15 +1624,15 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     ui.on_approval_allow_session(move |id| {
         let id = id.to_string();
         if crate::card_watch::just_raised() {
-            tracing::info!(request = %id, "ignored Allow for this session pressed right after the shell came forward");
+            tracing::info!(request_id = %id, "ignored Allow for this session pressed right after the shell came forward");
             return;
         }
         let card = approvals::card(&id);
         // Press and paint are not one moment: a card with no standing yes (explained, #137) gets one action, no rule.
         if card.as_ref().is_some_and(|card| !card.can_session) {
             match approvals::grant(&id) {
-                Ok(()) => tracing::info!(request = %id, "allowed once: this card offers no session rule"),
-                Err(e) => tracing::info!(request = %id, reason = %e, "Allow did not apply"),
+                Ok(()) => tracing::info!(request_id = %id, "allowed once: this card offers no session rule"),
+                Err(e) => tracing::info!(request_id = %id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Allow did not apply"),
             }
             if let Some(ui) = session_ui.upgrade() {
                 sync(&ui);
@@ -1642,11 +1642,11 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         // On a conversation card the press is that answer ONLY, no session rule (#1522, B): a session rule is one agent's, and this answer is for the conversation, not for an (app, action) pair of one agent.
         let conversation = match approvals::grant_for_session(&id) {
             Ok(()) => {
-                tracing::info!(request = %id, "a person allowed one action for this session");
+                tracing::info!(request_id = %id, "a person allowed one action for this session");
                 crate::conversation_allow::answered(&id)
             }
             Err(e) => {
-                tracing::info!(request = %id, reason = %e, "Allow for this session did not apply");
+                tracing::info!(request_id = %id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Allow for this session did not apply");
                 if let Some(ui) = session_ui.upgrade() {
                     sync(&ui);
                 }
@@ -1660,7 +1660,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
                 // leave out and the card's bound cannot cut (#504).
                 crate::mind_mode::person_add_rule(&card.verified.agent, &card.app, &card.action, &card.grade, &card.said)
             {
-                tracing::warn!(request = %id, reason = %e, "no session rule was made for it");
+                tracing::warn!(request_id = %id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "no session rule was made for it");
             }
         }
         if let Some(ui) = session_ui.upgrade() {
@@ -1673,8 +1673,8 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     ui.on_approval_deny(move |id| {
         let id = id.to_string();
         match approvals::deny(&id) {
-            Ok(()) => tracing::info!(request = %id, "a person denied one action"),
-            Err(e) => tracing::info!(request = %id, reason = %e, "Deny did not apply"),
+            Ok(()) => tracing::info!(request_id = %id, "a person denied one action"),
+            Err(e) => tracing::info!(request_id = %id, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Deny did not apply"),
         }
         if let Some(ui) = deny_ui.upgrade() {
             sync(&ui);
@@ -1712,7 +1712,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         let Some(mode) = crate::mind_mode::Mode::parse(&kind).filter(|m| m.is_bypass()) else { return };
         let Some(bypass) = crate::mind_mode::Bypass::parse(&duration) else { return };
         crate::mind_mode::person_set_mode(mode, bypass);
-        tracing::warn!(mode = mode.as_str(), duration = %duration, "a person put this desktop into a bypass");
+        tracing::warn!(mode = mode.as_str(), duration_kind = %duration, "a person put this desktop into a bypass");
         if let Some(ui) = bypass_ui.upgrade() {
             publish_mode(&ui);
         }
@@ -1748,10 +1748,10 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         match crate::private_mode::person_set_private(on) {
             Ok(()) => {
                 crate::private_mode::enforce(on, &bridge);
-                tracing::warn!(on, "a person turned Private mode {}", if on { "on" } else { "off" });
+                tracing::warn!(state = on, "a person turned Private mode");
             }
             Err(e) => {
-                tracing::error!(on, error = %e, "Private mode could not be written; it did not change");
+                tracing::error!(state = on, kind = yantrik_ipc_transport::service_kind(&e.to_string()), "Private mode could not be written; it did not change");
                 crate::wire::notifications::private_mode_notice(
                     if on { "Private mode did not turn on" } else { "Private mode did not turn off" },
                     &format!("Its file could not be written: {e}"),
@@ -1771,9 +1771,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     let mind_view_ui = ui.as_weak();
     ui.on_mind_view_chosen(move |on| {
         if let Err(e) = crate::wire::settings::set_minds_open_in_mind_view(on) {
-            tracing::warn!(error = %e, on, "where minds open apps was not saved");
+            tracing::warn!(error = %e, state = on, "where minds open apps was not saved");
         }
-        tracing::info!(on, "a person chose where a mind's apps open");
+        tracing::info!(state = on, "a person chose where a mind's apps open");
         if let Some(ui) = mind_view_ui.upgrade() {
             ui.set_mind_view_on(crate::wire::settings::minds_open_in_mind_view());
         }
@@ -1800,8 +1800,8 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             // fifty-nine ticks after it in that minute say nothing.
             if let Some(ended) = crate::mind_mode::take_lapse_notice() {
                 tracing::info!(
-                    back_to = ended.back_to.as_str(),
-                    unasked = ended.unasked,
+                    back_to_kind = ended.back_to.as_str(),
+                    unasked_count = ended.unasked,
                     "a bypass ran out on its own"
                 );
                 crate::wire::notifications::bypass_ended(ended);

@@ -226,7 +226,7 @@ fn answered_in(mode: Mode, id: &str) -> bool {
             s.allowed.pop_front();
         }
     }
-    tracing::info!(conversation = %key, "a person allowed the rest of this conversation's tainted commands");
+    tracing::info!(conversation_id = %key, "a person allowed the rest of this conversation's tainted commands");
     true
 }
 

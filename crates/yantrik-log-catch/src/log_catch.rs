@@ -16,7 +16,7 @@ impl Visit for Line {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Catch(Arc<Mutex<Vec<String>>>);
+pub(crate) struct Catch(pub(crate) Arc<Mutex<Vec<String>>>);
 
 impl Subscriber for Catch {
     fn enabled(&self, _: &Metadata<'_>) -> bool {
@@ -38,16 +38,16 @@ impl Subscriber for Catch {
 
 /// Two listeners that stay registered for as long as the tests run, and that no thread is told to log to.
 ///
-/// A log line asks once whether anybody listens, and remembers it. While only one listener was ever registered, `tracing` asks the
+/// A log line asks once whether anybody listens, and remembers it. While no more than one listener is registered, `tracing` asks only the
 /// thread that reaches the line first: a test beside this one, with nobody listening, made the line silent for all, and the lines
-/// were missing here (main was red with it on 30 December). With two it asks every registered one.
-fn stay_awake() {
+/// were missing here (main was red with it on 30 December). With two registered it asks every one of them.
+pub(crate) fn stay_awake() {
     static AWAKE: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
     AWAKE.get_or_init(|| [tracing::Dispatch::new(Catch::default()), tracing::Dispatch::new(Catch::default())]);
 }
 
 /// Run `f` and give back the lines it logged.
-pub(crate) fn logged<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+pub fn logged<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     stay_awake();
     let catch = Catch::default();
     let out = tracing::subscriber::with_default(catch.clone(), f);

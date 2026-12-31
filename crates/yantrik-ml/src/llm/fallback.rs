@@ -174,10 +174,10 @@ impl FallbackLLM {
         let fb: Arc<dyn LLMBackend> = match config {
             FallbackConfig::Api { base_url, model } => {
                 tracing::info!(
-                    base_url = %base_url,
                     model = %model,
                     "Initializing fallback LLM (API)"
                 );
+                let _ = &base_url;
                 #[cfg(feature = "api-llm")]
                 {
                     // The API fallback is a llama-server on this machine.
@@ -204,9 +204,8 @@ impl FallbackLLM {
                     );
                 }
                 tracing::info!(
-                    model = %model_path.display(),
-                    gpu_layers = n_gpu_layers,
-                    ctx = context_size,
+                    gpu_layers_count = n_gpu_layers,
+                    context_count = context_size,
                     "Initializing fallback LLM (llama.cpp)"
                 );
                 #[cfg(feature = "llamacpp")]
@@ -239,7 +238,7 @@ impl FallbackLLM {
     fn primary_success(&self) {
         if let Ok(mut count) = self.primary_failures.lock() {
             if *count > 0 {
-                tracing::info!(prev_failures = *count, "Primary LLM recovered");
+                tracing::info!(failure_count = *count, "Primary LLM recovered");
                 *count = 0;
             }
         }
@@ -433,8 +432,7 @@ impl LLMBackend for FallbackLLM {
             Err(primary_err) => {
                 self.primary_failure();
                 tracing::warn!(
-                    error = %primary_err,
-                    primary = self.primary.backend_name(),
+                    provider = self.primary.backend_name(),
                     "Primary LLM failed, trying fallback"
                 );
 
@@ -447,9 +445,8 @@ impl LLMBackend for FallbackLLM {
                         let tools = if self.should_slim() { None } else { tools };
                         fb.chat(&msgs, &cfg, tools)
                     }
-                    Err(fb_err) => {
+                    Err(_) => {
                         tracing::error!(
-                            fallback_error = %fb_err,
                             "Fallback LLM also failed"
                         );
                         Err(primary_err)
@@ -485,8 +482,7 @@ impl LLMBackend for FallbackLLM {
             Err(primary_err) => {
                 self.primary_failure();
                 tracing::warn!(
-                    error = %primary_err,
-                    primary = self.primary.backend_name(),
+                    provider = self.primary.backend_name(),
                     "Primary LLM streaming failed, trying fallback"
                 );
 

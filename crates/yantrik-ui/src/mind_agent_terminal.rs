@@ -359,7 +359,7 @@ pub fn show_later(agent: &str, log: PathBuf) -> Shown {
     let spawned = std::thread::Builder::new().name("yos-agent-viewer".into()).spawn(move || {
         let shown = show(&agent, &log);
         if let Shown::Not(why) = &shown {
-            tracing::info!(%agent, %why, "agent terminal not shown in Mind View");
+            tracing::info!(%agent, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "agent terminal not shown in Mind View");
         }
     });
     match spawned {

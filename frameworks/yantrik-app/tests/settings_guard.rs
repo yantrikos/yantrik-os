@@ -5,7 +5,6 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once};
 
 use serde::{Deserialize, Serialize};
 use yantrik_app::app::{App, Boot, Changed, Event, Startup, WindowId};
@@ -101,35 +100,8 @@ impl App for Mail {
     fn render(_: &GuardWin, _: WindowId, _: &Model, _: &Changed) {}
 }
 
-static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-struct Sink;
-
-impl std::io::Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        LOG.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capture_the_log() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(|| Sink)
-            .finish();
-        assert!(tracing::subscriber::set_global_default(subscriber).is_ok(), "the log is captured");
-    });
-}
-
-fn logged() -> String {
-    String::from_utf8_lossy(&LOG.lock().unwrap_or_else(|p| p.into_inner())).to_string()
-}
+/// These listen to every thread, and each checks the lines that are its own: one at a time, so that no line is another's.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `<config>/yantrik/` under the test's root.
 fn shared_config(paths: &Paths) -> PathBuf {
@@ -148,7 +120,8 @@ fn write(path: &Path, content: &str) {
 
 #[test]
 fn settings_saved_by_an_app_named_email_never_touch_the_services_account_file() {
-    capture_the_log();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let heard = yantrik_log_catch::everywhere();
     let paths = Paths::temporary(Mail::ID);
     let account = shared_config(&paths).join("email.json");
     let content = account_list();
@@ -168,7 +141,9 @@ fn settings_saved_by_an_app_named_email_never_touch_the_services_account_file() 
     let mine = std::fs::read_to_string(paths.config_file()).unwrap();
     assert!(mine.contains("Regards") && mine.contains("\"app\": \"email\""), "{mine}");
     assert_eq!(TestApp::<Mail>::start_at(paths.clone(), Vec::new()).model(|m| m.prefs.signature.clone()), "Regards");
-    assert!(!logged().contains(SENTINEL), "the password never reaches the log");
+    let lines = heard.lines();
+    assert!(lines.iter().any(|l| l.contains("is not one an app may read")), "the refused former file's line was not caught: {lines:?}");
+    assert!(!lines.join("\n").contains(SENTINEL), "the password never reaches the log");
 }
 
 /// A hard link from the settings path to the service's 0600 account file: a regular file under
@@ -178,7 +153,8 @@ fn settings_saved_by_an_app_named_email_never_touch_the_services_account_file() 
 #[test]
 fn a_hard_link_to_the_account_file_is_not_read_written_or_logged() {
     use std::os::unix::fs::PermissionsExt as _;
-    capture_the_log();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let heard = yantrik_log_catch::everywhere();
     let paths = Paths::temporary(Mail::ID);
     let account = shared_config(&paths).join("email.json");
     let content = account_list();
@@ -198,14 +174,18 @@ fn a_hard_link_to_the_account_file_is_not_read_written_or_logged() {
     drop(app);
     assert_eq!(std::fs::read_to_string(&account).unwrap(), content, "never written");
     assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), content, "the second name is left as it is");
-    assert!(!logged().contains(SENTINEL), "nothing of it reaches the log");
+    let lines = heard.lines();
+    let here = paths.config_file().display().to_string();
+    assert!(lines.iter().any(|l| l.contains("a file this app did not write") && l.contains(&here)), "the line about this file was not caught: {lines:?}");
+    assert!(!lines.join("\n").contains(SENTINEL), "nothing of it reaches the log");
 }
 
 /// A file without the app's mark where its settings go: never parsed into the model, never
 /// written over by a save, its path alone said; the person's "replace" sets it aside, intact.
 #[test]
 fn a_file_that_is_not_the_apps_is_never_parsed_or_written_over() {
-    capture_the_log();
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let heard = yantrik_log_catch::everywhere();
     let paths = Paths::temporary(Mail::ID);
     let foreign = format!(r#"{{"schema":1,"settings":{{"signature":"{SENTINEL}"}}}}"#);
     write(paths.config_file(), &foreign);
@@ -236,7 +216,9 @@ fn a_file_that_is_not_the_apps_is_never_parsed_or_written_over() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), foreign, "kept intact, never deleted");
     assert!(std::fs::read_to_string(paths.config_file()).unwrap().contains("\"mine\""));
-    let log = logged();
+    let lines = heard.lines();
+    let log = lines.join("\n");
+    assert!(lines.iter().any(|l| l.contains("a file this app did not write") && l.contains(&paths.config_file().display().to_string())), "the line about this file was not caught: {lines:?}");
     assert!(!log.contains(SENTINEL), "the file's values never reach the log");
     assert!(log.contains(&paths.config_file().display().to_string()), "its path does");
 }

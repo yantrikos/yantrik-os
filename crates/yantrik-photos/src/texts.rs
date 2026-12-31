@@ -219,8 +219,8 @@ pub fn step(
     let Some(p) = index.unread(1)?.into_iter().next() else { return Ok(Step::Done) };
     let ready = match prepare(&p.path, p.width, p.height, scratch) {
         Ok(ready) => ready,
-        Err(NotReady::Unreadable(why)) => {
-            tracing::debug!(file = %p.path.display(), error = %why, "A picture could not be made ready to read");
+        Err(NotReady::Unreadable(_)) => {
+            tracing::debug!("A picture could not be made ready to read");
             index.store_words(p.id, p.mtime_ns, p.size, "", now)?;
             return Ok(Step::Unreadable { id: p.id });
         }
@@ -233,12 +233,12 @@ pub fn step(
     }
     let lines = match lines {
         Ok(lines) => lines,
-        Err(ReadFailure::Unreadable(why)) => {
-            tracing::debug!(file = %p.path.display(), error = %why, "The reader cannot read a picture");
+        Err(ReadFailure::Unreadable(_)) => {
+            tracing::debug!("The reader cannot read a picture");
             index.store_words(p.id, p.mtime_ns, p.size, "", now)?;
             return Ok(Step::Unreadable { id: p.id });
         }
-        Err(ReadFailure::Crashed(why)) => {
+        Err(ReadFailure::Crashed(_)) => {
             // A reader that stops on every picture says nothing about this one. Before a try is
             // counted against it, the reader is asked to read a picture that is known good: if it
             // cannot, the failure is the reader's, and nothing is kept. Asked each time, since a
@@ -256,7 +256,7 @@ pub fn step(
                 return Ok(Step::Failed(format!("the text reader cannot read anything: {w}")));
             }
             if tries.failed(p.id) >= MOST_TRIES {
-                tracing::warn!(file = %p.path.display(), error = %why, "The reader failed twice on a picture: kept as unreadable");
+                tracing::warn!("The reader failed twice on a picture: kept as unreadable");
                 index.store_words(p.id, p.mtime_ns, p.size, "", now)?;
                 tries.forget(p.id);
                 return Ok(Step::Unreadable { id: p.id });

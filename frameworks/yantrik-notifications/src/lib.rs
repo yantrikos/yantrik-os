@@ -200,7 +200,7 @@ pub fn send(notification: Notification) {
         IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
         FLOODED_SAID.call_once(|| {
             tracing::warn!(
-                max = MAX_IN_FLIGHT,
+                count = MAX_IN_FLIGHT,
                 "dropping a notification: too many sends already in flight. Something is \
                  notifying in a loop."
             );
@@ -242,8 +242,8 @@ fn deliver(request: AddRequest) -> bool {
 
     let params = match serde_json::to_value(&request) {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "a notification could not be serialised");
+        Err(_e) => {
+            tracing::warn!("a notification could not be serialised");
             return false;
         }
     };
@@ -269,12 +269,11 @@ fn deliver(request: AddRequest) -> bool {
 
 /// Said once. A notifications service that is down will be down for every send after this one,
 /// and a line per attempt buries the first one, which is the only one that says when it started.
-fn report_unreachable(app: &str, title: &str, why: &str) {
+fn report_unreachable(app: &str, _title: &str, why: &str) {
     UNREACHABLE_SAID.call_once(|| {
         tracing::warn!(
             app,
-            title,
-            error = why,
+            kind = yantrik_ipc_transport::service_kind(why),
             "the notifications service could not be reached — this notification is lost, and \
              further ones will be dropped without another line until it comes back"
         );

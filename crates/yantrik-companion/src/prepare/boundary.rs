@@ -216,7 +216,7 @@ impl<'a> Door<'a> {
     /// One call: refused by the boundary, or run through `ToolRegistry::execute` (audited).
     pub fn call(&mut self, tool: &str, args: Value) -> Result<String, Refused> {
         if let Err(r) = self.boundary.check(tool, &args) {
-            tracing::warn!(tool, why = r.why, "a preparation job's call was refused at its boundary");
+            tracing::warn!(tool, kind = r.why, "a preparation job's call was refused at its boundary");
             self.refused.push(r.clone());
             return Err(r);
         }

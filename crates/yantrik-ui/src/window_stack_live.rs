@@ -222,7 +222,7 @@ fn carry_out(plan: Vec<Request>) {
     if plan.is_empty() {
         return;
     }
-    tracing::debug!(?plan, "putting the screen back as the stack says");
+    tracing::debug!(step_count = plan.len(), "putting the screen back as the stack says");
     let _ = std::thread::Builder::new().name("yos-restack".to_string()).spawn(move || {
         let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         // Read again now that this plan's turn has come: a slow raise ahead of it may have outlived
@@ -244,7 +244,7 @@ fn carry_out(plan: Vec<Request>) {
                 Request::ShowDesktop | Request::ShowScreen(_) => {}
                 Request::RaiseShell => {
                     if let Err(why) = crate::windows::raise_shell_as_stack() {
-                        tracing::debug!(%why, "could not raise the shell for the stack");
+                        tracing::debug!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "could not raise the shell for the stack");
                     }
                 }
                 Request::Activate(id) => {

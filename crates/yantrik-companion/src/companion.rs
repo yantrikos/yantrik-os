@@ -197,8 +197,8 @@ pub fn select_tools_for_query(query: &str, db: &YantrikDB, max_extra: usize) -> 
     }
 
     tracing::info!(
-        query_short = &query[..query.len().min(60)],
-        keyword_hits,
+        query_len = query.len(),
+        keyword_hit_count = keyword_hits,
         total = selected.len(),
         "Dynamic tool selection (keywords + embeddings)"
     );
@@ -266,12 +266,12 @@ pub fn select_tools_adaptive(
     // Log selected tool names for debugging
     let selected_str: Vec<&str> = selected.iter().copied().collect();
     tracing::info!(
-        query_short = &query[..query.len().min(60)],
-        embed_matched = embed_added,
+        query_len = query.len(),
+        embed_matched_count = embed_added,
         total = selected.len(),
         tier = %profile.tier,
-        max_budget = budget,
-        tools = ?selected_str,
+        budget_count = budget,
+        tool = ?selected_str,
         "Adaptive tool selection (embeddings-first)"
     );
 
@@ -298,7 +298,7 @@ fn embedding_auto_select(ranked: &[(f32, String, String)]) -> Option<&str> {
         tracing::info!(
             tool = name1.as_str(),
             score = score1,
-            margin,
+            margin_count = margin,
             "Embedding auto-select — skipping LLM"
         );
         Some(name1.as_str())
@@ -399,9 +399,9 @@ fn mcq_batch_select(
                 let text = response.text.trim().to_string();
                 tracing::info!(
                     round = round + 1,
-                    batch_start = start,
-                    batch_end = end,
-                    response = text.as_str(),
+                    start_count = start,
+                    end_count = end,
+                    len = text.chars().count(),
                     "MCQ batch selection round"
                 );
 
@@ -411,7 +411,7 @@ fn mcq_batch_select(
                         tracing::info!(
                             tool = tool_name.as_str(),
                             round = round + 1,
-                            label = %MCQ_LABELS[idx],
+                            id = idx,
                             "MCQ selected tool"
                         );
                         return Some(tool_name);
@@ -420,14 +420,14 @@ fn mcq_batch_select(
                 // NO_TOOL or invalid — continue to next batch
                 tracing::debug!(round = round + 1, "MCQ round returned NO_TOOL, trying next batch");
             }
-            Err(e) => {
-                tracing::warn!(round = round + 1, error = %e, "MCQ batch LLM call failed");
+            Err(_e) => {
+                tracing::warn!(round = round + 1, "MCQ batch LLM call failed");
                 break;
             }
         }
     }
 
-    tracing::info!(rounds = max_rounds, "MCQ batch selection exhausted — no tool selected");
+    tracing::info!(round = max_rounds, "MCQ batch selection exhausted — no tool selected");
     None
 }
 
@@ -503,13 +503,13 @@ fn extract_tool_arguments(
             }
             tracing::warn!(
                 tool = tool_name,
-                response = text,
+                len = text.chars().count(),
                 "Failed to parse tool arguments from LLM response"
             );
             serde_json::json!({})
         }
-        Err(e) => {
-            tracing::warn!(tool = tool_name, error = %e, "Argument extraction LLM call failed");
+        Err(_e) => {
+            tracing::warn!(tool = tool_name, "Argument extraction LLM call failed");
             serde_json::json!({})
         }
     }
@@ -728,7 +728,7 @@ impl CompanionService {
         // Prepared items (meeting briefs): kept across restarts so a brief is made and
         // announced once, and a dismissal holds.
         let briefs_unavailable = crate::anticipation::AnticipationEngine::ensure_table(&db.conn())
-            .map_err(|e| tracing::error!(error = %e, "could not create the prepared items table; meeting briefs are off"))
+            .map_err(|_e| tracing::error!("could not create the prepared items table; meeting briefs are off"))
             .is_err();
 
         // Trust model tables (3-axis trust + event log)
@@ -759,15 +759,15 @@ impl CompanionService {
             );
             if !moved.nothing_to_do() {
                 tracing::info!(
-                    pending = moved.pending,
-                    moved = moved.moved,
-                    failed = moved.failed.len(),
+                    pending_count = moved.pending,
+                    moved_count = moved.moved,
+                    failed_count = moved.failed.len(),
                     "Moved the companion's own calendar events into calendar-service"
                 );
-                for reason in &moved.failed {
+                for _reason in &moved.failed {
                     // Said out loud rather than counted: an appointment that did not move is one
                     // the Calendar app still cannot show, and the next start will try again.
-                    tracing::warn!(reason = %reason, "An old calendar event did not move");
+                    tracing::warn!("An old calendar event did not move");
                 }
             }
         }
@@ -819,7 +819,6 @@ impl CompanionService {
             ModelCapabilityProfile::from_model_name(llm.model_id())
         };
         tracing::info!(
-            profile = %capability_profile.summary(),
             model_id = llm.model_id(),
             "Model capability profile detected"
         );
@@ -833,8 +832,7 @@ impl CompanionService {
         decisions.publish(judge.clone(), &config.judge, false, crate::judge_route::chat_locality(&config.llm, llm.is_gateway()));
         if let Some(j) = &judge {
             let info = j.info();
-            tracing::info!(adapter = info.adapter, provider = %info.provider, model = %info.model,
-                           locality = info.locality.as_str(), "decision model");
+            tracing::info!(provider = %info.provider, model = %info.model, "decision model");
         }
 
         // Native tools: only ALWAYS_TOOLS (6 tools) — rest added dynamically per query.
@@ -865,13 +863,13 @@ impl CompanionService {
         let cortex = match crate::cortex::ContextCortex::init_with_services(&db.conn(), &config.enabled_services) {
             Ok(c) => {
                 tracing::info!(
-                    services = ?config.enabled_services,
+                    count = config.enabled_services.len(),
                     "Context Cortex initialized with enabled services"
                 );
                 Some(c)
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "Failed to initialize Context Cortex, continuing without it");
+            Err(_e) => {
+                tracing::warn!("Failed to initialize Context Cortex, continuing without it");
                 None
             }
         };
@@ -1016,8 +1014,8 @@ impl CompanionService {
         }
 
         tracing::info!(
-            tools = all_meta.len(),
-            recipes = recipe_count,
+            tool_count = all_meta.len(),
+            recipe_count = recipe_count,
             "Cognitive Router initialized (tools + recipes)"
         );
         self.cognitive_router = Some(router);
@@ -1075,8 +1073,8 @@ impl CompanionService {
         }
 
         tracing::info!(
-            providers = registry.len(),
-            primary = ?primary_id,
+            provider_count = registry.len(),
+            provider = ?primary_id,
             "Provider registry initialized"
         );
 
@@ -1136,9 +1134,9 @@ impl CompanionService {
             }
             cortex.set_services(&merged);
             tracing::info!(
-                config_services = ?self.config.enabled_services,
-                skill_services = ?snapshot.enabled_services,
-                merged = ?merged,
+                config_service_count = self.config.enabled_services.len(),
+                skill_service_count = snapshot.enabled_services.len(),
+                merged_count = merged.len(),
                 "Cortex services merged from config + Skill Store"
             );
         }
@@ -1165,9 +1163,9 @@ impl CompanionService {
                 is_core || snapshot.enabled_instincts.contains(name)
             });
             tracing::info!(
-                before,
-                after = self.instincts.len(),
-                enabled = ?snapshot.enabled_instincts,
+                before_count = before,
+                after_count = self.instincts.len(),
+                enabled_count = snapshot.enabled_instincts.len(),
                 "Instincts filtered by Skill Store"
             );
         }
@@ -1176,7 +1174,7 @@ impl CompanionService {
         if !snapshot.extra_core_tools.is_empty() {
             self.skill_extra_tools = snapshot.extra_core_tools.clone();
             tracing::info!(
-                extra = ?snapshot.extra_core_tools,
+                count = snapshot.extra_core_tools.len(),
                 "Skill Store extra tools registered for dynamic selection"
             );
         }
@@ -1186,7 +1184,7 @@ impl CompanionService {
     pub fn set_incognito(&mut self, enabled: bool) {
         self.incognito = enabled;
         self.publish_decisions();
-        tracing::info!(enabled, "Incognito mode toggled");
+        tracing::info!(state = enabled, "Incognito mode toggled");
     }
 
     /// Whether incognito mode is active.
@@ -1220,7 +1218,7 @@ impl CompanionService {
         self.publish_decisions();
         // The profile logged at start-up is the start-up model's; after a swap (the first run
         // picking a provider) it is this one, and a log that only shows the old one misleads.
-        tracing::info!(model = %model_id, profile = %self.capability_profile.summary(), "LLM backend swapped");
+        tracing::info!(model = %model_id, "LLM backend swapped");
     }
 
     /// Switch the decision model at runtime, from Settings. `None` of a judge is Off: every
@@ -1232,8 +1230,7 @@ impl CompanionService {
         match &self.judge {
             Some(j) => {
                 let info = j.info();
-                tracing::info!(adapter = info.adapter, provider = %info.provider, model = %info.model,
-                               locality = info.locality.as_str(), "decision model switched");
+                tracing::info!(provider = %info.provider, model = %info.model, "decision model switched");
             }
             None => tracing::info!("decision model off"),
         }
@@ -1266,11 +1263,11 @@ impl CompanionService {
         match purge_vault_audit_lines_in(&self.db.conn()) {
             Ok(0) => 0,
             Ok(cleared) => {
-                tracing::warn!(cleared, "cleared vault tool results from the audit log, the oplog and the file");
+                tracing::warn!(cleared_count = cleared, "cleared vault tool results from the audit log, the oplog and the file");
                 cleared
             }
-            Err(e) => {
-                tracing::error!(error = %e, "could not clear vault tool results from the audit log: they remain in the store");
+            Err(_e) => {
+                tracing::error!("could not clear vault tool results from the audit log: they remain in the store");
                 0
             }
         }
@@ -1431,7 +1428,7 @@ impl CompanionService {
         &mut self,
         user_text: &str,
         steps: &[crate::recipe::RecipeStep],
-        goal: &str,
+        _goal: &str,
     ) -> Option<AgentResponse> {
         use crate::recipe::RecipeStep;
         use std::collections::HashMap;
@@ -1483,8 +1480,7 @@ impl CompanionService {
             // from. The normal pipeline, which recalls on the request itself, does better than
             // a plan that asks for nothing.
             tracing::warn!(
-                goal,
-                planned_tools,
+                planned_tool_count = planned_tools,
                 "QueryPlanner: no step in the plan supplies what its tool requires — abandoning it"
             );
             return None;
@@ -1504,7 +1500,7 @@ impl CompanionService {
                     let missing = self.registry.missing_required_args(tool_name, &resolved_args);
                     if !missing.is_empty() {
                         tracing::warn!(
-                            step = i, tool = tool_name.as_str(), missing = ?missing,
+                            step = i, tool = tool_name.as_str(), missing_count = missing.len(),
                             "QueryPlanner: step not run — the plan did not say what to pass it"
                         );
                         vars.insert(
@@ -1521,7 +1517,7 @@ impl CompanionService {
                     if resolved_args_str.contains("{{") {
                         let holes = placeholders_in(&resolved_args_str);
                         tracing::warn!(
-                            step = i, tool = tool_name.as_str(), holes = ?holes,
+                            step = i, tool = tool_name.as_str(), hole_count = holes.len(),
                             "QueryPlanner: step not run — nothing in the plan binds its remaining placeholders"
                         );
                         vars.insert(
@@ -1576,8 +1572,8 @@ impl CompanionService {
                             let text = strip_think_tags(&text);
                             vars.insert(store_as.clone(), text);
                         }
-                        Err(e) => {
-                            tracing::warn!("QueryPlanner Think step failed: {e}");
+                        Err(_e) => {
+                            tracing::warn!("QueryPlanner Think step failed");
                             vars.insert(store_as.clone(), String::new());
                         }
                     }
@@ -1634,11 +1630,11 @@ impl CompanionService {
     /// Log a failed LLM call: a warning on the first failure after the model was
     /// reachable, debug afterwards. The offline state itself belongs on the screen —
     /// the status bar shows it — so the log only has to record the transitions (#30).
-    fn note_llm_offline(&mut self, ctx: &str, err: &impl std::fmt::Display) {
+    fn note_llm_offline(&mut self, _ctx: &str, _err: &impl std::fmt::Display) {
         if self.llm_offline_log.note(true) {
-            tracing::warn!("LLM offline{ctx}: {err:#}");
+            tracing::warn!("LLM offline");
         } else {
-            tracing::debug!("LLM offline{ctx}: {err:#}");
+            tracing::debug!("LLM offline");
         }
     }
 
@@ -1689,7 +1685,6 @@ impl CompanionService {
         if let Some(ref router) = self.cognitive_router {
             let decision = router.route(user_text);
             tracing::info!(
-                decision = ?decision,
                 tool_count = router.tool_count(),
                 recipe_count = router.recipe_count(),
                 "CognitiveRouter decision"
@@ -1741,10 +1736,10 @@ impl CompanionService {
                         without_model: true,
                     };
                 }
-                RouteDecision::Recipe { ref id, ref name, score } if score >= 0.40 => {
+                RouteDecision::Recipe { ref id, score, .. } if score >= 0.40 => {
                     // Recipe match — look up template and execute
                     tracing::info!(
-                        recipe_id = id.as_str(), recipe_name = name.as_str(), score,
+                        recipe_id = id.as_str(), score,
                         path = "cognitive-router",
                         "Recipe matched without LLM"
                     );
@@ -1782,7 +1777,7 @@ impl CompanionService {
 
             if let PlanDecision::Recipe { ref goal, ref steps } = decision {
                 tracing::info!(
-                    goal = goal.as_str(),
+                    goal_len = goal.len(),
                     steps = steps.len(),
                     "QueryPlanner: routing to recipe execution"
                 );
@@ -1882,7 +1877,7 @@ impl CompanionService {
                     None
                 } else {
                     let formatted = snippet.format_for_prompt(300);
-                    tracing::debug!(ck5_prompt = %formatted, "CK-5 context injected into system prompt");
+                    tracing::debug!(len = formatted.chars().count(), "CK-5 context injected into system prompt");
                     Some(formatted)
                 }
             } else {
@@ -1933,12 +1928,12 @@ impl CompanionService {
         let word_count = user_text.split_whitespace().count();
         let needs_tools = self.config.tools.enabled && word_count > 2;
         tracing::info!(
-            tools_enabled = self.config.tools.enabled,
+            enabled_count = u8::from(self.config.tools.enabled),
             word_count,
-            needs_tools,
-            degraded,
+            needs_tool_count = u8::from(needs_tools),
+            degraded_count = u8::from(degraded),
             tier = %active_profile.tier,
-            max_tools = active_profile.max_tools_per_prompt,
+            max_tool_count = active_profile.max_tools_per_prompt,
             "Tool selection gate"
         );
 
@@ -1960,7 +1955,7 @@ impl CompanionService {
 
                 tracing::info!(
                     ranked_count = ranked.len(),
-                    top_score = ranked.first().map(|r| r.0).unwrap_or(0.0),
+                    score = ranked.first().map(|r| r.0).unwrap_or(0.0),
                     tier = %active_profile.tier,
                     "MCQ batched tool selection — ranking tools"
                 );
@@ -2169,8 +2164,8 @@ impl CompanionService {
                     sys_msg.content.push_str(&context_block);
                 }
                 tracing::debug!(
-                    sections = self.active_context.section_count(),
-                    budget = active_profile.ambient_context_budget,
+                    section_count = self.active_context.section_count(),
+                    budget_count = active_profile.ambient_context_budget,
                     "Injected active day context"
                 );
             }
@@ -2306,8 +2301,8 @@ impl CompanionService {
                                 if let Some(tc) = decision.to_tool_call() {
                                     tracing::debug!(
                                         tool = %tc.name,
-                                        confidence = decision.confidence,
-                                        family = %decision.family,
+                                        score = decision.confidence,
+                                        kind = %decision.family,
                                         "Structured decision → tool call"
                                     );
                                     vec![tc]
@@ -2347,7 +2342,7 @@ impl CompanionService {
 
             // A native call that could not be read is not an answer: tell the model and go round.
             if tool_calls.is_empty() && llm_response.is_unread_tool_call() {
-                tracing::warn!(finish_reason = %llm_response.stop_reason, "the model's tool call could not be read; asking again");
+                tracing::warn!("the model's tool call could not be read; asking again");
                 unread_calls += 1;
                 messages.push(ChatMessage::assistant(&llm_response.text));
                 messages.push(ChatMessage::user(unread_call_note(&llm_response)));
@@ -2419,7 +2414,7 @@ impl CompanionService {
         // If we exhausted rounds without a clean response, request summary
         if (response_text.is_empty() || response_text.contains("[Using")) && !tool_calls_made.is_empty() {
             tracing::info!(
-                tools = %tool_calls_made.join(", "),
+                count = tool_calls_made.len(),
                 "Non-streaming tool loop exhausted — requesting summary"
             );
             agent_loop.status = crate::agent_loop::LoopStatus::MaxSteps;
@@ -2505,8 +2500,8 @@ impl CompanionService {
                         if let Some(corrected) = verdict.corrected_response {
                             tracing::info!(
                                 action = %verdict.action,
-                                claims = verdict.claims.len(),
-                                trust = format!("{:.2}", verdict.aggregate_trust),
+                                claim_count = verdict.claims.len(),
+                                score = format!("{:.2}", verdict.aggregate_trust),
                                 "Hallucination firewall corrected response"
                             );
                             response_text = corrected;
@@ -2514,8 +2509,8 @@ impl CompanionService {
                     }
                     FirewallAction::Block => {
                         tracing::warn!(
-                            claims = verdict.claims.len(),
-                            trust = format!("{:.2}", verdict.aggregate_trust),
+                            claim_count = verdict.claims.len(),
+                            score = format!("{:.2}", verdict.aggregate_trust),
                             "Hallucination firewall blocked response"
                         );
                         // Don't block entirely — downgrade to annotation with warning
@@ -2702,7 +2697,7 @@ impl CompanionService {
         // Step 0.3: Cognitive Router (streaming); never in a closed turn, whose prompt holds a window's state.
         if let Some(ref router) = self.cognitive_router.as_ref().filter(|_| !closed) {
             let decision = router.route(user_text);
-            tracing::info!(decision = ?decision, "CognitiveRouter (streaming)");
+            tracing::info!("CognitiveRouter (streaming)");
             match decision {
                 RouteDecision::Conversation { response } => {
                     on_token(&response);
@@ -2848,7 +2843,7 @@ impl CompanionService {
                     None
                 } else {
                     let formatted = snippet.format_for_prompt(300);
-                    tracing::debug!(ck5_prompt = %formatted, "CK-5 context injected into system prompt");
+                    tracing::debug!(len = formatted.chars().count(), "CK-5 context injected into system prompt");
                     Some(formatted)
                 }
             } else {
@@ -2903,10 +2898,10 @@ impl CompanionService {
         let word_count = user_text.split_whitespace().count();
         let needs_tools = self.config.tools.enabled && word_count > 2 && !closed;
         tracing::debug!(
-            tools_enabled = self.config.tools.enabled,
+            enabled_count = u8::from(self.config.tools.enabled),
             word_count,
-            needs_tools,
-            degraded,
+            needs_tool_count = u8::from(needs_tools),
+            degraded_count = u8::from(degraded),
             tier = %active_profile.tier,
             "Tool selection gate (streaming)"
         );
@@ -2926,7 +2921,7 @@ impl CompanionService {
 
             tracing::info!(
                 ranked_count = ranked.len(),
-                top_score = ranked.first().map(|r| r.0).unwrap_or(0.0),
+                score = ranked.first().map(|r| r.0).unwrap_or(0.0),
                 tier = %active_profile.tier,
                 "MCQ batched tool selection (streaming) — ranking tools"
             );
@@ -3228,7 +3223,6 @@ impl CompanionService {
                 if !tool_calls.is_empty() {
                     tracing::info!(
                         count = tool_calls.len(),
-                        names = %tool_calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "),
                         native = !r.api_tool_calls.is_empty(),
                         "Tool calls detected in streaming response"
                     );
@@ -3271,7 +3265,7 @@ impl CompanionService {
                         .map(|c| (c.name.clone(), c.arguments.clone()))
                         .collect();
                     if unread {
-                        tracing::warn!(finish_reason = %r.stop_reason, "the model's tool call could not be read; asking again");
+                        tracing::warn!("the model's tool call could not be read; asking again");
                         unread_calls += 1;
                         messages.push(ChatMessage::assistant(full_text));
                         messages.push(ChatMessage::user(unread_call_note(&r)));
@@ -3325,7 +3319,7 @@ impl CompanionService {
                                     tool_markup::calls_in(&r2.text, &gate)
                                 };
                                 if tc2.is_empty() && r2.is_unread_tool_call() {
-                                    tracing::warn!(finish_reason = %r2.stop_reason, "the model's tool call could not be read; asking again");
+                                    tracing::warn!("the model's tool call could not be read; asking again");
                                     unread_calls += 1;
                                     messages.push(ChatMessage::assistant(&r2.text));
                                     messages.push(ChatMessage::user(unread_call_note(&r2)));
@@ -3358,7 +3352,6 @@ impl CompanionService {
                                 let names2: Vec<&str> = tc2.iter().map(|c| c.name.as_str()).collect();
                                 tracing::info!(
                                     count = tc2.len(),
-                                    names = %names2.join(", "),
                                     "Tool calls detected in follow-up round"
                                 );
                                 let round_display = if round_text.len() > 120 {
@@ -3449,8 +3442,8 @@ impl CompanionService {
                     if response_text.is_empty() || response_text.contains("[Using") {
                         agent_loop.status = crate::agent_loop::LoopStatus::MaxSteps;
                         tracing::info!(
-                            rounds = max_total_rounds,
-                            tools = %tool_calls_made.join(", "),
+                            round = max_total_rounds,
+                            count = tool_calls_made.len(),
                             "Tool loop exhausted — requesting summary"
                         );
                         messages.push(ChatMessage::user(
@@ -3581,7 +3574,7 @@ impl CompanionService {
                         if let Some(corrected) = verdict.corrected_response {
                             tracing::info!(
                                 action = %verdict.action,
-                                trust = format!("{:.2}", verdict.aggregate_trust),
+                                score = format!("{:.2}", verdict.aggregate_trust),
                                 "Hallucination firewall corrected streaming response"
                             );
                             response_text = corrected;
@@ -3807,7 +3800,7 @@ impl CompanionService {
 
         // V25: Taste trust gate — don't send proactive if suggestions aren't welcome
         if !self.trust_state.suggestions_welcome() {
-            tracing::debug!(taste = self.trust_state.taste, "Taste trust too low, skipping proactive");
+            tracing::debug!(score = self.trust_state.taste, "Taste trust too low, skipping proactive");
             return;
         }
 
@@ -3884,12 +3877,12 @@ impl CompanionService {
     pub fn set_proactive_message(&mut self, msg: ProactiveMessage) {
         const MAX_PENDING: usize = 32;
         if let Some(why) = crate::proactive::must_not_be_said(&msg.text) {
-            tracing::warn!(why, text = %msg.text.chars().take(40).collect::<String>(), "Proactive thought refused at the queue, not delivered");
+            tracing::warn!(kind = why, len = msg.text.chars().count(), "Proactive thought refused at the queue, not delivered");
             return;
         }
         if self.proactive_messages.len() >= MAX_PENDING {
             if let Some(dropped) = self.proactive_messages.pop_front() {
-                tracing::warn!(pending = MAX_PENDING, text = %dropped.text.chars().take(40).collect::<String>(), "Proactive queue full, oldest message dropped");
+                tracing::warn!(pending_count = MAX_PENDING, len = dropped.text.chars().count(), "Proactive queue full, oldest message dropped");
             }
         }
         self.proactive_messages.push_back(msg);
@@ -4150,8 +4143,8 @@ impl CompanionService {
         self.conversation_history.insert(0, ChatMessage::system(&summary));
 
         tracing::debug!(
-            compressed = split / 2,
-            remaining = self.conversation_history.len(),
+            compressed_count = split / 2,
+            remaining_count = self.conversation_history.len(),
             "Conversation history compressed"
         );
     }
@@ -4246,8 +4239,8 @@ impl CompanionService {
 
         if idle > timeout && self.session_turn_count > 0 {
             tracing::info!(
-                idle_minutes = idle / 60.0,
-                turns = self.session_turn_count,
+                idle_secs = idle,
+                turn = self.session_turn_count,
                 "Session timeout — resetting history"
             );
             self.conversation_history.clear();
@@ -4465,7 +4458,7 @@ fn execute_tool_round(
                 let new_defs = registry.definitions_for(&refs, max_perm);
                 if !new_defs.is_empty() {
                     tracing::info!(
-                        tools = %discovered.join(", "),
+                        count = discovered.len(),
                         "Dynamic schema injection after discover_tools"
                     );
                     if use_native_tools {
@@ -4597,7 +4590,7 @@ fn execute_tool_round_tracked(
         let action_ctx = crate::policy_engine::ActionContext::from_tool(name);
         let policy_decision = policy_engine.evaluate(&action_ctx, trust_state);
         if let crate::policy_engine::PolicyDecision::Deny { ref reason } = policy_decision {
-            tracing::warn!(tool = %name, reason = %reason, "Policy engine denied tool execution");
+            tracing::warn!(tool = %name, "Policy engine denied tool execution");
             let result = format!("BLOCKED by policy: {}", reason);
             agent_loop.record_step(name, args, &result, false);
             if use_native_tools {
@@ -4614,7 +4607,7 @@ fn execute_tool_round_tracked(
             continue;
         }
         if !policy_decision.is_allowed() {
-            tracing::info!(tool = %name, decision = %policy_decision.as_str(), "Policy engine flagged tool");
+            tracing::info!(tool = %name, kind = %policy_decision.as_str(), "Policy engine flagged tool");
         }
 
         let tool_start = std::time::Instant::now();
@@ -4654,7 +4647,6 @@ fn execute_tool_round_tracked(
                     if let Some(block_msg) = scanner.scan_llm_follow_up(name, args, Some(mcp_server)) {
                         tracing::warn!(
                             tool = name,
-                            mcp_server = %mcp_server,
                             "MCP follow-up action blocked"
                         );
                         let result = format!("Security: {}", block_msg);
@@ -4764,7 +4756,7 @@ fn execute_tool_round_tracked(
                 let new_defs = registry.definitions_for(&refs, max_perm);
                 if !new_defs.is_empty() {
                     tracing::info!(
-                        tools = %discovered.join(", "),
+                        count = discovered.len(),
                         "Dynamic schema injection after discover_tools"
                     );
                     if use_native_tools {
@@ -5081,7 +5073,7 @@ fn count_recent_interactions(conn: &rusqlite::Connection, since_ts: f64) -> u32 
     ) {
         Ok(count) => count,
         Err(e) => {
-            tracing::error!(error = %e, "recent interaction count could not be read; the instincts see 0");
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "recent interaction count could not be read; the instincts see 0");
             0
         }
     }
@@ -5109,7 +5101,7 @@ fn personal_memory_count(conn: &rusqlite::Connection) -> i64 {
     ) {
         Ok(count) => count,
         Err(e) => {
-            tracing::error!(error = %e, "personal memory count could not be read; showing 0");
+            tracing::error!(kind = yantrik_kernel::store_kind(&e), "personal memory count could not be read; showing 0");
             0
         }
     }
@@ -5640,10 +5632,10 @@ fn identity_fact(
     });
     match serde_json::from_value(value) {
         Ok(fact) => Some(fact),
-        Err(e) => {
+        Err(_e) => {
             // The engine made a field required. Say so once per row rather than hand the mind a
             // context with its identity facts silently missing.
-            tracing::error!(error = %e, "an identity fact could not be built for this engine version");
+            tracing::error!("an identity fact could not be built for this engine version");
             None
         }
     }

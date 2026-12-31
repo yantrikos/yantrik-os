@@ -56,7 +56,7 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
         let e = if off { Effort::Easy } else { clamp(e, &target.efforts) };
         let fitted = if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) };
         if fitted != e {
-            tracing::info!(account = %target.account, asked = e.as_str(), now = fitted.as_str(), max_tokens = ?budget, "thinking lowered so the answer keeps half of the output budget");
+            tracing::info!(asked_kind = e.as_str(), now_kind = fitted.as_str(), budget_count = ?budget, "thinking lowered so the answer keeps half of the output budget");
         }
         fitted
     });

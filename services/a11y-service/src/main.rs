@@ -129,7 +129,7 @@ fn bus_thread(rx: mpsc::Receiver<Request>, handles: handles::Shared) {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            tracing::error!(error = %e, "No runtime; accessibility is unavailable");
+            tracing::error!(kind = ?e.kind(), "No runtime; accessibility is unavailable");
             return;
         }
     };
@@ -290,7 +290,7 @@ impl A11y {
                             .into(),
                     });
                 }
-                tracing::info!(element = %element, action = %action, "a11y.act");
+                tracing::info!(id = %element, action = %action, "a11y.act");
                 self.ask(|tx| Request::Act(element, action, tx))
             }
 

@@ -152,7 +152,7 @@ pub fn fetch(
             degraded: None,
         },
         Err(e) if fall_back => {
-            tracing::warn!(error = %e, "weather service did not answer; reading Open-Meteo directly");
+            tracing::warn!(kind = yantrik_ipc_transport::service_kind(&e.to_string()), "weather service did not answer; reading Open-Meteo directly");
             Fetched {
                 reading: crate::direct::fetch(place.lat, place.lon, &place.name, fahrenheit),
                 source: Source::Direct,

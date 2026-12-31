@@ -268,11 +268,10 @@ pub fn detect_injection(text: &str) -> bool {
 
 /// Check text for injection and log a warning if found.
 /// The warning goes to tracing so operators can monitor for attacks.
-pub fn check_and_warn(text: &str, source: &str) {
+pub fn check_and_warn(text: &str, _source: &str) {
     if detect_injection(text) {
         tracing::warn!(
-            source = source,
-            preview = &text[..text.floor_char_boundary(text.len().min(100))],
+            len = text.len(),
             "Potential prompt injection detected"
         );
     }
@@ -301,7 +300,7 @@ pub fn validate_memory_text(text: &str) -> Option<String> {
     // Reject if it looks like an injection attempt
     if detect_injection(trimmed) {
         tracing::warn!(
-            preview = &trimmed[..trimmed.len().min(100)],
+            len = trimmed.len(),
             "Rejecting memory that contains injection pattern"
         );
         return None;
@@ -333,7 +332,7 @@ pub fn validate_domain(domain: &str) -> &str {
     if ALLOWED_DOMAINS.contains(&domain) {
         domain
     } else {
-        tracing::debug!(domain, "Unknown memory domain, defaulting to 'general'");
+        tracing::debug!(len = domain.len(), "Unknown memory domain, defaulting to 'general'");
         "general"
     }
 }
