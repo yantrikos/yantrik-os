@@ -135,7 +135,7 @@ fn asker(card: &Card, confirmed: bool) -> Option<String> {
 // Only shorten a delete when Calendar checks every displayed fact against the
 // event. The opaque id alone is never a title. Keep the full request in Details.
 fn deletion(card: &Card, destructive: bool, today: chrono::NaiveDate) -> Option<String> {
-    if card.app != "calendar" || !card.target.is_empty() || !card.explained.is_empty() {
+    if card.app != "calendar" || !card.explained.is_empty() {
         return None;
     }
     match card.action.as_str() {
@@ -161,6 +161,12 @@ fn deletion(card: &Card, destructive: bool, today: chrono::NaiveDate) -> Option<
     }
     let title = title.strip_prefix("title: ")?;
     if title.trim().is_empty() || title.contains('…') {
+        return None;
+    }
+    // On a real desktop a call with an id has Calendar's own name for that id beside it (`control_approvals::target_line`:
+    // id 01a2… is “Dentist, Thu 31 Dec 16:00”). It must be the event that the question names, else the long card stays.
+    let named = |line: &str| line.starts_with("id ") && line.split_once(" is “").is_some_and(|(_, name)| name.starts_with(title));
+    if !card.target.is_empty() && !named(&card.target) {
         return None;
     }
     let when = if let Some(row) = time {

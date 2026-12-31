@@ -315,6 +315,17 @@ fn cancellation_shows_the_bound_time_and_keeps_the_id_in_details() {
     assert_eq!(row.question.as_str(), deletion(&card, false, chrono::Local::now().date_naive()).unwrap());
     assert!(row.exactly.contains("ev-1") && row.compact_source);
     assert_eq!(row.can_session, card.can_session);
+    // As the real card comes: with Calendar's own name for the id (seen on a test machine, where the question was not plain).
+    let plain = row.question.clone();
+    card.target = "id ev-1 is “Dentist, Tue 12 Jan 16:00”".into();
+    assert_eq!(row_for(card.clone()).question, plain);
+    assert!(row_for(card.clone()).compact_source);
+    // The id is another event than the one that the call names: the person sees everything.
+    for other in ["id ev-1 is “Lunch with Asha, Tue 12 Jan 12:00”", "title Dentist is “Dentist”", "Dentist"] {
+        card.target = other.into();
+        assert!(deletion(&card, false, today).is_none(), "{other}");
+    }
+    card.target = String::new();
     for invalid in ["time: 25:00", "time: 9:00", "time: 00:00 tomorrow", "more: secret"] {
         card.args[2] = invalid.into();
         assert!(row_for(card.clone()).show_source);
