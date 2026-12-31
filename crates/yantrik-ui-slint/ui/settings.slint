@@ -2,7 +2,7 @@
 // Screen 7. Two-pane layout: 240px sidebar + fluid content.
 // Data-driven sidebar with search. AI & Intelligence flagship page.
 
-import { AudioRoutes, AudioSettings } from "components/audio_routes.slint";
+import { AudioRoutes, AudioDeviceList } from "components/audio_routes.slint";
 import { BridgeThumb } from "components/desk_bridge.slint";
 import { AppHeader } from "components/app_header.slint";
 import { Theme, AccentPreset, TextScale } from "theme.slint";
@@ -314,16 +314,35 @@ component SettingRow inherits Rectangle {
     in property <bool> interactive:true;
     callback activated();
     background:Theme.bg-card;border-radius:10px;border-width:1px;border-color:Theme.border-subtle;
-    height:max(88px,details.preferred-height+32px);
-    HorizontalLayout {padding:16px;spacing:18px;
+    in property <bool> pointer-only: false;
+    height: header.height + extra.preferred-height;
+    header := HorizontalLayout {
+        x: 0; y: 0; width: parent.width;
+        height: max(88px, details.preferred-height + 32px);
+        padding:16px;spacing:18px;
         details:=VerticalLayout {spacing:6px;alignment:center;horizontal-stretch:1;
             Text{text:root.label;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;}
             Text{text:root.description;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
         }
-        if root.interactive : YButton {label:root.value;variant:1;size:0;clicked=>{root.activated();}}
+        if root.interactive : YButton {pointer-only:root.pointer-only;label:root.value;variant:1;size:0;clicked=>{root.activated();}}
         if !root.interactive : Text {text:root.value;color:Theme.text-secondary;font-size:13px;vertical-alignment:center;overflow:elide;max-width:220px;}
     }
+    extra := VerticalLayout {
+        x: 16px; y: header.height; width: parent.width - 32px;
+        height: self.preferred-height;
+        @children
+    }
 }
+
+component AudioRow inherits SettingRow {
+    in property <int> device;
+    private property <bool> expanded: AudioRoutes.opened == root.device;
+    pointer-only: true;
+    value: root.expanded ? "Done" : "Choose";
+    activated => { AudioRoutes.opened = root.expanded ? 0 : root.device; }
+    if root.expanded : AudioDeviceList { input: root.device == 1; }
+}
+
 component AccentChoice inherits Rectangle {
     in property <color> swatch;
     in property <string> label;
@@ -2525,9 +2544,21 @@ SettingRow{label:"Incognito";description:"Pause new built-in companion memories 
 SettingRow{label:"Do Not Disturb";description:"Mute shell notification interruptions. This preference stays after a restart.";value:root.dnd-mode?"On":"Off";activated=>{root.toggle-dnd-mode();}}
 SettingRow{label:"Plain commands without AI";description:"Commands typed in the Lens, like volume 30 or open Notes, are done at once with no AI. Reminders and calendar entries, like remind me tomorrow at 9 to call mum, are shown first and written only when you press Add. Anything else goes to your mind as before.";value:root.plain-commands?"On":"Off";activated=>{root.toggle-plain-commands();}}
 SettingRow{label:"Answer aloud when I ask aloud";description:"When you ask by voice, the answer is read to you in a few sentences and the rest stays on the screen. Nothing is read when you type, on a locked screen, in Private mode, or when a chat holds something private. Read aloud: Yantrik Mind's answers. Other minds answer on the screen for now. Passwords, codes and card numbers are kept on the screen where they are recognised. Nothing leaves this computer. Esc, the voice key, Stop or the speaker sign beside the answer make it quiet.";value:(root.answer-aloud?"On":"Off")+(root.answer-aloud-note!=""?" \u{2014} "+root.answer-aloud-note:"");activated=>{root.toggle-answer-aloud();} init=>{root.aloud-shown();}}
-SettingRow{label:"Resident (experimental)";description:"Your day as a river of light, full screen, made only from what is on record. Off: it is not in the launcher and nothing of it runs. Esc or Super returns to the desktop.";value:root.resident-on?"On":"Off";activated=>{root.toggle-resident();}}
-AudioSettings {}
 SettingRow{label:"Voice: "+root.aloud-voice-name;description:(root.aloud-voice-note!=""?root.aloud-voice-note+" ":"")+"The voice that reads answers to you. The natural voice, Heart, is used when it is installed, this computer has the memory for it and the answer is in English; otherwise Lessac reads. It runs on this computer only and nothing it says is kept.";value:"Try it";activated=>{root.try-aloud();}}
+AudioRow {
+    device: 1; label: "Microphone";
+    description: AudioRoutes.microphone != "" ? AudioRoutes.microphone
+        : AudioRoutes.sources.length == 0 ? "No microphone found. Plug one in, or check the socket."
+        : "Choose a microphone.";
+}
+AudioRow {
+    device: 2; label: "Speakers";
+    description: AudioRoutes.speakers != "" ? AudioRoutes.speakers
+        : AudioRoutes.sinks.length == 0 ? "No speakers found. Plug in speakers or headphones."
+        : "Choose speakers or headphones.";
+}
+if AudioRoutes.notice != "" : Text { text: AudioRoutes.notice; color: Theme.text-secondary; wrap: word-wrap; }
+SettingRow{label:"Resident (experimental)";description:"Your day as a river of light, full screen, made only from what is on record. Off: it is not in the launcher and nothing of it runs. Esc or Super returns to the desktop.";value:root.resident-on?"On":"Off";activated=>{root.toggle-resident();}}
 SettingRow{label:"Lock when away";description:"Lock the screen after this long with no keyboard or mouse. An agent working does not count as you being here.";value:root.auto-lock-secs==0?"Never":!root.auto-lock-available?"Unavailable on this display":root.auto-lock-secs<60?"30 seconds":"\{root.auto-lock-secs/60} minutes";activated=>{root.cycle-auto-lock();}}
 SettingRow{label:"Permissions";description:"Review the shell's tool permissions and outstanding requests.";value:"Review";activated=>{root.navigate-to(28);}} AskWindowAlwaysList{}
 

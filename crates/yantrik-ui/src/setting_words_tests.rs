@@ -5,6 +5,19 @@ fn dark() -> Option<Found> {
 }
 
 #[test]
+fn audio_words_find_the_same_row_in_search_and_show_where() {
+    for (word, row) in [
+        ("microphone", "Microphone"), ("headset", "Microphone"),
+        ("speakers", "Speakers"), ("sound", "Speakers"),
+    ] {
+        let Found::One(place) = lookup(word) else { panic!("no setting for {word}") };
+        assert_eq!((place.page, place.name), (5, row));
+        assert_eq!(crate::config_store::setting_index::search(word), [place.page]);
+        assert_eq!(question(&format!("Where do I change the {word}?")), Some(Found::One(place)));
+    }
+}
+
+#[test]
 fn a_spoken_question_is_found_behind_a_few_stray_words() {
     // The sentence the owner said on the first laptop, as speech wrote it.
     assert_eq!(question("In the please show me where I can turn the dark mode."), dark());
