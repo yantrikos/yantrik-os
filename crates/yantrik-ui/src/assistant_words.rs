@@ -132,6 +132,10 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
         || r.contains("did not answer")
     {
         format!("Nobody answered in time, so it didn\u{2019}t {doing}.")
+    } else if r.contains("could not record") {
+        format!("The desktop couldn\u{2019}t note what this chat read, so it didn\u{2019}t {doing}.")
+    } else if r.contains("read private state") {
+        format!("This chat has read something private, so it didn\u{2019}t {doing}.")
     } else if r.contains("private") {
         format!("Private mode is on, so it didn\u{2019}t {doing}.")
     } else if r.contains("grant") && r.contains("spent") {
@@ -347,6 +351,9 @@ mod tests {
             ("the desktop stopped answering", "the person was shown a card asking them to allow browser.go, and then the desktop stopped answering: it stopped answering. It was asked again every 2s for 120s and never replied. Nothing was run here. They may have allowed it; this bridge cannot tell, and it will not run it on a guess.".into(), line("The desktop stopped answering")),
             ("no request id", "the desktop was asked to put an approval card up for browser.go and did not say which request it was, so there is nothing to wait on. Nothing was run.".into(), line("The desktop didn\u{2019}t confirm the question")),
             ("address could not be shown", "the person could not be asked about opening this address, so nothing was opened: the address is too long for a card. Tell them what you wanted to open and let them decide; a shorter address may be one a card can show.".into(), line("Couldn\u{2019}t ask you")),
+            ("private state read, and nobody asked", "This conversation has already read private state (notes), and browser.go carries text to an address.".into(), "This chat has read something private, so it didn\u{2019}t open a web page.".into()),
+            ("a read that was not noted", "this memory result was not given, because the desktop could not record that this conversation read private memory. Carry on without it, and do not guess at it.".into(), "The desktop couldn\u{2019}t note what this chat read, so it didn\u{2019}t open a web page.".into()),
+            ("Private mode", "Private mode is on: the mind reaches nothing until the person turns it off.".into(), line("Private mode is on")),
             ("could not be asked, from a private read", not_asked("approvals are off"), line("Couldn\u{2019}t ask you")),
             ("could not be asked, a card was refused", not_asked("the desktop denied the card"), line("Couldn\u{2019}t ask you")),
             ("no card raised in a private conversation", "the desktop (mode auto) raised no card, so the person could not be asked about browser.go \u{2014} and from a conversation that has read private state it is never run unasked. Nothing was run. Its shell predates the rule that asks in every mode; it needs an update.".into(), line("Couldn\u{2019}t ask you")),

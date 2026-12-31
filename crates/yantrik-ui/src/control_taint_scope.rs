@@ -74,6 +74,9 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         "begun": scope.begun.as_str(),
         "read": scope.read,
         "outside": scope.outside,
+        // The names in the voice's own account. A mark that is only for the voice is in no other list, and a mind that marks gives a
+        // result out only when the answer shows that the mark is held.
+        "voice": crate::voice_marks::records(scope).into_iter().map(|h| h.name).collect::<Vec<_>>(),
         "conversation_allowed": crate::conversation_allow::caller_allowed(),
     })
 }
@@ -247,6 +250,19 @@ fn attributed(agent: Option<&AgentId>) -> Caller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Mind withholds what it recalled until the answer shows its mark (`desktop_mark`, harnesses/mind/mind_memory.py). The second
+    /// mark of a recall is in the voice's account and in no other list: without it in the answer no such recall was ever given.
+    #[test]
+    fn the_answer_shows_the_mark_that_is_only_for_the_voice() {
+        let mut scopes = crate::taint_scope::Scopes::in_memory(|| "5".repeat(32));
+        scopes.begin_by_person("taint-answer");
+        scopes.mark("taint-answer", "memory_recall");
+        let said = answer("taint-answer", &scopes.mark("taint-answer", yantrik_aloud::marks::MEMORY_NOT_PLAIN));
+        assert_eq!(said["read"], serde_json::json!(["memory_recall"]), "cards and commands decide by `read`, which the voice does not touch");
+        assert_eq!(said["voice"], serde_json::json!(["memory_recall_not_plain"]));
+        assert_eq!(said["follows"], true);
+    }
 
     /// The person's chat with a mind, by its own token, follows the Lens; an agent the person's +
     /// does not start again keeps its own.

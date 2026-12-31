@@ -183,6 +183,8 @@ with open(%r, "a") as log:
 if mode == "fails":
     sys.stderr.write("the desktop refused it\\n"); sys.exit(1)
 read = json.loads(stdin)["read"]
+# As `answer` in control_taint_scope.rs: a mark that is only for the voice is in `voice` and never in `read`.
+held = {"read": ["memory_recall"], "voice": [read]} if read == "memory_recall_not_plain" else {"read": [read], "voice": []}
 if mode == "exit-1-but-says-so":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})); sys.exit(1)
 elif mode == "unclear":
@@ -190,9 +192,9 @@ elif mode == "unclear":
 elif mode == "other-conversation":
     print(json.dumps({"follows": False}))
 elif mode == "forgot":
-    print(json.dumps({"follows": True, "scope": "a" * 16, "read": []}))
+    print(json.dumps({"follows": True, "scope": "a" * 16, "read": [], "voice": []}))
 else:
-    print("{\\n" + json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})[1:])
+    print("{\\n" + json.dumps(dict({"follows": True, "scope": "a" * 16}, **held))[1:])
 """ % (self.mode, self.log))
         os.chmod(self.path, 0o755)
 
