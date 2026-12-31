@@ -371,7 +371,7 @@ fn detect_captcha(title: &str, text: &str, elements: &str) -> Option<String> {
             "CAPTCHA: Text/code input detected.\n\
              SOLVE IT: Use browser_see(question=\"Read the distorted text/code in the \
              CAPTCHA image. What characters or numbers does it show?\") Then \
-             browser_type_xy(x, y, \"the_text\") into the input field and submit.".to_string()
+             browser_type_xy(x, y, \"the_text\") into the input field. Leave submission to the person.".to_string()
         );
     }
 
@@ -859,6 +859,30 @@ impl Tool for BrowserReadTool {
 
 // ── Browser Click ──
 
+// A click can be a native form submission too. Check the actual DOM type
+// (including a button without a type and controls linked by form= or label).
+// A page can still react to ordinary input with its own scripts. This check
+// is not a substitute for the protected browser in #2180.
+const CAN_PRESS: &str = r#"((el, x, y) => {
+    if (!el) return false;
+    while (el.shadowRoot) {
+        if (typeof x !== "number" || typeof y !== "number") return false;
+        const inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el) return false;
+        el = inner;
+    }
+    const target = el.closest('button,input,label,iframe,frame');
+    if (!target) return true;
+    const control = target.localName === 'label' ? target.control : target;
+    if (!control || control.localName === 'iframe' || control.localName === 'frame') return false;
+    return !(control.form && (control.type === 'submit' || control.type === 'image'));
+})"#;
+
+fn can_press_at(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, x: f64, y: f64) -> bool {
+    let js = format!("(() => {{ const x = {x}, y = {y}; return {CAN_PRESS}(document.elementFromPoint(x, y), x, y); }})()");
+    matches!(eval_js(ws, &js).as_deref(), Ok("true"))
+}
+
 pub struct BrowserClickTool;
 
 impl Tool for BrowserClickTool {
@@ -875,7 +899,7 @@ impl Tool for BrowserClickTool {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "selector": {"type": "string", "description": "CSS selector for the element to click (e.g. '#submit-btn', 'a.login')"}
+                        "selector": {"type": "string", "description": "CSS selector for the element to click (e.g. 'a.details')"}
                     },
                     "required": ["selector"]
                 }
@@ -901,13 +925,13 @@ impl Tool for BrowserClickTool {
 
         let js = format!(
             r#"(() => {{
-                const el = document.querySelector('{}');
-                if (!el) return 'Element not found: {}';
+                const el = document.querySelector({selector_json});
+                if (!el) return 'Element not found';
+                if (!{CAN_PRESS}(el)) return '{SUBMIT_REFUSED}';
                 el.click();
                 return 'Clicked: ' + (el.textContent || el.tagName).substring(0, 100);
             }})()"#,
-            sel.replace('\'', "\\'"),
-            sel.replace('\'', "\\'"),
+            selector_json = json!(sel),
         );
 
         match eval_js(&mut ws, &js) {
@@ -918,6 +942,18 @@ impl Tool for BrowserClickTool {
 }
 
 // ── Browser Type ──
+
+// Until the browser can bind a submission to an approved page and form (#2180),
+// reject it before any focus, click, typing or vault access. Login used to send
+// by default, so old requests must opt into filling only.
+const SUBMIT_REFUSED: &str = "The companion cannot submit this form. Leave submission to the person in the browser.";
+
+fn requests_submit(args: &serde_json::Value, default: bool) -> bool {
+    match args.get("submit") {
+        None => default,
+        Some(value) => value.as_bool() != Some(false),
+    }
+}
 
 pub struct BrowserTypeTool;
 
@@ -937,7 +973,7 @@ impl Tool for BrowserTypeTool {
                     "properties": {
                         "selector": {"type": "string", "description": "CSS selector for the input (e.g. '#search', 'input[name=q]')"},
                         "text": {"type": "string", "description": "Text to type into the input"},
-                        "submit": {"type": "boolean", "description": "Whether to submit the form after typing (default: false)"}
+                        "submit": {"type": "boolean", "enum": [false], "description": "Only false is accepted. Leave submission to the person."}
                     },
                     "required": ["selector", "text"]
                 }
@@ -946,9 +982,11 @@ impl Tool for BrowserTypeTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
+        if requests_submit(args, false) {
+            return SUBMIT_REFUSED.to_string();
+        }
         let selector = args.get("selector").and_then(|v| v.as_str()).unwrap_or_default();
         let text = args.get("text").and_then(|v| v.as_str()).unwrap_or_default();
-        let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
 
         if selector.is_empty() || text.is_empty() {
             return "Error: selector and text are required".to_string();
@@ -975,12 +1013,6 @@ impl Tool for BrowserTypeTool {
             Err(e) => return format!("Error: {e}"),
         };
 
-        let submit_js = if submit {
-            "if (el.form) el.form.submit(); else el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', keyCode: 13, bubbles: true}));"
-        } else {
-            ""
-        };
-
         let js = format!(
             r#"(() => {{
                 const el = document.querySelector('{}');
@@ -989,23 +1021,15 @@ impl Tool for BrowserTypeTool {
                 el.value = '{}';
                 el.dispatchEvent(new Event('input', {{ bubbles: true }}));
                 el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                {}
                 return 'Typed into: ' + (el.name || el.id || el.tagName);
             }})()"#,
             sel.replace('\'', "\\'"),
             sel.replace('\'', "\\'"),
             safe_text,
-            submit_js,
         );
 
         match eval_js(&mut ws, &js) {
-            Ok(result) => {
-                if submit {
-                    // Wait a moment for form submission
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                result
-            }
+            Ok(result) => result,
             Err(e) => format!("Type error: {e}"),
         }
     }
@@ -1454,8 +1478,10 @@ impl Tool for BrowserClickElementTool {
                 if (!els) return 'Error: No snapshot. Call browser_snapshot first.';
                 const el = els[{idx}];
                 if (!el) return 'Error: Element {num} not found (max: ' + els.length + ')';
+                if (!{CAN_PRESS}(el)) return '{SUBMIT_REFUSED}';
                 el.scrollIntoView({{ block: 'center' }});
                 el.focus();
+                if (!{CAN_PRESS}(el)) return '{SUBMIT_REFUSED}';
                 el.click();
                 const tag = el.tagName.toLowerCase();
                 const text = (el.textContent || el.value || '').trim().substring(0, 100);
@@ -1497,7 +1523,7 @@ impl Tool for BrowserTypeElementTool {
                         "element": {"type": "integer", "description": "Element number from browser_snapshot"},
                         "text": {"type": "string", "description": "Text to type"},
                         "clear_first": {"type": "boolean", "description": "Clear existing content before typing (default: true)"},
-                        "submit": {"type": "boolean", "description": "Press Enter after typing (default: false)"}
+                        "submit": {"type": "boolean", "enum": [false], "description": "Only false is accepted. Leave submission to the person."}
                     },
                     "required": ["element", "text"]
                 }
@@ -1506,10 +1532,12 @@ impl Tool for BrowserTypeElementTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
+        if requests_submit(args, false) {
+            return SUBMIT_REFUSED.to_string();
+        }
         let num = args.get("element").and_then(|v| v.as_u64()).unwrap_or(0);
         let text = args.get("text").and_then(|v| v.as_str()).unwrap_or_default();
         let clear_first = args.get("clear_first").and_then(|v| v.as_bool()).unwrap_or(true);
-        let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
 
         if num == 0 || text.is_empty() {
             return "Error: element number and text are required".to_string();
@@ -1532,12 +1560,6 @@ impl Tool for BrowserTypeElementTool {
         };
 
         let clear_js = if clear_first { "el.value = '';" } else { "" };
-        let submit_js = if submit {
-            "el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',keyCode:13,bubbles:true}));"
-        } else {
-            ""
-        };
-
         let js = format!(
             r#"(() => {{
                 const els = window.__yantrik_elements;
@@ -1560,7 +1582,6 @@ impl Tool for BrowserTypeElementTool {
                 }}
                 el.dispatchEvent(new Event('input', {{ bubbles: true }}));
                 el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                {submit_js}
                 const tag = el.tagName.toLowerCase();
                 const name = el.name || el.id || tag;
                 return 'Typed into [' + {num} + '] ' + name + ': "' + '{safe_text}'.substring(0, 50) + '"';
@@ -1570,7 +1591,6 @@ impl Tool for BrowserTypeElementTool {
             clear_js = clear_js,
             clear_val = if clear_first { "" } else { "el.value + " },
             safe_text = safe_text,
-            submit_js = submit_js,
         );
 
         match eval_js(&mut ws, &js) {
@@ -1831,6 +1851,9 @@ impl Tool for BrowserClickXYTool {
             Err(e) => return format!("Error: {e}"),
         };
 
+        if !can_press_at(&mut ws, x, y) {
+            return SUBMIT_REFUSED.to_string();
+        }
         let click_count = if double_click { 2 } else { 1 };
 
         // CDP Input.dispatchMouseEvent: move → press → release
@@ -1843,6 +1866,10 @@ impl Tool for BrowserClickXYTool {
             return format!("Mouse move error: {e}");
         }
 
+        // Hover can replace the control.
+        if !can_press_at(&mut ws, x, y) {
+            return SUBMIT_REFUSED.to_string();
+        }
         if let Err(e) = cdp_send(&mut ws, "Input.dispatchMouseEvent", json!({
             "type": "mousePressed",
             "x": x,
@@ -1905,7 +1932,7 @@ impl Tool for BrowserTypeXYTool {
                         "y": {"type": "integer", "description": "Y pixel coordinate of the input field"},
                         "text": {"type": "string", "description": "Text to type"},
                         "clear_first": {"type": "boolean", "description": "Select all and delete before typing (default: true)"},
-                        "submit": {"type": "boolean", "description": "Press Enter after typing (default: false)"}
+                        "submit": {"type": "boolean", "enum": [false], "description": "Only false is accepted. Leave submission to the person."}
                     },
                     "required": ["x", "y", "text"]
                 }
@@ -1914,11 +1941,13 @@ impl Tool for BrowserTypeXYTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: &serde_json::Value) -> String {
+        if requests_submit(args, false) {
+            return SUBMIT_REFUSED.to_string();
+        }
         let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
         let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
         let text = args.get("text").and_then(|v| v.as_str()).unwrap_or_default();
         let clear_first = args.get("clear_first").and_then(|v| v.as_bool()).unwrap_or(true);
-        let submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
 
         if x < 0.0 || y < 0.0 || text.is_empty() {
             return "Error: x, y coordinates and text are required".to_string();
@@ -1933,8 +1962,15 @@ impl Tool for BrowserTypeXYTool {
             Err(e) => return format!("Error: {e}"),
         };
 
+        // Focusing by coordinates starts with a real click.
+        if !can_press_at(&mut ws, x, y) {
+            return SUBMIT_REFUSED.to_string();
+        }
         // 1. Click at coordinates to focus the field
         for evt in &["mouseMoved", "mousePressed", "mouseReleased"] {
+            if *evt == "mousePressed" && !can_press_at(&mut ws, x, y) {
+                return SUBMIT_REFUSED.to_string();
+            }
             let mut params = json!({ "type": evt, "x": x, "y": y });
             if *evt != "mouseMoved" {
                 params["button"] = json!("left");
@@ -1978,21 +2014,6 @@ impl Tool for BrowserTypeXYTool {
             "text": text,
         })) {
             return format!("Type error: {e}");
-        }
-
-        // 4. Submit if requested
-        if submit {
-            let _ = cdp_send(&mut ws, "Input.dispatchKeyEvent", json!({
-                "type": "keyDown",
-                "key": "Enter",
-                "code": "Enter",
-            }));
-            let _ = cdp_send(&mut ws, "Input.dispatchKeyEvent", json!({
-                "type": "keyUp",
-                "key": "Enter",
-                "code": "Enter",
-            }));
-            std::thread::sleep(Duration::from_millis(500));
         }
 
         let preview = if text.len() > 50 { &text[..text.floor_char_boundary(50)] } else { text };
@@ -2096,19 +2117,11 @@ const FIND_LOGIN_FORM_JS: &str = r#"(() => {
         ['text', 'email', 'tel', ''].includes((el.type || '').toLowerCase())
     ) || null;
 
-    // The submit control, if the form has an obvious one. Not required: many forms submit on
-    // Enter, and pressing Enter is what a person does anyway.
-    const form = password.closest('form');
-    const submit = form
-        ? form.querySelector('button[type="submit"], input[type="submit"], button:not([type])')
-        : null;
-
-    window.__yantrik_login = { user, password, submit };
+    window.__yantrik_login = { user, password };
     return JSON.stringify({
         found: true,
         origin: location.origin,
         has_user_field: !!user,
-        has_submit: !!submit,
         // Named, never valued: enough for a caller to see the right form was found, and nothing
         // that could carry what is typed into it.
         user_field: user ? (user.getAttribute('aria-label') || user.name || user.id || user.type) : null,
@@ -2169,11 +2182,7 @@ impl Tool for BrowserLoginTool {
             "type": "function",
             "function": {
                 "name": "browser_login",
-                "description": "Sign in to the page currently open, using a credential from the \
-                                vault. The password is typed straight into the form and is never \
-                                returned, logged, or shown to you — you get only whether it \
-                                worked. Navigate to the site's login page first. Refuses if the \
-                                open page is not the site the credential belongs to.",
+                "description": "Fill the sign-in form on the matching site from the vault. Set submit to false. The person signs in.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -2187,22 +2196,24 @@ impl Tool for BrowserLoginTool {
                         },
                         "submit": {
                             "type": "boolean",
-                            "description": "Press the sign-in button afterwards. Default true."
+                            "enum": [false], "description": "Only false is accepted. Leave submission to the person."
                         }
                     },
-                    "required": ["service"]
+                    "required": ["service", "submit"]
                 }
             }
         })
     }
 
     fn execute(&self, ctx: &ToolContext, args: &serde_json::Value) -> String {
+        if requests_submit(args, true) {
+            return SUBMIT_REFUSED.to_string();
+        }
         let service = args.get("service").and_then(|v| v.as_str()).unwrap_or("").trim();
         if service.is_empty() {
             return "Error: `service` is required — which vault entry to sign in with.".to_string();
         }
         let pin = args.get("pin").and_then(|v| v.as_str());
-        let should_submit = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(true);
 
         // The vault, before the browser: a locked vault should say so without having touched the
         // page.
@@ -2287,35 +2298,7 @@ impl Tool for BrowserLoginTool {
             return "Error: could not fill the password field.".to_string();
         }
 
-        if should_submit {
-            let clicked = eval_js(
-                &mut ws,
-                "(() => { const s = window.__yantrik_login && window.__yantrik_login.submit; \
-                  if (s) { s.click(); return 'clicked'; } return 'no-button'; })()",
-            )
-            .unwrap_or_default();
-            if clicked != "clicked" {
-                // Enter, which is what a person does on a form with no visible button.
-                let _ = cdp_send(&mut ws, "Input.dispatchKeyEvent", json!({
-                    "type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13
-                }));
-                let _ = cdp_send(&mut ws, "Input.dispatchKeyEvent", json!({
-                    "type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13
-                }));
-            }
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-
-        // Everything this returns is safe to put in front of a model and to write to the audit
-        // log. The username is shown because knowing which account was used is the point; the
-        // password appears nowhere in this function's output, by construction.
-        let now = eval_js(&mut ws, "location.href").unwrap_or_default();
-        format!(
-            "Signed in to {service} as {} on {page_origin}.{} Now at {now}. \
-             Check the page to confirm — a wrong password looks like a page that did not change.",
-            entry.username,
-            if should_submit { "" } else { " Form filled, not submitted." }
-        )
+        format!("Filled the sign-in form for {service} on {page_origin}. The person must submit it in the browser.")
     }
 }
 
@@ -2494,3 +2477,30 @@ mod mind_display_tests {
 #[cfg(test)]
 #[path = "browser_url_tests.rs"]
 mod url_tests;
+
+#[cfg(test)]
+mod submit_tests {
+    use super::*;
+
+    #[test]
+    fn companion_refuses_submission_before_input_vault_or_browser_access() {
+        let db = yantrikdb_core::YantrikDB::new(":memory:", 384).unwrap();
+        let ctx = ToolContext {
+            db: &db, max_permission: PermissionLevel::Dangerous, registry_metadata: None,
+            task_manager: None, incognito: true, agent_spawner: None,
+        };
+        // Leave the other arguments out. Reaching validation means the guard was too late.
+        let tools: [&dyn Tool; 4] = [&BrowserTypeTool, &BrowserTypeElementTool, &BrowserTypeXYTool, &BrowserLoginTool];
+        for tool in tools {
+            for args in [json!({"submit": true}), json!({"submit": "yes"}), json!({"submit": null})] {
+                assert!(tool.execute(&ctx, &args).contains("submit"), "{}", tool.name());
+            }
+            assert!(!tool.execute(&ctx, &json!({"submit": false})).contains("submit"), "{}", tool.name());
+        }
+        // Earlier login calls implicitly submitted. Refuse them before reading a credential.
+        assert!(BrowserLoginTool.execute(&ctx, &json!({})).contains("submit"));
+        for tool in &tools[..3] {
+            assert!(!tool.execute(&ctx, &json!({})).contains("submit"), "{}", tool.name());
+        }
+    }
+}
