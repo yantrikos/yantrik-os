@@ -287,15 +287,12 @@ impl Tool for SshRunTool {
             return format!("Error: blocked — {reason}");
         }
 
-        match std::process::Command::new("ssh")
-            .args([
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=5",
-                host,
-                command,
-            ])
-            .output()
-        {
+        match crate::outward::act(self.name(), host, "Run command", Some(command), || {
+            std::process::Command::new("ssh")
+                .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, command])
+                .output()
+                .map_err(|e| format!("Error running ssh: {e}"))
+        }) {
             Ok(o) => {
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 let stderr = String::from_utf8_lossy(&o.stderr);
@@ -322,7 +319,7 @@ impl Tool for SshRunTool {
                     out
                 }
             }
-            Err(e) => format!("Error running ssh: {e}"),
+            Err(e) => e,
         }
     }
 }

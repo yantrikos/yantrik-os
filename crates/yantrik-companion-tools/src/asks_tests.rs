@@ -27,7 +27,7 @@ fn allowed(path: &str) -> Result<String, String> {
 }
 
 #[test]
-fn the_four_questions_are_named_and_graded_as_the_shell_publishes_them() {
+fn the_companion_questions_are_named_and_graded_as_the_shell_publishes_them() {
     let table: Vec<_> = Question::ALL.iter().map(|q| (q.action(), q.grade(), q.shown_whole())).collect();
     assert_eq!(
         table,
@@ -36,6 +36,7 @@ fn the_four_questions_are_named_and_graded_as_the_shell_publishes_them() {
             ("send_chat_message", "sensitive", true),
             ("plan_work", "sensitive", true),
             ("change_item", "standard", true),
+            ("outward_act", "sensitive", true),
         ]
     );
 }
@@ -276,4 +277,29 @@ fn forgetting_one_memory_shows_its_own_text() {
             }
         },
     });
+}
+
+#[test]
+fn outward_actions_bind_the_destination_operation_and_full_payload() {
+    for (tool, target, op, data) in [
+        ("ssh_run", "test-host", "Run command", Some("date")),
+        ("window_action", "window/42/button/3", "Click", None),
+        ("ha_call_service", "https://home.invalid", "/api/services/light/turn_on", Some(r#"{"entity_id":"light.a"}"#)),
+        ("mcp", "example", "send", Some(r#"{"message":"one; to: two"}"#)),
+    ] {
+        let mut card = serde_json::json!({"tool": tool, "to": q(target), "change": q(op)});
+        if let Some(text) = data {
+            card["text"] = q(text);
+        }
+        check_all(&Scenario {
+            action: "outward_act",
+            grade: "sensitive",
+            card,
+            call: &|variant, effect| {
+                let long = "x".repeat(300);
+                let operation = match variant { 0 => op, 1 => "different", _ => &long };
+                crate::outward::act(tool, target, operation, data, effect)
+            },
+        });
+    }
 }

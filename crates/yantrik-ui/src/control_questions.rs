@@ -1,10 +1,11 @@
-//! The four questions the companion asks before it changes something (#1311), in the shell's
+//! The companion questions the companion asks before it changes something (#1311), in the shell's
 //! own words, beside `send_mail` ([`crate::control_mail`]) and built the same way: each is a
 //! name, a grade, a sentence and its parameters, and the handler refuses, always.
 //!
 //! - `delete_for_good`, **sensitive**, "cannot be undone": deleting mail, deleting a calendar
 //!   event, overwriting or editing a file, forgetting a whole topic.
 //! - `send_chat_message`, **sensitive**, "cannot be undone": a chat message leaving the machine.
+//! - `outward_act`, **sensitive**, "cannot be undone": a command, device or external tool call.
 //! - `plan_work`, **sensitive**: creating or changing a recipe, a schedule or an automation,
 //!   queueing a task, starting a recipe.
 //! - `change_item`, **standard**: moving or archiving mail, changing a calendar event, forgetting
@@ -16,7 +17,7 @@
 //! grant with `consume_approval`, and only then changes the thing itself, in its own tool, right
 //! before the change. One approvals module, one card, one place a person says yes.
 //!
-//! The parameters are one vocabulary for all four (`yantrik_companion_tools::asks::fields`), so
+//! The parameters are one vocabulary for all questions (`yantrik_companion_tools::asks::fields`), so
 //! the card can name the thing in the person's terms whichever question it is: the companion
 //! fills the fields it has. A request naming any other field is refused by the dispatch.
 
@@ -40,10 +41,10 @@ macro_rules! asks_only {
     };
 }
 
-/// The four, in the order a card lists them. "Cannot be undone" is the phrase
+/// The questions, in the order a card lists them. "Cannot be undone" is the phrase
 /// `gate::unrecoverable` reads: it is what makes every mode but full bypass raise a card for the
-/// first two, and plan mode refuse.
-pub static QUESTIONS: [Published; 4] = [
+/// irreversible actions, and plan mode refuse.
+pub static QUESTIONS: [Published; 5] = [
     Published {
         name: "delete_for_good",
         grade: "sensitive",
@@ -75,6 +76,13 @@ pub static QUESTIONS: [Published; 4] = [
             "Change one thing of the person's: move or archive a mail, change a calendar event, or forget one memory."
         ),
     },
+    Published {
+        name: "outward_act",
+        grade: "sensitive",
+        sentence: asks_only!(
+            "Act through another app or service on your behalf. This can send information or change something and cannot be undone."
+        ),
+    },
 ];
 
 /// What the handler says: always a refusal. The sentence names the question so a caller that
@@ -94,7 +102,7 @@ fn publish(question: &'static Published) -> Action {
     )
 }
 
-/// Put the four on the surface, each through the one helper.
+/// Put the questions on the surface, each through the one helper.
 pub fn actions(surface: ControlSurface) -> ControlSurface {
     QUESTIONS.iter().fold(surface, |surface, question| {
         let name = question.name;

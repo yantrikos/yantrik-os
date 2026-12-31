@@ -210,10 +210,9 @@ impl Tool for WindowActionTool {
                 .to_string();
         }
 
-        match call(
-            "a11y.act",
-            serde_json::json!({ "element": element, "action": action }),
-        ) {
+        match crate::outward::act(self.name(), element, action, None, || {
+            call("a11y.act", serde_json::json!({ "element": element, "action": action }))
+        }) {
             Ok(v) => format!("Did `{}` on {element}.", v["did"].as_str().unwrap_or(action)),
             // The service's refusals already name what was wrong and list the real actions, so
             // they are passed through rather than wrapped.

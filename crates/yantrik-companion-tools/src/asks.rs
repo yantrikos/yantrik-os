@@ -9,17 +9,17 @@
 //! 1. raise the shell's card for a named question, with the values shown whole;
 //! 2. wait for the person (an unreachable shell, a denial and silence are all a "no");
 //! 3. spend the grant, which is bound to exactly these values and good for one call;
-//! 4. only then let the tool do the thing. For the four questions only a person's press counts
+//! 4. only then let the tool do the thing. For the companion questions only a person's press counts
 //!    ([`ask_on`]): a mode or a rule that answers without a card is a no, in every mode. (The
 //!    mail send, [`ask_with`], still lets full bypass run and writes it down: [`Permit::finish`].)
 //!
 //! Nothing here decides. Which mode shows a card for which grade is the shell's (`gate::decide`);
-//! the four questions are published by it (`control_questions.rs`) and do nothing themselves.
+//! the companion questions are published by it (`control_questions.rs`) and do nothing themselves.
 //! No tool builds a card of its own: it names a [`Question`] and fills a [`Card`].
 //!
 //! # Shown whole, or not asked (decision 4)
 //!
-//! What a person cannot read they cannot allow. The shell draws each of the four questions
+//! What a person cannot read they cannot allow. The shell draws each of the companion questions
 //! whole, by the question and not by reading its sentence (`approval_whole.rs`): every row, each
 //! value up to [`WHOLE_VALUE_CHARS`], at most [`WHOLE_ROWS`] rows and [`WHOLE_TOTAL_CHARS`]
 //! together, and refuses a request beyond that. This side refuses first ([`Question::fits`]),
@@ -43,7 +43,7 @@ pub const WHOLE_ROWS: usize = 20;
 /// the two equal).
 pub const WHOLE_TOTAL_CHARS: usize = 640;
 
-/// The four questions the shell publishes. Each is a name, a grade and a sentence there; here it
+/// The companion questions the shell publishes. Each is a name, a grade and a sentence there; here it
 /// is the name and what the companion owes in return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -55,10 +55,12 @@ pub enum Question {
     PlanWork,
     /// Moving or archiving mail, changing an event, forgetting one memory.
     ChangeItem,
+    /// A remote command, service request, external tool or press in another app.
+    OutwardAct,
 }
 
 impl Question {
-    pub const ALL: [Question; 4] = [Question::DeleteForGood, Question::SendChatMessage, Question::PlanWork, Question::ChangeItem];
+    pub const ALL: [Question; 5] = [Question::DeleteForGood, Question::SendChatMessage, Question::PlanWork, Question::ChangeItem, Question::OutwardAct];
 
     /// The shell's action name.
     pub fn action(self) -> &'static str {
@@ -67,6 +69,7 @@ impl Question {
             Question::SendChatMessage => "send_chat_message",
             Question::PlanWork => "plan_work",
             Question::ChangeItem => "change_item",
+            Question::OutwardAct => "outward_act",
         }
     }
 
@@ -78,7 +81,7 @@ impl Question {
         }
     }
 
-    /// Whether the shell's card shows its values whole: for all four, by the question
+    /// Whether the shell's card shows its values whole: for all questions, by the question
     /// (`approval_whole::is_question`).
     pub fn shown_whole(self) -> bool {
         true
@@ -89,6 +92,7 @@ impl Question {
         match self {
             Question::DeleteForGood => "The companion wants to delete or overwrite something of the person's for good.",
             Question::SendChatMessage => "The companion wants to send a chat message from the person's account.",
+            Question::OutwardAct => "The companion wants to act through another app or service on your behalf.",
             Question::PlanWork => "The companion wants to plan work to be done later or on its own.",
             Question::ChangeItem => "The companion wants to change something of the person's.",
         }
@@ -146,7 +150,7 @@ pub fn quoted(text: &str) -> serde_json::Value {
 }
 
 /// Every field a card of these questions can carry, with what it means: the vocabulary the
-/// shell publishes for the four questions (`control_questions.rs`) and the only keys a [`Card`]
+/// shell publishes for the companion questions (`control_questions.rs`) and the only keys a [`Card`]
 /// may use (the scenarios check it). The shell refuses a request naming any other field.
 pub const FIELDS: &[(&str, &str)] = &[
     ("tool", "The companion tool that is asking"),
@@ -246,7 +250,7 @@ impl Card {
 }
 
 /// What the person is asked and how the answers read back, for one kind of ask. The mail send
-/// has its own wording; the four questions share one.
+/// has its own wording; the companion questions share one.
 pub(crate) struct Spec<'a> {
     pub action: &'a str,
     pub grade: &'a str,
@@ -474,7 +478,7 @@ pub fn ask_on(desk: &Desk, q: Question, card: &Card) -> Result<Permit, String> {
     }
     let spec = spec_for(q, card);
     let permit = ask_with(desk, &spec, &args)?;
-    // The effect is approved, not the route to it (#1313, round 4): for these four only a card the
+    // The effect is approved, not the route to it (#1313, round 4): for these questions only a card the
     // person pressed counts, or Full bypass, which asks nothing (#1353, decision D). Whatever else
     // the shell says (`not_needed` by another mode or a rule, or nothing) is a no, and the permit
     // is dropped unspent so no unasked run is recorded.

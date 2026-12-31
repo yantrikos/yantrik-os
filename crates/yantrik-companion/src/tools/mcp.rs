@@ -80,30 +80,23 @@ impl Tool for McpProxyTool {
             }
         }
 
-        // ── Execute the MCP tool call ──
-        let mut conn = match self.connection.lock() {
-            Ok(c) => c,
-            Err(e) => return format!("Error: MCP connection lock poisoned: {e}"),
-        };
-
-        if !conn.is_alive() {
-            return format!("Error: MCP server '{}' is no longer running", self.server_id);
-        }
-
-        let result = match conn.call_tool(&self.mcp_tool_name, args) {
-            Ok(result) => {
-                if result.is_error {
-                    format!("MCP error: {}", result.content)
-                } else {
-                    // What a server answers is passed through as it is (mcp_paths.rs, #1266).
-                    result.content
+        // Wait without holding either lock. The grant binds the actual server,
+        // method and JSON arguments, independent of the generated registry name.
+        let reply = yantrik_companion_tools::outward::act(
+            "mcp", &self.server_id, &self.mcp_tool_name, Some(&args.to_string()), || {
+                let mut conn = self.connection.lock().map_err(|_| "Error: MCP connection lock poisoned".to_string())?;
+                if !conn.is_alive() {
+                    return Err(format!("Error: MCP server '{}' is no longer running", self.server_id));
                 }
-            }
-            Err(e) => return format!("Error calling MCP tool '{}': {e}", self.mcp_tool_name),
+                conn.call_tool(&self.mcp_tool_name, args)
+                    .map_err(|e| format!("Error calling MCP tool '{}': {e}", self.mcp_tool_name))
+            },
+        );
+        let result = match reply {
+            Ok(result) if result.is_error => format!("MCP error: {}", result.content),
+            Ok(result) => result.content,
+            Err(why) => return why,
         };
-
-        // Drop connection lock before acquiring scanner lock
-        drop(conn);
 
         // ── Security: scan response BEFORE returning to LLM ──
         {
