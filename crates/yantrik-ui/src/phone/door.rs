@@ -58,8 +58,8 @@ pub trait Bots: Send + Sync {
     fn name(&self, key: &str) -> Result<String, ChatError>;
     /// Hears every private chat, to find the one that sends the code.
     fn linking(&self, key: &str) -> Box<dyn ChatProvider>;
-    /// Hears the linked chat and no other.
-    fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider>;
+    /// Hears the linked chat and no other. `goes_on`: it was served before, and is told when it wrote meanwhile.
+    fn serving(&self, key: &str, link: &Link, goes_on: bool) -> Box<dyn ChatProvider>;
 }
 
 struct Telegram;
@@ -71,8 +71,9 @@ impl Bots for Telegram {
     fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
         Box::new(TelegramProvider::for_linking(key.into()))
     }
-    fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
-        Box::new(TelegramProvider::new(key.into(), link.chat.clone()))
+    fn serving(&self, key: &str, link: &Link, goes_on: bool) -> Box<dyn ChatProvider> {
+        let bot = TelegramProvider::new(key.into(), link.chat.clone());
+        Box::new(if goes_on { bot.telling_what_was_missed() } else { bot })
     }
 }
 
@@ -180,7 +181,7 @@ impl Door {
         let page = self.remember(&link);
         match key {
             Ok(Some(key)) => {
-                self.serve(&key, &link);
+                self.serve(&key, &link, true);
                 self.show(page, "");
             }
             Ok(None) => self.show(page, KEY_GONE),
@@ -332,13 +333,13 @@ impl Door {
         (self.vault)().ok_or(VaultError::Failed)?.value(KEY_ID)
     }
 
-    fn serve(&self, key: &str, link: &Link) {
+    fn serve(&self, key: &str, link: &Link, goes_on: bool) {
         let mut channels = locked(&self.channels);
         if channels.is_none() {
             *channels = (self.start)(true);
         }
         match channels.as_mut() {
-            Some(channels) => channels.serve(self.bots.serving(key, link), &link.chat),
+            Some(channels) => channels.serve(self.bots.serving(key, link, goes_on), &link.chat),
             None => tracing::error!("the channels could not be started, so the phone is not answered"),
         }
     }
@@ -395,9 +396,9 @@ impl Door {
             return self.show(Page::Ready { bot: link.bot }, NOT_KEPT);
         }
         let page = self.remember(&link);
-        self.serve(&key, &link);
+        self.serve(&key, &link, false);
         tracing::info!("a Telegram account was linked");
-        if let Some(sender) = self.bots.serving(&key, &link).outbound() {
+        if let Some(sender) = self.bots.serving(&key, &link, false).outbound() {
             let _ = sender.send(&ConversationRef::direct(TELEGRAM, &link.chat), &OutboundMessage::text(LINKED));
         }
         self.show(page, "");

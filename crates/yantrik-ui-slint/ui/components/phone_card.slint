@@ -22,6 +22,7 @@ export global PhoneState {
     in-out property <bool> calendar-open;
     in-out property <bool> notes-open;
     in-out property <bool> weather-open;
+    in-out property <bool> memory-open;
     // What is typed in the field. Cleared as soon as it is handed over.
     in-out property <string> key;
 
@@ -84,7 +85,9 @@ export component PhoneSettings inherits Rectangle {
                 WhileLocked { app: "calendar"; label: "Calendar"; on: PhoneState.calendar-open; }
                 WhileLocked { app: "notes"; label: "Notes"; on: PhoneState.notes-open; }
                 WhileLocked { app: "weather"; label: "Weather"; on: PhoneState.weather-open; }
+                WhileLocked { app: "memory"; label: "What you told me"; on: PhoneState.memory-open; }
             }
+            Line { text: "After a restart it answers again once you have signed in."; }
         }
 
         if PhoneState.page == "code" : VerticalLayout {

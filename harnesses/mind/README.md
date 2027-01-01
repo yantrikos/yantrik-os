@@ -58,7 +58,8 @@ still owes (it alone can deliver those; the choice is made again at each start).
 
 - **From the person's phone** (`away.py`, #2211): a chat of its own. It has the tools that look and `memory_recall`, is told to
   answer shortly, and tells the desktop at the end what it read; the desktop decides what goes out. A turn at the desk is
-  the same bytes as without it. What the lock shuts comes with the turn (`origin.shut`), each with the sentence to say.
+  the same bytes as without it. Every such turn says how it is now: whether the screen is locked, what is
+  open then and what is shut (`origin.locked`), each with the sentence to say.
 - **Voice**: `voice.txt`, only what this version does (design ARCH9, section 7), then the shared
   everyday and files lines, then how to use memory. The prompt is the same bytes every turn; the
   machine's state now goes with the message.

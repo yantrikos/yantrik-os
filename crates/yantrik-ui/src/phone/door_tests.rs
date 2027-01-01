@@ -26,6 +26,22 @@ struct Bot {
     only: Option<String>,
     /// What came up to this message is not given; `None` until it begins.
     after: Option<i64>,
+    /// Who wrote before it began, to be said once.
+    missed: Option<String>,
+}
+
+fn message(id: i64, from: &str, content: MessageContent) -> InboundMessage {
+    InboundMessage {
+        event_id: id.to_string(),
+        conversation: ConversationRef::direct(TELEGRAM, from),
+        message: MessageRef { provider: TELEGRAM.into(), id: id.to_string() },
+        sender: ActorRef { id: from.into(), display_name: if from == "42" { "Ada Lovelace" } else { "Somebody" }.into(), is_bot: false },
+        timestamp_ms: 0,
+        content,
+        reply_to: None,
+        mentions_ai: false,
+        raw: None,
+    }
 }
 
 fn number(event: &InboundEvent) -> i64 {
@@ -51,10 +67,11 @@ impl Bots for Fake {
         }
     }
     fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None, after: None })
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None, after: None, missed: None })
     }
-    fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()), after: Some(self.0.last(key)) })
+    fn serving(&self, key: &str, link: &Link, goes_on: bool) -> Box<dyn ChatProvider> {
+        let wrote = self.0.waiting.lock().unwrap().get(key).is_some_and(|held| held.iter().any(|e| matches!(e, InboundEvent::Message(m) if m.sender.id == link.chat)));
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()), after: Some(self.0.last(key)), missed: (goes_on && wrote).then(|| link.chat.clone()) })
     }
 }
 
@@ -89,6 +106,9 @@ impl ChatProvider for Bot {
     }
     fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
         std::thread::sleep(Duration::from_millis(5));
+        if let Some(who) = self.missed.take() {
+            return Ok(vec![InboundEvent::Message(message(self.after.unwrap(), &who, MessageContent::Missed))]);
+        }
         let after = self.after.expect("it began");
         let mut waiting = self.cloud.waiting.lock().unwrap();
         let held = waiting.entry(self.key.clone()).or_default();
@@ -158,7 +178,7 @@ impl Rig {
                 &config,
                 to_add_one,
                 Box::new(move |text, _, _, asker, _| {
-                    heard.lock().unwrap().push(format!("{}: {text}", asker.sender_id));
+                    heard.lock().unwrap().push(format!("{}: {}", asker.sender_id, if asker.sent == "text" { text } else { asker.sent }));
                     None
                 }),
                 Box::new(|_, _, _, _| {}),
@@ -176,18 +196,8 @@ impl Rig {
     }
 
     fn write(&self, key: &str, from: &str, text: &str) {
-        let n = self.messages.fetch_add(1, Ordering::SeqCst).to_string();
-        let message = InboundMessage {
-            event_id: format!("{}{n}", std::process::id()),
-            conversation: ConversationRef::direct(TELEGRAM, from),
-            message: MessageRef { provider: TELEGRAM.into(), id: n },
-            sender: ActorRef { id: from.into(), display_name: if from == "42" { "Ada Lovelace" } else { "Somebody" }.into(), is_bot: false },
-            timestamp_ms: 0,
-            content: MessageContent::Text { text: text.into() },
-            reply_to: None,
-            mentions_ai: false,
-            raw: None,
-        };
+        let n = self.messages.fetch_add(1, Ordering::SeqCst);
+        let message = message(format!("{}{n}", std::process::id()).parse().unwrap(), from, MessageContent::Text { text: text.into() });
         self.cloud.waiting.lock().unwrap().entry(key.into()).or_default().push_back(InboundEvent::Message(message));
     }
 
@@ -360,7 +370,7 @@ fn a_linked_phone_is_served_again_after_a_restart_and_waits_for_a_shut_vault() {
     crate::provider_vault::opened();
     shut.until("it is served", |_| shut.door.shown().1.is_empty());
     shut.write(KEY, "42", "hello");
-    assert_eq!(shut.asked(1), ["42: hello"], "and not what was written before this poller began");
+    assert_eq!(shut.asked(2), ["42: missed", "42: hello"], "and not what was written before this poller began");
 }
 
 #[test]

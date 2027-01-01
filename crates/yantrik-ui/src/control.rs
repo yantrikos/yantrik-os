@@ -1224,6 +1224,8 @@ pub fn publish(
             // Fail closed: a rule that cannot read the screen cannot know the desktop is open.
             let ui = rule_ui()?;
             match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up()), action) {
+                // For the turn of a linked phone, and two actions: see `phone::lock`.
+                Some(_) if crate::phone::lock::lets(action) => Ok(()),
                 Some(refusal) => Err(refusal),
                 None => Ok(()),
             }

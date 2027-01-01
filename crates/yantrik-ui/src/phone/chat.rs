@@ -14,6 +14,7 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use yantrik_app_runtime::notify::{Level, Notification};
 use yantrik_harness::event::Read;
 use yantrik_harness::{Host, Turn};
 
@@ -26,7 +27,8 @@ use crate::seat;
 pub const MIND: &str = crate::memory_grants::FIRST_PARTY_MIND;
 /// After this long with nothing said, the next message begins a new chat.
 const QUIET: Duration = Duration::from_secs(30 * 60);
-const TITLE: &str = "From your phone";
+/// What its chats are called at the desktop.
+pub const TITLE: &str = "From your phone";
 pub const STAYS: &str = "That answer has something in it that stays on your computer. It is waiting for you there.";
 const NOT_NOW: &str = "Yantrik Mind could not take that right now. Ask again in a moment.";
 
@@ -85,6 +87,30 @@ pub fn end_all_on(host: &Host, channel: &str) {
     }
 }
 
+/// Whether this is the chat of a phone, now or once.
+pub fn is_one(meta: &crate::agents::model::AgentMeta) -> bool {
+    meta.title == TITLE && meta.id.harness() == MIND
+}
+
+/// Why an answer may not go out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stays {
+    /// It can be read at the desktop.
+    Here,
+    /// It is of something that the lock shuts. The sentence says what.
+    Shut(&'static str),
+}
+
+impl Stays {
+    /// What the phone is told.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Stays::Here => STAYS,
+            Stays::Shut(sentence) => sentence,
+        }
+    }
+}
+
 /// An answer of the Mind that ended well.
 pub struct Answer {
     who: Who,
@@ -92,6 +118,8 @@ pub struct Answer {
     question: String,
     pub text: String,
     reads: Vec<Read>,
+    /// Whether the Mind told what it read. Nothing told is not "nothing read".
+    told: bool,
 }
 
 impl Answer {
@@ -100,13 +128,21 @@ impl Answer {
         who_of(&self.agent).is_some()
     }
 
-    /// Why this answer may not be sent where others can read it, as it stands now: what the phone is
-    /// told instead.
-    pub fn stays(&self, locked: bool) -> Option<&'static str> {
-        if !seat::may_leave(&self.agent) || yantrik_aloud::codes::hidden(&self.question, &self.text, &self.text) {
-            return Some(STAYS);
+    /// Why this answer may not be sent where others can read it, as it stands now.
+    pub fn stays(&self, locked: bool) -> Option<Stays> {
+        if let Some(sentence) = lock::shut_read(&self.who, locked, &self.reads) {
+            return Some(Stays::Shut(sentence));
         }
-        lock::shut_read(&self.who, locked, &self.reads)
+        let may = self.told && seat::may_leave(&self.agent) && !yantrik_aloud::codes::hidden(&self.question, &self.text, &self.text);
+        (!may).then_some(Stays::Here)
+    }
+
+    /// For the person at the desktop: that it is here, and what they asked. Nothing of the answer.
+    pub fn waits_here(&self) -> Notification {
+        Notification::new("Yantrik", "An answer to your phone waits here")
+            .body(crate::notification_groups::you_asked(&self.question))
+            .urgency(Level::Normal)
+            .action_with("show_agent", "Open", serde_json::json!({ "agent": self.agent.0 }))
     }
 
     /// It was held back, or the rest of it: the next message begins a chat that does not know of it.
@@ -129,12 +165,7 @@ pub fn ask(host: &Host, who: &Who, text: &str, turn: Turn) -> Result<Answer, Opt
     if let Some(failed) = said.failed {
         return Err(Some(failed));
     }
-    let answer = Answer { who: who.clone(), agent, question: text.to_string(), text: said.text, reads: said.reads };
-    // Nothing told is not "nothing read": a mind that could not say it gives nothing out.
-    if !said.told {
-        answer.held_back(host);
-        return Err(Some(STAYS.into()));
-    }
+    let answer = Answer { who: who.clone(), agent, question: text.to_string(), text: said.text, reads: said.reads, told: said.told };
     for Read { name, app } in &answer.reads {
         let app = Some(app.as_str()).filter(|a| !a.is_empty());
         seat::note_own(&answer.agent, Some(name), None, crate::voice_kind::of_an_agent(name, app));

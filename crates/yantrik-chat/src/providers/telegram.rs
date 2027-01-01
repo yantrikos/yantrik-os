@@ -48,6 +48,9 @@ pub struct TelegramProvider {
     last_update_id: i64,
     /// What was written before this poller began is skipped, once.
     began: bool,
+    /// Say once that somebody wrote before it began ([`TelegramProvider::telling_what_was_missed`]).
+    tells_missed: bool,
+    missed: Option<InboundMessage>,
     health: ProviderHealth,
     /// Long-poll timeout in seconds.
     poll_timeout: u64,
@@ -65,13 +68,48 @@ impl TelegramProvider {
     }
 
     fn listening(bot_token: String, listen: Listen, poll_timeout: u64) -> Self {
-        Self { api: API.into(), bot_token, listen, last_update_id: 0, began: false, health: ProviderHealth::Disconnected, poll_timeout }
+        Self { api: API.into(), bot_token, listen, last_update_id: 0, began: false, tells_missed: false, missed: None, health: ProviderHealth::Disconnected, poll_timeout }
     }
 
     /// Ask another server than Telegram's: a stand-in on this machine, for tests.
     pub fn at(mut self, api: &str) -> Self {
         self.api = api.trim_end_matches('/').into();
         self
+    }
+
+    /// For a poller that goes on after a pause: one [`MessageContent::Missed`] when the chat it is for wrote
+    /// meanwhile, and nothing when only others did.
+    pub fn telling_what_was_missed(mut self) -> Self {
+        self.tells_missed = true;
+        self
+    }
+
+    /// The updates from `offset` on, without waiting for any.
+    fn waiting(&self, offset: i64) -> Result<Vec<serde_json::Value>, ChatError> {
+        let mut answer = self.api_call("getUpdates", &serde_json::json!({ "offset": offset, "timeout": 0, "allowed_updates": WANTED }))?;
+        Ok(match answer["result"].take() {
+            serde_json::Value::Array(updates) => updates,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Whether the chat it is for is among those who wrote before it began. Telegram gives a hundred at a
+    /// time; past some pages of others nothing is said.
+    fn look_for_missed(&mut self) -> Result<(), ChatError> {
+        let mut offset = 0;
+        for _ in 0..20 {
+            let page = self.waiting(offset)?;
+            let Some(last) = page.last().and_then(|u| u["update_id"].as_i64()) else { break };
+            let theirs = page.iter().filter_map(|u| match parse_telegram_message(&u["message"], &self.listen, u["update_id"].as_i64()?)? {
+                InboundEvent::Message(message) => Some(message),
+                _ => None,
+            });
+            if let Some(message) = theirs.last() {
+                self.missed = Some(InboundMessage { content: MessageContent::Missed, reply_to: None, raw: None, ..message });
+            }
+            offset = last + 1;
+        }
+        Ok(())
     }
 
     /// The bot's own name on Telegram (`getMe`), which also says whether the key is good.
@@ -181,9 +219,11 @@ impl ChatProvider for TelegramProvider {
         // Verify token by calling getMe
         self.api_call("getMe", &serde_json::json!({}))?;
         if !self.began {
+            if self.tells_missed {
+                self.look_for_missed()?;
+            }
             // The last message alone, which lets go of all before it. By Telegram's count, not by a clock.
-            let last = self.api_call("getUpdates", &serde_json::json!({ "offset": -1, "timeout": 0, "allowed_updates": WANTED }))?;
-            self.last_update_id = last["result"].as_array().and_then(|all| all.last()).and_then(|u| u["update_id"].as_i64()).unwrap_or(0);
+            self.last_update_id = self.waiting(-1)?.last().and_then(|u| u["update_id"].as_i64()).unwrap_or(0);
             self.began = true;
         }
         tracing::info!("Telegram bot connected");
@@ -201,6 +241,9 @@ impl ChatProvider for TelegramProvider {
     }
 
     fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
+        if let Some(missed) = self.missed.take() {
+            return Ok(vec![InboundEvent::Message(missed)]);
+        }
         let body = serde_json::json!({
             "offset": self.last_update_id + 1,
             "timeout": self.poll_timeout,

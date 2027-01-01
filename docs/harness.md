@@ -40,8 +40,9 @@ optional to use: a harness that knows none of them works exactly as it always di
 
 A turn may carry `origin`, where the person asked it from (design/channels-2026-09-29.md):
 `{"channel": "lens"|"telegram"|"signal"|…, "remote": bool, "person", "carries": ["text","voice","photo"],
-"trust": "local"|"e2e"|"provider-readable", "shut": {app: sentence}}`. `shut` names what a turn from a phone may not
-ask about while the screen is locked, each with the whole answer to give. Absent when the desktop does not say. Use it for register
+"trust": "local"|"e2e"|"provider-readable", "locked": {"open": [thing], "shut": {thing: sentence}}}`. `locked` is there
+while the screen is locked: what a turn from a phone may ask about then, and what not, each with the whole
+answer to give. It is how it is for this turn; an earlier one may have said otherwise. Absent when the desktop does not say. Use it for register
 (terse on a phone) and for what to send back. A turn that is `remote` has a token of its own kind, and
 every door holds a call with it to what an app declares a read, whatever the mode, both bypasses
 included; everything else is refused (`PHONE:`), with no card. It hands no work to another agent. Only

@@ -7,13 +7,15 @@
 //!
 //! **Answered later.** The router asks one message at a time, so a turn from the phone is answered
 //! on a thread of its own and its answer sent when it comes ([`Outbox`]). Each sender has one turn
-//! at a time. What they write while it runs waits, one message, and is asked after it. Right before
+//! at a time. What they write while it runs waits and is asked after it, in order. Right before
 //! each message of an answer it is asked again whether it may go ([`stopped`]).
 //!
 //! **From a phone nothing is changed.** Cards that a phone can answer are the second step of #2211.
 
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
+use yantrik_app_runtime::notify::{self, Notification};
 use yantrik_chat::router::{Asker, Outbox};
 use yantrik_harness::event::Read;
 use yantrik_harness::protocol::Origin;
@@ -29,8 +31,10 @@ const ONLY_YOURS: &str = "I only take what you write yourself.";
 const STARTING: &str = "The desktop is still starting; ask again in a moment.";
 const HELLO: &str = "Hello! Ask me about your calendar, your notes, your files or the weather; from here I only look things up, and /new starts a new chat.";
 const NEW: &str = "This is a new chat. What would you like to know?";
-const NEXT: &str = "I will take this one next.";
-const TOO_MANY: &str = "I still have two messages of yours, so this one was not sent. Ask again when I have answered.";
+const MISSED: &str = "I was not signed in when you wrote. Please ask again.";
+const TOO_MANY: &str = "I still have five messages of yours, so this one was not sent. Ask again when I have answered.";
+/// The messages of one sender that are kept: the one being answered and those behind it.
+const MOST: usize = 5;
 pub const FAILED: &str = "The answer did not come. Try again in a moment.";
 
 /// Who besides the person can read a channel: `e2e` when it is end-to-end to this box, else
@@ -45,10 +49,10 @@ pub fn trust_of(provider: &str) -> &'static str {
     }
 }
 
-/// A sender whose turn is being answered, and the one message that waits behind it.
+/// A sender whose turn is being answered, and the messages that wait behind it, oldest first.
 struct Busy {
     who: chat::Who,
-    waiting: Option<Message>,
+    waiting: VecDeque<Message>,
 }
 
 struct Message {
@@ -63,9 +67,11 @@ struct Desktop {
     locked: fn() -> bool,
     /// Have the apps answer that the Mind is to look in.
     ready: fn(&chat::Who, bool),
+    /// Tell the person at the desktop.
+    notify: fn(Notification),
 }
 
-const DESKTOP: Desktop = Desktop { private: crate::private_mode::is_on, locked: crate::picker::choose::locked, ready: crate::phone::apps::ready };
+const DESKTOP: Desktop = Desktop { private: crate::private_mode::is_on, locked: crate::picker::choose::locked, ready: crate::phone::apps::ready, notify: notify::send };
 
 fn busy() -> MutexGuard<'static, Vec<Busy>> {
     static BUSY: Mutex<Vec<Busy>> = Mutex::new(Vec::new());
@@ -84,13 +90,16 @@ pub fn from_phone(text: &str, max_reply: Option<usize>, asker: &Asker, outbox: &
 fn from_phone_on(host: &Host, desktop: Desktop, text: &str, max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
     let who = chat_of(asker);
     let private = (desktop.private)();
+    if asker.sent == "missed" {
+        return (!private).then(|| MISSED.into());
+    }
     let again = passed_on_again(&who, asker.sent == "forwarded" && !private);
     if let Some(said) = at_once(private, asker.sent, text) {
         return (!again).then(|| said.into());
     }
     if command(text) == "/new" && host.active_id() == chat::MIND {
         if let Some(busy) = busy().iter_mut().find(|b| b.who == who) {
-            busy.waiting = None;
+            busy.waiting.clear();
         }
         chat::end(host, &who, "The phone asked for a new chat.");
         return Some(NEW.into());
@@ -99,13 +108,13 @@ fn from_phone_on(host: &Host, desktop: Desktop, text: &str, max_reply: Option<us
     {
         let mut busy = busy();
         if let Some(busy) = busy.iter_mut().find(|b| b.who == who) {
-            if busy.waiting.is_some() {
+            if busy.waiting.len() + 1 >= MOST {
                 return Some(TOO_MANY.into());
             }
-            busy.waiting = Some(message);
-            return Some(NEXT.into());
+            busy.waiting.push_back(message);
+            return None;
         }
-        busy.push(Busy { who: who.clone(), waiting: None });
+        busy.push(Busy { who: who.clone(), waiting: VecDeque::new() });
     }
     let (host, outbox, mut place) = (host.clone(), outbox.clone(), Place(Some(who)));
     let spawned = std::thread::Builder::new().name("phone-turn".into()).spawn(move || {
@@ -166,11 +175,11 @@ fn at_once(private: bool, sent: &str, text: &str) -> Option<&'static str> {
 struct Place(Option<chat::Who>);
 
 impl Place {
-    /// The message that waited, or the place is free from now on.
+    /// The message that waited longest, or the place is free from now on.
     fn next(&mut self) -> Option<Message> {
         let mut busy = busy();
         let at = busy.iter().position(|b| Some(&b.who) == self.0.as_ref())?;
-        let waiting = busy[at].waiting.take();
+        let waiting = busy[at].waiting.pop_front();
         if waiting.is_none() {
             busy.remove(at);
             self.0 = None;
@@ -193,7 +202,7 @@ enum Stop {
     Gone,
     Say(&'static str),
     /// It stays here.
-    Held(&'static str),
+    Held(chat::Stays),
 }
 
 /// Whether the next message of `answer` may go: the link, Private mode and the answer itself, as they
@@ -226,9 +235,12 @@ fn deliver(host: &Host, desktop: Desktop, said: Result<chat::Answer, Option<Stri
     could_not(sent.map(|_| ()), asker);
     match stop {
         Some(Stop::Say(sentence)) => send(sentence, asker, outbox),
-        Some(Stop::Held(sentence)) => {
+        Some(Stop::Held(stays)) => {
             answer.held_back(host);
-            send(sentence, asker, outbox);
+            if let chat::Stays::Here = stays {
+                (desktop.notify)(answer.waits_here());
+            }
+            send(stays.sentence(), asker, outbox);
         }
         Some(Stop::Gone) | None => {}
     }
@@ -253,7 +265,7 @@ fn could_not(sent: Result<(), String>, asker: &Asker) {
 
 /// A channel was unlinked: what waits on it is dropped, and its chats with the Mind end.
 pub fn forget(provider: &str) {
-    busy().iter_mut().filter(|b| b.who.0 == provider).for_each(|b| b.waiting = None);
+    busy().iter_mut().filter(|b| b.who.0 == provider).for_each(|b| b.waiting.clear());
     if let Some(host) = crate::wire::harness::host() {
         chat::end_all_on(host, provider);
     }
@@ -281,7 +293,7 @@ fn answer(host: &Host, desktop: Desktop, message: &Message) -> Result<chat::Answ
         person: asker.sender_name.clone(),
         carries: vec!["text".into()],
         trust: trust_of(&asker.provider).to_string(),
-        shut: lock::shut(&who, (desktop.locked)()),
+        locked: lock::told(&who, (desktop.locked)()),
     };
     let context = crate::now_line::from_a_phone(crate::wire::chat::desktop_context(&crate::wire::settings::place()));
     let turn = Turn::new(message.text.clone()).with_origin(origin).with_context(context);

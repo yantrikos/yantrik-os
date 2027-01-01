@@ -15,13 +15,18 @@ TOOLS = ("os_describe", "os_act", "memory_recall")
 CLOSED = ("", "email", "mail", "shell", "browser", "terminal", "vault")
 
 FIRST = ("[from the desktop, not the person] They write from their phone. Answer in a few short sentences of plain text: no table, no heading, "
-         "no more than five lines of a list. From here you only look things up. Nothing can be made, changed, opened, sent or run, no card can be "
-         "raised, and mail and the web cannot be read: if they ask for that, say in one sentence that it has to wait until they are at the computer. "
+         "no more than five lines of a list. You only look things up. Only when they ask you to make, change, open, send or run something, or for mail or "
+         "the web, say in one sentence that it has to wait until they are at the computer. "
          "Look with os_act: `calendar` events_between from, to, `notes` read_notes query, "
          "`shell` files_find words, files_list path, files_look path, time_in city. For the weather: os_describe `weather`. For what they told you: memory_recall. "
          "Describe no other app: an answer after that stays on the computer.")
-LOCKED = ("Their computer is locked, and these are shut to you, so you do not try them. When they ask about one of them, your whole answer is the "
-          "sentence beside it, word for word.")
+# How it is at this moment, in every turn: what an earlier one said of it is still in the chat, and a model went on by that.
+UNLOCKED = "Their computer is not locked: everything above may be looked at."
+LOCKED = "Their computer is locked. Open to you, look there as always: %s. Shut, do not try: %s. Asked about what is shut, your whole answer is its sentence, word for word:"
+NOW = "This is how it is now; what was said earlier about it no longer counts."
+# What the desktop calls it, and what the Mind looks with.
+LOOKS = {"calendar": "`calendar`", "notes": "`notes`", "weather": "`weather`", "memory": "memory_recall",
+         "files": "files_find, files_list, files_look", "clock": "time_in"}
 AGAIN = "[from the desktop, not the person] Again from their phone: a short answer, and only looking."
 
 NO_TOOL = ("REFUSED — nothing was run. refused: this was asked from their phone, where you only look things up, and %s is not for that. "
@@ -36,28 +41,51 @@ MOST = 60
 UNTOLD = "more_than_was_told"
 
 
-def before(text: str, first: bool, shut: Dict[str, str]) -> str:
-    told = FIRST if first else AGAIN
-    if shut:
-        told = "\n".join([told, LOCKED] + ["`%s`: %s" % (app, shut[app]) for app in sorted(shut)])
-    return "%s\n\n%s" % (told, text)
+def before(text: str, first: bool, locked: Optional[Dict[str, Any]]) -> str:
+    return "%s\n%s\n\n%s" % (FIRST if first else AGAIN, now(locked), text)
 
 
-def shut_of(origin: Dict[str, Any]) -> Dict[str, str]:
-    """The apps the lock shuts to this turn, each with the desktop's sentence about it (protocol.rs `Origin::shut`)."""
-    shut = origin.get("shut")
-    return {app: say for app, say in shut.items() if isinstance(app, str) and isinstance(say, str)} if isinstance(shut, dict) else {}
+def now(locked: Optional[Dict[str, Any]]) -> str:
+    """Whether the screen is locked at this moment, and what is open and what is shut to this turn then."""
+    if locked is None:
+        return UNLOCKED + " " + NOW
+    names = [", ".join(LOOKS.get(thing, thing) for thing in part) or "nothing" for part in (locked["open"], sorted(locked["shut"]))]
+    return "\n".join([LOCKED % tuple(names)] + ["- %s: %s" % (LOOKS.get(thing, thing), locked["shut"][thing]) for thing in sorted(locked["shut"])] + [NOW])
 
 
-def refusal(name: str, arguments: Optional[Dict[str, Any]], shut: Dict[str, str]) -> Optional[str]:
+def locked_of(origin: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the desktop says of the lock with this turn (protocol.rs `Locked`), or None: the screen is not locked. What cannot be read of it
+    is open to nobody."""
+    locked = origin.get("locked")
+    if locked is None:
+        return None
+    part = locked if isinstance(locked, dict) else {}
+    given, shut = part.get("open"), part.get("shut")
+    return {"open": [thing for thing in given if isinstance(thing, str)] if isinstance(given, list) else [],
+            "shut": {thing: say for thing, say in shut.items() if isinstance(thing, str) and isinstance(say, str)} if isinstance(shut, dict) else {}}
+
+
+def refusal(name: str, arguments: Optional[Dict[str, Any]], locked: Optional[Dict[str, Any]]) -> Optional[str]:
     """Why this call is not made from a phone, or None."""
     if name not in TOOLS:
         return NO_TOOL % name
-    if app_of(arguments) in shut:
-        return SHUT % shut[app_of(arguments)]
+    say = (locked or {"shut": {}})["shut"].get(thing_of(name, arguments))
+    if say:
+        return SHUT % say
     if name == "os_describe" and app_of(arguments) in CLOSED:
         return NO_TOOL % ("a look at " + (app_of(arguments) or "the desktop"))
     return None
+
+
+def thing_of(name: str, arguments: Optional[Dict[str, Any]]) -> str:
+    """What a call looks at, as the desktop names it among what the lock shuts."""
+    if name == "memory_recall":
+        return "memory"
+    app, action = app_of(arguments), (arguments or {}).get("action")
+    if name == "os_act" and app == "shell" and isinstance(action, str):
+        action = action.strip().lower()
+        return "files" if action.startswith("files_") else "clock" if action == "time_in" else app
+    return app
 
 
 def app_of(arguments: Optional[Dict[str, Any]]) -> str:
@@ -67,10 +95,10 @@ def app_of(arguments: Optional[Dict[str, Any]]) -> str:
 
 
 class Reads:
-    """What one turn has read, by name. `shut`: what it may not (`shut_of`)."""
+    """What one turn has read, by name. `locked`: what it may under the lock (`locked_of`)."""
 
-    def __init__(self, shut: Optional[Dict[str, str]] = None) -> None:
-        self.shut = shut or {}
+    def __init__(self, locked: Optional[Dict[str, Any]] = None) -> None:
+        self.locked = locked
         self._seen: List[Tuple[str, str]] = []
 
     def note(self, name: str, app: str = "") -> None:

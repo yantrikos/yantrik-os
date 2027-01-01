@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(15);
 /// Have the apps that `who` may ask about now answer.
 pub fn ready(who: &Who, locked: bool) {
     let installed = crate::apps::Catalogue::shared().get();
-    wait_for(&lock::open(who, locked), WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
+    wait_for(&lock::open_apps(who, locked), WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
 }
 
 /// Ask `starting` for each app until none is, or `most` has passed. They all start at once.
@@ -56,7 +56,7 @@ mod tests {
     #[test]
     fn they_are_the_apps_the_mind_is_told_of() {
         let told = include_str!("../../../../harnesses/mind/away.py");
-        for (app, _) in lock::APPS {
+        for app in lock::APPS {
             assert!(told.contains(&format!("`{app}`")), "{app}");
             assert!(yantrik_shell_core::framework::by_id(app).is_some(), "{app}");
         }

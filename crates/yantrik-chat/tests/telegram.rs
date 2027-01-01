@@ -51,7 +51,7 @@ fn fake(updates: Vec<Value>) -> (String, Asked) {
                     let offset = body["offset"].as_i64().unwrap();
                     // As Telegram does: a negative offset counts from the end.
                     let from = if offset < 0 { updates.len() as i64 + offset } else { 0 };
-                    let new: Vec<&Value> = updates.iter().skip(from.max(0) as usize).filter(|u| u["update_id"].as_i64() >= Some(offset)).collect();
+                    let new: Vec<&Value> = updates.iter().skip(from.max(0) as usize).filter(|u| u["update_id"].as_i64() >= Some(offset)).take(100).collect();
                     json!({ "ok": true, "result": new })
                 }
                 _ => json!({ "ok": true, "result": { "message_id": 7 } }),
@@ -167,4 +167,26 @@ fn what_was_written_before_the_poller_began_is_skipped_once() {
     let asked = asked.lock().unwrap();
     let offsets: Vec<i64> = asked.iter().filter(|(path, _)| path.ends_with("getUpdates")).map(|(_, body)| body["offset"].as_i64().unwrap()).collect();
     assert_eq!(offsets, [-1, 8, -1, 8]);
+}
+
+#[test]
+fn a_poller_that_goes_on_says_once_that_its_own_chat_wrote_meanwhile() {
+    let at = |n, chat| message(n, chat, if chat < 0 { "group" } else { "private" }, json!({ "text": "are you there?" }));
+    // More than one page of others, with the person among them.
+    let mut flood: Vec<Value> = (1..=150).map(|n| at(n, 99)).collect();
+    flood[20] = at(21, 42);
+    for (updates, said) in [(flood, true), (vec![at(1, 99), at(2, -5)], false), (vec![], false)] {
+        let last = updates.last().map_or(0, |u| u["update_id"].as_i64().unwrap());
+        let (url, asked) = fake(updates);
+        let mut bot = TelegramProvider::new(KEY.into(), "42".into()).telling_what_was_missed().at(&url);
+        bot.connect().unwrap();
+        let first = bot.poll().unwrap();
+        if said {
+            let InboundEvent::Message(missed) = &first[0] else { panic!("{first:?}") };
+            assert!(missed.raw.is_none() && !format!("{missed:?}").contains("there"), "not what it was");
+        }
+        assert_eq!(heard(first), if said { vec![("42".into(), "missed", String::new())] } else { vec![] });
+        assert!(bot.poll().unwrap().is_empty(), "once");
+        assert_eq!(asked.lock().unwrap().last().unwrap().1["offset"], last + 1, "and none of it is read again");
+    }
 }

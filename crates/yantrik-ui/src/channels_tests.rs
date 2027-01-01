@@ -50,7 +50,7 @@ impl Outbound for Sent {
 }
 
 /// A desktop that is open, not private, and has nothing to start.
-const AT_EASE: Desktop = Desktop { private: || false, locked: || false, ready: |_, _| {} };
+const AT_EASE: Desktop = Desktop { private: || false, locked: || false, ready: |_, _| {}, notify: |_| {} };
 
 /// The desk with one mind, and a phone. `who` names the channel, so that no test meets another's chats.
 struct Desk {
@@ -398,30 +398,12 @@ fn new_begins_a_clean_chat_even_while_an_answer_is_on_its_way() {
     let first = conversation(&desk.turn());
     desk.write("one more thing");
     desk.write("/new");
-    assert_eq!(desk.heard(2), [NEXT, NEW]);
+    assert_eq!(desk.heard(1), [NEW], "that one waits is not said");
     desk.go_on.send(()).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     desk.write("hello");
     assert_ne!(conversation(&desk.turn()), first);
-    assert_eq!(desk.last(3), "Hello again.", "neither the old answer nor the message that waited");
-}
-
-#[test]
-fn a_message_written_meanwhile_waits_and_a_third_is_turned_away() {
-    let desk = Desk::new("t-two", "mind", vec![vec![Wait, Say("first")], vec![Say("second")]]);
-    desk.write("one");
-    let first = desk.turn();
-    desk.write("two");
-    desk.write("three");
-    assert_eq!(desk.heard(2), [NEXT, TOO_MANY]);
-    desk.go_on.send(()).unwrap();
-    let second = desk.turn();
-    assert_eq!((second["text"].as_str(), &second["conversation"]), (Some("two"), &first["conversation"]));
-    assert_eq!(desk.heard(4)[2..], ["first", "second"]);
-    // The place is free again.
-    desk.write("four");
-    assert_eq!(desk.turn()["text"], "four");
-    assert_eq!(desk.last(5), "ok");
+    assert_eq!(desk.last(2), "Hello again.", "neither the old answer nor the message that waited");
 }
 
 #[test]
@@ -621,7 +603,8 @@ fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what
     };
     desk.write("what is on tomorrow?");
     let turn = desk.turn();
-    assert_eq!(turn["origin"]["shut"], json!({ "calendar": lock::APPS[0].1, "notes": lock::APPS[1].1, "weather": lock::APPS[2].1 }));
+    let shut = &turn["origin"]["locked"]["shut"];
+    assert_eq!((shut.as_object().unwrap().len(), &shut["memory"]), (6, &json!(lock::sentence("memory"))));
     assert_eq!(asks(&turn).unwrap_err(), crate::control::LOCKED_REFUSAL, "nothing is open, so no door answers");
     desk.go_on.send(()).unwrap();
     desk.heard(1);
@@ -629,7 +612,7 @@ fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what
     lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
     desk.write("and now?");
     let turn = desk.turn();
-    assert_eq!(turn["origin"]["shut"].as_object().unwrap().keys().collect::<Vec<_>>(), ["notes", "weather"]);
+    assert_eq!(turn["origin"]["locked"]["open"], json!(["calendar", "clock"]));
     let held = reach::held_in_reply(&json!({ "result": asks(&turn).unwrap() })).unwrap();
     assert_eq!(held.origin, Some(yantrik_talk::Origin::Phone), "and it only reads");
     let may = |app: &str, action: &str, grade: &str| reach::within(held.reach.as_ref().unwrap(), app, action, grade, &json!({})).is_ok();
@@ -656,7 +639,7 @@ fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what
 
 #[test]
 fn an_answer_about_what_is_shut_is_the_one_sentence_though_it_was_read() {
-    for (n, (done, said)) in [(read("notes.read_notes"), lock::APPS[1].1), (read("calendar.events_between"), lock::APPS[0].1)].into_iter().enumerate() {
+    for (n, (done, said)) in [(read("notes.read_notes"), lock::sentence("notes")), (read("calendar.events_between"), lock::sentence("calendar"))].into_iter().enumerate() {
         let provider: &'static str = Box::leak(format!("t-shut-{n}").into_boxed_str());
         let script = || vec![vec![done.clone(), Say("It is on Tuesday.")], vec![Say("Good morning.")]];
         let desk = Desk::with(provider, "mind", script(), LOCKED_DESK);
@@ -667,6 +650,100 @@ fn an_answer_about_what_is_shut_is_the_one_sentence_though_it_was_read() {
         desk.turn();
         assert_eq!(desk.last(2), "Good morning.", "what reads nothing is answered under the lock too");
     }
+}
+
+/// Two of the shell's own actions pass the lock for the turn of a linked account, and only for it.
+#[test]
+fn under_the_lock_a_recall_can_be_marked_and_the_clock_asked_and_nothing_else_of_the_shell() {
+    use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
+    use yantrik_app_runtime::control::{AgentTokenScope, Caller, CallerScope};
+    let _held = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let desk = Desk::with("t-lets", "mind", vec![vec![Wait, Say("ok")]], LOCKED_DESK);
+    install_resolver(Arc::new(yantrik_agent_terminal::HostTokens::new(desk.host.clone())));
+    let _who = CallerScope::enter(Some(Caller { pid: std::process::id() as i32, uid: crate::control_approvals::own_uid(), gid: 0, the_mind: false }));
+    let who = ("t-lets".to_string(), PERSON.to_string());
+    desk.write("who has the spare key?");
+    let turn = desk.turn();
+    let agent = conversation(&turn);
+    let token = AgentTokenScope::enter(turn["agent_token"].as_str().map(str::to_string));
+    let passes = || ["time_in", "taint_mark", "taint_scope", "files_find", "files_look", "start_app", "open_app", "show_agent"].into_iter().filter(|a| lock::lets(a)).collect::<Vec<_>>();
+    assert!(passes().is_empty(), "nobody is linked");
+    lock::set(&who, lock::WhileLocked::default());
+    assert_eq!(passes(), ["time_in"]);
+    lock::set(&who, lock::WhileLocked::default().with("memory", true).unwrap());
+    assert_eq!(passes(), ["time_in", "taint_mark"]);
+    // The mark is kept for this very chat, and the Mind is answered so: then it may give the recall out.
+    let kept = crate::control_taint_scope::mark_read(Some("memory_recall"), None).unwrap();
+    assert_eq!((&kept["follows"], &kept["inherited"]["read"]), (&json!(false), &json!(["memory_recall"])));
+    assert!(crate::seat::may_leave(&agent));
+    drop(token);
+    assert!(passes().is_empty(), "a call with no token");
+    let main = desk.host.start_agent("mind").unwrap();
+    let other = desk.host.with_agent_token(&main, str::to_string);
+    let _other = AgentTokenScope::enter(other);
+    assert!(passes().is_empty(), "the same mind, not asked from the phone");
+    desk.go_on.send(()).unwrap();
+    desk.heard(1);
+    lock::forget(&who);
+}
+
+#[test]
+fn five_messages_are_kept_in_order_and_the_sixth_is_turned_away() {
+    let desk = Desk::new("t-five", "mind", vec![vec![Wait, Say("one")], vec![Say("two")], vec![Say("three")], vec![Say("four")], vec![Say("five")]]);
+    for text in ["1", "2", "3", "4", "5", "6"] {
+        desk.write(text);
+    }
+    assert_eq!(desk.heard(1), [TOO_MANY], "one sentence, for the sixth");
+    desk.go_on.send(()).unwrap();
+    let asked: Vec<String> = (0..5).map(|_| desk.turn()["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(asked, ["1", "2", "3", "4", "5"]);
+    assert_eq!(desk.heard(6)[1..], ["one", "two", "three", "four", "five"]);
+    desk.nobody_was_asked();
+}
+
+#[test]
+fn an_answer_that_waits_here_is_said_at_the_desktop_with_the_question_and_never_the_answer() {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let notify: fn(Notification) = |n| TOLD.lock().unwrap().push(format!("{n:?}"));
+    let desk = Desk::with("t-waits", "mind", vec![vec![read("email.search"), Say("The mail says Tuesday.")], vec![Say("ok")]], Desktop { notify, ..AT_EASE });
+    desk.write("what does the mail say?");
+    let agent = conversation(&desk.turn());
+    assert_eq!(desk.last(1), chat::STAYS);
+    desk.write("hello");
+    desk.turn();
+    desk.heard(2);
+    let told = TOLD.lock().unwrap().clone();
+    assert_eq!(told.len(), 1, "and nothing of an answer that went out: {told:?}");
+    for part in ["An answer to your phone waits here", "what does the mail say?", "show_agent", &agent.0] {
+        assert!(told[0].contains(part), "{part}: {}", told[0]);
+    }
+    assert!(!told[0].contains("Tuesday"), "{}", told[0]);
+    // And what its button opens is called so, in History too.
+    crate::agents::store().read(|s| {
+        assert!(chat::is_one(&s.agent(&agent).unwrap().meta));
+        let history = crate::wire::agents_workroom::compose(s, &[], &[], &[], &[], 0).history;
+        let row = history.iter().find(|row| row.key.starts_with(&agent.0)).unwrap();
+        assert_eq!(row.task, "From your phone \u{b7} what does the mail say?");
+    });
+    // What the lock shuts is not to be found here, so nothing is said.
+    let notify: fn(Notification) = |_| panic!("there is nothing to find");
+    let locked = Desk::with("t-waits-not", "mind", vec![vec![read("notes.read_notes"), Say("Tuesday.")]], Desktop { notify, ..LOCKED_DESK });
+    locked.write("when?");
+    locked.turn();
+    assert_eq!(locked.last(1), lock::sentence("notes"));
+}
+
+#[test]
+fn who_wrote_while_nobody_listened_is_told_so_and_not_in_private_mode() {
+    let desk = Desk::new("t-missed", "mind", vec![]);
+    desk.send(PERSON, MessageContent::Missed);
+    desk.send("99", MessageContent::Missed);
+    assert_eq!(desk.heard(1), [MISSED]);
+    let private = Desk::with("t-missed-private", "mind", vec![], Desktop { private: || true, ..AT_EASE });
+    private.send(PERSON, MessageContent::Missed);
+    desk.nobody_was_asked();
+    private.nobody_was_asked();
+    assert!(private.heard(0).is_empty());
 }
 
 #[test]

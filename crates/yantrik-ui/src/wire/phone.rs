@@ -87,6 +87,7 @@ fn show(ui: &App) {
     g.set_calendar_open(open.calendar);
     g.set_notes_open(open.notes);
     g.set_weather_open(open.weather);
+    g.set_memory_open(open.memory);
     g.set_note(note.into());
 }
 
