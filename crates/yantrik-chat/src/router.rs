@@ -45,6 +45,8 @@ pub struct Asker {
     pub provider: String,
     pub sender_name: String,
     pub sender_id: String,
+    /// What was sent: `text`, `voice`, `image`, ... (`MessageContent::kind_str`).
+    pub sent: &'static str,
     /// What an answer may carry there: `text`, `voice`, `photo`.
     pub carries: Vec<String>,
     /// The conversation it was asked in: where a later answer is sent ([`Outbox::send`]).
@@ -63,12 +65,35 @@ pub struct Channel {
 /// The running channels by provider id, shared by the manager that starts them and the router.
 pub type Channels = Arc<Mutex<HashMap<String, Channel>>>;
 
+/// Who the person is on each channel, `(provider id, sender id)`, shared by the router and whoever
+/// links a phone. See [`ChatRouter::set_people`].
+#[derive(Clone, Default)]
+pub struct People(Arc<Mutex<std::collections::HashSet<(String, String)>>>);
+
+impl People {
+    fn held(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn has(&self, provider: &str, sender: &str) -> bool {
+        self.held().contains(&(provider.to_string(), sender.to_string()))
+    }
+
+    /// The person on `provider` is `sender` and nobody else, or nobody at all.
+    pub fn only(&self, provider: &str, sender: Option<&str>) {
+        let mut people = self.held();
+        people.retain(|(p, _)| p != provider);
+        people.extend(sender.map(|s| (provider.to_string(), s.to_string())));
+    }
+}
+
 /// Sends to a conversation on a channel at any time, not only as the reply the AI callback
-/// returns: an answer that takes a while, or a question for the person (an approval card on
-/// their phone). What it sends is kept in the transcript as the AI's, unless paused or asked not
-/// to be ([`Outbox::send_unkept`]).
+/// returns: an answer that takes a while. What it sends is kept in the transcript as the AI's,
+/// unless paused.
 #[derive(Clone)]
 pub struct Outbox {
+    /// Who is still the person: what was asked before a phone was unlinked is not answered after.
+    pub people: People,
     channels: Channels,
     db: Arc<Mutex<Connection>>,
     paused: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -77,23 +102,13 @@ pub struct Outbox {
 impl Outbox {
     /// Send `text` to `conversation` on `provider`, and keep it in the transcript.
     pub fn send(&self, provider: &str, conversation: &ConversationRef, text: &str) -> Result<(), String> {
-        self.deliver(provider, conversation, text, true)
-    }
-
-    /// Send `text`, and keep nothing of it: a message that must not become context for the next
-    /// turn (an approval card's code).
-    pub fn send_unkept(&self, provider: &str, conversation: &ConversationRef, text: &str) -> Result<(), String> {
-        self.deliver(provider, conversation, text, false)
-    }
-
-    fn deliver(&self, provider: &str, conversation: &ConversationRef, text: &str, keep: bool) -> Result<(), String> {
         let outbound = {
             let channels = self.channels.lock().map_err(|_| "the channels are shut".to_string())?;
             let channel = channels.get(provider).ok_or_else(|| format!("no channel `{provider}` is running"))?;
             channel.outbound.clone().ok_or_else(|| format!("the `{provider}` channel cannot send yet"))?
         };
         let receipt = outbound.send(conversation, &OutboundMessage::text(text)).map_err(|e| e.to_string())?;
-        if keep && !(self.paused)() {
+        if !(self.paused)() {
             if let Ok(db) = self.db.lock() {
                 if let Ok((rowid, _)) = store::get_or_create_conversation(&db, conversation) {
                     store::store_ai_response(&db, rowid, &receipt.message.id, text, receipt.timestamp_ms);
@@ -131,11 +146,9 @@ pub struct ChatRouter {
     /// Brain integration callback.
     brain_callback: Option<BrainCallback>,
     /// Who the person is on each channel: `(provider id, sender id)`. See [`ChatRouter::set_people`].
-    people: std::collections::HashSet<(String, String)>,
+    people: People,
     /// Whether nothing is to be kept right now: the person's Private mode. See [`ChatRouter::set_paused`].
     paused: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// Messages never kept, whatever else is: see [`ChatRouter::set_unkept`].
-    unkept: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl ChatRouter {
@@ -156,21 +169,14 @@ impl ChatRouter {
             event_tx: None,
             ai_callback: None,
             brain_callback: None,
-            people: std::collections::HashSet::new(),
+            people: People::default(),
             paused: Arc::new(|| false),
-            unkept: Arc::new(|_| false),
         }
-    }
-
-    /// Never keep a message `unkept` says yes to: an answer to an approval card, whose code must
-    /// not become context for a later turn.
-    pub fn set_unkept(&mut self, unkept: Box<dyn Fn(&str) -> bool + Send + Sync>) {
-        self.unkept = Arc::from(unkept);
     }
 
     /// What sends to a conversation at any time: see [`Outbox`].
     pub fn outbox(&self) -> Outbox {
-        Outbox { channels: Arc::clone(&self.channels), db: Arc::clone(&self.db), paused: Arc::clone(&self.paused) }
+        Outbox { people: self.people.clone(), channels: Arc::clone(&self.channels), db: Arc::clone(&self.db), paused: Arc::clone(&self.paused) }
     }
 
     /// Ask `paused` before keeping anything: while it says yes (the person's Private mode), no
@@ -188,7 +194,7 @@ impl ChatRouter {
     /// every group, where an answer would be read by others, get nothing. With no one named, no
     /// message is ever answered.
     pub fn set_people(&mut self, people: impl IntoIterator<Item = (String, String)>) {
-        self.people = people.into_iter().collect();
+        *self.people.held() = people.into_iter().collect();
     }
 
     /// Get a sender for provider threads to push events into.
@@ -271,7 +277,7 @@ impl ChatRouter {
 
         // Only the person's words are kept, and nothing at all while the person is private: a
         // stranger who writes to the bot gets no reply and no row, and cannot grow the store.
-        let from_person = self.people.contains(&(provider_id.to_string(), msg.sender.id.clone()));
+        let from_person = self.people.has(provider_id, &msg.sender.id);
         if !from_person {
             tracing::debug!(provider = provider_id, "Chat: not the person; not answered, not kept");
             return;
@@ -288,7 +294,7 @@ impl ChatRouter {
         };
 
         // Store message in transcript
-        if keeping && !(self.unkept)(msg.content.text().unwrap_or("")) {
+        if keeping {
             store::store_message(&db, conv_rowid, &msg);
         }
 
@@ -347,6 +353,7 @@ impl ChatRouter {
                     provider: provider_id.to_string(),
                     sender_name: msg.sender.display_name.clone(),
                     sender_id: msg.sender.id.clone(),
+                    sent: msg.content.kind_str(),
                     carries,
                     conversation: msg.conversation.clone(),
                 };

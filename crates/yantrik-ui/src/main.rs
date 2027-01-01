@@ -286,6 +286,7 @@ mod prepare_work;
 mod receipts;
 mod resident_host;
 mod person_only;
+mod phone;
 mod reveal;
 mod control_receipts;
 mod control_reveal;

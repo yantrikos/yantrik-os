@@ -158,6 +158,10 @@ impl Owner {
                 return Err(AcceptError::Invalid("the role's budget has expired"));
             }
         }
+        // What was asked in it from the phone was held to reading: a word from the desk is not.
+        if !turn.is_remote() && parent.is_none() && previous.as_ref().is_some_and(|p| p.labels.iter().any(|l| l == "remote")) {
+            return Err(AcceptError::Invalid("This chat was asked from your phone. Start a new chat here to go on with it."));
+        }
         let link = if let Some(prior) = previous {
             let task = db.task(prior.task_id)?.ok_or(AcceptError::NoSuchTask(prior.task_id))?;
             if !self.reach_within(&prior.reach, &reach) {

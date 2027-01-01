@@ -350,10 +350,9 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
             heard,
         )?;
 
-        // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
+        // The conversation a tainted command's card in plain Bypass is for (#1521).
         if asked.fresh && !heard {
             crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
-            crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
         }
 
         // And in the pane of the agent that asked: the same card, under the same request

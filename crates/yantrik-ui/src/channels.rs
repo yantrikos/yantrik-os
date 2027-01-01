@@ -1,34 +1,35 @@
-//! What the desktop knows about each channel a person can reach it from, how a message from one
-//! is answered, and how a card is answered from the phone (design/channels-2026-09-29.md).
+//! What the desktop knows about each channel a person can reach it from, and how a message from one
+//! is answered (design/channels-2026-09-29.md, #2211).
 //!
-//! **Who answers a phone.** Only the built-in companion (Pranab, 29 Sep 2026). It holds its own
-//! tools to `Safe` for the turn (`Turn::is_remote`), so a stolen phone is not the person at the
-//! keyboard. A mind with a shell of its own — the Mind, Hermes, pi — cannot be held to what a
-//! phone may ask, even running as its own account: it could start a command that waits out the
-//! hold, or act with another of its agents' tokens. When such a mind is the answering one, the
-//! phone is told it answers only at the desk, and nothing is sent to it.
+//! **Who answers a phone.** Yantrik Mind, in a chat it has for the phone alone (`phone::chat`), or the
+//! built-in companion, where that is the answering mind: it holds its own tools to `Safe` for the
+//! turn (`Turn::is_remote`). A mind with a shell of its own cannot be held to what a phone may ask,
+//! so nothing is sent to it and the phone is told.
 //!
 //! **Answered later.** The router asks one message at a time, so a turn from the phone is answered
-//! on a thread of its own and its answer sent when it comes ([`Outbox`]): a mind waiting on the
-//! person's Allow must not hold up the very message that carries it.
+//! on a thread of its own and its answer sent when it comes ([`Outbox`]). Each sender has one turn
+//! at a time. What they write while it runs waits, one message, and is asked after it.
 //!
-//! **Cards on the phone.** The machinery for answering a card from the phone — a one-time code,
-//! `ALLOW 123456` / `DENY 123456` from the same identity in the same conversation, once, before it
-//! expires; never for what cannot be undone or runs commands as the person; only on a channel the
-//! person trusts with an Allow — is built and tested, and waits for its first caller: a card path
-//! for the built-in companion's own tools, which today simply stay read-only from a phone. It is
-//! the one place other than the card's own buttons that answers a card, and it answers only for
-//! the person: the words come from their identity on the channel, which no mind can write as.
+//! **From a phone nothing is changed.** Cards that a phone can answer are the second step of #2211.
 
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, MutexGuard};
 
-use yantrik_chat::model::ConversationRef;
 use yantrik_chat::router::{Asker, Outbox};
+use yantrik_harness::event::Read;
 use yantrik_harness::protocol::Origin;
-use yantrik_harness::{Chunk, Turn};
+use yantrik_harness::{Chunk, Event, Host, Turn};
 
-use crate::agents::model::AgentId;
+use crate::agents::feed::{Piece, TrailLines};
+use crate::phone::chat;
+
+pub const PRIVATE: &str = "Private mode is on, so nothing was sent.";
+const ONLY_TEXT: &str = "I can only read text from here so far.";
+const STARTING: &str = "The desktop is still starting; ask again in a moment.";
+const HELLO: &str = "Hello! Ask me about your calendar, your notes, your files or the weather. From here I only look things up, I change nothing. Send /new to start a new chat.";
+const NEW: &str = "This is a new chat. What would you like to know?";
+const NEXT: &str = "I will take this one next.";
+const TOO_MANY: &str = "I still have two messages of yours, so this one was not sent. Ask again when I have answered.";
+const FAILED: &str = "The answer did not come. Try again in a moment.";
 
 /// Who besides the person can read a channel: `e2e` when it is end-to-end to this box, else
 /// `provider-readable` — the operator can read it, as Telegram can a bot's chats. An unknown
@@ -42,409 +43,195 @@ pub fn trust_of(provider: &str) -> &'static str {
     }
 }
 
-/// Acts no phone answers, whatever their grade: they run commands as the person, and an Allow
-/// for one is a remote shell (security review, 29 Sep 2026). They wait for the machine, as what
-/// cannot be undone does.
-const NEVER_FROM_A_PHONE: &[(&str, &str)] = &[
-    ("shell", "agent_run"),
-    ("shell", "agent_input"),
-    ("terminal", "*"),
-    // Work handed on runs unheld: a phone starts and steers none.
-    ("shell", "run_recipe"),
-    ("shell", "answer_recipe"),
-    ("shell", "resume_recipe"),
-    ("shell", "hand_off"),
-    ("shell", "new_agent"),
-    ("shell", "send_to_agent"),
-    // Where a mind's words (and key) go: never on a code the provider itself may be able to read.
-    ("shell", "assign_provider"), ("shell", "revert_provider"), ("shell", "set_harness_llm"), ("shell", "add_provider"),
-];
-
-fn never_from_a_phone(app: &str, action: &str) -> bool {
-    NEVER_FROM_A_PHONE.iter().any(|(a, x)| a.eq_ignore_ascii_case(app) && (*x == "*" || *x == action))
+/// A sender whose turn is being answered, and the one message that waits behind it.
+struct Busy {
+    who: chat::Who,
+    waiting: Option<Message>,
 }
 
-/// Wrong codes a sender may send before every code waiting for them is burned.
-const WRONG_CODES: usize = 5;
-
-/// The most codes waiting at once.
-const MOST_CODES: usize = 16;
-
-/// How long a code on the phone answers its card: about the card's own life on the desktop.
-const CODE_LIFE: Duration = Duration::from_secs(110);
-
-static OUTBOX: OnceLock<Outbox> = OnceLock::new();
-/// The providers whose operator can read them on which the person still turned approvals on.
-static APPROVALS_ON: OnceLock<Vec<String>> = OnceLock::new();
-
-/// Where a phone turn came from, while its agent answers it.
-#[derive(Clone)]
-struct PhoneTurn {
-    /// This turn, among others of the same agent.
-    id: u64,
-    agent: String,
-    mind: String,
-    provider: String,
-    sender_id: String,
-    conversation: ConversationRef,
+struct Message {
+    text: String,
+    /// The same with what was said before it, for the companion, which keeps no chat of its own for a phone.
+    with_history: String,
+    asker: Asker,
 }
 
-/// A card sent to a phone: the code that answers it, and who may send it, from where.
-struct PhoneCard {
-    code: String,
-    card_id: String,
-    /// The phone turn it was raised in: its code dies with the turn.
-    turn: u64,
-    provider: String,
-    sender_id: String,
-    conversation: String,
-    until: Instant,
+fn busy() -> MutexGuard<'static, Vec<Busy>> {
+    static BUSY: Mutex<Vec<Busy>> = Mutex::new(Vec::new());
+    BUSY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static PHONE_TURNS: Mutex<Vec<PhoneTurn>> = Mutex::new(Vec::new());
-static PHONE_CARDS: Mutex<Vec<PhoneCard>> = Mutex::new(Vec::new());
-/// Wrong codes by `(provider, sender)`.
-static WRONG: Mutex<Vec<((String, String), usize)>> = Mutex::new(Vec::new());
-/// Senders with a phone turn in flight: one at a time each.
-static IN_FLIGHT: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// What the shell sends to a channel unasked, and which channels the person trusts with an Allow.
-/// Called once the channels have started.
-pub fn configure(outbox: Outbox, approvals_on: Vec<String>) {
-    let _ = OUTBOX.set(outbox);
-    let _ = APPROVALS_ON.set(approvals_on.into_iter().map(|p| p.trim().to_ascii_lowercase()).collect());
-}
-
-fn approvals_on(provider: &str) -> bool {
-    trust_of(provider) == "e2e" || APPROVALS_ON.get().is_some_and(|on| on.iter().any(|p| p == provider))
-}
-
-/// The person wrote on a channel. An answer to a card is answered at once; anything else goes to
-/// the mind answering, on a thread of its own, and its answer is sent when it comes.
-pub fn from_phone(
-    text: &str,
-    context: &[String],
-    max_reply: Option<usize>,
-    asker: &Asker,
-    outbox: &Outbox,
-) -> Option<String> {
-    if let Some(said) = card_answer(text, asker) {
-        return Some(said);
+/// The person wrote on a channel: what they are told at once, if anything. The mind's answer comes
+/// through `outbox`.
+pub fn from_phone(text: &str, context: &[String], max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
+    match crate::wire::harness::host() {
+        Some(host) => from_phone_on(host, text, context, max_reply, asker, outbox),
+        None => Some(STARTING.into()),
     }
-    let prompt = if context.is_empty() {
-        text.to_string()
-    } else {
-        let history = context.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n");
-        format!("[Chat context]\n{history}\n\n[Latest message]\n{text}")
-    };
-    let sender = (asker.provider.clone(), asker.sender_id.clone());
+}
+
+fn from_phone_on(host: &Host, text: &str, context: &[String], max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
+    if let Some(said) = at_once(crate::private_mode::is_on(), asker.sent, text) {
+        return Some(said.into());
+    }
+    let who = (asker.provider.clone(), asker.sender_id.clone());
+    if command(text) == "/new" && host.active_id() == chat::MIND {
+        if let Some(busy) = busy().iter_mut().find(|b| b.who == who) {
+            busy.waiting = None;
+        }
+        chat::end(host, &who, "The phone asked for a new chat.");
+        return Some(NEW.into());
+    }
+    let message = Message { text: text.to_string(), with_history: with_history(text, context), asker: asker.clone() };
     {
-        let mut busy = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if busy.contains(&sender) {
-            return Some("Still working on your last message; this one was not sent.".to_string());
+        let mut busy = busy();
+        if let Some(busy) = busy.iter_mut().find(|b| b.who == who) {
+            if busy.waiting.is_some() {
+                return Some(TOO_MANY.into());
+            }
+            busy.waiting = Some(message);
+            return Some(NEXT.into());
         }
-        busy.push(sender.clone());
+        busy.push(Busy { who: who.clone(), waiting: None });
     }
-    let turn_asker = asker.clone();
-    let outbox = outbox.clone();
+    let (host, outbox, mut place) = (host.clone(), outbox.clone(), Place(Some(who)));
     let spawned = std::thread::Builder::new().name("phone-turn".into()).spawn(move || {
-        let _free = InFlight(sender);
-        let asker = turn_asker;
-        let mut said = ask_from_phone(prompt, &asker);
-        if said.trim().is_empty() {
-            return;
-        }
-        if let Some(max) = max_reply.filter(|m| said.len() > *m) {
-            let at = said.floor_char_boundary(max.saturating_sub(3));
-            said = format!("{}...", &said[..at]);
-        }
-        if let Err(why) = outbox.send(&asker.provider, &asker.conversation, &said) {
-            tracing::warn!(provider = %asker.provider, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "an answer to the phone could not be sent");
+        let mut next = Some(message);
+        while let Some(message) = next {
+            let said = answer(&host, &message);
+            deliver(said, max_reply, &message.asker, &outbox);
+            next = place.next();
         }
     });
-    if spawned.is_err() {
-        let mut busy = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        busy.retain(|s| !(s.0 == asker.provider && s.1 == asker.sender_id));
-        return Some("The desktop could not take that right now; ask again in a moment.".to_string());
-    }
-    None
+    // A thread that did not start gave the sender's place back when it dropped it.
+    spawned.is_err().then(|| "The desktop could not take that right now; ask again in a moment.".to_string())
 }
 
-/// A sender's place in [`IN_FLIGHT`], given back when its turn ends.
-struct InFlight((String, String));
+fn command(text: &str) -> String {
+    text.trim().to_ascii_lowercase()
+}
 
-impl Drop for InFlight {
+/// What is said with nobody asked.
+fn at_once(private: bool, sent: &str, text: &str) -> Option<&'static str> {
+    match (private, sent, command(text).as_str()) {
+        (true, ..) => Some(PRIVATE),
+        (_, "text", "/start" | "/help") => Some(HELLO),
+        (_, "text", _) => None,
+        _ => Some(ONLY_TEXT),
+    }
+}
+
+/// A sender's place in [`busy`], given back once when its turns end, however they end.
+struct Place(Option<chat::Who>);
+
+impl Place {
+    /// The message that waited, or the place is free from now on.
+    fn next(&mut self) -> Option<Message> {
+        let mut busy = busy();
+        let at = busy.iter().position(|b| Some(&b.who) == self.0.as_ref())?;
+        let waiting = busy[at].waiting.take();
+        if waiting.is_none() {
+            busy.remove(at);
+            self.0 = None;
+        }
+        waiting
+    }
+}
+
+impl Drop for Place {
     fn drop(&mut self) {
-        IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s != &self.0);
+        if let Some(who) = self.0.take() {
+            busy().retain(|b| b.who != who);
+        }
     }
 }
 
-/// Whether `text` is an answer to a card (`ALLOW 123456` / `DENY 123456`): never kept in a
-/// transcript, so no later turn is given the code as context.
-pub fn is_card_answer(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    matches!(words.as_slice(), [verb, code]
-        if (verb.eq_ignore_ascii_case("allow") || verb.eq_ignore_ascii_case("deny"))
-            && code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()))
+fn with_history(text: &str, context: &[String]) -> String {
+    if context.is_empty() {
+        return text.to_string();
+    }
+    let history = context.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n");
+    format!("[Chat context]\n{history}\n\n[Latest message]\n{text}")
 }
 
-/// What the phone is told when the answering mind is not the built-in companion.
+fn deliver(said: Option<String>, max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) {
+    // Unlinked while it was answered: there is nobody any more it could be for.
+    let Some(mut said) = said.filter(|s| !s.trim().is_empty() && outbox.people.has(&asker.provider, &asker.sender_id)) else { return };
+    if crate::private_mode::is_on() {
+        said = PRIVATE.into();
+    }
+    if let Some(max) = max_reply.filter(|m| said.len() > *m) {
+        let at = said.floor_char_boundary(max.saturating_sub(3));
+        said = format!("{}...", &said[..at]);
+    }
+    if let Err(why) = outbox.send(&asker.provider, &asker.conversation, &said) {
+        tracing::warn!(provider = %asker.provider, kind = yantrik_ipc_transport::service_kind(&why), "an answer to the phone could not be sent");
+    }
+}
+
+/// A channel was unlinked: what waits on it is dropped, and its chats with the Mind end.
+pub fn forget(provider: &str) {
+    busy().iter_mut().filter(|b| b.who.0 == provider).for_each(|b| b.waiting = None);
+    if let Some(host) = crate::wire::harness::host() {
+        chat::end_all_on(host, provider);
+    }
+}
+
+/// What the phone is told when a mind answers that no phone may ask.
 fn desk_only(name: &str) -> String {
-    format!(
-        "{name} answers only at the desk. From your phone you talk to the built-in companion: make it          the answering mind, or ask again when you are back."
-    )
+    format!("{name} answers only at the desk. From your phone you talk to Yantrik Mind: make it the answering mind, or ask again when you are back.")
 }
 
-/// Ask the mind answering, from the phone `asker` wrote on, and gather its answer. What the phone
-/// is told when nothing came is a sentence, never an internal error: the channel's operator can
-/// read it.
-fn ask_from_phone(prompt: String, asker: &Asker) -> String {
-    let Some(host) = crate::wire::harness::host() else {
-        return "The desktop is still starting; ask again in a moment.".to_string();
-    };
+/// Ask the mind answering, and gather its answer. What the phone is told when nothing came is a
+/// sentence, never an internal error: the channel's operator can read it.
+fn answer(host: &Host, message: &Message) -> Option<String> {
+    let asker = &message.asker;
     let origin = Origin {
         channel: asker.provider.clone(),
         remote: true,
         person: asker.sender_name.clone(),
-        carries: asker.carries.clone(),
+        carries: vec!["text".into()],
         trust: trust_of(&asker.provider).to_string(),
     };
-    let turn = Turn::new(prompt).with_origin(origin);
     let active = host.active_id();
     if active == crate::wire::harness::BUILTIN_ID {
         // By id, not "whoever is active": a switch in between does not redirect it.
-        return match host.send_builtin(&active, turn) {
-            Some(answer) => gather(answer),
+        let turn = Turn::new(message.with_history.clone()).with_origin(origin);
+        return Some(match host.send_builtin(&active, turn) {
+            Some(answer) => {
+                let said = gather(answer);
+                said.failed.unwrap_or(said.text)
+            }
             None => "The desktop's companion is not available right now.".to_string(),
-        };
-    }
-    // Only the built-in companion answers a phone (Pranab, 29 Sep 2026). A mind with a shell of
-    // its own — the Mind, Hermes, pi — cannot be held to what a phone may ask: it could start a
-    // command that waits out the hold, or act with another of its agents' tokens (security review
-    // of the phone cards, N2 and N3). So the phone is told, and nothing is sent to it.
-    let name = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
-    tracing::info!(harness = %active, "a turn from a phone was not sent: only the built-in companion answers a phone");
-    desk_only(&name)
-}
-
-/// The held turn for a mind answering from the phone: kept for the day a mind can be held whole
-/// (its own phone conversation, its processes ended with the turn). Not reached today.
-#[allow(dead_code)]
-fn ask_held_mind(host: &yantrik_harness::Host, active: &str, name: &str, turn: Turn, asker: &Asker) -> String {
-    let agent: AgentId = match host.ensure_main(active) {
-        Ok(agent) => agent,
-        Err(why) => {
-            tracing::warn!(harness = %active, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone found no mind to answer");
-            return format!("{name} is not attached right now.");
-        }
-    };
-    let hold = match crate::agents::reaches::hold_remote(host, &agent) {
-        Ok(hold) => hold,
-        Err(why) => {
-            tracing::error!(agent = %agent, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone was not sent");
-            return "Nothing was sent: this mind could not be held to what a phone may ask.".to_string();
-        }
-    };
-    let here = PhoneTurnGuard::enter(PhoneTurn {
-        id: NEXT_TURN.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-        agent: agent.0.clone(),
-        mind: name.to_string(),
-        provider: asker.provider.clone(),
-        sender_id: asker.sender_id.clone(),
-        conversation: asker.conversation.clone(),
-    });
-    let answer = match host.send_to_holding(&agent, turn, |token| hold.holds(token)) {
-        Ok(answer) => answer,
-        Err(why) => {
-            tracing::warn!(agent = %agent, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone was not sent");
-            return if why == crate::private_mode::PAUSED { why } else { format!("{name} could not take it right now.") };
-        }
-    };
-    let said = gather(answer);
-    drop(here);
-    drop(hold);
-    said
-}
-
-/// A phone turn's place in [`PHONE_TURNS`], taken out when the turn ends, with its codes.
-struct PhoneTurnGuard(u64);
-
-impl PhoneTurnGuard {
-    fn enter(turn: PhoneTurn) -> PhoneTurnGuard {
-        let id = turn.id;
-        PHONE_TURNS.lock().unwrap_or_else(|e| e.into_inner()).push(turn);
-        PhoneTurnGuard(id)
-    }
-}
-
-impl Drop for PhoneTurnGuard {
-    fn drop(&mut self) {
-        // In the order `card_raised` takes them, held together, so no code is added for this turn
-        // after it is gone.
-        let mut turns = PHONE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        turns.retain(|t| t.id != self.0);
-        PHONE_CARDS.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.turn != self.0);
-    }
-}
-
-/// A card was raised for the first time. When the agent it was raised for is answering a turn
-/// from the person's phone, the phone is told what it would do — in the app's own words, with
-/// the arguments the grant is bound to — and, where the person may answer it there, given the
-/// code that does. `irreversible` and `published` are the request's own reading of the app's
-/// sentence, never the caller's. Sent on a thread of its own: this is called while a request is
-/// being answered.
-pub fn card_raised(card_id: &str, irreversible: bool, published: &str) {
-    let Some(card) = crate::approvals::card(card_id) else { return };
-    if card.verified.agent.is_empty() {
-        return;
-    }
-    // The newest phone turn of that agent: the one it is answering now.
-    let Some(turn) = PHONE_TURNS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .rev()
-        .find(|t| t.agent == card.verified.agent)
-        .cloned()
-    else {
-        return;
-    };
-    let Some(outbox) = OUTBOX.get().cloned() else { return };
-    // Every line drawn as one line of text: a name or an argument carrying a newline must not draw
-    // a line of its own on the phone.
-    let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-    let mut what = format!("{} asks to run {}.{} ({}).", one_line(&turn.mind), one_line(&card.app), one_line(&card.action), one_line(&card.grade));
-    if !published.trim().is_empty() {
-        what.push_str(&format!("\n{}", one_line(published)));
-    }
-    if !card.target.trim().is_empty() {
-        what.push_str(&format!("\n{}", one_line(card.target.trim())));
-    }
-    for row in &card.args {
-        what.push_str(&format!("\n  {}", one_line(row)));
-    }
-    // A code only for a card the phone is shown whole: an argument cut short, or more of them
-    // than fit, is a grant bound to what the person did not see.
-    let whole = card.args.iter().all(|r| !r.ends_with('…') && !r.starts_with('…'));
-    let said = if irreversible || never_from_a_phone(&card.app, &card.action) {
-        format!("{what}\nThis one waits for you at the machine: it cannot be undone, or it runs commands as you.")
-    } else if !whole {
-        format!("{what}\nThis one waits for you at the machine: it is too long to show here in full.")
-    } else if !approvals_on(&turn.provider) {
-        format!(
-            "{what}\nIt is waiting on the desktop's screen: approvals from {} are off, since {} can read what is sent here.",
-            turn.provider, turn.provider
-        )
-    } else {
-        let Some(code) = fresh_code() else {
-            tracing::error!("no randomness for a phone code; the card waits on the desktop");
-            return;
-        };
-        {
-            // The turn still live, checked with the codes held: one that ended in between keeps no code.
-            let turns = PHONE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-            if !turns.iter().any(|t| t.id == turn.id) {
-                return;
-            }
-            let mut cards = PHONE_CARDS.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            cards.retain(|c| c.until > now && c.card_id != card.id);
-            if cards.len() >= MOST_CODES {
-                tracing::warn!("too many codes waiting; this card waits on the desktop");
-                return;
-            }
-            cards.push(PhoneCard {
-                code: code.clone(),
-                card_id: card.id.clone(),
-                turn: turn.id,
-                provider: turn.provider.clone(),
-                sender_id: turn.sender_id.clone(),
-                conversation: turn.conversation.id.clone(),
-                until: now + CODE_LIFE,
-            });
-        }
-        format!("{what}\nReply ALLOW {code} to let it, or DENY {code}. The code works once, for about two minutes.")
-    };
-    let _ = std::thread::Builder::new().name("phone-card".into()).spawn(move || {
-        // Not kept: a card's code must never become context for a later turn.
-        if let Err(why) = outbox.send_unkept(&turn.provider, &turn.conversation, &said) {
-            tracing::warn!(provider = %turn.provider, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a card could not be sent to the phone");
-        }
-    });
-}
-
-/// `ALLOW 123456` or `DENY 123456`, from the person the card was sent to, answers it once. `None`
-/// for a message that is not such an answer, which goes to the mind as usual.
-fn card_answer(text: &str, asker: &Asker) -> Option<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let [verb, code] = words.as_slice() else { return None };
-    let allow = match verb.to_ascii_lowercase().as_str() {
-        "allow" => true,
-        "deny" => false,
-        _ => return None,
-    };
-    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let sender = (asker.provider.clone(), asker.sender_id.clone());
-    let found = {
-        let mut cards = PHONE_CARDS.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        cards.retain(|c| c.until > now);
-        let at = cards.iter().position(|c| {
-            c.code == *code && c.provider == asker.provider && c.sender_id == asker.sender_id && c.conversation == asker.conversation.id
         });
-        at.map(|at| cards.remove(at))
-    };
-    let Some(card) = found else {
-        // A wrong code, counted: after a few, every code waiting for this sender is burned, so
-        // six digits cannot be walked.
-        let mut wrong = WRONG.lock().unwrap_or_else(|e| e.into_inner());
-        let count = match wrong.iter_mut().find(|(s, _)| s == &sender) {
-            Some(entry) => {
-                entry.1 += 1;
-                entry.1
-            }
-            None => {
-                wrong.push((sender.clone(), 1));
-                1
-            }
-        };
-        if count >= WRONG_CODES {
-            PHONE_CARDS.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| !(c.provider == sender.0 && c.sender_id == sender.1));
-            wrong.retain(|(s, _)| s != &sender);
-            tracing::warn!(provider = %sender.0, "too many wrong codes; every code waiting for this sender was burned");
-            return Some("Too many wrong codes: every card waiting for you here is now answered only at the machine.".to_string());
-        }
-        return Some("No card is waiting for that code: it was answered, or it expired.".to_string());
-    };
-    WRONG.lock().unwrap_or_else(|e| e.into_inner()).retain(|(s, _)| s != &sender);
-    let decided = if allow { crate::approvals::grant(&card.card_id) } else { crate::approvals::deny(&card.card_id) };
-    Some(match decided {
-        Ok(()) => {
-            tracing::warn!(card_id = %card.card_id, provider = %card.provider, outcome = if allow { "allowed" } else { "denied" }, "a card was answered from the phone");
-            if allow { "Allowed.".to_string() } else { "Denied.".to_string() }
-        }
-        Err(why) => {
-            tracing::info!(card_id = %card.card_id, kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a phone's answer did not apply");
-            "That card was already answered or has gone.".to_string()
-        }
-    })
+    }
+    if active == chat::MIND {
+        let context = crate::now_line::from_a_phone(crate::wire::chat::desktop_context(&crate::wire::settings::place()));
+        let turn = Turn::new(message.text.clone()).with_origin(origin).with_context(context);
+        return chat::ask(host, &(asker.provider.clone(), asker.sender_id.clone()), &message.text, turn);
+    }
+    let name = host.list().into_iter().find(|e| e.id == active).map(|e| e.name).unwrap_or_else(|| active.clone());
+    tracing::info!(harness = %active, "a turn from a phone was not sent: this mind cannot be held to what a phone may ask");
+    Some(desk_only(&name))
 }
 
-/// Six digits from the operating system's randomness (`yantrik_harness::random_hex`, the one
-/// source of the desktop's secrets), or `None` without it.
-fn fresh_code() -> Option<String> {
-    let hex = yantrik_harness::random_hex(4).ok()?;
-    Some(format!("{:06}", u32::from_str_radix(&hex, 16).ok()? % 1_000_000))
+/// An answer, whole.
+#[derive(Default)]
+pub struct Said {
+    /// The words, without the lines about the calls made on the way.
+    pub text: String,
+    /// What the turn read, when the mind told it at its end (`Event::Reads`).
+    pub reads: Option<Vec<Read>>,
+    /// What the phone is told when the answer did not come.
+    pub failed: Option<String>,
 }
 
 /// The answer as one message, read the way the Lens reads a stream: the built-in companion's
 /// `__DONE__`, `__REPLACE__` and run marks are conventions, not text. A failure is said as a
 /// sentence; its detail goes to the log, not to a channel someone else may read.
-fn gather(answer: yantrik_harness::Answer) -> String {
+pub fn gather(answer: yantrik_harness::Answer) -> Said {
     let mut said = String::new();
+    let mut reads = None;
     let mut replacing = false;
     while let Ok(chunk) = answer.recv() {
         match chunk {
@@ -476,129 +263,29 @@ fn gather(answer: yantrik_harness::Answer) -> String {
                 }
             }
             Chunk::Failed(why) => {
-                if why == crate::private_mode::PAUSED {
-                    return why;
-                }
-                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "a turn from a phone failed");
-                return "The answer did not come; it is on the desktop's log.".to_string();
+                let words = match why.as_str() {
+                    crate::private_mode::PAUSED => PRIVATE.to_string(),
+                    yantrik_harness::host::PHONE_NOT_TAKEN => why.clone(),
+                    _ => FAILED.to_string(),
+                };
+                tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why), "a turn from a phone failed");
+                return Said { failed: Some(words), ..Said::default() };
             }
+            Chunk::Event(Event::Reads { reads: told }) => reads.get_or_insert_with(Vec::new).extend(told),
             Chunk::Event(_) => {}
         }
     }
-    said
+    Said { text: without_the_trail(&said), reads, failed: None }
+}
+
+/// The words alone: a line about a call names what was touched, and is for the desk.
+fn without_the_trail(said: &str) -> String {
+    let mut lines = TrailLines::default();
+    let mut pieces = lines.push(said);
+    pieces.extend(lines.finish());
+    pieces.into_iter().filter_map(|piece| match piece { Piece::Text(text) => Some(text), Piece::Call(_) => None }).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stream(tokens: &[&str]) -> yantrik_harness::Answer {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for t in tokens {
-            tx.send(Chunk::Text((*t).to_string())).unwrap();
-        }
-        rx
-    }
-
-    fn asker(provider: &str, sender: &str) -> Asker {
-        Asker {
-            provider: provider.into(),
-            sender_name: "Pranab".into(),
-            sender_id: sender.into(),
-            carries: vec!["text".into()],
-            conversation: ConversationRef::direct(provider, sender),
-        }
-    }
-
-    #[test]
-    fn the_companions_stream_is_read_as_the_lens_reads_it() {
-        assert_eq!(gather(stream(&["Hello", ", Pranab", "__DONE__", "ignored"])), "Hello, Pranab");
-        assert_eq!(gather(stream(&["draft", "__REPLACE__", "final", "__DONE__"])), "final");
-        assert_eq!(gather(stream(&["x", "__REPLACE__Private mode is on", "__DONE__"])), "Private mode is on");
-        assert_eq!(gather(stream(&["done", "__RUN__:pi:main#3", "__DONE__"])), "done");
-        let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(Chunk::Failed("/home/pranab/.config/secret path failed".into())).unwrap();
-        assert!(!gather(rx).contains("/home"), "no internal detail goes to a channel");
-    }
-
-    #[test]
-    fn a_code_answers_only_its_card_only_from_its_person_and_only_once() {
-        PHONE_CARDS.lock().unwrap().push(PhoneCard {
-            code: "314159".into(),
-            card_id: "appr-not-in-the-store".into(),
-            turn: 0,
-            provider: "signal".into(),
-            sender_id: "+15550001".into(),
-            conversation: "+15550001".into(),
-            until: Instant::now() + CODE_LIFE,
-        });
-        assert!(card_answer("what is on my screen", &asker("signal", "+15550001")).is_none(), "not an answer: to the mind");
-        assert!(card_answer("allow 31415", &asker("signal", "+15550001")).is_none(), "five digits is not a code");
-        let stranger = card_answer("ALLOW 314159", &asker("signal", "+15559999")).unwrap();
-        assert!(stranger.starts_with("No card is waiting"), "{stranger}");
-        let other_channel = card_answer("allow 314159", &asker("telegram", "+15550001")).unwrap();
-        assert!(other_channel.starts_with("No card is waiting"), "{other_channel}");
-        let first = card_answer("allow 314159", &asker("signal", "+15550001")).unwrap();
-        assert_eq!(first, "That card was already answered or has gone.", "the code was taken; the card itself is not in this test's store");
-        let again = card_answer("allow 314159", &asker("signal", "+15550001")).unwrap();
-        assert!(again.starts_with("No card is waiting"), "once: {again}");
-    }
-
-    #[test]
-    fn an_expired_code_answers_nothing() {
-        PHONE_CARDS.lock().unwrap().push(PhoneCard {
-            code: "271828".into(),
-            card_id: "appr-x".into(),
-            turn: 0,
-            provider: "signal".into(),
-            sender_id: "+15550002".into(),
-            conversation: "+15550002".into(),
-            until: Instant::now() - Duration::from_secs(1),
-        });
-        let said = card_answer("allow 271828", &asker("signal", "+15550002")).unwrap();
-        assert!(said.starts_with("No card is waiting"), "{said}");
-    }
-
-    #[test]
-    fn wrong_codes_burn_every_code_waiting_for_their_sender() {
-        PHONE_CARDS.lock().unwrap().push(PhoneCard {
-            code: "161803".into(),
-            card_id: "appr-y".into(),
-            turn: 0,
-            provider: "signal".into(),
-            sender_id: "+15550003".into(),
-            conversation: "+15550003".into(),
-            until: Instant::now() + CODE_LIFE,
-        });
-        let me = asker("signal", "+15550003");
-        for guess in ["000001", "000002", "000003", "000004"] {
-            assert!(card_answer(&format!("allow {guess}"), &me).unwrap().starts_with("No card"));
-        }
-        let fifth = card_answer("allow 000005", &me).unwrap();
-        assert!(fifth.starts_with("Too many wrong codes"), "{fifth}");
-        assert!(card_answer("allow 161803", &me).unwrap().starts_with("No card"), "the right code is burned too");
-    }
-
-    #[test]
-    fn what_runs_commands_as_the_person_never_takes_a_code() {
-        assert!(never_from_a_phone("shell", "agent_run") && never_from_a_phone("Terminal", "type") && never_from_a_phone("shell", "add_provider"));
-        assert!(!never_from_a_phone("notes", "new_note") && !never_from_a_phone("shell", "open_app"));
-        assert!(is_card_answer("ALLOW 123456") && is_card_answer("deny 000000"));
-        assert!(!is_card_answer("allow me to explain") && !is_card_answer("allow 12345"));
-    }
-
-    #[test]
-    fn a_code_is_six_digits_from_the_kernel() {
-        let code = fresh_code().expect("urandom");
-        assert!(code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()), "{code}");
-    }
-
-    #[test]
-    fn only_end_to_end_channels_say_so() {
-        assert_eq!(trust_of("signal"), "e2e");
-        assert_eq!(trust_of("native"), "provider-readable", "the paired app is not end-to-end yet");
-        assert_eq!(trust_of("telegram"), "provider-readable");
-        assert_eq!(trust_of("whatsapp"), "provider-readable", "the Cloud API is Meta-readable");
-        assert_eq!(trust_of("carrier-pigeon"), "provider-readable");
-    }
-}
+#[path = "channels_tests.rs"]
+mod tests;

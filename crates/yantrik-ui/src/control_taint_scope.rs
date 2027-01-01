@@ -45,7 +45,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             move |_args| {
                 Ok(match callers_conversation()? {
                     Caller::Lens(harness) => answer(&harness, &taint_scope::current(&harness)),
-                    Caller::Own(why) => own(why, None, None),
+                    Caller::Own(why) => own(why, None, None, None),
                 })
             },
         )
@@ -102,14 +102,14 @@ fn mark_read_of(read: Option<&str>, outside: Option<&str>, app: Option<&str>, co
             // The kind of the read is decided now, by what the shell knows at this moment, and kept with the mark (#2179).
             answer(&harness, &taint_scope::mark_as(&harness, what, crate::voice_kind::when_read(what, app, command)))
         }
-        Caller::Own(why) => own(why, read, outside),
+        Caller::Own(why) => own(why, read, outside, app),
     })
 }
 
 /// The answer for a caller the Lens's + does not start again. An agent of its own (a sub-agent, a role) also hears the marks a
 /// hand-over gave it (`inherited`) and the shell keeps its own marks, to hand back with its answer (`seat`, #2049). A gateway's
 /// turn keeps `outside` with its reads, so its answer says it as the Lens's does.
-fn own(why: &'static str, read: Option<&str>, outside: Option<&str>) -> serde_json::Value {
+fn own(why: &'static str, read: Option<&str>, outside: Option<&str>, app: Option<&str>) -> serde_json::Value {
     let calling = crate::control_agent_terminal::calling_agent().and_then(Result::ok);
     let gateway = calling.as_ref().is_some_and(|a| a.conversation() == AgentId::GATEWAY);
     // Hermes as a helper: its one bridge calls as `<harness>:gateway` in the turn of whichever helper it answers, so what is held for
@@ -117,7 +117,8 @@ fn own(why: &'static str, read: Option<&str>, outside: Option<&str>) -> serde_js
     let turn = calling.as_ref().filter(|_| gateway).map(|a| (crate::seat::Seat::of_agent(a), crate::seat::open_helpers(a.harness())));
     let agent = calling.filter(|a| a.conversation() != AgentId::MAIN && a.conversation() != AgentId::GATEWAY);
     if let Some(agent) = &agent {
-        crate::seat::note_own(agent, read, outside);
+        let kind = crate::voice_kind::of_an_agent(read.or(outside).unwrap_or_default(), app);
+        crate::seat::note_own(agent, read, outside, kind);
     }
     if let Some(what) = outside.filter(|_| gateway) {
         crate::conversation_allow::outside_of_caller().mark(what);

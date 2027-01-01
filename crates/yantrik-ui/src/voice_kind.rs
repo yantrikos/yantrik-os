@@ -26,6 +26,18 @@ fn notice_senders() -> Option<Vec<String>> {
     })
 }
 
+/// The kind of a read by an agent of its own, for an answer that goes to the person's phone (#2211). A describe goes by its app, every other
+/// read by its name alone. A describe of the desktop itself never leaves: it holds the chat on the screen, whatever that chat has read.
+pub(crate) fn of_an_agent(read: &str, app: Option<&str>) -> Kind {
+    if read != "os_describe" {
+        return yantrik_aloud::marks::kind_of(read);
+    }
+    match app.and_then(|app| crate::wire::dock::surface_for(app, &crate::apps::Catalogue::shared().get())) {
+        Some(surface) if surface != "shell" => when_read(read, app, None),
+        _ => Kind::WholeChat,
+    }
+}
+
 /// The kind of `read` (a name the bridge writes), with the app it described, if it described one, and the kind of command it came from, if it was
 /// a command's output (`plain`, or anything else).
 pub(crate) fn when_read(read: &str, app: Option<&str>, command: Option<&str>) -> Kind {

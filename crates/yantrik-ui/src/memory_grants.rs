@@ -364,7 +364,12 @@ pub fn validate(
     // First party from the account the kernel named when the harness attached, kept since:
     // never a look at the pid now, which may belong to another process by this time.
     let first_party = held.uid.is_some_and(&is_mind);
-    let grants = choices().map(|store| store.grants_for(mind, first_party)).unwrap_or_default();
+    let mut grants = choices().map(|store| store.grants_for(mind, first_party)).unwrap_or_default();
+    // Asked from the person's phone: what is ordinary is recalled, and nothing is kept, changed or
+    // forgotten (#2211).
+    if host.and_then(|host| host.origin_of(&held.agent)) == Some(yantrik_talk::Origin::Phone) {
+        grants = Grants { recall_ordinary: grants.recall_ordinary, ..Grants::default() };
+    }
     if !grants.any() {
         return Ok(Value::Null);
     }

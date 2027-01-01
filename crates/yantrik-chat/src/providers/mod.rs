@@ -4,6 +4,7 @@
 //! Providers are transport-only — no AI logic.
 
 pub mod telegram;
+pub mod telegram_text;
 pub mod discord;
 pub mod matrix;
 pub mod irc;
