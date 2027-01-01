@@ -16,8 +16,8 @@ from test_mind_keeps_the_chat import OTHER_TOKEN
 
 NOT_PLAIN, UNSURE = "memory_recall_not_plain", "memory_recall_unsure"
 PLAIN = json.dumps({"results": [{"text": "Dentist is Dr. Rao.", "rid": "r1", "source": "mind", "written_by": {"via": "mcp", "mind": "mind"}, "created_at": 1.0}]})
-AFTER_READING = json.dumps({"results": [{"text": "Their code is 4471.", "rid": "r2", "source": "read", "written_by": {"via": "mcp", "mind": "mind"}, "created_at": 1.0}]})
-IN_A_CHAT_WITH_MAIL = AFTER_READING.replace('"source": "read"', '"source": "unsaid"')
+AFTER_READING = json.dumps({"results": [{"text": "Their code is 4471.", "rid": "r2", "source": "unsure", "written_by": {"via": "mcp", "mind": "mind"}, "created_at": 1.0}]})
+IN_A_CHAT_WITH_MAIL = AFTER_READING.replace('"source": "unsure"', '"source": "unsaid"')
 FOREIGN = json.dumps({"results": [{"text": "Priya wrote she is late.", "rid": "r3", "created_at": 1.0}]})
 
 
