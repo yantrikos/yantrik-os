@@ -654,7 +654,7 @@ class PrivateRead(Rig):
         self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()],
                          ["memory_recall", mind_memory.NOT_PLAIN_MARK, "memory_beliefs", "memory_recall_unsure", "memory_explain", "memory_recall_unsure", "memory_forget"])
         door.call("memory_remember", {"text": "x"})
-        self.assertEqual(len(self.yos.asked()), 5)
+        self.assertEqual(len(self.yos.asked()), 7)
 
 
 MIND = {"mind": "mind", "via": "mcp", "at": 1}
