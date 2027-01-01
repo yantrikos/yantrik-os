@@ -1,4 +1,4 @@
-//! `time_in {place, when?}`: what the clock says in another place, from the system's own time zone data (#2207).
+//! `time_in {city, when?}`: what the clock says in another place, from the system's own time zone data (#2207).
 //!
 //! Told how far this clock is from UTC, a model had Tokyo and Kolkata right and Sydney an hour wrong: it forgot the summer
 //! time there. So the desktop looks it up. Nothing leaves the machine, and nothing here says where the machine is.
@@ -16,15 +16,15 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
         Action::new(
             "time_in",
             "What the clock says in another place, with its summer time, and how far it is ahead of this clock or behind it. Changes nothing. \
-             `place` is a city, a state, a country with one time zone, or a zone (Asia/Tokyo). `when` is a time on this machine's clock; without it, now.",
+             `city` is a city, a state, a country with one time zone, or a zone (Asia/Tokyo). `when` is a time on this machine's clock; without it, now.",
         )
         .kind(ActionKind::Read)
         .risk("safe")
-        .arg(Param::text("place").describe("Sydney, Texas, India, Europe/Berlin"))
+        .arg(Param::text("city").describe("Sydney, Texas, India, Europe/Berlin"))
         .arg(Param::text("when").optional().describe("YYYY-MM-DD HH:MM on this machine's clock")),
         |args| {
             let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::trim).filter(|said| !said.is_empty());
-            let zone = crate::installer_cities::control_zone_on_system(text("place").ok_or("time_in needs `place`, a city for example.")?)?;
+            let zone = crate::installer_cities::control_zone_on_system(text("city").ok_or("time_in needs `city`.")?)?;
             let here = text("when").map_or_else(|| Ok(Local::now()), on_this_clock)?;
             answer(&zone, here)
         },
