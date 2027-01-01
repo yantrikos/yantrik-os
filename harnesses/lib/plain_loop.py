@@ -1263,6 +1263,8 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
+        if not finished:
+            self.broke_off = True       # the connection went without a word: what came may be a part
         self._long_left -= max(0, _about_tokens("".join(thoughts)) - SHORT_THOUGHT)
         self._ran_out = by_length and not cut
         if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):

@@ -12,7 +12,7 @@ from test_mind_front import AGENT_TOKEN, CREDENTIAL
 
 import away
 import mind_memory
-from plain_loop import ProviderError as BrokeOff
+from plain_loop import ProviderError
 
 BRIDGE = (Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp").read_text(encoding="utf-8")
 PHONE = {"channel": "telegram", "remote": True, "person": "Ada", "carries": ["text"], "trust": "provider-readable"}
@@ -57,11 +57,10 @@ class FromAPhone(ChatRig):
 
     def say(self, text, script=("ok",), origin=PHONE, conversation="c-phone"):
         self.upstream.script = list(script)
-        turn, recorder = recording_turn(text, agent_token=AGENT_TOKEN, conversation=conversation)
+        turn, self.recorder = recording_turn(text, agent_token=AGENT_TOKEN, conversation=conversation)
         turn.origin, turn.memory_credential = origin, CREDENTIAL
         before = len(self.upstream.bodies)
         self.front.answer(turn)
-        self.recorder = recorder
         return self.upstream.bodies[before:]
 
     def told(self):
@@ -116,15 +115,14 @@ class FromAPhone(ChatRig):
         def breaks(piece):
             if piece:
                 raise ConnectionResetError()
-        for script in ({"pieces": ["The dentist is at ", "nine."], "before": breaks},):
-            with self.assertRaises(BrokeOff):
-                self.say("when is the dentist?", script=(script,))
-            self.assertEqual(self.told(), [])
+        with self.assertRaises(ProviderError):
+            self.say("when is the dentist?", script=({"pieces": ["The dentist is at ", "nine."], "before": breaks},))
+        self.assertEqual(self.told(), [])
         self.upstream.script = ["The dentist is at nine."]
         turn, self.recorder = recording_turn("when is the dentist?", agent_token=AGENT_TOKEN, conversation="c-phone")
         turn.origin, turn.memory_credential = PHONE, CREDENTIAL
         turn.cancelled.set()
-        with self.assertRaises(BrokeOff):
+        with self.assertRaises(ProviderError):
             self.front.answer(turn)
         self.assertEqual(self.told(), [])
         self.say("and at the desk?", script=({"pieces": ["At nine ", "sharp."], "before": breaks},), origin={}, conversation="main")
