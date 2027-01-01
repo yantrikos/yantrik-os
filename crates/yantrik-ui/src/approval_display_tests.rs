@@ -332,10 +332,43 @@ fn cancellation_shows_the_bound_time_and_keeps_the_id_in_details() {
     }
 }
 
+#[test]
+fn the_command_card_and_its_record_describe_a_command() {
+    let mut card = of("shell", "agent_run", json!({"command": "date"}));
+    card.open_ended = true;
+    let row = row_for(card);
+    assert_eq!(row.question, "Run this command?");
+    assert!(!row.compact_source);
+    assert_eq!(crate::assistant_words::unanswered_line("shell", "agent_run", ""), "You didn’t answer: run a command");
+    assert!(row.command.contains("date"));
+    println!("{} — {}", row.question, row.command);
+}
+
+#[test]
+fn showing_an_address_names_the_persons_browser_and_keeps_the_whole_address() {
+    let url = "https://en.wikipedia.org/wiki/Saturn";
+    let row = row_for(of("shell", "show_web_page", json!({"url": url})));
+    assert_eq!(row.question, "Open en.wikipedia.org/wiki/Saturn in your browser?");
+    assert!(row.question_context.contains(url));
+    println!("{}", row.question);
+    let own = row_for(of("browser", "go", json!({"url": url})));
+    assert!(own.question.contains("its own browser"));
+}
+
 fn of(app: &str, action: &str, args: serde_json::Value) -> Card {
     let mut card = sample(action, "Whatever the app says first. And more.", args);
     card.app = app.into();
     card
+}
+
+#[test]
+fn the_same_page_by_whole_name_or_folder_has_the_same_question() {
+    for args in [json!({"name": "~/site/index.html"}), json!({"parent": "~/site", "name": "index.html"})] {
+        let row = row_for(of("shell", "files_open", args));
+        assert_eq!(row.question, "Open “index.html” in your browser?");
+        assert!(row.question_context.contains("~/site/index.html"));
+        println!("{}", row.question);
+    }
 }
 
 #[test]

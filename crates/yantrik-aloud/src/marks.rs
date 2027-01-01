@@ -38,7 +38,7 @@ pub fn is_safe(read: &str) -> bool {
 
 /// Acts that only show something and hand nothing back but what the mind itself gave and the shell's word about that very call
 /// (`shell.show_screen` answers `{showing, section, raised}`). Not `focus_window`: it answers with the window's title.
-pub const SAID_SHELL_SHOWS: &[&str] = &["show_screen"];
+pub const SAID_SHELL_SHOWS: &[&str] = &["show_screen", "show_web_page"];
 
 /// The apps that hold what the person wrote or keeps: their notes and their files. What these answer is read to the person who asks aloud;
 /// secrets in it are for `codes`, as everywhere. Not the snippets (people keep keys there), and not mail, which is no file of theirs.
