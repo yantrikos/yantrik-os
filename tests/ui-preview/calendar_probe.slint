@@ -1,0 +1,52 @@
+import { Theme } from "theme.slint";
+// The Calendar screen at its real size with a full day: the month grid must keep six even rows
+// however many events the day holds or the rail lists.
+import { CalendarScreen, CalendarDay, DayRow } from "calendar.slint";
+export { CalendarDay, DayRow } from "calendar.slint";
+export component CalendarProbe inherits Window {
+    in property <length> canvas-width: 1100px;
+    in property <length> canvas-height: 720px;
+    width: root.canvas-width;
+    height: root.canvas-height;
+    background: Theme.bg-deep;
+    in-out property <int> picked;
+    in-out property <bool> editing;
+    in-out property <bool> saved;
+    in-out property <string> saved-notes;
+    in-out property <bool> opened-notice;
+    in-out property <int> deleted: -1;
+    in-out property <int> template-minutes;
+    in property <int> mode;
+
+    in property <[CalendarDay]> days;
+    in property <[DayRow]> rows;
+    in property <string> notice;
+    in property <string> notice-event;
+    out property <length> screen-h: cal.height;
+    cal := CalendarScreen {
+        width: 100%;
+        height: 100%;
+        window-bar: true;
+        month-title: "August 2026";
+        day-title: "Wednesday 19 August";
+        day-from-now: "TODAY";
+        day-sum: root.rows.length == 0 ? "" : root.rows.length + " events";
+        view-mode: root.mode;
+        day-clicked(n) => { root.picked = n; }
+        show-event-form: root.editing;
+        add-event => { root.editing = true; }
+        cancel-event-form => { root.editing = false; }
+        save-event(title, date, time, notes) => {
+            root.saved = true;
+            root.saved-notes = notes;
+        }
+        open-notice-event => { root.opened-notice = true; }
+        delete-event(id) => { root.deleted = id; }
+        cal-use-template(title, minutes) => { root.template-minutes = minutes; }
+        days: root.days;
+        day-rows: root.rows;
+        selected-day: 19;
+        notice: root.notice;
+        notice-event: root.notice-event;
+    }
+}
