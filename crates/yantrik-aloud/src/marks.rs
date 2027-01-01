@@ -59,14 +59,27 @@ pub enum Kind {
 }
 
 /// The kind of a read known by its name alone. The lists name what is let through; a name on none of them is of the third kind.
-/// (`os_describe`, a command's output, the title of a window and the reads of the whole screen are decided where the read happens, by `looked`: here they cannot be told, and nothing is of this answer by its name.)
+/// (`os_describe`, a command's output, the title of a window and the reads of the whole screen are decided where the read happens, by `looked`: here they cannot be told. Of this answer by its name is only [`MEMORY_UNSURE`].)
 pub fn kind_of(read: &str) -> Kind {
     let name = read.trim().to_ascii_lowercase();
     let act = name.split_once('.').filter(|(app, action)| is_name(app) && is_name(action));
     let shows = act.is_some_and(|(app, action)| app == "shell" && SAID_SHELL_SHOWS.contains(&action));
     let own = act.is_some_and(|(app, _)| OWN_APPS.contains(&app)) || OWN_READS.contains(&name.as_str());
-    if is_safe(&name) || shows || own { Kind::Said } else { Kind::WholeChat }
+    if is_safe(&name) || shows || own {
+        Kind::Said
+    } else if name == MEMORY_UNSURE {
+        Kind::ThisAnswer
+    } else {
+        Kind::WholeChat
+    }
 }
 
-/// The second mark that goes with a recalled memory that is not one of the Mind's own plain notes (`mind_memory.py`): no list names it as said.
+/// The second mark that goes with a recalled note made in a chat that had read mail, a password or a page (`sayable.py`): no list names it as said.
 pub const MEMORY_NOT_PLAIN: &str = "memory_recall_not_plain";
+
+/// The same for a recalled note of which that is not known: an older one, another mind's, a belief. The owner's word is that what is remembered is
+/// read aloud and mail is not (30 December): what may be either stays on the screen for its own answer, and the chat is not silenced by it (#2209).
+pub const MEMORY_UNSURE: &str = "memory_recall_unsure";
+
+/// Marks that are only for the voice: they refine `memory_recall`, and cards and commands never see them.
+pub const ONLY_FOR_THE_VOICE: &[&str] = &[MEMORY_NOT_PLAIN, MEMORY_UNSURE];

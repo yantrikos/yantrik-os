@@ -28,11 +28,11 @@ class Remembered(ChatRig):
         self.ask("my sister is Asha", context=CONTEXT)
         messages, _ = self.remember(token=OTHER_TOKEN)
         self.assertIn("earlier record", self.user(messages))
-        self.assertEqual(self.source(), "read")
+        self.assertEqual(self.source(), "said", "after a read, in their own words: to the model it is a note made after reading")
 
     def test_a_turn_with_files_handed_over_is_not_theirs_alone(self):
         self.remember(options={"attachments": [given("/home/a/quote.pdf")]})
-        self.assertEqual(self.source(), "read")
+        self.assertEqual(self.source(), "said", "after a read, in their own words: to the model it is a note made after reading")
 
 
 class Waiting(ChatRig):

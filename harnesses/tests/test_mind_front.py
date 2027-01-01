@@ -189,7 +189,7 @@ if mode == "fails":
     sys.stderr.write("the desktop refused it\\n"); sys.exit(1)
 read = json.loads(stdin)["read"]
 # As `answer` in control_taint_scope.rs: a mark that is only for the voice is in `voice` and never in `read`.
-held = {"read": ["memory_recall"], "voice": [read]} if read == "memory_recall_not_plain" else {"read": [read], "voice": []}
+held = {"read": ["memory_recall"], "voice": [read]} if read in ("memory_recall_not_plain", "memory_recall_unsure") else {"read": [read], "voice": []}
 if mode == "exit-1-but-says-so":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})); sys.exit(1)
 elif mode == "unclear":

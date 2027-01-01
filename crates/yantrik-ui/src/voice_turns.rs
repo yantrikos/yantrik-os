@@ -44,11 +44,6 @@ pub(crate) fn stamp(mind: &str) -> (u64, bool) {
     all.get(mind).map_or((0, true), |t| (t.number, !t.spoken_running))
 }
 
-/// Is a turn that was begun by voice being answered in `mind`'s chat?
-pub(crate) fn answers_a_spoken_one(mind: &str) -> bool {
-    all().get(mind).is_some_and(|t| t.spoken_running)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,9 +55,7 @@ mod tests {
         assert_eq!(stamp("turns-a"), (n, true), "a typed turn, or between turns: this one and the next");
         spoken("turns-a");
         assert_eq!(stamp("turns-a"), (n, false));
-        assert!(answers_a_spoken_one("turns-a") && !answers_a_spoken_one("turns-b"));
         end("turns-a", n);
-        assert!(!answers_a_spoken_one("turns-a"));
         assert_eq!(stamp("turns-a"), (n, true));
         let m = begin("turns-a");
         assert_eq!(m, n + 1);

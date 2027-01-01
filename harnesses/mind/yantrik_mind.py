@@ -137,9 +137,13 @@ def theirs_alone(turn: Turn) -> bool:
     long message or one of several lines may be something they pasted. The desktop's agenda note is not
     the person's word either: an entry can hold the words of whoever sent an invitation. No rule over
     words can tell which of the two a kept text came from (#2134), so the label only says what is known."""
-    notes = turn.notes
-    return (turn.conversation == mind_memory.MAIN_CHAT and len(notes) == 1 and notes[0].startswith(NOW_LINE)
-            and not handed_over(turn) and not handed_files.line(turn.attachments) and len(turn.text) <= TYPED_CHARS and "\n" not in turn.text.strip())
+    return by_them(turn) and len(turn.notes) == 1 and not handed_files.line(turn.attachments)
+
+
+def by_them(turn: Turn) -> bool:
+    """Whether the message itself is the person's own, typed or spoken, whatever the desktop put beside it."""
+    return (turn.conversation == mind_memory.MAIN_CHAT and any(note.startswith(NOW_LINE) for note in turn.notes)
+            and not handed_over(turn) and len(turn.text) <= TYPED_CHARS and "\n" not in turn.text.strip())
 
 
 def handed_over(turn: Turn) -> str:
@@ -383,7 +387,7 @@ class MindFront(PlainLoop):
             begin(turn.memory_credential, turn.agent_token, turn.conversation, read=not theirs_alone(turn))
         heard = getattr(self.tools, "heard", None)
         if heard is not None:
-            heard(turn.text)
+            heard(turn.text, by_them(turn))
         handed = handed_over(turn)
         self._with_record = chat_again.usable(turn, self.tools, self.messages, handed)
         self._left_out = not self._with_record and chat_again.held_back(turn, self.messages, handed)

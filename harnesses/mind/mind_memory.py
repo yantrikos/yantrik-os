@@ -52,10 +52,9 @@ PREFIX = "memory_"
 # What these return can hold what the person said, so they mark the conversation private-read.
 # `remember` returns only that it kept something. `forget` is a read too: it can echo the memory.
 READS = ("recall", "beliefs", "explain", "forget")
-# The second mark that goes with a recall that shows a line that is not for the voice (#2179): one made after reading something that is not
-# said (`sayable`, #2209), or by another mind. It may hold mail, and no list of the voice names this mark as said. The taint's own mark
-# (`memory_recall`) is made as before: this one only adds.
-NOT_PLAIN_MARK = "memory_recall_not_plain"
+# The second mark that goes with a recall that shows a line that is not for the voice (#2179; which, and for how long: `sayable`, #2209). The
+# taint's own mark (`memory_recall`) is made as before: this one only adds.
+NOT_PLAIN_MARK = sayable.WHOLE_CHAT
 # The ones used every day, in few words and with the arguments that count; the rest as the engine describes them.
 IN_FEW_WORDS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "recall": ("What was noted on other days about the person, their work or a decision.", {"query": "a short question"}),
@@ -121,7 +120,7 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
         if not isinstance(answer, dict) or answer.get("follows") is not True:
             return False
         reads, voice = answer.get("read"), answer.get("voice")
-        if read == NOT_PLAIN_MARK:
+        if read in sayable.MARKS:
             return isinstance(voice, list) and read in voice and isinstance(reads, list) and PREFIX + "recall" in reads
         return isinstance(reads, list) and read in reads
 
@@ -238,7 +237,7 @@ def _noted(row: Dict[str, Any]) -> str:
     if mind != "mind":
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
-    return {sayable.PLAIN: PLAIN, sayable.SAID: READ_TOO, sayable.READ: READ_TOO}.get(_own_source(row) or "", "kept")
+    return {sayable.PLAIN: PLAIN, sayable.SAID: READ_TOO, sayable.UNSAID: READ_TOO, sayable.READ: READ_TOO}.get(_own_source(row) or "", "kept")
 
 
 ROW_CHARS = 400
@@ -315,7 +314,8 @@ class MemoryDoor:
                  reads: bool = True, read: bool = False, voice: sayable.Desktop = sayable.nobody) -> None:
         self._credential = credential
         self._mark = mark
-        self.non_plain_recall = False
+        # The marks for the voice made in this turn, for the record of the chat.
+        self.voice_marks: List[str] = []
         self.host, self.timeout = host, timeout
         self.port = PORT if port is None else port
         self.remember_timeout = REMEMBER_TIMEOUT if remember_timeout is None else remember_timeout
@@ -323,9 +323,9 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is kept as made after reading.
         self.reads = reads
         self.read = read
-        # What the desktop says of this chat and its voice, and whether notes were held back for it in this turn (`sayable`).
+        # What the desktop says of this chat and its voice, and the person's own words of this turn (`sayable`).
         self._voice = voice
-        self._held_back = False
+        self.their_words = ""
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -414,7 +414,7 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            arguments["source"] = sayable.source(self.read, self._voice)
+            arguments["source"] = sayable.source(self.read, arguments.get("text"), self.their_words, self._voice)
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -432,30 +432,21 @@ class MemoryDoor:
         if tool in READS and not marked and not self._mark(name):
             # Not even a sentence of it: the result was read, and it is not given.
             return (WITHHELD, False)
-        quiet = False
+        quiet = None
         if tool == "recall":
-            text, quiet = (text, True) if failed else self._for_the_voice(text)
+            rows = None if failed else best_rows(text)
+            quiet = sayable.mark(None if rows is None else map(_own_source, rows))
+            text = text if rows is None else as_lines(rows)
         # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
         # it saves, and a decision told to it would be filed as read (541, 23 December).
         plain = only_plain_notes(text)
         if quiet:
-            if not self._mark(NOT_PLAIN_MARK):
+            if not self._mark(quiet):
                 return (WITHHELD, False)
-            # Keep the strongest classification for the turn, even after another, plain recall.
-            self.non_plain_recall = True
+            if quiet not in self.voice_marks:
+                self.voice_marks.append(quiet)
         self.read = self.read or (tool in READS and not plain)
         return (text or "(the tool returned nothing)", failed)
-
-    def _for_the_voice(self, text: str) -> Tuple[str, bool]:
-        """A recall as the model is given it, and whether it holds something that is not to be said aloud."""
-        rows, held = best_rows(text), 0
-        if rows is None:
-            return text, True
-        if not self._held_back:
-            rows, held = sayable.parted(rows, _own_source, self._voice)
-            self._held_back = held > 0
-        shown, quiet = as_lines(rows), not all(sayable.may_be_said(_own_source(row)) for row in rows)
-        return ("%s\n%s" % (shown, sayable.more(held)) if held else shown), quiet
 
     def close(self) -> None:
         """End the memory session, if one was opened. Quiet, quick, and once."""
@@ -608,6 +599,8 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
+        # The person's own words of this turn.
+        self._words = ""
         self._reads: List[str] = []
         self._more_reads = False
         self._lean = lean.Lean()
@@ -622,8 +615,10 @@ class MindTools:
         self._read = False
         self._lean.new_chat()
 
-    def heard(self, words: str) -> None:
-        """What the person just wrote, for which descriptions this chat needs (`lean`)."""
+    def heard(self, words: str, theirs: bool = False) -> None:
+        """The message of this turn, for which descriptions this chat needs (`lean`). `theirs`: it is the person's own, typed or spoken, and a
+        note made of nothing but its words is theirs too (`sayable`)."""
+        self._words = words if theirs else ""
         self._lean.heard(words)
 
     def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -682,6 +677,7 @@ class MindTools:
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
+        self._words = ""
         self._reads, self._more_reads = [], False
         self._groups_before = self._lean.opened()
         self._door = None
@@ -697,6 +693,7 @@ class MindTools:
         self._door = self._make_door(self._credential, self._token)
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
+        self._door.their_words = self._words
         return out + self._door.start()
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
@@ -710,8 +707,8 @@ class MindTools:
             if name[len(PREFIX):] in READS:
                 self._noted_read(name, None)
             result = self._door.call(name, arguments)
-            if name == "memory_recall" and self._door.non_plain_recall:
-                self._noted_read(NOT_PLAIN_MARK, None)
+            for mark in self._door.voice_marks:
+                self._noted_read(mark, None)
             self._read = self._read or self._door.read
             return result
         if name not in self.NOT_READING:

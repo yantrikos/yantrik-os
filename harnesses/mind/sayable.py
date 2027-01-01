@@ -1,56 +1,69 @@
 """Which remembered notes the desktop's voice may read out (#2209).
 
-The desktop decides of every answer whether it may be spoken: not after mail, a password, a page in the browser or a read that
-nobody has named. The same word, asked at the moment a note is kept, is kept with the note: what might be said then may be said when
-it is recalled. The model is not asked and is told nothing of it: to the model, and to every rule about commands and sending, a note
-made after reading stays a note made after reading.
+A note is kept with one of four words, set by the front and never by the model:
 
-A note with no such word (an older one, one by another mind, a belief) is not for the voice. When somebody asks by voice and some of
-what fits may be said and some may not, the first answer holds the ones that may, and says that there are more: one line nobody
-asked for should not silence the chat. Asked again in the same turn, all of it is given, and the chat stays on the screen.
+- `mind`: made before anything was read in the chat.
+- `said`: made after a read, and it may be said all the same: either it holds nothing but the person's own words of this very turn, or
+  the desktop might have spoken an answer of this chat at that moment (its own judgement of what the chat has read).
+- `unsaid`: made when it might not, because the chat had read mail, a password, a page in the browser or what nobody has named. Recalled,
+  it keeps its chat on the screen as the mail itself would.
+- `read`: made after a read, and nothing more is known: every note from before this was kept, and one made while an answer had to stay on
+  the screen for itself alone. Recalled, it keeps that one answer on the screen, and so does a note by another mind or a belief.
+
+To the model, and to every rule about commands and sending, the last three are the same: a note made after reading.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import re
+from typing import Any, Callable, Dict, Iterable, Optional
 
-# The `source` of a note: kept before anything was read; kept after a read, when the desktop might have spoken that very answer; kept
-# after a read, and nothing more is known of it. Set by the front and never by the model.
-PLAIN, SAID, READ = "mind", "said", "read"
+PLAIN, SAID, UNSAID, READ = "mind", "said", "unsaid", "read"
+
+# The marks for the voice that go with a recall (`marks.rs` in yantrik-aloud knows them by these names): for the whole chat, for this answer.
+WHOLE_CHAT, THIS_ANSWER = "memory_recall_not_plain", "memory_recall_unsure"
+MARKS = (WHOLE_CHAT, THIS_ANSWER)
 
 Desktop = Callable[[], Dict[str, Any]]
 
+# Words that carry nothing of what was read: a note may hold them though the person did not say them.
+_SMALL = frozenset("a an and are as at be been but by did do does for from had has have he her hers him his i in is it its me my of on or our she so "
+                   "that the their theirs them they this to told us user wants was we were will with you your person persons s".split())
+
 
 def nobody() -> Dict[str, Any]:
-    """No desktop that could be asked: nothing may be said, and nobody is known to have spoken."""
+    """No desktop that could be asked."""
     return {}
 
 
-def _ours(answer: Any, key: str) -> bool:
-    """True only where the desktop says it of this very chat (`follows`)."""
-    return isinstance(answer, dict) and answer.get("follows") is True and answer.get(key) is True
+def _tokens(words: Any) -> list:
+    return re.findall(r"\w+", words.casefold()) if isinstance(words, str) else []
 
 
-def source(read: bool, desktop: Desktop) -> str:
-    """What to keep with a note that is made now."""
+def in_their_words(note: Any, words: str) -> bool:
+    """Whether every word of a note that says something is a word the person used in this turn: then nothing of a mail or a page is in it."""
+    telling = [t for t in _tokens(note) if t not in _SMALL]
+    return bool(telling) and set(telling) <= set(_tokens(words))
+
+
+def source(read: bool, note: Any, words: str, desktop: Desktop) -> str:
+    """What to keep with a note that is made now. `words`: the person's own of this turn, or none where they are not theirs alone."""
     if not read:
         return PLAIN
-    return SAID if _ours(desktop(), "may_be_said") else READ
+    if in_their_words(note, words):
+        return SAID
+    answer = desktop()
+    # Only a clear word about this very chat (`follows`) counts; without one the note is as private as the chat could be.
+    now = answer.get("voice_now") if isinstance(answer, dict) and answer.get("follows") is True else None
+    return {"said": SAID, "this_answer": READ}.get(now if isinstance(now, str) else "", UNSAID)
 
 
-def may_be_said(own_source: Optional[str]) -> bool:
-    """`own_source`: the source of a row that the server says the Mind itself wrote, and None for every other row."""
-    return own_source in (PLAIN, SAID)
-
-
-def parted(rows: List[Any], own: Callable[[Any], Optional[str]], desktop: Desktop) -> Tuple[List[Any], int]:
-    """The rows to give now, and how many were held back: some only where both kinds are there and the question was spoken."""
-    said = [row for row in rows if may_be_said(own(row))]
-    if not said or len(said) == len(rows) or not _ours(desktop(), "spoken"):
-        return rows, 0
-    return said, len(rows) - len(said)
-
-
-def more(held: int) -> str:
-    return ("(%s too and may hold something from a mail or a page: reading them keeps this chat on the screen. If the lines above do not "
-            "answer the question, recall again and all of it is given.)" % ("1 more note fits" if held == 1 else "%d more notes fit" % held))
+def mark(sources: Optional[Iterable[Optional[str]]]) -> Optional[str]:
+    """The mark for the voice that goes with a recall of rows with these sources: the source of a row that the server says the Mind itself
+    wrote, and None for every other row. No rows that can be read (None): for the whole chat."""
+    if sources is None:
+        return WHOLE_CHAT
+    sources = list(sources)
+    if UNSAID in sources:
+        return WHOLE_CHAT
+    return None if all(s in (PLAIN, SAID) for s in sources) else THIS_ANSWER

@@ -1,5 +1,5 @@
-"""Which recalled notes the desktop's voice may read out (#2209): the desktop's own word is kept with a note, and a question asked by voice is not
-silenced by a line nobody asked for. Offline, standard library only."""
+"""Which recalled notes the desktop's voice may read out (#2209): what is kept with a note when it is made, and the mark that goes with a recall.
+Offline, standard library only."""
 
 import json
 import os
@@ -9,10 +9,11 @@ import support  # noqa: F401  (puts the harness folders on the path)
 
 import mind_memory
 import sayable
-from test_mind_front import AGENT_TOKEN, Memory  # noqa: F401
+import yantrik_mind
+from support import recording_turn
+from test_mind_front import AGENT_TOKEN
 from test_mind_round2 import Rig
 
-NOT_PLAIN = mind_memory.NOT_PLAIN_MARK
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -21,108 +22,119 @@ def row(text, source, mind="mind"):
 
 
 TEA, BOILER = row("Tea, not coffee.", sayable.PLAIN), row("Boiler serviced 12 December.", sayable.SAID)
-LETTER, OLD = row("Letter says the rent goes up.", sayable.READ), {"text": "Kept long ago.", "rid": "Kept", "created_at": 1.0}
-OTHER = row("Another mind says so.", sayable.SAID, mind="hermes")
+LETTER, OLD = row("Letter says the rent goes up.", sayable.UNSAID), row("Noted some day.", sayable.READ)
+KEPT, OTHER = {"text": "Kept long ago.", "rid": "Kept", "created_at": 1.0}, row("Another mind says so.", sayable.SAID, mind="hermes")
 
 
 class Voice(Rig):
     """A door to the real front, with a desktop that answers `taint_scope` as `control_taint_scope.rs` does."""
 
-    def open(self, rows=(), read=False, **says):
+    def open(self, rows=(), read=False, words="", **says):
         self.memory.text = json.dumps({"results": list(rows)})
-        self.yos.says(dict({"follows": True, "may_be_said": False, "spoken": False}, **says))
-        return self.door(read=read, voice=mind_memory.desktop_voice(AGENT_TOKEN, yos=self.yos.path))
-
-    def recall(self, door):
-        shown, error = door.call("memory_recall", {"query": "x"})
-        self.assertFalse(error)
-        return shown, NOT_PLAIN in [json.loads(a["stdin"]).get("read") for a in self.yos.asked()]
+        self.yos.says(dict({"follows": True, "voice_now": "whole_chat"}, **says))
+        door = self.door(read=read, voice=mind_memory.desktop_voice(AGENT_TOKEN, yos=self.yos.path))
+        door.their_words = words
+        return door
 
 
 class WhatIsKept(Voice):
-    def kept(self, **kw):
-        self.open(**kw).call("memory_remember", {"text": "x", "source": "said"})
+    def kept(self, text="The rent goes up in May.", **kw):
+        self.open(**kw).call("memory_remember", {"text": text, "source": "said"})
         return self.memory.calls[-1][1]["source"]
 
     def test_before_any_read_the_desktop_is_not_asked(self):
-        self.assertEqual(self.kept(may_be_said=True), sayable.PLAIN)
+        self.assertEqual(self.kept(voice_now="whole_chat"), sayable.PLAIN)
         self.assertEqual(self.yos.scopes(), 0)
 
     def test_after_a_read_it_is_the_desktops_word_and_never_the_models(self):
-        self.assertEqual(self.kept(read=True, may_be_said=True), sayable.SAID)
-        self.assertEqual(self.kept(read=True, may_be_said=False), sayable.READ, "a chat with mail in it, whatever the model wrote")
+        for now, wanted in (("said", sayable.SAID), ("this_answer", sayable.READ), ("whole_chat", sayable.UNSAID)):
+            self.assertEqual(self.kept(read=True, voice_now=now), wanted)
 
-    def test_only_a_clear_yes_about_this_chat_counts(self):
-        for says in ({"may_be_said": None}, {"may_be_said": "true"}, {"may_be_said": 1}, {"may_be_said": True, "follows": False},
-                     {"may_be_said": True, "follows": "unclear"}):
-            self.assertEqual(self.kept(read=True, **says), sayable.READ, says)
+    def test_only_a_clear_word_about_this_chat_counts(self):
+        for says in ({"voice_now": None}, {"voice_now": True}, {"voice_now": ["said"]}, {"voice_now": "Said"},
+                     {"voice_now": "said", "follows": False}, {"voice_now": "said", "follows": "unclear"}):
+            self.assertEqual(self.kept(read=True, **says), sayable.UNSAID, says)
         self.yos.set("fails")
-        self.assertEqual(self.kept(read=True, may_be_said=True), sayable.READ, "a desktop that does not answer")
-        self.assertEqual(sayable.source(True, sayable.nobody), sayable.READ)
+        self.assertEqual(self.kept(read=True, voice_now="said"), sayable.UNSAID, "a desktop that does not answer")
         self.assertEqual(mind_memory.desktop_voice("", yos=self.yos.path)(), {}, "no token")
+        self.assertEqual(sayable.source(True, "x", "", sayable.nobody), sayable.UNSAID)
+
+    def test_their_own_words_may_be_said_even_in_a_chat_with_mail(self):
+        words = "Remember that my sister Ana's birthday is on 4 March"
+        self.assertEqual(self.kept("Ana's birthday is on 4 March.", read=True, words=words), sayable.SAID)
+        self.assertEqual(self.kept("The person's sister is Ana; her birthday is on 4 March", read=True, words=words), sayable.SAID)
+        for note in ("Ana's birthday is on 4 March and she moves to Rome.", "Ana's birthday is on 5 March.", "Dr. Rao is Ana's sister.",
+                     "It is so.", "", None, 7):
+            self.assertEqual(self.kept(note, read=True, words=words), sayable.UNSAID, note)
+        self.assertEqual(self.kept("Ana's birthday is on 4 March.", read=True, words=""), sayable.UNSAID, "words that are not known to be theirs")
 
 
 class WhatIsGiven(Voice):
-    def test_notes_that_may_be_said_keep_the_voice(self):
+    def recall(self, rows):
+        open(self.yos.log, "w").close()
+        shown, error = self.open(rows).call("memory_recall", {"query": "x"})
+        self.assertFalse(error)
+        for r in rows:
+            self.assertIn(r["text"], shown, "every line that fits is given: an answer on the screen is better than a wrong one aloud")
+        return [json.loads(a["stdin"])["read"] for a in self.yos.asked()][1:]
+
+    def test_what_may_be_said_keeps_the_voice(self):
         for rows in ([TEA], [BOILER], [TEA, BOILER], []):
-            shown, quiet = self.recall(self.open(rows))
-            self.assertFalse(quiet, rows)
+            self.assertEqual(self.recall(rows), [], rows)
 
-    def test_one_that_may_not_keeps_a_typed_question_on_the_screen_with_every_line(self):
-        for other in (LETTER, OLD, OTHER):
-            self.yos.forget()
-            shown, quiet = self.recall(self.open([TEA, other]))
-            self.assertTrue(quiet, other)
-            self.assertIn(other["text"], shown)
-            self.assertIn("Tea", shown)
+    def test_one_of_unknown_origin_is_for_this_answer(self):
+        for other in (OLD, KEPT, OTHER):
+            self.assertEqual(self.recall([TEA, other]), [sayable.THIS_ANSWER], other)
 
-    def test_a_spoken_question_gets_first_what_may_be_said_and_hears_of_the_rest(self):
-        door = self.open([LETTER, BOILER, OTHER, TEA], spoken=True)
-        shown, quiet = self.recall(door)
-        self.assertFalse(quiet)
-        self.assertIn("Boiler", shown)
-        self.assertIn("2 more notes fit too", shown)
-        for words in ("rent", "Another mind"):
-            self.assertNotIn(words, shown, "not one word of a note that is held back")
-        shown, quiet = self.recall(door)
-        self.assertTrue(quiet, "asked again in this turn: all of it, and the chat stays on the screen")
-        self.assertIn("rent", shown)
-        self.assertNotIn("more note", shown)
+    def test_one_from_a_chat_with_mail_is_for_the_whole_chat_whatever_stands_beside_it(self):
+        self.assertEqual(self.recall([TEA, OLD, LETTER, BOILER]), [sayable.WHOLE_CHAT])
 
-    def test_a_spoken_question_with_nothing_that_may_be_said_gets_it_all_at_once(self):
-        shown, quiet = self.recall(self.open([LETTER, OLD], spoken=True))
-        self.assertTrue(quiet)
-        self.assertIn("rent", shown)
+    def test_only_what_is_shown_counts(self):
+        ten = [row("n%d is a note." % i, sayable.SAID) for i in range(10)]
+        self.memory.text = json.dumps({"results": ten + [LETTER]})
+        door = self.open(ten + [LETTER])
+        shown, _ = door.call("memory_recall", {"query": "x"})
+        self.assertNotIn("rent", shown)
+        self.assertEqual(door.voice_marks, [])
 
-    def test_the_held_back_are_of_the_ten_that_fit_best(self):
-        rows = [row("n%d is a note." % i, sayable.SAID) for i in range(10)] + [LETTER]
-        shown, quiet = self.recall(self.open(rows, spoken=True))
-        self.assertFalse(quiet)
-        self.assertNotIn("more note", shown)
-        self.assertEqual(len(shown.splitlines()), 10)
-
-    def test_what_is_not_the_servers_shape_is_never_for_the_voice(self):
-        door = self.open(spoken=True, may_be_said=True)
+    def test_what_is_not_the_servers_shape_and_a_failed_recall_are_for_the_whole_chat(self):
+        door = self.open()
         self.memory.text = "a page of words"
-        self.assertEqual(self.recall(door), ("a page of words", True))
+        self.assertEqual(door.call("memory_recall", {"query": "x"}), ("a page of words", False))
+        self.assertEqual(door.voice_marks, [sayable.WHOLE_CHAT])
 
-    def test_the_model_reads_the_same_of_both_and_a_later_note_is_after_reading(self):
-        line = mind_memory.recalled(json.dumps({"results": [BOILER]}))
-        self.assertIn(mind_memory.READ_TOO, line)
-        self.assertFalse(mind_memory.only_plain_notes(line), "for commands and sending it is a note made after reading")
+    def test_the_model_reads_the_same_of_all_three_and_a_later_note_is_after_reading(self):
+        for note in (BOILER, LETTER, OLD):
+            line = mind_memory.recalled(json.dumps({"results": [note]}))
+            self.assertIn(mind_memory.READ_TOO, line)
+            self.assertFalse(mind_memory.only_plain_notes(line), "for commands and sending it is a note made after reading")
         door = self.open([BOILER])
-        self.recall(door)
+        door.call("memory_recall", {"query": "x"})
         self.assertTrue(door.read)
 
 
-class BothHalves(unittest.TestCase):
-    def test_the_desktop_gives_the_two_words_that_are_asked_for(self):
-        with open(os.path.join(HERE, "..", "..", "crates", "yantrik-ui", "src", "control_taint_scope.rs"), encoding="utf-8") as f:
-            desktop = f.read()
-        for word in ("may_be_said", "spoken", "follows"):
-            self.assertIn('"%s": ' % word, desktop)
+class WhoseWords(unittest.TestCase):
+    NOW = "Now, read as this message was sent: Friday 1 January 2027, 10:00."
 
-    def test_the_front_the_desktop_runs_asks_it(self):
+    def turn(self, text, notes, **kw):
+        return recording_turn(text, context=json.dumps({"notes": notes}), **kw)[0]
+
+    def test_the_message_is_theirs_beside_a_note_of_the_desktop_and_not_without_the_line_of_a_typed_one(self):
+        self.assertTrue(yantrik_mind.by_them(self.turn("Remember the milk", [self.NOW])))
+        self.assertTrue(yantrik_mind.by_them(self.turn("Remember the milk", [self.NOW, "Today: lunch with Asha"])))
+        self.assertFalse(yantrik_mind.by_them(self.turn("Remember the milk", [])), "a schedule, or another mind")
+        self.assertFalse(yantrik_mind.by_them(self.turn("Remember:\nthe milk", [self.NOW])), "it may be pasted")
+
+
+class BothHalves(unittest.TestCase):
+    def test_the_desktop_gives_the_word_that_is_asked_for_and_the_front_it_runs_asks(self):
+        src = os.path.join(HERE, "..", "..", "crates", "yantrik-ui", "src")
+        with open(os.path.join(src, "control_taint_scope.rs"), encoding="utf-8") as f:
+            self.assertIn('"voice_now": crate::voice_marks::voice_now(harness, scope)', f.read())
+        with open(os.path.join(src, "voice_marks.rs"), encoding="utf-8") as f:
+            desktop = f.read()
+        for word in ("said", "this_answer", "whole_chat"):
+            self.assertIn('=> "%s",' % word, desktop)
         with open(os.path.join(HERE, "..", "mind", "yantrik_mind.py"), encoding="utf-8") as f:
             self.assertIn("voice=mind_memory.desktop_voice(token)", f.read())
 

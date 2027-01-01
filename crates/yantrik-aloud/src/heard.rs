@@ -22,7 +22,7 @@ pub enum Why {
     Mail,
     Password,
     Browser,
-    /// A recalled note of which it is not known that it may be said.
+    /// A recalled note that was made after reading what is not said.
     Note,
     Private,
 }
@@ -34,7 +34,7 @@ impl Why {
             Why::Mail => "read your mail",
             Why::Password => "seen your passwords",
             Why::Browser => "read a page in the browser",
-            Why::Note => "read a note that may come from your mail or a page",
+            Why::Note => "read a note I made after your mail or a page",
             Why::Private => "read something private",
         }
     }

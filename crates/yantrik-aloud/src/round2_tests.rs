@@ -109,9 +109,26 @@ fn a_memory_that_is_no_plain_note_has_a_second_mark_that_keeps_the_chat_on_the_s
     let mut list = Vec::new();
     record(&mut list, Heard::new("memory_recall", Kind::Said, 1, false), 64);
     record(&mut list, Heard::new(MEMORY_NOT_PLAIN, kind_of(MEMORY_NOT_PLAIN), 1, false), 64);
-    assert_eq!(verdict(&list, 2, false), Verdict::WholeChat(Why::Private));
-    let python = include_str!("../../../harnesses/mind/mind_memory.py");
-    assert!(python.contains(&format!("\"{MEMORY_NOT_PLAIN}\"")), "the Mind sends the very name the voice knows");
+    assert_eq!(verdict(&list, 2, false), Verdict::WholeChat(Why::Note));
+    record(&mut list, Heard::new("email.search", Kind::WholeChat, 2, false), 64);
+    assert_eq!(verdict(&list, 3, false), Verdict::WholeChat(Why::Mail), "the plainer reason first");
+    let python = include_str!("../../../harnesses/mind/sayable.py");
+    for name in crate::marks::ONLY_FOR_THE_VOICE {
+        assert!(python.contains(&format!("\"{name}\"")), "the Mind sends the very name the voice knows: {name}");
+    }
+}
+
+/// A note of which nobody knows what was read before it (#2209): its own answer is on the screen, and the next is heard again.
+#[test]
+fn a_note_of_unknown_origin_silences_its_own_answer_and_not_the_chat() {
+    use crate::marks::MEMORY_UNSURE;
+    assert_eq!(kind_of(MEMORY_UNSURE), Kind::ThisAnswer);
+    let mut list = Vec::new();
+    record(&mut list, Heard::new(MEMORY_UNSURE, kind_of(MEMORY_UNSURE), 4, false), 64);
+    assert_eq!((verdict(&list, 4, false), verdict(&list, 5, false)), (Verdict::ThisAnswer, Verdict::Clear));
+    // Asked by typing, the turn cannot be told for certain: that one and the next.
+    let typed = [Heard::new(MEMORY_UNSURE, Kind::ThisAnswer, 4, true)];
+    assert_eq!((verdict(&typed, 5, false), verdict(&typed, 6, false)), (Verdict::ThisAnswer, Verdict::Clear));
 }
 
 #[test]

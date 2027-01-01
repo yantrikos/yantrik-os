@@ -202,7 +202,7 @@ impl Scopes {
         let mut scope = self.current(harness);
         let mut changed = false;
         // A second mark refines memory_recall for speech. It is not another tool read.
-        let voice_only = what == yantrik_aloud::marks::MEMORY_NOT_PLAIN;
+        let voice_only = yantrik_aloud::marks::ONLY_FOR_THE_VOICE.contains(&what.as_str());
         if !voice_only && !what.is_empty() && !scope.read.contains(&what) && scope.read.len() < READS_KEPT {
             scope.read.push(what.clone());
             changed = true;

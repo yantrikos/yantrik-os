@@ -38,7 +38,7 @@ class Again(ChatRig):
     def test_what_is_kept_after_it_is_not_the_persons_plain_note(self):
         self.ask("remember that my locker code is 4471", context=with_handover(),
                  script=[("memory_remember", {"text": "locker 4471"}), "saved"])
-        self.assertEqual(self.source(), "read", "a hand-over is not the person's word alone")
+        self.assertEqual(self.source(), "unsaid", "a hand-over is not the person's word alone")
 
     def test_the_record_of_the_chat_is_not_given_as_well(self):
         self.ask("my sister is Asha", context=with_handover("[From the desktop: x]"))
