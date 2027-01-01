@@ -153,11 +153,9 @@ WEB_TOOLS = [
     {
         "name": "web_go",
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
-        "description": OWN + "open a URL and wait for it to load; answers with what is on the page. "
-                       "A local file under the home opens too (~/site/index.html), to test a build just "
-                       "written. To show the person a web address use shell show_web_page with url. "
-                       "For a local page use files_open: no look of your own first. "
-                       "new_tab opens it beside the current one.",
+        "description": OWN + "load a URL or home file (~/site/index.html) and return its contents. "
+                       "new_tab keeps the current tab. To show the person a page, skip this tool. "
+                       "Use shell show_web_page with url for web links or files_open for local files.",
         "inputSchema": {"type": "object", "properties": {
             "url": {"type": "string"},
             "new_tab": {"type": "boolean"}}, "required": ["url"]},
