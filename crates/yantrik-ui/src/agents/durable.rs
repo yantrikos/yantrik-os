@@ -98,7 +98,8 @@ fn submit(
         return host.send_to(&meta.id, input).map(|answer| (answer, None));
     }
     let mut key = None;
-    let answer = host.send_staged(&meta.id, parent, |target, inputs| {
+    // How it was asked goes to the host and is not saved with the message: a file is no witness.
+    let answer = host.send_staged(&meta.id, parent, input.witness(), |target, inputs| {
         let owner = owner(inputs).ok_or(AcceptError::Invalid("the shell input owner is unavailable"))?;
         let submission = owner.stage_for(target, input, meta, parent, role_digest, display)?;
         key = Some(submission.key.clone());
@@ -266,7 +267,7 @@ impl Inputs for Owner {
             return resolution;
         }
         Resolution::Ready(Box::new(Turn {
-            text: saved.text, context: saved.context, origin: saved.origin, options: saved.options,
+            text: saved.text, context: saved.context, origin: saved.origin, options: saved.options, ..Turn::default()
         }))
     }
 }

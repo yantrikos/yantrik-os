@@ -1907,6 +1907,8 @@ mod tests {
                 "tok-desk-pi" => Some("pi:main".to_string()),
                 _ => None,
             });
+            // Each of them was asked by the person's own press.
+            reach::read_origin_with(|_| Some(reach::Origin::Pressed));
             let spent = std::sync::Mutex::new(std::collections::HashSet::<String>::new());
             spend_grants_with(move |id, app, action, args, caller| {
                 SPEND_CALLERS.lock().unwrap_or_else(|e| e.into_inner())

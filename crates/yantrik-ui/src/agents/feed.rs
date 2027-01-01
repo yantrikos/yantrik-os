@@ -273,9 +273,7 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
     // `typed` alone says whether the words stand in the person's chat on the screen: a program's word is not typed, speech with the talk key
     // is. A program's word is kept with the turns but is not handed to a mind as chat.
     let on_screen = typed;
-    if working {
-        crate::turn_now::join_request(&agent.0);
-    } else {
+    if !working {
         super::store().open_submission(&agent, prompt, key.as_deref(), true);
         if !on_screen {
             super::store().mark_outside(&agent);
@@ -289,7 +287,6 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
     }
     let prompt = prompt.to_string();
     let (tx, rx) = mpsc::channel();
-    let how = crate::turn_source::carried();
     let spawned = std::thread::Builder::new().name("agents-lens-turn".into()).spawn(move || {
         let mut reader = Reader::new(agent.clone(), false);
         // Some(prompt) until the word to a working agent is placed; then `aside` says how.
@@ -298,11 +295,10 @@ pub fn lens_submission(harness: &str, prompt: &str, answer: Answer, typed: bool,
         let place = |unplaced: &mut Option<String>, aside: &mut Option<String>| {
             if let Some(prompt) = unplaced.take() {
                 if self::working(&agent) {
-                    how.run(|| crate::turn_now::join_request(&agent.0));
                     super::store().note(&agent, &format!("While it worked, you asked: “{}”", brief(&prompt)));
                     *aside = Some(String::new());
                 } else {
-                    how.run(|| super::store().open_submission(&agent, &prompt, key.as_deref(), true));
+                    super::store().open_submission(&agent, &prompt, key.as_deref(), true);
                     if !on_screen {
                         super::store().mark_outside(&agent);
                     }

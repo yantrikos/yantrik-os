@@ -173,7 +173,7 @@ fn verified_parent_must_still_be_in_flight_at_commit() {
     let child = h.start_agent("durable-test").unwrap();
     let mut meta = AgentMeta::new(child.clone(), "Test");
     meta.parent = Some(a.clone());
-    let error = h.send_staged(&child, Some(&proof), |target, inputs| {
+    let error = h.send_staged(&child, Some(&proof), Default::default(), |target, inputs| {
         let staged = owner(inputs).unwrap().stage_for(target, Turn::new("child"), &meta, Some(&proof), None, None)?;
         call(&h, protocol::COMPLETE, json!({"session":s, "turn_id":1})).unwrap();
         Ok(staged)

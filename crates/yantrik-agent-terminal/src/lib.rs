@@ -94,6 +94,7 @@ pub use sealed::{Caps, Sealed};
 
 /// Which of the person's agents something belongs to — the harness wire's own type.
 pub use yantrik_harness::event::AgentId;
+pub use yantrik_harness::host::Bearer;
 
 /// The emulator the view draws a job's screen with ([`Jobs::with_screen`]).
 pub use vt100;

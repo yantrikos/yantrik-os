@@ -50,7 +50,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::{always_asked::always_asked, SyncRpcClient};
+use crate::{always_asked::always_asked, reach::Origin, SyncRpcClient};
 
 // ── The ceiling ─────────────────────────────────────────────────────
 
@@ -702,7 +702,13 @@ pub enum ApprovalHold {
     Phone(usize),
     Heard { phone: Option<usize> },
     HeardChange,
+    /// Asked from a phone: only what the surface declares a read, and no card for the rest.
+    Away { phone: Option<usize> },
 }
+
+/// What a bridge tells and asks the shell about a conversation's marks. It carries nothing out and
+/// changes nothing of the person's, and a read from a phone is not given without it.
+const BOOKKEEPING: [(&str, &str); 2] = [("shell", "taint_mark"), ("shell", "taint_scope")];
 
 /// What is known about one call before its action runs: the ceiling and the mode as the files
 /// say them, and whether a grant was attached and spent.
@@ -740,10 +746,10 @@ impl Authority {
         };
         let reach = held.reach.as_ref();
         let phone = reach.and_then(|r| r.asks_above.as_deref()).map(|level| grade(level).unwrap_or(0));
-        self.asks_above = if held.heard {
-            Some(ApprovalHold::Heard { phone })
-        } else {
-            phone.map(ApprovalHold::Phone)
+        self.asks_above = match held.origin {
+            Some(Origin::Phone) => Some(ApprovalHold::Away { phone }),
+            Some(Origin::Heard) => Some(ApprovalHold::Heard { phone }),
+            Some(Origin::Pressed | Origin::Program) | None => phone.map(ApprovalHold::Phone),
         };
     }
 
@@ -752,12 +758,13 @@ impl Authority {
     pub fn for_action(&self, kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>) -> std::borrow::Cow<'_, Self> {
         use std::borrow::Cow;
         use yantrik_ipc_contracts::action_kind::ActionKind;
-        let (Some(ApprovalHold::Heard { phone }), Some(kind)) = (self.asks_above, kind) else {
+        let (Some(hold @ (ApprovalHold::Heard { phone } | ApprovalHold::Away { phone })), Some(kind)) = (self.asks_above, kind) else {
             return Cow::Borrowed(self);
         };
         let mut bound = self.clone();
-        bound.asks_above = match kind {
-            ActionKind::Read => phone.map(ApprovalHold::Phone),
+        bound.asks_above = match (kind, hold) {
+            (ActionKind::Read, _) => phone.map(ApprovalHold::Phone),
+            (_, ApprovalHold::Away { .. }) => Some(hold),
             _ => Some(ApprovalHold::HeardChange),
         };
         Cow::Owned(bound)
@@ -833,6 +840,11 @@ pub fn decide_as(
     purpose: &str,
 ) -> Result<(), String> {
     let level = within_ceiling(&authority.ceiling, app_id, action, graded)?;
+
+    // Asked from a phone, and not a read: no mode, no grant and no rule lets it through.
+    if matches!(authority.asks_above, Some(ApprovalHold::Away { .. })) && !BOOKKEEPING.contains(&(app_id, action)) {
+        return Err(only_reads_from_a_phone(&format!("{app_id}.{action}")));
+    }
 
     // The mode, and the grant that stands in for it. After the ceiling — no mode and no grant
     // reaches past that. A grant is a person's Allow for exactly this call, and it answers every
@@ -919,6 +931,12 @@ pub fn decide_as(
         Why::Grade
     };
     Err(grant_refusal(app_id, action, graded, mode, why, held_above))
+}
+
+/// The one sentence for what a request from a phone may not do. No `GRANT:` in front: a caller that
+/// branches on that word would ask for a card, and there is none for this.
+pub fn only_reads_from_a_phone(what: &str) -> String {
+    format!("PHONE: {what} was asked from the person's phone, where a mind may only read. Nothing was run and nobody was asked.")
 }
 
 /// Which of the mode's reasons a refusal names. The grade is the default one; the other two are
@@ -2103,12 +2121,33 @@ mod tests {
             let mut sender = crate::reach::Held { tokened: true, agent: Some("test:main".into()), ..Default::default() };
             a.held_by(&sender);
             assert!(decide(&a, "mail", action, "sensitive", "").is_ok());
-            sender.heard = true;
+            sender.origin = Some(Origin::Heard);
             a.held_by(&sender);
             assert!(decide(&a, "mail", action, "sensitive", "").is_err());
             assert!(decide(&a, "mail", "list", "safe", "").is_ok());
             a.granted = true;
             assert!(decide(&a, "mail", action, "sensitive", "").is_ok());
+        }
+    }
+
+    /// From a phone only a declared read runs, in every mode: no grant, no rule and no full bypass
+    /// makes more of it, and the refusal asks for no card.
+    #[test]
+    fn a_call_asked_from_a_phone_reads_and_does_nothing_else() {
+        use yantrik_ipc_contracts::action_kind::ActionKind::{self, *};
+        for mode in ["ask", "auto", "bypass", BYPASS] {
+            let mut a = at("dangerous", mode);
+            a.mode.session_rules.push(("mail".into(), "send".into(), "test:main".into()));
+            a.granted = true;
+            a.held_by(&crate::reach::Held { tokened: true, agent: Some("test:main".into()), origin: Some(Origin::Phone), ..Default::default() });
+            let as_kind = |kind: Option<ActionKind>, action: &str, grade: &str| decide(&a.for_action(kind), "mail", action, grade, "");
+            assert!(as_kind(Some(Read), "list", "safe").is_ok(), "{mode}");
+            for (kind, grade) in [(Some(Make), "safe"), (Some(Change), "standard"), (Some(Send), "sensitive"), (Some(Delete), "sensitive"), (None, "safe")] {
+                let err = as_kind(kind, "send", grade).unwrap_err();
+                assert!(err.starts_with("PHONE: ") && !err.contains("request_approval"), "{mode} {kind:?}: {err}");
+            }
+            assert!(decide(&a, "shell", "taint_mark", "safe", "").is_ok());
+            assert!(decide(&a, "mail", "taint_mark", "safe", "").is_err(), "the shell's own, and nobody else's");
         }
     }
 
@@ -2122,7 +2161,7 @@ mod tests {
             let mut a = at("dangerous", "ask");
             a.mode.session_rules = rules;
             // A desk agent: a token the shell names, with no role and so no reach.
-            let held = crate::reach::Held { heard: false, tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
+            let held = crate::reach::Held { origin: None, tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
             a.held_by(&held);
             a
         };
@@ -2133,7 +2172,7 @@ mod tests {
         assert!(decide(&as_agent("", vec![rule("")]), "terminal", "run", "sensitive", run).is_ok(), "a rule given to no agent covers none");
         assert!(decide(&as_agent("hermes:main", vec![rule("")]), "terminal", "run", "sensitive", run).is_err());
         let mut unnamed = as_agent("", vec![rule("")]);
-        unnamed.held_by(&crate::reach::Held { heard: false, tokened: true, agent: None, reach: None });
+        unnamed.held_by(&crate::reach::Held { origin: None, tokened: true, agent: None, reach: None });
         assert!(decide(&unnamed, "terminal", "run", "sensitive", run).is_err(), "a token the shell cannot name is covered by no rule, `\"\"` included");
         let read = mode_from(r#"{"mode":"ask","session_rules":[{"app":"terminal","action":"run","agent":"hermes:main"},{"app":"terminal","action":"run"}]}"#, 0);
         assert_eq!(read.session_rules, vec![rule("hermes:main"), rule("")], "a rule from a shell that named no agent covers no agent");

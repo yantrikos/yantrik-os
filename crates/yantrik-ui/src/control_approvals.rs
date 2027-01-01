@@ -243,12 +243,12 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
             other => other,
         };
         let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), folded_for_rules(&app), &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
-        // Only the shell knows the input source. The caller cannot supply a
-        // mark or say its own operation is a read. A refusal always stands.
-        let heard = caller.as_ref().and_then(|c| c.as_ref().ok()).is_some_and(|agent| {
-            crate::talk_request::needs_card(crate::talk_request::for_agent(agent), declared.kind)
-        });
-        let decision = crate::talk_request::require_once(decision, heard);
+        // Only the shell knows how the request was asked, and it is asked of this call's own token.
+        // The caller cannot supply a mark or say its own operation is a read. A refusal always stands.
+        // A token that is not believed names no agent and could spend no Allow: it is judged as no agent, as before.
+        let asked_as = if matches!(caller, Some(Err(_))) { yantrik_talk::Origin::Program } else { crate::talk_request::of_the_call() };
+        let heard = crate::talk_request::needs_card(asked_as, declared.kind);
+        let decision = crate::talk_request::hold(decision, asked_as, declared.kind, &format!("{app}.{action}"));
         match decision {
             // The same sentence the bridge relays, from the same function, so a mind
             // that reached the shell directly and one that came through the bridge hear
@@ -328,7 +328,10 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
         // Explain the extra press without replacing the verified identity.
         let explained = if heard {
-            format!("You said this without pressing a key. {explained}").trim_end().to_owned()
+            // One token for all of a gateway's work: the card cannot say that it was this very request.
+            let shared = caller.as_ref().is_some_and(|c| c.as_ref().is_ok_and(|a| a.conversation() == crate::agents::AgentId::GATEWAY));
+            let why = if shared { "This mind was asked something without a key pressed." } else { "You said this without pressing a key." };
+            format!("{why} {explained}").trim_end().to_owned()
         } else {
             explained
         };
@@ -557,6 +560,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     &app,
                     &action,
                 )?;
+                asked_with_this_token(&id, yantrik_app_runtime::control::agent_token().as_deref())?;
                 approvals::consume(&id, &app, &action, &parsed)?;
                 if let Some(ui) = consume_ui.upgrade() {
                     sync(&ui);
@@ -1329,6 +1333,10 @@ pub(crate) fn who_is_asking(claimed: &str) -> approvals::Verified {
     verified.turn = (!agent.is_empty()).then(|| crate::turn_now::persons_turn_number_for(&agent)).flatten();
     verified.agent = agent;
     // The grant is spent by the one that called, which is not the card's agent when the card is the chat's (`asked_as::spender`).
+    // And by the very token it asked with: an Allow given to one request is not another's (#2112).
+    if caller.is_some() {
+        verified.asked_with = yantrik_app_runtime::control::agent_token().map(|t| yantrik_ipc_transport::reach::token_digest(&t)).unwrap_or_default();
+    }
     verified.caller = crate::asked_as::spender(caller, &verified.agent);
     verified.discrepancies.extend(doubt);
     verified
@@ -1387,6 +1395,19 @@ fn grant_belongs(
 ) -> Result<(), String> {
     let seen = calling.as_ref().map(|who| who.as_ref().map(|agent| agent.0.as_str()).map_err(|why| why.as_str()));
     yantrik_ipc_transport::gate::grant_belongs(id, asked_for, seen, app, action)
+}
+
+/// May a call with `token` spend request `id`? One agent has more than one token when it was asked in
+/// more than one way, and an Allow is for the request it was asked in: a pressed one's is not spent by
+/// what was heard, nor the other way. A call with no token is [`grant_belongs`]'s to judge.
+fn asked_with_this_token(id: &str, token: Option<&str>) -> Result<(), String> {
+    match (approvals::asked_with(id), token) {
+        (Some(asked), Some(token)) if !asked.is_empty() && asked != yantrik_ipc_transport::reach::token_digest(token) => Err(format!(
+            "`{id}` was asked for in another request than the one this call is made for. An Allow is for the \
+             request it was given in — ask for your own. Nothing was authorised."
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Who the `consume_approval` call being dispatched is for (#182).
@@ -1448,6 +1469,7 @@ fn spend_in_process(
 ) -> Result<(), String> {
     let calling = caller.map(|c| crate::control_agent_terminal::agent_for(&c.token, c.pid));
     grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &calling, app, action)?;
+    asked_with_this_token(id, caller.map(|c| c.token.as_str()))?;
     approvals::consume(id, app, action, args)
 }
 
@@ -1514,6 +1536,7 @@ fn who_is_calling(claimed: &str) -> approvals::Verified {
         raised_by_desktop: false,
         turn: None,
         caller: String::new(),
+        asked_with: String::new(),
     }
 }
 
@@ -3168,6 +3191,7 @@ mod control_approvals_tests {
             raised_by_desktop: false,
             turn: None,
             caller: String::new(),
+            asked_with: String::new(),
         }));
         assert!(known.verified.contains("pid 696"), "{}", known.verified);
         // Both disagreements survive. Concatenating them into one elided row would have shown

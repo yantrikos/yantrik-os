@@ -561,7 +561,7 @@ mod tests {
         use yantrik_ipc_contracts::action_kind::ActionKind::*;
         let mut authority = open();
         authority.held_by(&yantrik_ipc_transport::reach::Held {
-            tokened: true, agent: Some("test:main".into()), heard: true, ..Default::default()
+            tokened: true, agent: Some("test:main".into()), origin: Some(yantrik_ipc_transport::reach::Origin::Heard), ..Default::default()
         });
         for (kind, grade, card) in [(Send, "safe", true), (Change, "safe", true), (Delete, "sensitive", true), (Read, "standard", false)] {
             let reg = surface("mail", None, vec![(

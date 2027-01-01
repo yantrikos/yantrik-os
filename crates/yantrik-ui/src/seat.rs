@@ -146,7 +146,6 @@ pub fn tell_lost(from: &Seat, args: &serde_json::Value) {
 /// The sender's marks, copied to the receiver. Called before the receiver's first word.
 pub fn carry(from: &Seat, to: &Seat) {
     if from != to {
-        crate::talk_request::carry(from, to);
         to.add(&from.marks());
     }
 }

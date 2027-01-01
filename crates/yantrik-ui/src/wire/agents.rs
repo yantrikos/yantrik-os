@@ -2896,7 +2896,7 @@ mod tests {
         let wiring = wiring.split("#[cfg(test)]").next().unwrap();
         assert_eq!(wiring.matches("launch::tell(").count(), 2, "the pane's send and the pop-out's");
         let send = read("src/control_agents.rs");
-        assert!(send.contains("launch::send_on(host, target, text)"), "send_to_agent keeps the ordinary send");
+        assert!(send.contains("launch::send_on(host, target, text, asked)"), "send_to_agent keeps the ordinary send");
     }
 
     /// Said as the desktop, with nothing the agent wrote in it, and a button that opens the agent.

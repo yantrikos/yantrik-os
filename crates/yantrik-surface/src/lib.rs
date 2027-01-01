@@ -218,7 +218,9 @@ mod over_a_socket {
             std::env::set_var("HOME", root.join("home"));
             // One agent with a role: it may count, and read who it is, and nothing above
             // `standard`. Installed as the shell installs its own registry.
-            yantrik_ipc_transport::reach::read_heard_with(|agent| agent != "pi:c-count1");
+            yantrik_ipc_transport::reach::read_origin_with(|token| {
+                (token == "tok-counter-role").then_some(yantrik_ipc_transport::reach::Origin::Pressed)
+            });
             yantrik_ipc_transport::reach::read_reach_with(|token| {
                 matches!(token, "tok-counter-role" | "tok-heard").then(|| yantrik_ipc_transport::reach::Reach {
                     agent: if token == "tok-heard" { "pi:c-heard".into() } else { "pi:c-count1".into() },

@@ -14,6 +14,8 @@
 
 use yantrik_harness::{Host, Turn};
 
+use yantrik_talk::Origin;
+
 use super::model::{title_of, AgentId, RecipeOrigin, RoleMeta, State};
 
 fn host() -> Result<&'static Host, String> {
@@ -24,14 +26,14 @@ fn builtin(harness: &str) -> bool {
     harness == crate::wire::harness::BUILTIN_ID
 }
 
-fn turn(text: &str) -> Turn {
-    Turn::new(text.to_string()).with_context(crate::wire::chat::desktop_context(&crate::wire::settings::place()))
+fn turn(text: &str, asked: Origin) -> Turn {
+    Turn::new(text.to_string()).asked(asked).with_context(crate::wire::chat::desktop_context(&crate::wire::settings::place()))
 }
 
 /// Start an agent: a mind and its first prompt. Answers with the agent it became.
 pub fn start(mind: &str, prompt: &str) -> Result<AgentId, String> {
     // The person's own screen: on a one-conversation harness they may continue their own chat.
-    start_with(host()?, mind, prompt, None, Start { continue_main: true, ..Start::default() })
+    start_with(host()?, mind, prompt, None, Start { continue_main: true, asked: Origin::Pressed, ..Start::default() })
 }
 
 /// Start an agent on `host`. `parent` is the agent that asked for it (`shell.new_agent`), which
@@ -66,6 +68,8 @@ pub struct Start<'a> {
     /// be that conversation. Anything started from the socket (`shell.new_agent`, `hand_off`)
     /// never is: it gets a conversation of its own or is refused (#1684).
     pub continue_main: bool,
+    /// How the work was asked, for the token of its first turn. Not said, it counts as heard.
+    pub asked: Origin,
 }
 
 /// [`start_on`], with what a role adds.
@@ -120,7 +124,7 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
     meta.recipe = how.recipe;
     tell_owed_new(host, &agent); // a mind that holds one conversation answers a new task in it
     let (answer, key) = match super::durable::send_visible(
-        host, &meta, turn(prompt), proof.as_ref(), how.role_digest.as_deref(), prompt, false,
+        host, &meta, turn(prompt, how.asked), proof.as_ref(), how.role_digest.as_deref(), prompt, false,
     ) {
         Ok(answer) => answer,
         Err(why) => {
@@ -139,23 +143,12 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
     Ok(agent)
 }
 
-/// Say something more to an agent.
-pub fn send(agent: &AgentId, text: &str) -> Result<(), String> {
-    if text.trim().is_empty() {
-        return Ok(());
-    }
-    if builtin(agent.harness()) {
-        return Err("The built-in companion answers in the Lens.".into());
-    }
-    send_on(host()?, agent, text)
-}
-
 /// The person's word to an agent, from its pane (#234). A stuck task is interrupted first: the
 /// stuck step's commands are killed and its cards withdrawn, and its turn is cancelled without
 /// ending the agent, so the word reaches the same mind, with its conversation, as its next turn.
 /// A task waiting on the person's answer to its question is not stuck and is never interrupted:
 /// the word is turned away with where to answer, and the question stays open (#25).
-/// Anything else is an ordinary [`send`], which waits for the turn in flight.
+/// Anything else is an ordinary [`send_on`], which waits for the turn in flight. Typed in the pane, so it is pressed.
 pub fn tell(agent: &AgentId, text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Ok(());
@@ -166,7 +159,7 @@ pub fn tell(agent: &AgentId, text: &str) -> Result<(), String> {
     if progress.as_ref().is_some_and(|p| p.question.is_some()) {
         return Err("It is waiting for your answer to its question; answer it on its card, then tell it more.".into());
     }
-    let Some(why) = progress.and_then(|p| p.stuck) else { return send_on(host, agent, text) };
+    let Some(why) = progress.and_then(|p| p.stuck) else { return send_on(host, agent, text, Origin::Pressed) };
     let killed = crate::control_agent_terminal::jobs().kill_agent(agent);
     let withdrawn = crate::approvals::withdraw_for_agent(&agent.0).len();
     host.interrupt(agent);
@@ -184,7 +177,7 @@ pub fn tell(agent: &AgentId, text: &str) -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    send_on(host, agent, text)
+    send_on(host, agent, text, Origin::Pressed)
 }
 
 /// Send the mind of `agent` the `/new` it is owed, if it is (`Store::new_conversation`): before its next word, whoever sends that. Its answer
@@ -222,8 +215,8 @@ fn forgot(answer: yantrik_harness::Answer) -> bool {
     said
 }
 
-/// Say something more to an agent, on `host`.
-pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
+/// Say something more to an agent, on `host`. `asked`: how, for the token of the turn.
+pub fn send_on(host: &Host, agent: &AgentId, text: &str, asked: Origin) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(());
@@ -248,7 +241,7 @@ pub fn send_on(host: &Host, agent: &AgentId, text: &str) -> Result<(), String> {
     let meta = super::store().read(|s| s.agent(agent).map(|a| a.meta.clone()))
         .unwrap_or_else(|| super::feed::meta_for(agent));
     tell_owed_new(host, agent);
-    let (answer, key) = super::durable::send_visible(host, &meta, turn(text), None, None, text, false)?;
+    let (answer, key) = super::durable::send_visible(host, &meta, turn(text, asked), None, None, text, false)?;
     super::store().upsert_agent(super::feed::meta_for(agent));
     super::store().open_submission(agent, text, key.as_deref(), false);
     super::feed::record(agent.clone(), answer, false);

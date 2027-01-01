@@ -287,6 +287,9 @@ pub struct Verified {
     /// bridge (`hermes:gateway`), and a grant is spent by the one that called, never by the chat's agent ([`agent_of`]). Empty: the
     /// caller is `agent`. Taken from the verified token beside `agent` (`asked_as::spender`), never from anything the request says.
     pub caller: String,
+    /// The digest of the token the request came with, empty for none: an Allow is spent by a call of the same request. Kept for that
+    /// and never shown, published or logged.
+    pub asked_with: String,
 }
 
 /// Whether two requests are of one turn of the person, for the quiet after a no: the same turn, or no turn of the person's on
@@ -1038,6 +1041,7 @@ impl Store {
                 && r.action == action
                 && r.canonical == canonical
                 && r.verified.agent == verified.agent
+                && r.verified.asked_with == verified.asked_with
                 && r.wording.once_only == wording.once_only
                 && (!wording.once_only || (r.verified.turn == verified.turn && r.verified.caller == verified.caller && r.wording == wording))
         }) {
@@ -1512,6 +1516,11 @@ pub fn agent_of(id: &str) -> Option<String> {
     locked().records.iter().find(|r| r.id == id).map(|r| if r.verified.caller.is_empty() { r.verified.agent.clone() } else { r.verified.caller.clone() })
 }
 
+/// The digest of the token a request came with (`Verified::asked_with`), while the store still holds it.
+pub(crate) fn asked_with(id: &str) -> Option<String> {
+    locked().records.iter().find(|r| r.id == id).map(|r| r.verified.asked_with.clone())
+}
+
 /// [`Record::answered`] of one request.
 pub(crate) fn decided_at(id: &str) -> Option<Instant> {
     locked().records.iter().find(|r| r.id == id).map(|r| r.answered())
@@ -1607,6 +1616,7 @@ mod approvals_tests {
             raised_by_desktop: false,
             turn: None,
             caller: String::new(),
+            asked_with: String::new(),
         }
     }
 

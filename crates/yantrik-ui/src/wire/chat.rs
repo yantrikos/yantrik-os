@@ -381,6 +381,7 @@ fn hand_over(
     if let Some(options) = crate::picker::turn_options(&active, "lens") {
         turn = turn.with_options(options);
     }
+    turn = turn.asked(crate::turn_source::request_origin());
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
     let run_of = crate::agents::feed::main_agent(&active);
@@ -652,16 +653,12 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     // `lens_queue::hold` wakes it.
     let ticker = crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(250), move || {
         let Some(ui) = ui_weak.upgrade() else { return false };
-        if let Some((text, typed, bare, spoken)) = super::lens_queue::due(&ui) {
+        if let Some(super::lens_queue::Queued { text, typed, bare, spoken, asked, .. }) = super::lens_queue::due(&ui) {
             // The words of "Ask the Mind instead" go as they were said, with no file picked since: set aside for the send.
             let aside = bare.then(crate::picker::set_files_aside);
             // A message the person said aloud is answered aloud when its turn comes, as it would have been at once.
             let send = || dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
-            if spoken {
-                crate::turn_source::spoken(send);
-            } else {
-                send();
-            }
+            crate::turn_source::asked_as(asked, || if spoken { crate::turn_source::spoken(send) } else { send() });
             drop(aside);
             crate::picker::files_sent(&ui_weak);
         }
