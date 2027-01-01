@@ -271,6 +271,13 @@ pub fn forget(provider: &str) {
     }
 }
 
+/// The answer of a mind that takes nothing from a phone.
+pub fn not_taken() -> yantrik_harness::Answer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(Chunk::Failed(yantrik_harness::host::PHONE_NOT_TAKEN.into()));
+    rx
+}
+
 /// What the phone is told when a mind answers that no phone may ask.
 fn desk_only(name: &str) -> String {
     format!("{name} answers only at the desk. From your phone you talk to Yantrik Mind: make it the answering mind, or ask again when you are back.")

@@ -620,12 +620,17 @@ fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what
     for (app, action) in [("notes", "read_notes"), ("shell", "files_look"), ("email", "open_message"), ("weather", "anything"), ("shell", "start_app")] {
         assert!(!may(app, action, "safe"), "{app}.{action}");
     }
+    // In the middle of the turn: a switch turned off and an Unlink count for the very next call.
+    lock::set(&who, lock::WhileLocked::default());
+    assert!(asks(&turn).is_err(), "turned off");
+    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
+    assert!(asks(&turn).is_ok());
+    lock::forget(&who);
+    assert!(asks(&turn).is_err(), "unlinked");
+    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
     desk.go_on.send(()).unwrap();
     desk.heard(2);
-    let until = Instant::now() + Duration::from_secs(10);
-    while asks(&turn).is_ok() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // The hold is let go before the answer is sent.
     assert!(asks(&turn).is_err(), "the turn has ended, and with it what it opened");
 
     // No other token gets past the lock, the same mind's at the desk neither.
