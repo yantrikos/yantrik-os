@@ -33,7 +33,7 @@ class Voice(Rig):
         self.memory.text = json.dumps({"results": list(rows)})
         self.yos.says(dict({"follows": True, "voice_now": "whole_chat"}, **says))
         door = self.door(read=read, voice=mind_memory.desktop_voice(AGENT_TOKEN, yos=self.yos.path))
-        door.their_words = words
+        door.chat.begin(words)
         return door
 
 
@@ -57,7 +57,7 @@ class WhatIsKept(Voice):
         self.yos.set("fails")
         self.assertEqual(self.kept(read=True, voice_now="said"), sayable.UNSAID, "a desktop that does not answer")
         self.assertEqual(mind_memory.desktop_voice("", yos=self.yos.path)(), {}, "no token")
-        self.assertEqual(sayable.source(True, "x", "", sayable.nobody), sayable.UNSAID)
+        self.assertEqual(sayable.source(True, "x", sayable.Chat(), sayable.nobody), sayable.UNSAID)
 
     def test_their_own_words_may_be_said_even_in_a_chat_with_mail(self):
         words = "Remember that my sister Ana's birthday is on 4 March"
@@ -67,6 +67,50 @@ class WhatIsKept(Voice):
                      "It is so.", "", None, 7):
             self.assertEqual(self.kept(note, read=True, words=words), sayable.UNSAID, note)
         self.assertEqual(self.kept("Ana's birthday is on 4 March.", read=True, words=""), sayable.UNSAID, "words that are not known to be theirs")
+
+
+    def test_a_question_holds_the_words_of_the_answer_and_is_no_statement(self):
+        for words, note in (("Does the mail say the test result is positive or negative?", "The test result is positive."),
+                            ("does the letter say I was fired", "User was fired."), ("Is the surgery on 4 May or 5 May?", "The surgery is on 5 May."),
+                            ("I was not fired, whatever the letter says", "User was fired."), ("Ana never liked Tom", "Ana liked Tom.")):
+            self.assertEqual(self.kept(note, read=True, words=words), sayable.UNSAID, words)
+        self.assertEqual(self.kept("Ana never liked Tom.", read=True, words="Ana never liked Tom"), sayable.SAID)
+        self.assertEqual(self.kept("Rent.", read=True, words="Rent goes up. " * 30), sayable.UNSAID, "long enough to be pasted")
+
+    def test_a_statement_after_a_look_in_the_same_turn_is_not_taken_for_theirs_alone(self):
+        door = self.open(read=True, words="Remember that the rent goes up in May")
+        door.chat.read("email.read")
+        door.call("memory_remember", {"text": "The rent goes up in May."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.UNSAID)
+
+    def test_the_signs_of_a_letter_stay_with_it(self):
+        chat = sayable.Chat()
+        chat.begin("\u0930\u093e\u092e \u0915\u0940 \u0926\u0935\u093e")
+        self.assertTrue(sayable.in_their_words("\u0930\u093e\u092e \u0915\u0940 \u0926\u0935\u093e", chat))
+        self.assertFalse(sayable.in_their_words("\u0930\u093e\u092e \u0915\u093e \u0926\u0935\u093e", chat))
+
+    def test_what_is_kept_again_of_a_note_of_unknown_origin_stays_of_unknown_origin(self):
+        door = self.open([OLD], voice_now="said")
+        door.call("memory_recall", {"query": "x"})
+        door.chat.begin("save that again")          # turns later, when the desktop would speak again
+        door.call("memory_remember", {"text": "Noted some day."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.READ)
+        door.chat.begin("The dentist is on Monday")
+        door.call("memory_remember", {"text": "The dentist is on Monday."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.SAID, "their own statement is theirs all the same")
+
+    def test_a_read_of_mail_counts_though_its_mark_was_lost(self):
+        for name in ("email.search", "mail", "vault.get", "browser.go", "web_go", "web_read", sayable.WHOLE_CHAT):
+            door = self.open(read=True, voice_now="said")
+            door.chat.read(name)
+            door.chat.begin("and?")
+            door.call("memory_remember", {"text": "The rent goes up in May."})
+            self.assertEqual(self.memory.calls[-1][1]["source"], sayable.UNSAID, name)
+        for name in ("web_search", "web_fetch", "calendar.list", "notes.read_notes"):
+            door = self.open(read=True, voice_now="said")
+            door.chat.read(name)
+            door.call("memory_remember", {"text": "The rent goes up in May."})
+            self.assertEqual(self.memory.calls[-1][1]["source"], sayable.SAID, name)
 
 
 class WhatIsGiven(Voice):
@@ -92,6 +136,10 @@ class WhatIsGiven(Voice):
         for rows, wanted in (
                 ([scored(BOILER, 0.44), scored(OLD, 0.18), scored(KEPT, 0.3, "belief")], []),
                 ([scored(BOILER, 0.44), scored(OLD, 0.27)], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.9), scored(OLD, 0.41)], [sayable.THIS_ANSWER]),         # it fits clearly too: half of a question may be about it
+                ([scored(BOILER, 0.9), scored(KEPT, 0.69, "belief")], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.9), scored(OLD, float("nan"))], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.9), scored(OLD, 10 ** 400)], [sayable.THIS_ANSWER]),
                 ([scored(BOILER, 0.44), scored(KEPT, 0.5, "belief")], [sayable.THIS_ANSWER]),
                 ([scored(BOILER, 0.39), scored(OLD, 0.01)], [sayable.THIS_ANSWER]),        # nothing fits clearly: any line may be the one
                 ([scored(BOILER, 0.9), scored(OLD, None)], [sayable.THIS_ANSWER]),
@@ -105,6 +153,17 @@ class WhatIsGiven(Voice):
         self.assertEqual(len(shown.splitlines()), 10)
         self.assertNotIn("ypothesis", shown)
         self.assertEqual(self.open([musing]).call("memory_recall", {"query": "x"}), (mind_memory.NOTHING, False))
+        theirs = row("(hypothesis) The cat hides in the shed.", sayable.PLAIN)
+        self.assertIn("cat", self.open([theirs]).call("memory_recall", {"query": "x"})[0], "a note of the person's that begins so is a note")
+
+    def test_beliefs_are_for_this_answer_and_what_is_kept_after_them_is_of_unknown_origin(self):
+        for tool in ("memory_beliefs", "memory_explain"):
+            door = self.open(voice_now="said")
+            door.call(tool, {"query": "x"})
+            self.assertEqual(door.voice_marks, [sayable.THIS_ANSWER], tool)
+            door.chat.begin("keep that")
+            door.call("memory_remember", {"text": "The rent goes up in May."})
+            self.assertEqual(self.memory.calls[-1][1]["source"], sayable.READ)
 
     def test_one_from_a_chat_with_mail_is_for_the_whole_chat_whatever_stands_beside_it(self):
         self.assertEqual(self.recall([TEA, OLD, LETTER, BOILER]), [sayable.WHOLE_CHAT])
@@ -131,6 +190,40 @@ class WhatIsGiven(Voice):
         door = self.open([BOILER])
         door.call("memory_recall", {"query": "x"})
         self.assertTrue(door.read)
+
+
+class AcrossTurns(Voice):
+    def test_the_chat_is_remembered_by_the_tools_until_a_new_one(self):
+        doors = []
+
+        class Desktop:
+            def as_openai_tools(self):
+                return []
+
+            def call(self, name, arguments, timeout=None):
+                return "a mail", False
+
+        def make(credential, token):
+            doors.append(self.open(voice_now="said"))
+            return doors[-1]
+        tools = mind_memory.MindTools(Desktop(), make)
+
+        def turn(words):
+            tools.begin_turn("c", "t")
+            tools.heard(words, True)
+            tools.as_openai_tools()
+
+        turn("what did Priya write")
+        tools.call("os_act", {"app": "email", "action": "search"})
+        tools.end_turn()
+        turn("save that")
+        tools.call("memory_remember", {"text": "Priya is late."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.UNSAID)
+        tools.end_turn()
+        tools.new_chat()
+        turn("save that")
+        tools.call("memory_remember", {"text": "Priya is late."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.PLAIN)
 
 
 class WhoseWords(unittest.TestCase):

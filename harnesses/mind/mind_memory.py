@@ -260,7 +260,8 @@ MUSING = "(hypothesis)"
 
 def _words(row: Any) -> str:
     words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
-    return _shown(words) if isinstance(words, str) and not words.lstrip().lower().startswith(MUSING) else ""
+    musing = isinstance(words, str) and row.get("kind") == "belief" and words.lstrip().lower().startswith(MUSING)
+    return _shown(words) if isinstance(words, str) and not musing else ""
 
 
 def best_rows(text: str) -> Optional[List[Dict[str, Any]]]:
@@ -328,9 +329,9 @@ class MemoryDoor:
         # page, a mail, a file or what the desktop told it: then a remember is kept as made after reading.
         self.reads = reads
         self.read = read
-        # What the desktop says of this chat and its voice, and the person's own words of this turn (`sayable`).
+        # What the desktop says of this chat and its voice, and what the front knows of the chat (`sayable`).
         self._voice = voice
-        self.their_words = ""
+        self.chat = sayable.Chat()
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -419,7 +420,7 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            arguments["source"] = sayable.source(self.read, arguments.get("text"), self.their_words, self._voice)
+            arguments["source"] = sayable.source(self.read, arguments.get("text"), self.chat, self._voice)
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -442,12 +443,15 @@ class MemoryDoor:
             rows = None if failed else best_rows(text)
             quiet = sayable.mark(rows, _own_source)
             text = text if rows is None else as_lines(rows)
+        elif tool in ("beliefs", "explain"):
+            quiet = sayable.THIS_ANSWER     # what the engine made of many notes: of which, is not told
         # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
         # it saves, and a decision told to it would be filed as read (541, 23 December).
         plain = only_plain_notes(text)
         if quiet:
             if not self._mark(quiet):
                 return (WITHHELD, False)
+            self.chat.read(quiet)
             if quiet not in self.voice_marks:
                 self.voice_marks.append(quiet)
         self.read = self.read or (tool in READS and not plain)
@@ -604,8 +608,7 @@ class MindTools:
         self._token = ""
         self._conversation = MAIN_CHAT
         self._read = False
-        # The person's own words of this turn.
-        self._words = ""
+        self._chat = sayable.Chat()
         self._reads: List[str] = []
         self._more_reads = False
         self._lean = lean.Lean()
@@ -618,12 +621,13 @@ class MindTools:
     def new_chat(self) -> None:
         """The chat starts over: what was read in the last one is out of the model's sight."""
         self._read = False
+        self._chat = sayable.Chat()
         self._lean.new_chat()
 
     def heard(self, words: str, theirs: bool = False) -> None:
         """The message of this turn, for which descriptions this chat needs (`lean`). `theirs`: it is the person's own, typed or spoken, and a
         note made of nothing but its words is theirs too (`sayable`)."""
-        self._words = words if theirs else ""
+        self._chat.begin(words if theirs else "")
         self._lean.heard(words)
 
     def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -656,19 +660,23 @@ class MindTools:
 
     def record_given(self) -> None:
         """This turn is given the record of the chat, which may hold what was read: it counts as a turn that has read something."""
-        self._read = True
+        self._read = self._chat.unsure = True
 
     def mark_earlier(self, names: Any) -> bool:
         """The record of the chat holds a turn that read something private: mark this conversation as that one was, before anything is
         sent. False, and nothing taken as read, when any mark cannot be made."""
         door = self._make_door(self._credential, self._token)
+        names = list(names)
         if not all(door.mark(name) for name in names):
             return False
-        self._read = True
+        for name in names:
+            self._chat.read(name)
+        self._read = self._chat.unsure = True
         return True
 
     def _noted_read(self, name: str, arguments: Any) -> None:
         name = bridge_name(name, arguments)
+        self._chat.read(name)
         if name not in self._reads:
             if len(self._reads) < MOST_READ_NAMES:
                 self._reads.append(name)
@@ -682,7 +690,7 @@ class MindTools:
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
         self._read = self._read or read
-        self._words = ""
+        self._chat.begin()
         self._reads, self._more_reads = [], False
         self._groups_before = self._lean.opened()
         self._door = None
@@ -698,7 +706,7 @@ class MindTools:
         self._door = self._make_door(self._credential, self._token)
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
-        self._door.their_words = self._words
+        self._door.chat = self._chat
         return out + self._door.start()
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
