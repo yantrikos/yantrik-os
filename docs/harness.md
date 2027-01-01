@@ -41,11 +41,18 @@ optional to use: a harness that knows none of them works exactly as it always di
 A turn may carry `origin`, where the person asked it from (design/channels-2026-09-29.md):
 `{"channel": "lens"|"telegram"|"signal"|…, "remote": bool, "person", "carries": ["text","voice","photo"],
 "trust": "local"|"e2e"|"provider-readable"}`. Absent when the desktop does not say. Use it for register
-(terse on a phone) and for what to send back. While a turn is `remote`, the agent answering it is
-held on every door, whatever the mode, both bypasses included: reads run; anything up to `sensitive`
-asks the person (a `GRANT:` refusal, answered by a card the person may answer on the phone);
-nothing above runs; and it hands no work to another agent. Only a mind running as its own
-account is sent a remote turn; one running as the person is not, since nothing could hold it.
+(terse on a phone) and for what to send back. A turn that is `remote` has a token of its own kind, and
+every door holds a call with it to what an app declares a read, whatever the mode, both bypasses
+included; everything else is refused (`PHONE:`), with no card. It hands no work to another agent. Only
+a mind that runs as its own account and has no shell of its own is sent one (today Yantrik Mind, in a
+chat it has for the phone alone, #2211).
+
+What the channel's operator can read goes out only when all of it may. So at the end of a remote turn a
+harness tells what the turn read, with one event, `{"kind": "reads", "reads": [{"name", "app"?}]}`: the
+names the bridge marks reads with (`calendar.events_between`, `os_describe` with the `app` described).
+An empty list says that nothing was read. With no such event, with a name the desktop does not know
+as one that may be said, or with a code or a password in the text, the answer stays in the agent's pane
+and the phone is told so.
 
 ## Why the harness dials in
 
@@ -425,6 +432,7 @@ is *doing*, and the Agents view draws each tool call as a card:
 | `tool_end` | `call`, `ok`, `summary`, `exit_code?` | the card settles ✓ / ✗ |
 | `thinking` | `delta` | a folded "thinking" line |
 | `status` | `text` | the agent's state line |
+| `reads` | `reads`: `[{name, app?}]` | nothing; what a turn from a phone read (`origin`, above) |
 | `usage` | `model`, `input_tokens?`, `output_tokens?`, `cost_usd?` | the details panel; they add up |
 | `request` | `request_id`, `prompt`, `options?`, `recommended?` | the agent waits for you, asking `prompt`; `recommended` (an index into `options`) is marked on the card, never chosen for you |
 | `redact` | `request_id`, `needles: [{sha256, len}]` | nothing: the shell erases its copies of the words (below) |
