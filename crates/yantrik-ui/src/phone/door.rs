@@ -54,8 +54,8 @@ pub enum Page {
 /// Telegram, or a stand-in for it in the tests.
 pub trait Bots: Send + Sync {
     fn name(&self, key: &str) -> Result<String, ChatError>;
-    /// Hears every private chat, to find the one that sends the code.
-    fn linking(&self, key: &str) -> Box<dyn ChatProvider>;
+    /// Hears every private chat, to find the one that sends the code. Not what came up to message `after`.
+    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider>;
     /// Hears the linked chat and no other.
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider>;
 }
@@ -66,8 +66,8 @@ impl Bots for Telegram {
     fn name(&self, key: &str) -> Result<String, ChatError> {
         TelegramProvider::for_linking(key.into()).bot_name()
     }
-    fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
-        Box::new(TelegramProvider::for_linking(key.into()))
+    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider> {
+        Box::new(TelegramProvider::for_linking(key.into()).after(after))
     }
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
         Box::new(TelegramProvider::new(key.into(), link.chat.clone()).after(link.after))
@@ -86,6 +86,9 @@ pub struct Door {
     file: PathBuf,
     /// What the page shows, and a sentence about what just happened.
     shown: Mutex<(Page, String)>,
+    /// The last message heard for a code, and the bot it was sent to. Telegram gives the last ones again
+    /// to whoever asks next, and the wrong codes that ended one code would end the next one too.
+    heard: Mutex<(String, i64)>,
     /// Counts the presses: see the module's words.
     turn: AtomicU64,
     /// Held while a phone is linked or cut off, so that neither happens in the middle of the other.
@@ -113,7 +116,7 @@ fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Door {
     pub fn new(bots: Box<dyn Bots>, vault: Vault, start: StartChannels, file: PathBuf) -> Arc<Door> {
         let channels = Mutex::new(start(false));
-        Arc::new(Door { bots, vault, start, channels, file, shown: Mutex::default(), turn: AtomicU64::new(0), moving: Mutex::new(()), changed: OnceLock::new() })
+        Arc::new(Door { bots, vault, start, channels, file, shown: Mutex::default(), heard: Mutex::default(), turn: AtomicU64::new(0), moving: Mutex::new(()), changed: OnceLock::new() })
     }
 
     pub fn shown(&self) -> (Page, String) {
@@ -296,7 +299,8 @@ impl Door {
 
     /// Hear the bot's private chats until one sends the code, the code ends, or something else is pressed.
     fn wait_for(self: Arc<Self>, turn: u64, mut code: Code, key: &str, bot: String) {
-        let mut ears = self.bots.linking(key);
+        let after = Some(locked(&self.heard).clone()).filter(|(of, _)| *of == bot).map_or(0, |(_, last)| last);
+        let mut ears = self.bots.linking(key, after);
         while self.is_current(turn) {
             if code.burned() || code.expired(Instant::now()) {
                 return self.show(Page::Ready { bot }, if code.burned() { BURNED } else { EXPIRED });
@@ -310,6 +314,7 @@ impl Door {
             }
             for event in heard {
                 let InboundEvent::Message(message) = event else { continue };
+                *locked(&self.heard) = (bot.clone(), message.event_id.parse().unwrap_or(0));
                 if message.conversation.kind != ConversationKind::Direct || message.sender.is_bot {
                     continue;
                 }

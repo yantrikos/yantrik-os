@@ -8,7 +8,7 @@ use yantrik_chat::provider::{Outbound, ProviderCapabilities};
 const KEY: &str = "111:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr";
 const OTHER_KEY: &str = "222:AAbbCCddEEffGGhhIIjjKKllMMnnOOppQQr";
 
-/// What Telegram holds for each key: what was written to the bot and not fetched yet.
+/// What Telegram holds for each key: what was written to the bot, until somebody asks for what came after it.
 #[derive(Default)]
 struct Cloud {
     waiting: Mutex<HashMap<String, VecDeque<InboundEvent>>>,
@@ -24,6 +24,7 @@ struct Bot {
     key: String,
     /// The linked chat, or every one.
     only: Option<String>,
+    after: i64,
 }
 
 impl Bots for Fake {
@@ -35,11 +36,11 @@ impl Bots for Fake {
             _ => Err(ChatError::Auth("Unauthorized".into())),
         }
     }
-    fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None })
+    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider> {
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None, after })
     }
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()) })
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()), after: link.after })
     }
 }
 
@@ -73,8 +74,15 @@ impl ChatProvider for Bot {
     }
     fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
         std::thread::sleep(Duration::from_millis(5));
+        let number = |e: &InboundEvent| match e {
+            InboundEvent::Message(m) => m.event_id.parse::<i64>().unwrap(),
+            other => panic!("{other:?}"),
+        };
         let mut waiting = self.cloud.waiting.lock().unwrap();
-        let all: Vec<InboundEvent> = waiting.entry(self.key.clone()).or_default().drain(..).collect();
+        let held = waiting.entry(self.key.clone()).or_default();
+        held.retain(|e| number(e) > self.after);
+        let all: Vec<InboundEvent> = held.iter().cloned().collect();
+        self.after = all.last().map_or(self.after, number);
         Ok(all.into_iter().filter(|e| matches!((e, &self.only), (_, None)) || matches!(e, InboundEvent::Message(m) if Some(&m.sender.id) == self.only.as_ref())).collect())
     }
     fn send(&mut self, _: &ConversationRef, _: &OutboundMessage) -> Result<SendReceipt, ChatError> {
@@ -121,7 +129,9 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        Rig::again(Arc::new(tempfile::tempdir().unwrap()), Arc::default(), Arc::default())
+        let rig = Rig::again(Arc::new(tempfile::tempdir().unwrap()), Arc::default(), Arc::default());
+        rig.messages.store(1, Ordering::SeqCst);
+        rig
     }
 
     /// The desktop starts beside what an earlier one kept.
@@ -150,7 +160,7 @@ impl Rig {
             Box::new(start),
             dir.path().join("phone.json"),
         );
-        Rig { dir, cloud, safe, door, asked, messages: AtomicU64::new(1) }
+        Rig { dir, cloud, safe, door, asked, messages: AtomicU64::new(100) }
     }
 
     fn write(&self, key: &str, from: &str, text: &str) {
@@ -261,6 +271,7 @@ fn five_wrong_codes_burn_it_and_the_right_one_links_nobody_after() {
     rig.write(KEY, "42", &code);
     rig.settle();
     assert!(matches!(rig.page(), Page::Ready { .. }) && rig.asked(0).is_empty());
+    // Telegram still holds the five, and they are no tries at the next one.
     rig.door.new_code();
     rig.write(KEY, "42", &rig.code());
     rig.until("the new code is good", |p| matches!(p, Page::Linked { .. }));
