@@ -670,8 +670,10 @@ fn under_the_lock_a_recall_can_be_marked_and_the_clock_asked_and_nothing_else_of
     assert!(passes().is_empty(), "nobody is linked");
     lock::set(&who, lock::WhileLocked::default());
     assert_eq!(passes(), ["time_in"]);
+    assert!(!lock::recall_is_open(&agent, true) && lock::recall_is_open(&agent, false));
     lock::set(&who, lock::WhileLocked::default().with("memory", true).unwrap());
     assert_eq!(passes(), ["time_in", "taint_mark"]);
+    assert!(lock::recall_is_open(&agent, true));
     // The mark is kept for this very chat, and the Mind is answered so: then it may give the recall out.
     let kept = crate::control_taint_scope::mark_read(Some("memory_recall"), None).unwrap();
     assert_eq!((&kept["follows"], &kept["inherited"]["read"]), (&json!(false), &json!(["memory_recall"])));

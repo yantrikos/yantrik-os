@@ -368,7 +368,8 @@ pub fn validate(
     // Asked from the person's phone: what is ordinary is recalled, and nothing is kept, changed or
     // forgotten (#2211).
     if host.and_then(|host| host.origin_of(&held.agent)) == Some(yantrik_talk::Origin::Phone) {
-        grants = Grants { recall_ordinary: grants.recall_ordinary, ..Grants::default() };
+        let open = crate::phone::lock::recall_is_open(&held.agent, crate::picker::choose::locked());
+        grants = Grants { recall_ordinary: grants.recall_ordinary && open, ..Grants::default() };
     }
     if !grants.any() {
         return Ok(Value::Null);

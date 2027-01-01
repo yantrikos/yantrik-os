@@ -136,6 +136,12 @@ pub fn lets(action: &str) -> bool {
     })
 }
 
+/// Whether the memory server may answer a recall of `agent`, whose turn is a phone's. That server is asked
+/// by the Mind itself and answers under the lock too, so the switch is held here as well.
+pub fn recall_is_open(agent: &AgentId, locked: bool) -> bool {
+    !locked || asker_of(agent).is_some_and(|who| is_open(&who, "memory"))
+}
+
 /// A mark that passed the lock ([`lets`]) is the mark of a recall and no other.
 pub fn only_of_memory(locked: bool, read: &str) -> Result<(), String> {
     if locked && !is_memory(read) {
