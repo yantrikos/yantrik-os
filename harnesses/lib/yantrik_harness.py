@@ -1056,6 +1056,7 @@ class Harness:
     def __init__(self, id: str, name: str, handler: Handler, detail: Optional[str] = None,
                  tools: bool = False, memory: bool = False, address: Optional[str] = None,
                  handover_context: bool = False, marks_recall: bool = False,
+                 no_shell_of_its_own: bool = False,
                  needs_model: Optional[Callable[[], bool]] = None,
                  log: Optional[Callable[[str], None]] = None,
                  heartbeat_seconds: float = HEARTBEAT_SECONDS,
@@ -1070,6 +1071,9 @@ class Harness:
         self.memory = memory
         # The hand-over from another mind comes in the context, not in front of the person's words.
         self.handover_context = handover_context
+        # It acts with the desktop's tools and nothing else: no shell, no program runner, no file tool of
+        # its own. The desktop gives what was heard with no key pressed only to a mind that says so.
+        self.no_shell_of_its_own = no_shell_of_its_own
         # Says at each attach that every read of the person's memory is marked in the chat, so that the desktop may read answers aloud (#2111).
         self.marks_recall = marks_recall
         # Asked at each attach: has this mind no model yet? The first run then gives it the person's pick (`Announce::needs_model`).
@@ -1273,6 +1277,8 @@ class Harness:
             params["handover_context"] = True
         if self.marks_recall:
             params["marks_recall"] = True
+        if self.no_shell_of_its_own:
+            params["no_shell_of_its_own"] = True
         if self.needs_model is not None and self.needs_model():
             params["needs_model"] = True
         if self.id == "pi":

@@ -497,7 +497,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = FrontConfig()
     mind = handler(config, log=journal(lambda: config.secrets))
     harness = Harness(id="mind", name="Yantrik Mind", handler=mind,
-                      detail=DETAIL, tools=True, memory=True, marks_recall=True, handover_context=True, needs_model=config.has_none)
+                      detail=DETAIL, tools=True, memory=True, marks_recall=True, handover_context=True, needs_model=config.has_none,
+                      no_shell_of_its_own=True)
     print("Yantrik Mind front: attaching as mind", file=sys.stderr)
     try:
         harness.run()
