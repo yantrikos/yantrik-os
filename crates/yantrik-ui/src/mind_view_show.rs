@@ -15,7 +15,7 @@
 //! the one given back to. If that window closed or was minimised meanwhile, or cannot be brought
 //! forward, the keyboard goes to the shell's own window instead. A start that lands in the corner
 //! ([`Landing::Corner`]) is never minimised by anything here: only [`Landing::Aside`] (the person
-//! closed the last one) sets it aside. Only the person's press on the bar's chip focuses it
+//! closed the last one or chat needs the space) sets it aside. Only the person's press on the bar's chip focuses it
 //! ([`bring_forward`]).
 //!
 //! Window rules run once, at map, when the nested compositor's window may not have its final size,
@@ -71,6 +71,14 @@ const RAISE_KEYS: [&str; 5] = ["keyboard", "type", "r", "modifiers", "SUPER,ALT"
 /// Whether the person closed Mind View's window since the shell started and has not asked for it
 /// back. Not set by the shell stopping Mind View, nor by its dying.
 static AWAY: AtomicBool = AtomicBool::new(false);
+
+// The shell owns the right edge while the chat panel is open. Its inset is
+// published on the UI thread, but the nested window maps on a worker.
+static CHAT_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn chat_visible(visible: bool) {
+    CHAT_VISIBLE.store(visible, Ordering::Relaxed);
+}
 
 /// Placements started and not yet finished: a press that started Mind View waits for them, so the
 /// request it made is still standing when the map is acted on.
@@ -179,6 +187,7 @@ fn decide(landing: Landing, asked_for: bool, held: Option<&str>, holder_now: imp
 /// The compositor, as far as placing Mind View asks of it. A trait so the decision and the order
 /// of the calls run in tests without one.
 trait Compositor {
+    fn chat_visible(&self) -> bool { false }
     /// The window holding the keyboard now (`windows::focus_to_restore`).
     fn focused(&self) -> Option<String>;
     fn mind_view_mapped(&self) -> bool;
@@ -223,6 +232,9 @@ fn found(spec: &[&str]) -> Option<bool> {
 }
 
 impl Compositor for Wlrctl {
+    fn chat_visible(&self) -> bool {
+        CHAT_VISIBLE.load(Ordering::Relaxed)
+    }
     fn focused(&self) -> Option<String> {
         crate::windows::focus_to_restore()
     }
@@ -333,9 +345,14 @@ fn place(c: &dyn Compositor, landing: Landing, wait: Duration, poll: Duration, a
             std::thread::sleep(settle);
             let placed = c.place_window();
             let asked = asked_for.swap(false, Ordering::Relaxed);
+            // Sample after the map. The chat may have opened during startup.
+            // Leave AWAY alone so closing chat does not count as closing Mind View.
+            let chat = c.chat_visible() && landing == Landing::Corner;
+            let landing = if chat { Landing::Aside } else { landing };
             let action = decide(landing, asked, held.as_deref(), |t| c.holder(t));
             let reason = match &action {
                 Action::Keep => "the person asked for it with the chip",
+                Action::SetAside if chat => "chat is open",
                 Action::SetAside => "the person closed the last one",
                 Action::HandBack(_) => "the keyboard's last holder is open",
                 Action::ToShell(why) => *why,
@@ -345,7 +362,7 @@ fn place(c: &dyn Compositor, landing: Landing, wait: Duration, poll: Duration, a
             match action {
                 Action::Keep => {}
                 Action::SetAside => {
-                    if !c.minimise_mind_view("landing: the person closed the last one") {
+                    if !c.minimise_mind_view(if chat { "landing: chat is open" } else { "landing: the person closed the last one" }) {
                         tracing::warn!("Mind View appeared but could not be set aside; it may be over the person's work");
                     }
                 }
