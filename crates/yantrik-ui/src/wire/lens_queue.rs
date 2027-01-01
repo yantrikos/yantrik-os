@@ -1,14 +1,14 @@
 //! What the Lens's composer does while a mind is busy, said before the person presses Enter.
 //!
-//! The box used to take any message, answer it with "Hermes Agent is working on â€¦ /stop stops it"
+//! The box used to take any message, answer it with "Hermes Agent is working on … /stop stops it"
 //! from the desktop, and then hold it with the mind until the turn ended, with nothing on screen
 //! saying so. Now it has three modes, and its placeholder names the one it is in:
 //!
-//! - **idle**: "Message Hermes Agentâ€¦"; Enter sends.
-//! - **queue** (the mind is working and asks nothing): "Queue a message for Hermes Agentâ€¦". Enter
+//! - **idle**: "Message Hermes Agent…"; Enter sends.
+//! - **queue** (the mind is working and asks nothing): "Queue a message for Hermes Agent…". Enter
 //!   puts the message in the conversation at once as a queued bubble ("Sends when Hermes Agent
-//!   finishes", with Ã— to take it back), and it is sent as an ordinary turn when the turn ends.
-//! - **answer** (the mind's run waits on a question): "Answer Hermes Agent's questionâ€¦", with the
+//!   finishes", with × to take it back), and it is sent as an ordinary turn when the turn ends.
+//! - **answer** (the mind's run waits on a question): "Answer Hermes Agent's question…", with the
 //!   question above the box. Enter answers it, through the same one path as typing in its card.
 //!
 //! Commands (`/stop` and the rest) are never queued or taken as an answer: they go straight on.
@@ -205,7 +205,7 @@ pub enum Enter {
 }
 
 /// While the answering mind's model changes: whether this waits for the end of it. What would be sent or queued does; a typed stop, an
-/// answer to an open question and a command (`/â€¦`) do not.
+/// answer to an open question and a command (`/…`) do not.
 pub fn waits_for_the_change(entered: &Enter, to_a_mind: bool, text: &str) -> bool {
     to_a_mind && matches!(entered, Enter::Send | Enter::Queue) && !text.trim_start().starts_with('/')
 }
@@ -340,7 +340,7 @@ impl Queue {
     }
 }
 
-// â”€â”€ The Lens's queue, on the UI thread â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── The Lens's queue, on the UI thread ──────────────────────────────────────────────────────
 
 /// A queued message's bubble: the person's words, drawn as waiting until they are sent.
 pub const QUEUED_ROLE: &str = "queued";
@@ -427,7 +427,7 @@ pub fn pending() -> bool {
     QUEUE.with(|q| q.borrow().held().is_some())
 }
 
-/// The Ã— belongs only to this bubble in this conversation.
+/// The × belongs only to this bubble in this conversation.
 pub fn cancel_row(ui: &App, row: usize) {
     let held = QUEUE.with(|q| q.borrow_mut().cancel_row(row, crate::streaming::transcript()));
     withdraw(ui, held);
@@ -491,6 +491,48 @@ pub fn due(ui: &App) -> Option<Queued> {
     with_model(ui, |model| set_role(model, held.row, "user", None));
     publish(ui);
     Some(held)
+}
+
+/// Dispatch opens its reply synchronously. Give that reply the space just below
+/// the message that left the queue, and let the other messages follow it.
+pub fn send_before_waiting(ui: &App, send: impl FnOnce()) {
+    let messages = ui.get_messages();
+    match messages.as_any().downcast_ref::<VecModel<MessageData>>() {
+        Some(model) => reply_before_waiting(model, send),
+        None => send(),
+    }
+}
+
+fn reply_before_waiting(model: &VecModel<MessageData>, send: impl FnOnce()) {
+    let transcript = crate::streaming::transcript();
+    let mut waiting: std::collections::BTreeMap<_, _> = QUEUE.with(|q| {
+        q.borrow().held.iter().filter(|h| h.transcript == transcript).filter_map(|h| {
+            let bubble = model.row_data(h.row)?;
+            (bubble.role == QUEUED_ROLE).then_some((h.row, bubble))
+        }).collect()
+    });
+    // Only remove from the end. A reply that is still streaming owns its row.
+    for &row in waiting.keys().rev() {
+        if row + 1 == model.row_count() {
+            model.remove(row);
+        } else {
+            set_role(model, row, WITHDRAWN_ROLE, None);
+        }
+    }
+    // No queue borrow across dispatch. A new chat must never inherit the old bubbles.
+    send();
+    if transcript != crate::streaming::transcript() {
+        return;
+    }
+    QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
+        for entry in q.held.iter_mut().filter(|h| h.transcript == transcript) {
+            if let Some(bubble) = waiting.remove(&entry.row) {
+                entry.row = model.row_count();
+                model.push(bubble);
+            }
+        }
+    });
 }
 
 fn publish(ui: &App) {
@@ -560,6 +602,39 @@ mod tests {
         assert_eq!(idle.enter_with_waiting("stop", true), Enter::Stop);
         assert_eq!(idle.enter_with_waiting("/stop", true), Enter::Send);
         assert!(matches!(hermes(true, true).enter_with_waiting("yes", true), Enter::Answer(_)));
+    }
+
+    #[test]
+    fn replies_stay_under_their_own_messages_and_cancel_follows_a_moved_row() {
+        let agent = AgentId::new("mind", AgentId::MAIN);
+        let model = VecModel::default();
+        let push = |role: &str, text: &str| {
+            model.push(MessageData { role: role.into(), content: text.into(), ..Default::default() });
+            model.row_count() - 1
+        };
+        let contents = || model.iter().map(|m| m.content.to_string()).collect::<Vec<_>>();
+        let transcript = crate::streaming::transcript();
+        push("user", "one");
+        let running = push("assistant", "reply 1");
+        for text in ["two", "three", "four"] {
+            QUEUE.with(|q| q.borrow_mut().hold(text, &agent, "Mind", transcript, true, || push(QUEUED_ROLE, text)));
+        }
+        let send = |answer: &str| {
+            let held = QUEUE.with(|q| q.borrow_mut().due(|_| false, transcript)).unwrap();
+            set_role(&model, held.row, "user", None);
+            let reply = || { push("assistant", answer); };
+            reply_before_waiting(&model, reply);
+        };
+        send("reply 2");
+        assert_eq!(contents(), ["one", "reply 1", "two", "reply 2", "three", "four"]);
+        assert_eq!(model.row_data(running).unwrap().content, "reply 1");
+        let cancelled = QUEUE.with(|q| q.borrow_mut().cancel_row(5, transcript)).unwrap();
+        assert_eq!(cancelled.text, "four");
+        model.remove(cancelled.row);
+        send("reply 3");
+        assert_eq!(contents(), ["one", "reply 1", "two", "reply 2", "three", "reply 3"]);
+        assert!(!pending());
+        println!("{:?}", contents());
     }
 
     #[test]
