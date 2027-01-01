@@ -541,7 +541,7 @@ FILES_DOOR = ("Use os_act on `shell` for files: files_look path (dates, sizes an
 
 # The few things people ask most, said once: the same sentence as `EVERYDAY_LINE` in the harness library (#1882).
 EVERYDAY_DOOR = ("Everyday acts, with os_act, no describe first. `shell`: open_app name=notes (opens it in "
-               "front; do not show or launch it again), set_volume/set_brightness level, time_in place (a city's clock; don't reckon it), "
+               "front; do not show or launch it again), set_volume/set_brightness level, time_in place (don't reckon), "
                "files_new_folder/files_new_file name, files_find words, then `editor`: open path (text). "
                "`notes`: new_note title, text. `calendar`: "
                "add_event title, date, time (reminder_minutes 0: at that time). The desktop changes between messages: read a value again "
