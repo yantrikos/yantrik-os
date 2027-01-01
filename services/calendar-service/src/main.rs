@@ -1366,6 +1366,8 @@ mod tests {
     fn stand_in_reach_file() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
+            // The shell says of each how it was asked, too (#2112): by somebody who typed.
+            reach::read_origin_with(|token| matches!(token, "tok-owner" | "tok-stranger").then_some(reach::Origin::Pressed));
             reach::read_reach_with(|token| match token {
                 "tok-owner" => Some(reach::Reach {
                     agent: "pi:c-owner".into(),
