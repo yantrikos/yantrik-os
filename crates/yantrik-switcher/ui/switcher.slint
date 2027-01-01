@@ -14,7 +14,7 @@
 // Deeper cards are darkened by a navy veil, which is a plain blend, not a layer.
 import { Theme } from "theme.slint";
 import { AppTile } from "app_tile.slint";
-import { YKeyHint } from "y_keycap.slint";
+import { YKeycap, YKeyHint } from "y_keycap.slint";
 export { AppInitial } from "app_tile.slint";
 
 // A part of a card that shows (model.rs `uncovered`), in the card's coordinates.
@@ -74,8 +74,8 @@ export component SwitcherView inherits Window {
     // The rail's curve, shoulders and quarter-hour ticks, baked once into a transparent strip
     // (model.rs `bake_rail`) and blitted: its top and size in output pixels.
     in property <image> rail;
-    in property <length> rail-y: 700px;
-    in property <length> rail-h: 60px;
+    in property <length> rail-y: 706px;
+    in property <length> rail-h: 76px;
     // The design frame (1280×800) to the output: across, down, and for sizes the smaller of the two.
     in property <float> sx: 1.0;
     in property <float> sy: 1.0;
@@ -86,6 +86,8 @@ export component SwitcherView inherits Window {
     in property <length> marker-x: 0px;
     in property <length> marker-y: 0px;
     in property <string> marker-label;
+    in property <int> position;
+    in property <int> total;
     in property <string> open-label;
     in property <string> caption-title;
     in property <string> caption-where;
@@ -102,6 +104,33 @@ export component SwitcherView inherits Window {
     // paints a Window's gradient background as one flat colour.)
     Rectangle {
         background: @linear-gradient(180deg, Theme.bg-surface 0%, Theme.bg-deep 100%);
+    }
+
+    // Count the entire session, even when only the first five pictures fit.
+    HorizontalLayout {
+        x: 80px * root.sx;
+        y: 24px * root.sy;
+        width: 1120px * root.sx;
+        height: 28px * root.scale;
+        spacing: Theme.sp-5 * root.scale;
+        Text {
+            text: "Windows";
+            color: Theme.text-primary;
+            font-size: Theme.fs-display * root.scale;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.position + " / " + root.total;
+            color: Theme.accent;
+            font-size: Theme.fs-headline * root.scale;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        YKeyHint { key: "Tab"; does: "Next"; scale: root.scale; }
+        YKeyHint { key: "Shift Tab"; does: "Previous"; scale: root.scale; }
+        YKeyHint { key: "A–Z"; does: "Find"; scale: root.scale; }
+        YKeyHint { key: "Esc"; does: "Cancel"; scale: root.scale; }
     }
 
     // Deepest card first, so the selected one is drawn last, on top.
@@ -174,14 +203,14 @@ export component SwitcherView inherits Window {
                 Text {
                     text: card.name;
                     color: Theme.text-secondary;
-                    font-size: 14px * root.scale * card.w / (640px * root.scale);
+                    font-size: Theme.fs-body * root.scale * card.w / (640px * root.scale);
                     horizontal-alignment: center;
                     overflow: elide;
                 }
                 if card.note != "": Text {
                     text: card.note;
                     color: Theme.text-dim;
-                    font-size: 12px * root.scale * card.w / (640px * root.scale);
+                    font-size: Theme.fs-micro * root.scale * card.w / (640px * root.scale);
                     horizontal-alignment: center;
                 }
             }
@@ -261,9 +290,7 @@ export component SwitcherView inherits Window {
     }
 
     // The caption, under the front card's bottom-left corner (the card and it share a left edge):
-    // the app's tile, its name and when it was last active, and on the right the buttons. The
-    // overlay takes no pointer (labwc owns it), so the buttons say what Tab, Shift+Tab and Alt's
-    // release do; they are not hit-tested (a follow-up that needs labwc).
+    // labwc owns the pointer, so show the release gesture instead of clickable controls.
     Rectangle {
         x: 80px * root.sx;
         y: 636px * root.sy;
@@ -298,36 +325,25 @@ export component SwitcherView inherits Window {
         font-size: Theme.fs-body * root.scale;
         overflow: elide;
     }
-    for glyph[i] in ["‹", "›"]: Rectangle {
-        x: (936px + 48px * i) * root.sx;
-        y: 640px * root.sy;
-        width: 40px * root.scale;
-        height: 40px * root.scale;
-        border-radius: 10px * root.scale;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.border-strong;
+    HorizontalLayout {
+        x: 850px * root.sx;
+        y: 644px * root.sy;
+        width: 350px * root.sx;
+        height: 24px * root.scale;
+        spacing: Theme.sp-2 * root.scale;
+        alignment: end;
         Text {
-            text: glyph;
-            color: Theme.text-primary;
-            font-size: Theme.fs-display * root.scale;
-            horizontal-alignment: center;
+            text: "Release";
+            color: Theme.text-secondary;
+            font-size: Theme.fs-body * root.scale;
             vertical-alignment: center;
         }
-    }
-    Rectangle {
-        x: 1032px * root.sx;
-        y: 640px * root.sy;
-        width: 168px * root.scale;
-        height: 40px * root.scale;
-        border-radius: 10px * root.scale;
-        background: Theme.accent;
+        YKeycap { key: "Alt"; scale: root.scale; }
         Text {
             text: root.open-label;
-            color: Theme.bg-deep;
+            color: Theme.accent;
             font-size: Theme.fs-headline * root.scale;
             font-weight: 600;
-            horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -335,8 +351,8 @@ export component SwitcherView inherits Window {
 
     if root.typed != "": Rectangle {
         x: 80px * root.sx;
-        y: 64px * root.sy;
-        width: jump.preferred-width + 32px * root.scale;
+        y: 80px * root.sy;
+        width: min(260px * root.sx, jump.preferred-width + 32px * root.scale);
         height: 40px * root.scale;
         border-radius: 8px * root.scale;
         background: Theme.keycap-fill;
@@ -348,22 +364,9 @@ export component SwitcherView inherits Window {
             vertical-alignment: center;
             text: "Jump to  " + root.typed;
             color: Theme.text-primary;
-            font-size: 16px * root.scale;
+            width: parent.width - 32px * root.scale;
+            overflow: elide;
+            font-size: Theme.fs-reading * root.scale;
         }
-    }
-
-    // What the keys do. Arrows and Escape are labwc's, as they always were.
-    HorizontalLayout {
-        x: 0;
-        y: 772px * root.sy;
-        width: root.width;
-        height: 24px * root.scale;
-        alignment: center;
-        spacing: 24px * root.scale;
-        YKeyHint { key: "Tab"; does: "Next"; scale: root.scale; }
-        YKeyHint { key: "Shift Tab"; does: "Previous"; scale: root.scale; }
-        YKeyHint { key: "Alt"; does: "Release to open"; scale: root.scale; }
-        YKeyHint { key: "A–Z"; does: "Find"; scale: root.scale; }
-        YKeyHint { key: "Esc"; does: "Cancel"; scale: root.scale; }
     }
 }

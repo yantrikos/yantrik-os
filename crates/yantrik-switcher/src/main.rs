@@ -429,7 +429,7 @@ fn warm_up(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView) {
     view.set_marker_x(640.0);
     view.set_marker_y(716.0);
     view.set_marker_label("12:00".into());
-    view.set_open_label("Open Notes".into());
+    view.set_open_label("to open Notes".into());
     view.set_caption_icon("terminal".into());
     view.set_caption_alpha(0.5);
     view.set_caption_title("Warming up".into());
@@ -802,6 +802,8 @@ fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, rai
     // Slint's `length` is logical pixels as f32; the output is drawn at scale 1.
     let px = |v: f32| v;
     let sel = s.selected_index();
+    view.set_position((sel + 1) as i32);
+    view.set_total(s.windows.len() as i32);
     let at_rest = !gliding && !s.animating;
 
     // Cards, deepest first so the front one is painted last; a card leaving past the front

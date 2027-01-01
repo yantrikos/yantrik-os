@@ -32,10 +32,12 @@ fn tab_moves_the_accent_dot_without_rebaking_the_strip() {
         on[0].x
     };
     fill(&view, &mut s, w, h, false, &mut rails);
+    assert_eq!((view.get_position(), view.get_total()), (1, 4));
     assert_eq!(on_dot(&view), s.rail_x(0).unwrap() * (w as f32 / DESIGN.0));
     for want in [1usize, 2, 3, 0] {
         s.select(s.windows[want].id);
         fill(&view, &mut s, w, h, false, &mut rails);
+        assert_eq!(view.get_position(), (want + 1) as i32);
         assert_eq!(on_dot(&view), s.rail_x(want).unwrap() * (w as f32 / DESIGN.0), "dot follows the selection to window {want}");
     }
     assert_eq!(rails.bakes, 1, "Tab does not bake the full-size strip again");
@@ -45,4 +47,15 @@ fn tab_moves_the_accent_dot_without_rebaking_the_strip() {
     fill(&view, &mut s, w / GLIDE_SCALE, h / GLIDE_SCALE, true, &mut rails);
     fill(&view, &mut s, w, h, false, &mut rails);
     assert_eq!(rails.bakes, 2, "one strip per size");
+
+    // A sixth window counts even with no history and only five slots.
+    s.windows.extend([win(5, 2 * 60_000), win(6, 0)]);
+    s.selected = Some(6);
+    s.place_springs();
+    s.caption_was = None;
+    fill(&view, &mut s, w, h, false, &mut rails);
+    assert_eq!((view.get_position(), view.get_total()), (6, 6));
+    assert!(!view.get_marker_on());
+    assert_eq!(view.get_dots().row_count(), 5);
+    assert_eq!(rails.bakes, 2);
 }
