@@ -33,14 +33,11 @@ fn command(c: Command<'_>) -> String {
         }
         Command::Wipe(d) => format!("wipe {}", stream(d)),
         Command::GiveWords {
-            origin: Origin::Pressed,
-            ..
-        } => panic!("a continuation was promoted to a press"),
-        Command::GiveWords {
             from,
             text,
             origin: Origin::Heard,
         } => format!("give {} {text}", stream(from)),
+        Command::GiveWords { .. } => panic!("a continuation was given another origin than heard"),
     }
 }
 

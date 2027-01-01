@@ -35,11 +35,16 @@ pub enum Mode {
 
 /// The shell alone witnesses a deliberate microphone press or typed submission.
 /// Missing provenance, including on a restored request, counts as heard.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Written from the loosest to the strictest: `inherit` keeps the later one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Origin {
     Pressed,
+    /// A program, a recipe or the desktop itself: no press, and no voice.
+    Program,
     #[default]
     Heard,
+    /// Asked from the person's phone: a mind may only read for it.
+    Phone,
 }
 
 /// Classify by the verified operation at dispatch. An unknown operation cannot
@@ -59,16 +64,30 @@ impl Origin {
     /// Combine the parent and the local mark at every helper or later step.
     #[must_use]
     pub fn inherit(self, local: Self) -> Self {
-        match (self, local) {
-            (Self::Pressed, Self::Pressed) => Self::Pressed,
-            _ => Self::Heard,
+        self.max(local)
+    }
+
+    /// The word one process tells another.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pressed => "pressed",
+            Self::Program => "program",
+            Self::Heard => "heard",
+            Self::Phone => "phone",
         }
+    }
+
+    /// `None` for a word this desktop does not know. The caller takes the default.
+    pub fn parse(word: &str) -> Option<Self> {
+        [Self::Pressed, Self::Program, Self::Heard, Self::Phone]
+            .into_iter()
+            .find(|o| o.as_str() == word)
     }
 
     /// An additional physical, single-use approval, even in Bypass. A false
     /// result never grants authority or replaces the ordinary mode checks.
     pub fn requires_press(self, effect: Effect) -> bool {
-        self == Self::Heard && !matches!(effect, Effect::Read | Effect::Show | Effect::Answer)
+        self >= Self::Heard && !matches!(effect, Effect::Read | Effect::Show | Effect::Answer)
     }
 }
 

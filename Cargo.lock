@@ -11680,6 +11680,7 @@ dependencies = [
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-shown-address",
+ "yantrik-talk",
 ]
 
 [[package]]
@@ -11772,6 +11773,7 @@ dependencies = [
  "tokio",
  "tracing",
  "yantrik-ipc-contracts",
+ "yantrik-talk",
 ]
 
 [[package]]

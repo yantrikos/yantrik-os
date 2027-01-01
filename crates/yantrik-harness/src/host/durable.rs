@@ -17,8 +17,11 @@ pub(super) struct Pending {
     tx: Option<Sender<Chunk>>,
     rejoined: Option<String>,
     // Reuse the proposed identity if polls race or a claim rolls back.
-    // Otherwise each retry publishes a new role binding before delivery.
+    // Otherwise each retry publishes a new role binding before delivery. Also the new
+    // token of a turn that was asked in another way than the last.
     recovery_token: std::sync::OnceLock<String>,
+    // How it was asked. In memory only: after a restart nobody can say, so it counts as heard.
+    asked: Origin,
     waiting: Option<(&'static str, String)>,
 }
 
@@ -28,7 +31,12 @@ pub struct Target {
     pub pid: Option<u32>,
     pub uid: Option<u32>,
     pub session: String,
+    /// The token the agent has now.
     pub token: String,
+    /// The ones it had before, which still name it.
+    pub earlier: Vec<String>,
+    /// The token this turn will carry instead, when it was asked in another way than the last.
+    pub(super) fresh: Option<String>,
     /// A proposed fresh token for a conversation missing after restart.
     pub restoring: bool,
 }
@@ -128,7 +136,7 @@ fn recover(store: &RunStore) -> Result<(Queue, u64), RunError> {
         for row in page {
             after = row.run_id;
             let agent = AgentId::new(&row.harness, &row.conversation);
-            queue.insert(after, Pending { retry: None, rejoined: None, agent, tx: None, recovery_token: Default::default(), waiting: None });
+            queue.insert(after, Pending { retry: None, rejoined: None, agent, tx: None, recovery_token: Default::default(), asked: Origin::default(), waiting: None });
         }
     }
     Ok((queue, store.next_run_id()?))
@@ -141,23 +149,26 @@ impl Host {
 
     /// Submit through the trusted owner. A caller retrying a staged request can
     /// supply the same verified submission here, without staging the input twice.
+    /// A replay brings no word of how it was asked, so it counts as heard.
     pub fn accept_turn(
         &self,
         agent: &AgentId,
         stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
     ) -> Result<Admission, String> {
-        self.admit(agent, None, false, stage)
+        self.admit(agent, None, false, Origin::default(), stage)
     }
 
     /// A fresh send has a listener even when we had to confirm its commit by
     /// reading the key. Replays through accept_turn still only return IDs.
+    /// `asked`: how the turn was asked ([`Turn::witness`]), for its token.
     pub fn send_staged(
         &self,
         agent: &AgentId,
         parent: Option<&Parent>,
+        asked: Origin,
         stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
     ) -> Result<Answer, String> {
-        match self.admit(agent, parent, true, stage)? {
+        match self.admit(agent, parent, true, asked, stage)? {
             Admission::New { answer, .. } => Ok(answer),
             Admission::Existing { run_id, .. } => {
                 let (tx, rx) = mpsc::channel();
@@ -172,6 +183,7 @@ impl Host {
         agent: &AgentId,
         parent: Option<&Parent>,
         listen: bool,
+        asked: Origin,
         stage: impl FnOnce(&Target, &dyn Inputs) -> Result<Submission, AcceptError>,
     ) -> Result<Admission, String> {
         if let Some(why) = self.paused() {
@@ -189,6 +201,7 @@ impl Host {
             if !h.announced.takes_turns {
                 return Err("This harness takes its turns in its terminal.".into());
             }
+            h.may_take(asked)?;
             if agent.conversation() == AgentId::MAIN && !h.agents.contains_key(AgentId::MAIN) {
                 h.agents.insert(AgentId::MAIN.into(), Agent::new(mint_token()?));
             }
@@ -251,7 +264,7 @@ impl Host {
         let live = h.agents.get_mut(agent.conversation()).expect("binding rechecked");
         live.turns = live.turns.saturating_add(1);
         let wake = h.wake.clone();
-        state.pending.insert(run_id, Pending { retry: None, rejoined: None, agent: agent.clone(), tx, recovery_token: Default::default(), waiting: None });
+        state.pending.insert(run_id, Pending { retry: None, rejoined: None, agent: agent.clone(), tx, recovery_token: Default::default(), asked, waiting: None });
         state.next_turn = state.next_turn.max(run_id + 1);
         wake.notify();
         Ok(reply)
@@ -266,7 +279,7 @@ impl Host {
         if self.inputs.is_none() {
             return self.legacy_send(agent, turn);
         }
-        self.send_staged(agent, None, |target, inputs| {
+        self.send_staged(agent, None, turn.witness(), |target, inputs| {
             if !held(&target.token) {
                 return Err(AcceptError::Invalid("the agent changed before the turn was sent"));
             }
@@ -382,13 +395,18 @@ impl Host {
                 let mut target = Target::snapshot(p.agent.clone(), h, live)?;
                 if target.restoring {
                     target.token = p.recovery_token.get_or_init(|| target.token.clone()).clone();
+                } else if live.is_some_and(|a| a.keys.wants_another(p.asked)) {
+                    if p.recovery_token.get().is_none() {
+                        let _ = p.recovery_token.set(mint_token()?);
+                    }
+                    target.fresh = p.recovery_token.get().cloned();
                 }
                 candidates.push((id, target, occupied));
             }
             candidates
         };
         let mut deferred = HashSet::new();
-        for (run_id, target, occupied) in candidates {
+        for (run_id, mut target, occupied) in candidates {
             if deferred.contains(&target.agent) {
                 continue;
             }
@@ -427,6 +445,18 @@ impl Host {
                     Resolution::Withdrawn => Err("This saved input is no longer available."),
                 }
             };
+            if let (Ok(input), Some(fresh)) = (&input, target.fresh.take()) {
+                if !answered_by_the_harness(&input.text) {
+                    let tokens: Vec<String> = std::iter::once(&target.token).chain(&target.earlier).cloned().collect();
+                    // What the shell holds the agent to must be on the new token before it is given.
+                    if self.tell_rekeyed(&target.agent, &fresh, &tokens).is_err() {
+                        tracing::warn!(agent = %target.agent, run = run_id, "a turn waits: its new token could not be held");
+                        deferred.insert(target.agent);
+                        continue;
+                    }
+                    target.fresh = Some(fresh);
+                }
+            }
             return Ok(Some(Prepared { run_id, target, input, deadline }));
         }
         Ok(None)
@@ -443,9 +473,11 @@ impl Host {
         carries_memory: Option<bool>,
     ) -> Result<Option<Delivery<'a>>, String> {
         let capacity = counted_live(&state.attached) < protocol::MAX_LIVE_AGENTS;
+        let session = params["session"].as_str().unwrap_or_default();
+        let key = state.attached.iter().find(|(_, h)| same_secret(&h.session, session)).map(|(key, _)| key.clone()).unwrap_or_default();
         let h = Self::touch(&mut state.attached, params, peer, &*self.descends)?;
         if self.inputs.is_none() {
-            let (waiting, memory) = self.take_legacy(h, carries_memory)?;
+            let (waiting, memory) = self.take_legacy(&key, h, carries_memory)?;
             return Ok(Some((h, waiting, memory, None)));
         }
         let Some(Prepared { run_id, target, input, deadline }) = prepared else {
@@ -487,6 +519,7 @@ impl Host {
         if h.leased && !h.offer_or_claim(run_id, params, peer, (self.boot_clock)())? {
             return Ok(Some((h, None, String::new(), None)));
         }
+        let text = input.text;
         let mut restored = Agent::new(target.token.clone());
         let live = h.agents.get_mut(conversation).unwrap_or(&mut restored);
         let memory = match (&self.memory, carries_memory) {
@@ -520,6 +553,7 @@ impl Host {
         }
         self.runs.retired();
         let pending = state.pending.remove(&run_id).expect("present through claim");
+        let (agent_token, rekeyed) = h.hand_turn(conversation, &text, pending.asked, target.fresh.clone()).expect("the agent is there");
         if pending.retry.is_some() {
             if let Some(tx) = &pending.tx {
                 let _ = tx.send(Chunk::ReplyRestarted);
@@ -530,25 +564,27 @@ impl Host {
         }
         let tx = pending.tx.unwrap_or_else(|| {
             let (tx, answer) = mpsc::channel();
-            state.resumed.push(Resumed { agent: pending.agent, prompt: input.text.clone(), answer });
+            state.resumed.push(Resumed { agent: pending.agent, prompt: text.clone(), answer });
             tx
         });
         let assignment = Assignment {
             turn_id: run_id,
-            text: input.text,
+            text,
             context: input.context,
             conversation: conversation.to_owned(),
-            agent_token: target.token,
+            agent_token,
+            rekeyed,
             memory_credential: String::new(),
             memory_url: String::new(),
             origin: input.origin,
             options: input.options.filter(|o| !o.is_empty()),
         };
-        Ok(Some((h, Some(Waiting { assignment, tx }), memory, right)))
+        Ok(Some((h, Some(Waiting { assignment, asked: pending.asked, tx }), memory, right)))
     }
 
     fn take_legacy(
         &self,
+        key: &str,
         harness: &mut Attached,
         carries_memory: Option<bool>,
     ) -> Result<(Option<Waiting>, String), String> {
@@ -576,7 +612,33 @@ impl Host {
             }
             _ => String::new(),
         };
-        Ok((next.and_then(|i| harness.queued.remove(i)), memory_credential))
+        let Some(next) = next else { return Ok((None, memory_credential)) };
+        let turn = &harness.queued[next];
+        let another = harness
+            .agents
+            .get(&turn.assignment.conversation)
+            .filter(|a| a.keys.wants_another(turn.asked) && !answered_by_the_harness(&turn.assignment.text));
+        // Made before the turn leaves the queue, as the credential is.
+        let fresh = match another {
+            None => None,
+            Some(agent) => Some((mint_token()?, agent.keys.all().cloned().collect::<Vec<_>>())),
+        };
+        let mut waiting = harness.queued.remove(next).expect("found above");
+        let turn = &mut waiting.assignment;
+        let fresh = match fresh {
+            None => None,
+            Some((fresh, tokens)) => match self.tell_rekeyed(&AgentId::new(key, &turn.conversation), &fresh, &tokens) {
+                Ok(()) => Some(fresh),
+                Err(why) => {
+                    let _ = waiting.tx.send(Chunk::Failed(why));
+                    return Ok((None, String::new()));
+                }
+            },
+        };
+        if let Some((token, rekeyed)) = harness.hand_turn(&turn.conversation, &turn.text, waiting.asked, fresh) {
+            (turn.agent_token, turn.rekeyed) = (token, rekeyed);
+        }
+        Ok((Some(waiting), memory_credential))
     }
 
     fn legacy_send(&self, agent: &AgentId, turn: Turn) -> Result<Answer, String> {
@@ -601,6 +663,8 @@ impl Host {
         if !harness.announced.takes_turns {
             return Err(format!("`{harness_id}` takes its turns in its terminal; leave it a note instead"));
         }
+        let asked = turn.witness();
+        harness.may_take(asked)?;
         if !harness.agents.contains_key(&conversation) {
             if conversation != AgentId::MAIN {
                 return Err(format!(
@@ -612,7 +676,6 @@ impl Host {
         }
         let live = harness.agents.get_mut(&conversation).expect("present or just made");
         live.turns += 1;
-        let agent_token = live.token.clone();
 
         let turn_id = st.next_turn;
         st.next_turn += 1;
@@ -623,13 +686,15 @@ impl Host {
                 text: turn.text,
                 context: turn.context,
                 conversation,
-                agent_token,
                 // Decided when the harness takes the turn, not now: see `poll`.
+                agent_token: String::new(),
+                rekeyed: false,
                 memory_credential: String::new(),
                 memory_url: String::new(),
                 origin: turn.origin,
                 options: turn.options.filter(|o| !o.is_empty()),
             },
+            asked,
             tx,
         });
         harness.wake.notify();
@@ -656,17 +721,24 @@ impl Target {
             uid: h.uid,
             session: h.session.clone(),
             token: match live {
-                Some(a) => a.token.clone(),
+                Some(a) => a.keys.now().to_string(),
                 None => mint_token()?,
             },
+            earlier: live.map(|a| a.keys.all().skip(1).cloned().collect()).unwrap_or_default(),
+            fresh: None,
             restoring: live.is_none(),
         })
+    }
+
+    /// The token the turn carries.
+    pub(super) fn given(&self) -> &str {
+        self.fresh.as_deref().unwrap_or(&self.token)
     }
 
     fn matches(&self, h: &Attached) -> bool {
         h.session == self.session
             && match h.agents.get(self.agent.conversation()) {
-                Some(a) => !self.restoring && same_secret(&a.token, &self.token),
+                Some(a) => !self.restoring && same_secret(a.keys.now(), &self.token),
                 None => self.restoring,
             }
     }

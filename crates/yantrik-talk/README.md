@@ -70,8 +70,9 @@ first-syllable retention need device measurements during integration.
 
 A deliberate local microphone press or typed submission starts pressed. Every
 GiveWords continuation is heard, including in Bypass. Missing marks default to
-heard. Keep the mark on the individual request and combine it with each later
-step or helper using Origin::inherit. A new press starts a new request. It
+heard. The harness host gives a turn a token made for its origin, so a late call
+is judged by the request it came from. Combine the mark with each later step or
+helper using Origin::inherit, which keeps the stricter of the two. A new press starts a new request. It
 cannot change a queued one. Changing modes ends the current window.
 
 At dispatch the shell must classify the operation from trusted metadata and

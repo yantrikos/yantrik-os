@@ -76,11 +76,14 @@ pub struct Turn {
     pub origin: Option<protocol::Origin>,
     /// What the person chose for this turn in the picker: model, effort, handed-over files.
     pub options: Option<protocol::TurnOptions>,
+    /// How it was asked, as the shell witnessed it: the turn's token is for this. Not said, it
+    /// counts as heard without a press.
+    pub asked: yantrik_talk::Origin,
 }
 
 impl Turn {
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), context: None, origin: None, options: None }
+        Self { text: text.into(), ..Self::default() }
     }
 
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
@@ -93,12 +96,22 @@ impl Turn {
         self
     }
 
-    /// Whether the person asked this from away from the machine.
+    pub fn asked(mut self, asked: yantrik_talk::Origin) -> Self {
+        self.asked = asked;
+        self
+    }
+
+    /// How it was asked, for its token: one from a phone is a phone's, whatever else is said.
+    pub fn witness(&self) -> yantrik_talk::Origin {
+        if self.is_remote() { yantrik_talk::Origin::Phone } else { self.asked }
+    }
+
     pub fn with_options(mut self, options: protocol::TurnOptions) -> Self {
         self.options = Some(options);
         self
     }
 
+    /// Whether the person asked this from away from the machine.
     pub fn is_remote(&self) -> bool {
         self.origin.as_ref().is_some_and(|o| o.remote)
     }

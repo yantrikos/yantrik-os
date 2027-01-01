@@ -70,7 +70,8 @@
 //! running.
 //!
 //! Every turn also carries the conversation's `agent_token`: 128 random bits the desktop minted
-//! for that agent. A harness passes it to the tools it starts for that conversation
+//! for that agent. It changes, with `rekeyed: true`, when a turn is asked in another way than the
+//! one before (spoken after typed). A harness passes it to the tools it starts for that conversation
 //! (`YANTRIK_AGENT_TOKEN`), so an act can be traced to the agent that asked, and never shows it
 //! to the model.
 //!
@@ -369,11 +370,17 @@ pub struct Assignment {
     /// A harness that did not attach with `conversations` only ever sees `main`.
     #[serde(default)]
     pub conversation: String,
-    /// The agent's token: 128 random bits as hex, the same for every turn of this conversation.
+    /// The agent's token: 128 random bits as hex, the same for every turn of this conversation that
+    /// was asked in the same way (`rekeyed` says when it changed).
     /// Passed to the tools the harness starts for it as `YANTRIK_AGENT_TOKEN`; never shown to
     /// the model and never written to a log.
     #[serde(default)]
     pub agent_token: String,
+    /// `agent_token` is a new one for the same conversation: this turn was asked in another way than
+    /// the last (spoken after typed, say). The tools the harness starts from here on are given the
+    /// new one; what the old one started goes on under the old one. Absent when it is the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rekeyed: bool,
     /// The agent's credential for the person's memory (#447): `mem-` and 256 random bits, the same
     /// for every turn while the agent lives, present only when the person has granted this mind
     /// some use of their memory. What the harness presents to the memory server, which asks the
@@ -493,6 +500,7 @@ mod tests {
             context: None,
             conversation: "main".into(),
             agent_token: String::new(),
+            rekeyed: false,
             memory_credential: String::new(),
             memory_url: String::new(),
             origin: None,
@@ -527,6 +535,7 @@ mod tests {
             context: None,
             conversation: "main".into(),
             agent_token: token.into(),
+            rekeyed: false,
             memory_credential: credential.clone(),
             memory_url: "unix:/run/yantrik-mind/1000/memory.sock".into(),
             origin: None,

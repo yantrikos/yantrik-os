@@ -4,6 +4,7 @@ use crate::run_store::LeaseClock;
 use std::sync::atomic::AtomicI64;
 
 mod cold;
+mod keys;
 
 struct Desk {
     disk: Disk,
@@ -261,7 +262,7 @@ fn only_a_live_holder_can_admit_a_child_and_stop_spans_both() {
     assert!(db
         .accept("pi", child.conversation(), &sub, desk.owner.as_ref())
         .is_err());
-    let _answer = h.send_staged(&child, Some(&parent), |_, _| Ok(sub)).unwrap();
+    let _answer = h.send_staged(&child, Some(&parent), Default::default(), |_, _| Ok(sub)).unwrap();
     assert!(h.stop_turn(&agent, 1));
     assert_eq!(state(&h, 1), RunState::Cancelled);
     assert_eq!(state(&h, 2), RunState::Cancelled);

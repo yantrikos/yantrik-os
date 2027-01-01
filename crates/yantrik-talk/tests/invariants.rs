@@ -485,6 +485,21 @@ fn bypass_heard_requests_and_helpers_need_a_press_for_every_change() {
 }
 
 #[test]
+fn an_origin_only_ever_gets_stricter() {
+    use Origin::*;
+    let ladder = [Pressed, Program, Heard, Phone];
+    for (i, a) in ladder.into_iter().enumerate() {
+        assert_eq!(Origin::parse(a.as_str()), Some(a));
+        for (j, b) in ladder.into_iter().enumerate() {
+            assert_eq!(a.inherit(b), ladder[i.max(j)]);
+        }
+        assert_eq!(a.requires_press(Effect::Send), i >= 2, "{a:?}");
+        assert!(!a.requires_press(Effect::Read));
+    }
+    assert_eq!(Origin::parse("voice"), None);
+}
+
+#[test]
 fn bypass_never_opens_while_locked() {
     let mut desk = Desk::default();
     let locked = Gates {

@@ -24,8 +24,9 @@
 //! [`Host::send`] goes to the answering mind's `main`.
 //!
 //! Each agent has a token, 128 random bits, handed to the harness with every turn so the tools it
-//! starts for that conversation can say which agent is asking. [`Host::agent_for_token`] reads it
-//! back, with the pid of the process that attached, which the shell learned from the kernel.
+//! starts for that conversation can say which agent is asking. A token is for one origin (`keys`):
+//! [`Host::bearer`] reads back the agent, where the request came from, and the pid of the process
+//! that attached, which the shell learned from the kernel.
 //!
 //! The desktop can also leave an agent a note for its next turn ([`Host::note_for`]) — a command
 //! it ran that finished after the call that started it had returned. The note rides in that
@@ -59,14 +60,18 @@ use crate::event::{AgentId, Event};
 use crate::protocol::{self, Assignment, Attach};
 use crate::run_store::{RunError, RunState, RunStore};
 use crate::{Answer, Capabilities, Chunk, Harness, Health, Turn};
+use yantrik_talk::Origin;
 
 pub mod detail;
 pub mod durable;
 mod erase;
 mod hold;
+mod keys;
 pub mod model_calls;
 mod leased;
 pub use durable::retry::{RetryControl, RetryOffer};
+pub use keys::Bearer;
+use keys::Keys;
 mod notice;
 pub mod stop;
 pub use erase::{Redactor, ShellErased, ShellErasure, ShellPlan, ShellRedactor};
@@ -129,6 +134,8 @@ struct Flight {
     calls: HashMap<String, Call>,
     /// Where the turn came from (#1521).
     origin: Option<protocol::Origin>,
+    /// How it was asked: a retry of it was asked the same way.
+    asked: Origin,
 }
 
 /// Why a turn's chunks have nowhere to go.
@@ -188,6 +195,7 @@ impl Flight {
             late: String::new(),
             calls: HashMap::new(),
             origin: None,
+            asked: Origin::default(),
         }
     }
 
@@ -303,12 +311,13 @@ impl Flight {
 /// A turn waiting to be collected by the next poll.
 struct Waiting {
     assignment: Assignment,
+    asked: Origin,
     tx: Sender<Chunk>,
 }
 
 /// One live agent.
 struct Agent {
-    token: String,
+    keys: Keys,
     started: SystemTime,
     turns: u32,
     last: Option<TurnEnd>,
@@ -347,8 +356,12 @@ pub struct MemoryHolder {
 
 impl Agent {
     fn new(token: String) -> Agent {
+        Agent::with_keys(Keys::fresh(token))
+    }
+
+    fn with_keys(keys: Keys) -> Agent {
         Agent {
-            token,
+            keys,
             started: SystemTime::now(),
             turns: 0,
             last: None,
@@ -731,6 +744,8 @@ pub struct Host {
     descends: Arc<dyn Fn(u32, u32) -> bool + Send + Sync>,
     /// Asks whether a side chat that was answering when the desktop ended may carry on: see [`Host::with_carry_on`].
     carry_on: Arc<dyn Fn(&AgentId) -> bool + Send + Sync>,
+    /// Told when an agent is about to be given a new token: see [`Host::with_rekeyed`].
+    rekeyed: Option<keys::Rekeyed>,
     /// Where each turn is kept as a run (#25), when the shell gave the host somewhere to keep
     /// them: see [`Host::with_runs`].
     runs: Arc<durable::Stores>,
@@ -797,6 +812,7 @@ impl Host {
             liveness: Arc::new(pid_alive),
             descends: Arc::new(pid_descends),
             carry_on: Arc::new(|_| true),
+            rekeyed: None,
             runs: Default::default(),
             inputs: None,
             memory: None,
@@ -1308,52 +1324,8 @@ impl Host {
         rows
     }
 
-    /// Which live agent a token names, and the pid of the harness process that holds it.
-    ///
-    /// The token comes from the caller and the pid from the kernel at attach; the shell checks
-    /// that the caller descends from that pid before it believes the token.
-    pub fn agent_for_token(&self, token: &str) -> Option<(AgentId, Option<u32>)> {
-        let token = token.trim();
-        if token.len() != TOKEN_HEX_LEN {
-            return None;
-        }
-        let mut state = self.lock();
-        self.reap(&mut state);
-        for (harness_id, harness) in &state.attached {
-            for (conversation, agent) in &harness.agents {
-                if same_secret(&agent.token, token) && self.can_act(harness, conversation) {
-                    return Some((AgentId::new(harness_id, conversation), harness.pid));
-                }
-            }
-        }
-        None
-    }
-
-    /// Whether a live agent holds a token whose digest is `digest`, digests computed by `hash` (the
-    /// caller's, so this crate needs no hash of its own). What a door outside the shell asks,
-    /// by digest, before it believes a mind account's call is an agent's (#411).
-    pub fn knows_token_digest(&self, digest: &str, hash: impl Fn(&str) -> String) -> bool {
-        let mut state = self.lock();
-        self.reap(&mut state);
-        state.attached.values().any(|h| h.agents.iter().any(|(c, a)| hash(&a.token) == digest && self.can_act(h, c)))
-    }
-
-    /// The live agent whose token's digest is `digest`, as [`Host::knows_token_digest`] asks it:
-    /// a door learns WHICH agent a token is, role or no role (#1687).
-    pub fn agent_for_token_digest(&self, digest: &str, hash: impl Fn(&str) -> String) -> Option<AgentId> {
-        let mut state = self.lock();
-        self.reap(&mut state);
-        state.attached.iter().find_map(|(harness_id, harness)| {
-            harness
-                .agents
-                .iter()
-                .find(|(c, agent)| hash(&agent.token) == digest && self.can_act(harness, c))
-                .map(|(conversation, _)| AgentId::new(harness_id, conversation))
-        })
-    }
-
     /// This agent's credential for the person's memory (#447), minted the first time it is asked
-    /// for, with its digest computed then by `hash` (the caller's, as [`Host::knows_token_digest`]
+    /// for, with its digest computed then by `hash` (the caller's, as [`Host::bearer_by_digest`]
     /// takes one, so this crate needs no hash of its own). Distinct from its agent token: the
     /// token lets it act on the desktop, this lets the memory server ask the desktop what it may
     /// remember, and either can be withdrawn alone. `None` when no such agent is alive.
@@ -1507,7 +1479,7 @@ impl Host {
             .attached
             .get(agent.harness())
             .and_then(|harness| harness.agents.get(agent.conversation()))
-            .map(|live| live.token.clone())?;
+            .map(|live| live.keys.now().to_string())?;
         drop(state);
         Some(f(&token))
     }
@@ -1724,7 +1696,8 @@ impl Host {
         let key = self.allocate_key(&mut state, &announced, pid)?;
         // Minted before anything is listed, so a failing RNG refuses the attach whole instead of
         // leaving an entry with no token behind it (yantrik-mind-72's C).
-        let presence_main = if announced.takes_turns { None } else { Some(Agent::new(mint_token()?)) };
+        // Nothing is asked of it here: what it does is asked in its own terminal.
+        let presence_main = if announced.takes_turns { None } else { Some(Agent::with_keys(Keys::given(mint_token()?, Origin::Program))) };
         // And the gateway's own, for a harness that asks (`Attach::gateway`): never for a shared
         // attach, whose agents are not the harness's own background work.
         let gateway_token = if announced.gateway && announced.takes_turns && !announced.shared { Some(mint_token()?) } else { None };
@@ -1756,9 +1729,9 @@ impl Host {
         }
         let mut kept: HashMap<u64, Flight> = HashMap::new();
         // The agents this desktop still held for it, with their tokens: none of them when this run of the desktop never saw it.
-        let mut held: Option<HashMap<String, String>> = None;
+        let mut held: Option<HashMap<String, Keys>> = None;
         if let Some(mut previous) = state.attached.remove(&key) {
-            held = Some(previous.agents.iter().map(|(conversation, agent)| (conversation.clone(), agent.token.clone())).collect());
+            held = Some(previous.agents.drain().map(|(conversation, agent)| (conversation, agent.keys)).collect());
             previous.wake.notify();
             for turn in announced.resume.iter().filter_map(|r| r.turn_id) {
                 if let Some(flight) = previous.in_flight.remove(&turn) {
@@ -1837,7 +1810,7 @@ impl Host {
                 .get_mut(&id)
                 .expect("just inserted")
                 .agents
-                .insert(AgentId::GATEWAY.to_string(), Agent::new(token.clone()));
+                .insert(AgentId::GATEWAY.to_string(), Agent::with_keys(Keys::given(token.clone(), Origin::Program)));
             reply["gateway_token"] = token.into();
         }
         // A harness sends notices only when it sees the feature; an older desktop sends no
@@ -1943,11 +1916,14 @@ impl Host {
     /// `held`: what this desktop had for it when it went. Then only that comes back: an agent stopped meanwhile stays stopped, whether or
     /// not the harness had heard of it. `None` when this run of the desktop never saw it (the desktop started again) or had given it up for
     /// its silence: the person's own chat comes back, and a side chat only with an open turn and only when it is one of `may_carry_on`.
+    ///
+    /// A token this desktop holds keeps its origin, a retired one too. Nobody here witnessed what one it never saw was given for, so
+    /// that one counts as heard.
     fn resume(
         &self,
         state: &mut State,
         harness_id: &str,
-        held: Option<HashMap<String, String>>,
+        mut held: Option<HashMap<String, Keys>>,
         may_carry_on: &HashSet<String>,
         mut kept: HashMap<u64, Flight>,
         mut survivors: HashMap<u64, leased::recovery::Survivor>,
@@ -1958,7 +1934,7 @@ impl Host {
             .attached
             .iter()
             .filter(|(id, _)| id.as_str() != harness_id)
-            .flat_map(|(_, h)| h.agents.values().map(|a| a.token.clone()))
+            .flat_map(|(_, h)| h.agents.values().flat_map(|a| a.keys.all().cloned()))
             .collect();
         let (mut resumed, mut refused) = (Vec::new(), Vec::new());
         let mut taken: HashSet<String> = HashSet::new();
@@ -1986,7 +1962,7 @@ impl Host {
                 None // a leased turn proves itself, and its limits are looked up with it
             } else {
                 match &held {
-                    Some(held) if held.get(&r.conversation).is_some_and(|token| r.agent_token.is_empty() || *token == r.agent_token) => None,
+                    Some(held) if held.get(&r.conversation).is_some_and(|keys| r.agent_token.is_empty() || keys.knows(&r.agent_token)) => None,
                     Some(_) => Some("this desktop no longer holds that agent"),
                     None if r.conversation == AgentId::MAIN => None,
                     None if r.turn_id.is_some() && may_carry_on.contains(&r.conversation) => None,
@@ -1997,33 +1973,40 @@ impl Host {
                 refused.push(serde_json::json!({ "conversation": r.conversation, "why": why }));
                 continue;
             }
-            // A harness that never used its token (Hermes) presents none: its conversation is
-            // taken back under a new one, since nothing it runs was holding the old.
+            // What the shell holds an agent to hangs on its tokens: one that is still held keeps them.
+            let ours = held.as_mut().and_then(|held| held.remove(&r.conversation)).map(|mut keys| {
+                keys.came_back_with(&r.agent_token);
+                keys
+            });
             if let Some(proof) = r.turn_id.and_then(|id| survivors.remove(&id)) {
-                match self.transfer(state, harness_id, &r, proof, &mut kept) {
+                let keys = ours
+                    .filter(|keys| keys.knows(&r.agent_token))
+                    .unwrap_or_else(|| Keys::given(r.agent_token.clone(), Origin::default()));
+                match self.transfer(state, harness_id, &r, proof, &mut kept, keys) {
                     Ok(answer) => resumed.push(answer),
                     Err(why) => refused.push(serde_json::json!({"conversation":r.conversation,"why":why})),
                 }
                 continue;
             }
-            // What the shell holds an agent to hangs on its token: one that is still held keeps it.
-            let token = if let Some(token) = held.as_ref().and_then(|held| held.get(&r.conversation)) {
-                token.clone()
+            // A harness that never used its token (Hermes) presents none: its conversation is
+            // taken back under a new one, since nothing it runs was holding the old.
+            let keys = if let Some(keys) = ours {
+                keys
             } else if r.agent_token.is_empty() {
                 match mint_token() {
-                    Ok(token) => token,
+                    Ok(token) => Keys::fresh(token),
                     Err(why) => {
                         refused.push(serde_json::json!({ "conversation": r.conversation, "why": why }));
                         continue;
                     }
                 }
             } else {
-                r.agent_token.clone()
+                Keys::given(r.agent_token.clone(), Origin::default())
             };
             state.issued.insert(r.conversation.clone());
             let next = state.next_turn;
             let Some(harness) = state.attached.get_mut(harness_id) else { break };
-            let mut agent = Agent::new(token);
+            let mut agent = Agent::with_keys(keys);
             let Some(was) = r.turn_id else {
                 harness.agents.insert(r.conversation.clone(), agent);
                 continue;
@@ -2163,7 +2146,7 @@ impl Host {
             drop(state);
         };
         let mut reply = match waiting {
-            Some(Waiting { mut assignment, tx }) => {
+            Some(Waiting { mut assignment, asked, tx }) => {
                 if !memory_credential.is_empty() {
                     assignment.memory_url = self
                         .memory
@@ -2181,7 +2164,7 @@ impl Host {
                     }
                 }
                 let generation = right.as_ref().map(|r| r.id.generation);
-                let flight = Flight { models: model_calls::Models::new(&assignment.text), right, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                let flight = Flight { models: model_calls::Models::new(&assignment.text), right, asked, origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
                 harness.in_flight.insert(assignment.turn_id, flight);
                 // Only legacy hosts start a run here. Durable turns have already been claimed.
                 if self.inputs.is_none() {
@@ -2779,7 +2762,7 @@ mod tests {
     fn a_turn_open_across_a_shell_restart_is_picked_back_up_under_the_same_token() {
         let old = host();
         let (_, agent, was, _) = turn_in_flight(&old);
-        let token = old.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = old.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         drop(old);
 
         let fresh = host(); // the shell after its restart
@@ -2864,7 +2847,7 @@ mod tests {
     fn a_harness_that_only_lost_its_connection_keeps_its_turn_and_listener() {
         let host = host();
         let (_, agent, was, answer) = turn_in_flight(&host);
-        let token = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         let reply = host
             .handle(
                 protocol::ATTACH,
@@ -2908,7 +2891,7 @@ mod tests {
     fn resume_takes_back_only_what_this_desktop_could_have_given() {
         let host = host();
         let (_, agent, _, _) = turn_in_flight(&host);
-        let pis = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let pis = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         let reply = host
             .handle(
                 protocol::ATTACH,
@@ -2935,7 +2918,7 @@ mod tests {
         let back = json!({ "id": "pi", "name": "Pi", "conversations": true, "resume": [{ "conversation": "main", "agent_token": token }] });
         let reply = host.handle(protocol::ATTACH, &back).unwrap();
         assert_eq!((&reply["resumed"], &reply["refused"]), (&json!([]), &json!([])), "no turn was open and nothing was refused: {reply}");
-        assert_eq!(host.lock().attached["pi"].agents["main"].token, token, "under the token it had");
+        assert_eq!(host.lock().attached["pi"].agents["main"].keys.now(), token, "under the token it had");
         let fresh = host.handle(protocol::ATTACH, &json!({ "id": "deepseek", "name": "DeepSeek" })).unwrap();
         assert!(fresh.get("resumed").is_none(), "one that hands nothing back is told nothing");
     }
@@ -2968,7 +2951,7 @@ mod tests {
         let host = host().with_carry_on(move |agent| known.lock().unwrap().as_ref() != Some(agent));
         attach_many(&host, "pi");
         let (kept, stopped) = (host.start_agent("pi").unwrap(), host.start_agent("pi").unwrap());
-        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].token.clone();
+        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].keys.now().to_string();
         let (kept_token, stopped_token) = (token(&kept), token(&stopped));
         host.lock().attached.get_mut("pi").unwrap().last_seen = Instant::now() - Duration::from_secs(3600);
         assert!(host.list().iter().all(|e| e.id != "pi"), "given up");
@@ -2984,7 +2967,7 @@ mod tests {
         let host = host();
         attach_many(&host, "pi");
         let agent = host.start_agent("pi").unwrap();
-        let token = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         assert!(refused_of(&host, json!([{ "conversation": agent.conversation(), "agent_token": "" }])).is_empty());
         assert_eq!(host.agent_for_token(&token).map(|(id, _)| id), Some(agent), "its limits hang on that token");
     }
@@ -3012,7 +2995,7 @@ mod tests {
         attach_many(&host, "pi");
         let kept = host.start_agent("pi").unwrap();
         let stopped = host.start_agent("pi").unwrap();
-        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].token.clone();
+        let token = |a: &AgentId| host.lock().attached["pi"].agents[a.conversation()].keys.now().to_string();
         let (kept_token, stopped_token) = (token(&kept), token(&stopped));
         assert!(host.stop_agent(&stopped));
         let back = json!([
@@ -4633,7 +4616,7 @@ mod tests {
     fn a_turn_kept_across_a_lost_connection_is_the_same_run_under_the_new_connection() {
         let (host, store) = host_with_runs();
         let (_, agent, was, _answer) = turn_in_flight(&host);
-        let token = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         let reply = host
             .handle(
                 protocol::ATTACH,
@@ -4721,7 +4704,7 @@ mod tests {
         let (host, _) = host_with_runs();
         let (old, agent, run, _answer) = turn_in_flight(&host);
         ask(&host, &old, run, "a");
-        let token = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         let reply = host
             .handle(protocol::ATTACH, &json!({ "id": "pi", "name": "pi", "conversations": true, "resume": [
                 { "conversation": agent.conversation(), "agent_token": token, "turn_id": run } ]}))
@@ -5004,13 +4987,13 @@ mod tests {
     fn interrupting_an_agent_cancels_its_turn_and_keeps_the_agent_its_token_and_its_run_log() {
         let (host, store) = host_with_runs();
         let (session, agent, run, answer) = turn_in_flight(&host);
-        let token = host.lock().attached["pi"].agents[agent.conversation()].token.clone();
+        let token = host.lock().attached["pi"].agents[agent.conversation()].keys.now().to_string();
         assert!(host.interrupt(&agent));
         assert!(crate::collect(answer).unwrap_err().contains(INTERRUPTED_TO_TELL));
         assert_eq!(poll(&host, &session)["cancelled"], json!([run]), "the harness is told to stop that turn");
         assert_eq!(store.run(run).unwrap().unwrap().state, RunState::Cancelled);
         assert!(poll(&host, &session).get("ended").is_none(), "the conversation is not ended");
-        assert_eq!(host.lock().attached["pi"].agents[agent.conversation()].token, token, "the same agent, the same token");
+        assert_eq!(host.lock().attached["pi"].agents[agent.conversation()].keys.now(), token, "the same agent, the same token");
         // The person's word is the next turn, to the same conversation.
         let _next = host.send_to(&agent, Turn::new("the file does not exist yet: create it first")).unwrap();
         complete(&host, &session, run);
