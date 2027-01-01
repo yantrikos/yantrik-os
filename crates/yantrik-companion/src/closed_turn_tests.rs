@@ -310,16 +310,30 @@ fn runs(n: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
 }
 
 #[test]
-fn a_tool_the_model_asks_for_unoffered_runs_in_an_open_outside_turn_but_not_a_closed_one() {
-    // Control: an outside turn that is not closed runs an allowed tool, offered or not.
+fn a_disabled_tool_is_not_offered_even_as_a_skill_extra() {
+    let (mut c, seen, n) = probing();
+    c.config.tools.enabled = false;
+    c.skill_extra_tools = vec!["probe_calc".into()];
+    let reply = c.handle_message(QUESTION);
+    assert!(seen.lock().unwrap().native.iter().all(|count| *count == 0));
+    assert_eq!(runs(&n), 0);
+    assert!(reply.tool_calls_made.is_empty());
+}
+
+#[test]
+fn unoffered_calls_are_refused_in_open_and_closed_turns() {
     let (mut open, _, open_runs) = probing();
     open.set_turn_outside(true);
-    open.handle_message_streaming(QUESTION, |_| {});
-    assert_eq!(
-        runs(&open_runs),
-        1,
-        "control: the call runs in an open outside turn"
-    );
+    let answer = open.handle_message_streaming(QUESTION, |_| {});
+    assert_eq!(runs(&open_runs), 0);
+    assert!(answer.tool_calls_made.is_empty());
+
+    let (mut offered, _, offered_runs) = probing();
+    offered.skill_extra_tools = vec!["probe_calc".into()];
+    offered.set_turn_outside(true);
+    offered.handle_message_streaming(QUESTION, |_| {});
+    assert_eq!(runs(&offered_runs), 1, "an explicitly offered tool still runs");
+
     let (mut c, _, closed_runs) = probing();
     let r = closed_turn(&mut c);
     assert_eq!(runs(&closed_runs), 0, "a closed turn ran a tool");
