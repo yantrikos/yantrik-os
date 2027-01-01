@@ -637,9 +637,9 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     let ui_weak = ui.as_weak();
     ui.on_lens_cancel_queued({
         let ui_weak = ui_weak.clone();
-        move || {
+        move |row| {
             if let Some(ui) = ui_weak.upgrade() {
-                super::lens_queue::cancel(&ui);
+                super::lens_queue::cancel_row(&ui, row as usize);
             }
         }
     });

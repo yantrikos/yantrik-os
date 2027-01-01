@@ -129,7 +129,7 @@ export component DesktopScreen inherits Rectangle {
     callback lens-open-in-agents();
     callback lens-open-history();
     callback lens-new-chat();
-    callback lens-cancel-queued();
+    callback lens-cancel-queued(int);
 
     // Chat v2: the counts of the runs this chat started, the mode chip's label and the header's
     // identity line. Filled from the Agents store and the mind mode.
@@ -711,7 +711,7 @@ export component DesktopScreen inherits Rectangle {
         composer-asks: root.lens-composer-asks;
         queued-mind: root.lens-queued-mind;
         queued-note: root.lens-queued-note;
-        cancel-queued => { root.lens-cancel-queued(); }
+        cancel-queued(row) => { root.lens-cancel-queued(row); }
         mode-clicked => { root.lens-mode-clicked(); }
         mind-clicked => { root.active-mind-clicked(); }
         view-desk(run) => { root.lens-view-desk(run); }

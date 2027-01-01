@@ -233,7 +233,7 @@ export component App inherits Window {
     callback lens-open-history();
     callback lens-new-chat();
     // The × on a message queued while the mind works (wire/lens_queue.rs).
-    callback lens-cancel-queued();
+    callback lens-cancel-queued(int);
 
     // ── The vault, and the one way a passphrase gets into this machine ──
     //
@@ -2038,7 +2038,7 @@ export component App inherits Window {
             lens-composer-asks: AgentsState.lens-composer-asks;
             lens-queued-mind: AgentsState.lens-queued-mind;
             lens-queued-note: AgentsState.lens-queued-note;
-            lens-cancel-queued => { root.lens-cancel-queued(); }
+            lens-cancel-queued(row) => { root.lens-cancel-queued(row); }
             lens-mode-label: root.mind-mode-label;
             lens-identity: AgentsState.lens-identity;
             // The same choice the status bar chip opens; it changes nothing by itself.

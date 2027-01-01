@@ -1,14 +1,14 @@
 //! What the Lens's composer does while a mind is busy, said before the person presses Enter.
 //!
-//! The box used to take any message, answer it with "Hermes Agent is working on … /stop stops it"
+//! The box used to take any message, answer it with "Hermes Agent is working on â€¦ /stop stops it"
 //! from the desktop, and then hold it with the mind until the turn ended, with nothing on screen
 //! saying so. Now it has three modes, and its placeholder names the one it is in:
 //!
-//! - **idle**: "Message Hermes Agent…"; Enter sends.
-//! - **queue** (the mind is working and asks nothing): "Queue a message for Hermes Agent…". Enter
+//! - **idle**: "Message Hermes Agentâ€¦"; Enter sends.
+//! - **queue** (the mind is working and asks nothing): "Queue a message for Hermes Agentâ€¦". Enter
 //!   puts the message in the conversation at once as a queued bubble ("Sends when Hermes Agent
-//!   finishes", with × to take it back), and it is sent as an ordinary turn when the turn ends.
-//! - **answer** (the mind's run waits on a question): "Answer Hermes Agent's question…", with the
+//!   finishes", with Ã— to take it back), and it is sent as an ordinary turn when the turn ends.
+//! - **answer** (the mind's run waits on a question): "Answer Hermes Agent's questionâ€¦", with the
 //!   question above the box. Enter answers it, through the same one path as typing in its card.
 //!
 //! Commands (`/stop` and the rest) are never queued or taken as an answer: they go straight on.
@@ -171,17 +171,24 @@ impl Composer {
 
     /// What Enter does with `text`.
     pub fn enter(&self, text: &str) -> Enter {
+        self.enter_with_waiting(text, self.agent.as_ref().is_some_and(waiting_for))
+    }
+
+    // Between the end of a turn and the next tick an idle composer still has
+    // earlier messages to send. Commands and answers keep their usual routes.
+    fn enter_with_waiting(&self, text: &str, waiting: bool) -> Enter {
         if text.trim_start().starts_with('/') {
             return Enter::Send;
         }
         // A bare "stop" while a turn is in flight is the Stop control, said in words (#1058). Not
         // while the mind asks a question: then it is the answer to it ("Cancel the subscription?
         // cancel / keep"), and the Stop button is there for stopping.
-        if (self.working || self.stopping) && self.asking.is_none() && is_bare_stop(text) {
+        if (self.working || self.stopping || waiting) && self.asking.is_none() && is_bare_stop(text) {
             return Enter::Stop;
         }
         match (self.mode(), &self.asking) {
             (Mode::Answer, Some(asking)) => Enter::Answer(asking.clone()),
+            (Mode::Idle, _) if waiting => Enter::Queue,
             (Mode::Queue, _) => Enter::Queue,
             _ => Enter::Send,
         }
@@ -198,7 +205,7 @@ pub enum Enter {
 }
 
 /// While the answering mind's model changes: whether this waits for the end of it. What would be sent or queued does; a typed stop, an
-/// answer to an open question and a command (`/…`) do not.
+/// answer to an open question and a command (`/â€¦`) do not.
 pub fn waits_for_the_change(entered: &Enter, to_a_mind: bool, text: &str) -> bool {
     to_a_mind && matches!(entered, Enter::Send | Enter::Queue) && !text.trim_start().starts_with('/')
 }
@@ -238,7 +245,7 @@ pub fn close_questions(agent: &AgentId, why: &str) {
     }
 }
 
-/// The one message waiting for a mind to finish.
+/// One message waiting for a mind to finish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Queued {
     during_switch: bool,
@@ -260,92 +267,80 @@ pub struct Queued {
     pub bare: bool,
 }
 
-/// At most one queued message. A second replaces the first's words rather than lining up behind
-/// it: a person who typed twice while the mind worked usually corrected themselves, and two queued
-/// turns would each start a run the mind had not seen the other's answer to. The bubble says it
-/// was replaced, so nothing is dropped unseen.
+/// Messages waiting in the current transcript. The ticker takes only the front
+/// message and waits for its turn to end before taking another.
 #[derive(Debug, Default)]
 pub struct Queue {
-    held: Option<Queued>,
+    held: std::collections::VecDeque<Queued>,
 }
 
 impl Queue {
-    /// Hold `text` for `agent`. A message already held keeps its bubble and takes the new words;
-    /// otherwise `bubble` puts one in the conversation and gives its row. True when it replaced one.
-    pub fn hold(&mut self, text: &str, agent: &AgentId, mind: &str, transcript: u64, typed: bool, bubble: impl FnOnce() -> usize) -> bool {
-        if let Some(held) = self.held.as_mut().filter(|h| h.transcript == transcript) {
-            held.text = text.to_string();
-            held.agent = agent.clone();
-            held.mind = mind.to_string();
-            held.typed = typed;
-            held.asked = Default::default();
-            held.bare = false;
-            held.during_switch = crate::picker::choose::changing();
-            return true;
+    pub fn hold(&mut self, text: &str, agent: &AgentId, mind: &str, transcript: u64, typed: bool, bubble: impl FnOnce() -> usize) {
+        self.for_transcript(transcript);
+        self.held.push_back(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, spoken: false, asked: Default::default(), bare: false });
+    }
+
+    fn for_transcript(&mut self, transcript: u64) {
+        if self.held.front().is_some_and(|h| h.transcript != transcript) {
+            self.held.clear();
         }
-        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, spoken: false, asked: Default::default(), bare: false });
-        false
     }
 
     /// The message held was said aloud (or, by `false`, was not): kept with it, for the turn it will be.
     pub fn mark_spoken(&mut self, spoken: bool) {
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.held.back_mut() {
             held.spoken = spoken;
         }
     }
 
     /// How the message held was asked. Not said, it counts as heard.
     pub fn mark_asked(&mut self, asked: yantrik_talk::Origin) {
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.held.back_mut() {
             held.asked = asked;
         }
     }
 
     /// The message held is the words of "Ask the Mind instead": it goes with no files when it is sent.
     pub fn mark_bare(&mut self) {
-        if let Some(held) = self.held.as_mut() {
+        if let Some(held) = self.held.back_mut() {
             held.bare = true;
         }
     }
 
-    /// Take it back before it is sent.
-    pub fn cancel(&mut self) -> Option<Queued> {
-        self.held.take()
+    fn cancel_row(&mut self, row: usize, transcript: u64) -> Option<Queued> {
+        let index = self.held.iter().position(|h| h.row == row && h.transcript == transcript)?;
+        self.held.remove(index)
     }
 
-    /// Take back the message held for `agent` and no other: a Stop of one mind leaves a message
-    /// queued behind another alone.
+    pub fn cancel(&mut self) -> Option<Queued> {
+        self.held.pop_back()
+    }
+
     pub fn cancel_for(&mut self, agent: &AgentId) -> Option<Queued> {
-        if self.held.as_ref().is_some_and(|h| &h.agent == agent) {
-            self.held.take()
-        } else {
-            None
-        }
+        let index = self.held.iter().rposition(|h| &h.agent == agent)?;
+        self.held.remove(index)
     }
 
     /// The message to send now that its mind is no longer `working`, taken out so it is sent once.
     /// One whose conversation was emptied since (New chat) is let go, unsent.
     pub fn due(&mut self, working: impl Fn(&AgentId) -> bool, transcript: u64) -> Option<Queued> {
         if !crate::picker::choose::settled() { return None; }
-        if self.held.as_ref().is_some_and(|h| h.transcript != transcript) {
-            self.held = None;
-        }
-        if self.held.as_ref().is_some_and(|h| !working(&h.agent)) {
-            return self.held.take();
-        }
-        None
+        self.for_transcript(transcript);
+        if working(&self.held.front()?.agent) { return None; }
+        self.held.pop_front()
     }
 
     pub(crate) fn after_failed_switch(&mut self) -> Option<Queued> {
-        self.held.take_if(|h| h.during_switch)
+        let index = self.held.iter().rposition(|h| h.during_switch)?;
+        self.held.remove(index)
     }
 
     pub fn held(&self) -> Option<&Queued> {
-        self.held.as_ref()
+        self.held.front()
     }
 }
 
-// ── The Lens's queue, on the UI thread ──────────────────────────────────────────────────────
+// â”€â”€ The Lens's queue, on the UI thread â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// A queued message's bubble: the person's words, drawn as waiting until they are sent.
 pub const QUEUED_ROLE: &str = "queued";
@@ -363,21 +358,14 @@ fn with_model<R>(ui: &App, f: impl FnOnce(&VecModel<MessageData>) -> R) -> Optio
     Some(f(model))
 }
 
-fn set_role(model: &VecModel<MessageData>, row: usize, role: &str, text: Option<&str>) {
+fn set_role(model: &VecModel<MessageData>, row: usize, role: &str, mind: Option<&str>) {
     if let Some(mut m) = model.row_data(row) {
         m.role = role.into();
-        if let Some(text) = text {
-            m.content = SharedString::from(text);
+        if let Some(mind) = mind {
+            m.mind = mind.into();
         }
         model.set_row_data(row, m);
     }
-}
-
-/// The bubble the direct lane put in the conversation for words that then replaced a message already held: the held
-/// bubble takes the new words (`Queue::hold`), so this one is a second showing of them and goes (#1931). `None`
-/// when the words made the held bubble themselves, or the lane showed nothing.
-pub fn second_showing(shown: Option<usize>, replaced: bool, held_row: Option<usize>) -> Option<usize> {
-    shown.filter(|row| replaced && held_row != Some(*row))
 }
 
 /// Put `text` in the queue for the active mind, as a queued bubble at the end of the conversation.
@@ -391,16 +379,16 @@ pub fn hold(ui: &App, text: &str, composer: &Composer) {
 pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) {
     let Some(agent) = composer.agent.clone() else { return };
     let transcript = crate::streaming::transcript();
-    let replaced = QUEUE.with(|q| {
+    QUEUE.with(|q| {
         let mut q = q.borrow_mut();
-        let replaced = q.hold(text, &agent, &composer.mind, transcript, crate::turn_source::typed(), || {
+        q.hold(text, &agent, &composer.mind, transcript, crate::turn_source::typed(), || {
             with_model(ui, |model| match shown {
                 Some(row) => {
-                    set_role(model, row, QUEUED_ROLE, None);
+                    set_role(model, row, QUEUED_ROLE, Some(&composer.mind));
                     row
                 }
                 None => {
-                    model.push(MessageData { role: QUEUED_ROLE.into(), content: text.into(), ..Default::default() });
+                    model.push(MessageData { role: QUEUED_ROLE.into(), mind: composer.mind.as_str().into(), content: text.into(), ..Default::default() });
                     model.row_count() - 1
                 }
             })
@@ -411,25 +399,9 @@ pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) 
         if crate::say_lane::sending_bare() {
             q.mark_bare();
         }
-        if replaced {
-            if let Some(row) = q.held().map(|h| h.row) {
-                with_model(ui, |model| set_role(model, row, QUEUED_ROLE, Some(text)));
-            }
-        }
-        // The words show once: the lane's own bubble for them is withdrawn when the held bubble took them.
-        if let Some(row) = second_showing(shown, replaced, q.held().map(|h| h.row)) {
-            with_model(ui, |model| {
-                if row + 1 == model.row_count() {
-                    model.remove(row);
-                } else {
-                    set_role(model, row, WITHDRAWN_ROLE, None);
-                }
-            });
-        }
-        replaced
     });
     ui.set_lens_chat_mode(true);
-    publish(ui, replaced);
+    publish(ui);
     if let Some(t) = TICKER.with(|t| t.borrow().clone()) {
         t.wake();
     }
@@ -446,30 +418,45 @@ pub fn set_ticker(t: crate::at_rest::Ticker) {
 }
 
 /// Whether a message is held, waiting for its mind to finish.
+fn waiting_for(agent: &AgentId) -> bool {
+    let transcript = crate::streaming::transcript();
+    QUEUE.with(|q| q.borrow().held.iter().any(|h| h.transcript == transcript && &h.agent == agent))
+}
+
 pub fn pending() -> bool {
     QUEUE.with(|q| q.borrow().held().is_some())
 }
 
-/// The × on the queued bubble: it is taken back and never sent.
-pub fn cancel(ui: &App) {
-    let held = QUEUE.with(|q| q.borrow_mut().cancel());
+/// The Ã— belongs only to this bubble in this conversation.
+pub fn cancel_row(ui: &App, row: usize) {
+    let held = QUEUE.with(|q| q.borrow_mut().cancel_row(row, crate::streaming::transcript()));
     withdraw(ui, held);
 }
 
-/// A failed switch must not release the new message to the old provider.
-pub(crate) fn switch_failed(ui: &App) {
-    let Some(held) = QUEUE.with(|q| q.borrow_mut().after_failed_switch()) else { return };
-    if held.typed && held.transcript == crate::streaming::transcript() {
-        crate::forward_question::restore_draft(ui, &held.text);
+/// New chat takes back all the waiting messages.
+pub fn cancel(ui: &App) {
+    while let Some(held) = QUEUE.with(|q| q.borrow_mut().cancel()) {
+        withdraw(ui, Some(held));
     }
-    withdraw(ui, Some(held));
 }
 
-/// The Stop of `agent`: the message queued for it is taken back and never sent. Whether there was
-/// one. The words are not put back in the composer; the bubble is withdrawn.
+/// Restore typed drafts newest first. restore_draft prepends each one.
+pub(crate) fn switch_failed(ui: &App) {
+    while let Some(held) = QUEUE.with(|q| q.borrow_mut().after_failed_switch()) {
+        if held.typed && held.transcript == crate::streaming::transcript() {
+            crate::forward_question::restore_draft(ui, &held.text);
+        }
+        withdraw(ui, Some(held));
+    }
+}
+
+/// Stop takes back all the words for this agent and leaves the others alone.
 pub fn take_back(ui: &App, agent: &AgentId) -> bool {
-    let held = QUEUE.with(|q| q.borrow_mut().cancel_for(agent));
-    withdraw(ui, held)
+    let mut any = false;
+    while let Some(held) = QUEUE.with(|q| q.borrow_mut().cancel_for(agent)) {
+        any |= withdraw(ui, Some(held));
+    }
+    any
 }
 
 fn withdraw(ui: &App, held: Option<Queued>) -> bool {
@@ -483,7 +470,7 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
             }
         });
     }
-    publish(ui, false);
+    publish(ui);
     true
 }
 
@@ -502,17 +489,15 @@ pub fn due(ui: &App) -> Option<Queued> {
     };
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;
     with_model(ui, |model| set_role(model, held.row, "user", None));
-    publish(ui, false);
+    publish(ui);
     Some(held)
 }
 
-/// What the queued bubble says under the words: whose finishing sends it, and that a second
-/// message replaced the first.
-fn publish(ui: &App, replaced: bool) {
+fn publish(ui: &App) {
     let g = ui.global::<AgentsState>();
     let mind = QUEUE.with(|q| q.borrow().held().map(|h| h.mind.clone())).unwrap_or_default();
     g.set_lens_queued_mind(mind.into());
-    g.set_lens_queued_note(if replaced { "Replaced your earlier queued message".into() } else { SharedString::default() });
+    g.set_lens_queued_note(SharedString::default());
 }
 
 #[cfg(test)]
@@ -568,27 +553,49 @@ mod tests {
     }
 
     #[test]
+    fn a_new_message_cannot_overtake_the_queue_between_turns() {
+        let idle = hermes(false, false);
+        assert_eq!(idle.enter_with_waiting("third", true), Enter::Queue);
+        assert_eq!(idle.enter_with_waiting("third", false), Enter::Send);
+        assert_eq!(idle.enter_with_waiting("stop", true), Enter::Stop);
+        assert_eq!(idle.enter_with_waiting("/stop", true), Enter::Send);
+        assert!(matches!(hermes(true, true).enter_with_waiting("yes", true), Enter::Answer(_)));
+    }
+
+    #[test]
+    fn three_messages_wait_for_three_turns_in_order() {
+        use yantrik_talk::Origin::{Heard, Pressed};
+        let mut q = Queue::default();
+        let agent = AgentId::new("mind", AgentId::MAIN);
+        let messages = [
+            (5, "one", true, false, Pressed),
+            (6, "two", false, true, Pressed),
+            (7, "three", false, true, Heard),
+        ];
+        for (row, text, typed, spoken, asked) in messages {
+            q.hold(text, &agent, "Mind", 1, typed, || row);
+            q.mark_spoken(spoken);
+            q.mark_asked(asked);
+        }
+        for (row, text, typed, spoken, asked) in messages {
+            assert!(q.due(|_| true, 1).is_none());
+            let msg = q.due(|_| false, 1).unwrap();
+            assert_eq!((msg.row, msg.text.as_str(), msg.typed, msg.spoken, msg.asked), (row, text, typed, spoken, asked));
+            println!("sent {} at row {} ({:?})", msg.text, msg.row, msg.asked);
+        }
+        assert!(q.due(|_| false, 1).is_none());
+    }
+
+    #[test]
     fn a_queued_message_is_sent_exactly_once_when_the_turn_ends() {
         let agent = AgentId::new("hermes", AgentId::MAIN);
         let mut queue = Queue::default();
         let mut rows = 4;
-        assert!(!queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || { rows += 1; rows }));
+        queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || { rows += 1; rows });
         assert_eq!(queue.due(|_| true, 7), None, "not while the turn runs");
         let sent = queue.due(|_| false, 7).expect("the turn ended");
         assert_eq!((sent.text.as_str(), sent.row), ("and Austin?", 5));
         assert_eq!(queue.due(|_| false, 7), None, "and only once");
-    }
-
-    /// #1931 round 3: words the lane showed and then passed on while another message waits show once.
-    #[test]
-    fn words_passed_on_while_another_waits_show_once() {
-        // The lane showed them at row 9; the message held at row 5 takes them: row 9 goes.
-        assert_eq!(second_showing(Some(9), true, Some(5)), Some(9));
-        // Nothing held before: the lane's bubble becomes the held one, and stays.
-        assert_eq!(second_showing(Some(9), false, Some(9)), None);
-        // The same row, or no row shown (a message the lane never showed): nothing to withdraw.
-        assert_eq!(second_showing(Some(5), true, Some(5)), None);
-        assert_eq!(second_showing(None, true, Some(5)), None);
     }
 
     #[test]
@@ -601,29 +608,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_message_replaces_the_first_in_the_same_bubble() {
+    fn cancelling_the_middle_bubble_keeps_both_neighbours_and_their_marks() {
         let agent = AgentId::new("hermes", AgentId::MAIN);
         let mut queue = Queue::default();
-        queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
-        let replaced = queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || panic!("no second bubble"));
-        assert!(replaced);
-        let sent = queue.due(|_| false, 7).unwrap();
-        assert_eq!((sent.text.as_str(), sent.row), ("and Houston?", 5));
-    }
-
-    /// The words of "Ask the Mind instead" stay bare while they wait; words that replace them are an ordinary message again.
-    #[test]
-    fn queued_words_of_ask_the_mind_go_without_files_until_replaced() {
-        let agent = AgentId::new("hermes", AgentId::MAIN);
-        let mut queue = Queue::default();
-        queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
-        assert!(!queue.held().unwrap().bare, "an ordinary message carries its files");
+        queue.hold("one", &agent, "Hermes Agent", 7, true, || 5);
         queue.mark_bare();
-        assert!(queue.held().unwrap().bare);
-        queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || panic!("no second bubble"));
-        assert!(!queue.held().unwrap().bare, "the words that replaced them are a message of their own");
-        queue.mark_bare();
-        assert!(queue.due(|_| false, 7).unwrap().bare, "it is sent bare");
+        queue.hold("two", &agent, "Hermes Agent", 7, true, || 6);
+        queue.hold("three", &agent, "Hermes Agent", 7, false, || 7);
+        assert!(queue.cancel_row(6, 8).is_none());
+        assert_eq!(queue.cancel_row(6, 7).unwrap().text, "two");
+        assert!(queue.cancel_row(6, 7).is_none());
+        let first = queue.due(|_| false, 7).unwrap();
+        assert_eq!((first.row, first.bare, first.typed), (5, true, true));
+        let last = queue.due(|_| false, 7).unwrap();
+        assert_eq!((last.row, last.bare, last.typed), (7, false, false));
+        assert!(queue.due(|_| false, 7).is_none());
     }
 
     #[test]
@@ -642,8 +641,9 @@ mod tests {
         queue.hold("and Austin?", &agent, "Hermes Agent", 7, false, || 5);
         assert!(!queue.due(|_| false, 7).expect("sent").typed, "a message a program sent stays one");
         queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
-        queue.hold("and Houston?", &agent, "Hermes Agent", 7, false, || panic!("no second bubble"));
-        assert!(!queue.due(|_| false, 7).unwrap().typed, "a replacement takes the replacing message's mark");
+        queue.hold("and Houston?", &agent, "Hermes Agent", 7, false, || 6);
+        assert!(queue.due(|_| false, 7).unwrap().typed);
+        assert!(!queue.due(|_| false, 7).unwrap().typed);
     }
 
     /// A message queued behind a turn is asked as it was when it was queued, not as the turn that is open when it goes.
@@ -655,8 +655,9 @@ mod tests {
         queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
         queue.mark_asked(crate::turn_source::from_the_composer(crate::turn_source::request_origin));
         assert_eq!(queue.held().unwrap().asked, Pressed);
-        queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || panic!("no second bubble"));
-        assert_eq!(queue.due(|_| false, 7).unwrap().asked, Heard, "words that replaced them bring their own mark, or none");
+        queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || 6);
+        assert_eq!(queue.due(|_| false, 7).unwrap().asked, Pressed);
+        assert_eq!(queue.due(|_| false, 7).unwrap().asked, Heard);
     }
 
     #[test]
