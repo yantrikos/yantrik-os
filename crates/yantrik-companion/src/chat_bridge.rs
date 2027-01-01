@@ -105,7 +105,7 @@ pub fn start_chat(
         .filter(|p| {
             let irc = p.provider.trim().eq_ignore_ascii_case("irc");
             if irc {
-                tracing::warn!(id = %p.id, "Chat: an IRC nick cannot name the person; ignored in chat.people");
+                tracing::warn!("Chat: an IRC nick cannot name the person; ignored in chat.people");
             }
             !irc
         })
