@@ -24,7 +24,11 @@ use crate::view::render::{CHROME, STATUS};
 use crate::Notes;
 
 pub fn load(m: &mut Model, fx: &mut Effects<Notes>) {
-    begin(m, fx, Work::Load, Command::Loaded(Err(WORKER_STOPPED.into())), |vault| {
+    read(m, fx, Work::Load);
+}
+
+pub(super) fn read(m: &mut Model, fx: &mut Effects<Notes>, work: Work) {
+    begin(m, fx, work, Command::Loaded(Err(WORKER_STOPPED.into())), |vault| {
         Command::Loaded(vault.load())
     });
 }
@@ -122,6 +126,9 @@ pub fn loaded(m: &mut Model, fx: &mut Effects<Notes>, result: Result<Loaded, Str
             after_store(m, fx);
         }
         Err(e) => failed(m, fx, None, e),
+    }
+    if let Some(waiting) = &m.first_call {
+        let _ = waiting.try_send(());
     }
 }
 
