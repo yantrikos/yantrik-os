@@ -165,6 +165,12 @@ impl EmailHandler {
         // believed only against the process it was issued into. From anyone else it is dropped.
         let agent_pid = params.as_object_mut().and_then(|m| m.remove(AGENT_PID)).and_then(|p| p.as_u64());
         let pid = vouched_pid(peer_pid, agent_pid, |pid| yantrik_ipc_transport::owner::exe_of(pid as i32));
+        // How the request was asked goes by the token of this call, here as at every other door.
+        let mut authority = Authority::now();
+        authority.held_by(&yantrik_ipc_transport::reach::held_of(token.as_deref()).map_err(|_| ServiceError {
+            code: NO_GRANT,
+            message: DOOR.to_string(),
+        })?);
         let caller = token.map(|token| CallingAgent { token, pid });
         let request: SendAskedRequest = serde_json::from_value(params).map_err(|e| ServiceError {
             code: -32602,
@@ -179,7 +185,7 @@ impl EmailHandler {
             message: "the account on the card is not an account of this machine; nothing was sent.".into(),
         })?;
         let account = self.get_account(&found.id)?;
-        gate_and_send(&request, &account, Authority::now(), caller.as_ref(), &unasked::record, &|a, c| smtp_send(a, c, true))?;
+        gate_and_send(&request, &account, authority, caller.as_ref(), &unasked::record, &|a, c| smtp_send(a, c, true))?;
         Ok(serde_json::json!({ "sent": true }))
     }
 }

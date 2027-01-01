@@ -38,11 +38,12 @@ def planner():
             "surfaces": ["calendar", "notes"], "ceiling": "safe"}
 
 
-def shell_says(reach_value=None, known=True, agent=None):
+def shell_says(reach_value=None, known=True, agent=None, origin="pressed"):
     """A stand-in for the shell's `reach_of`, as the socket carries its answer. `agent` is the verified
-    agent for a token with no role (a desk agent's); a role's reach names its own."""
+    agent for a token with no role (a desk agent's); a role's reach names its own. `origin`: how the
+    request the token was given for was asked."""
     def ask(token, what):
-        result = {"reach": reach_value, "known": known}
+        result = {"reach": reach_value, "known": known, "origin": origin if known else None}
         if agent is not None:
             result["agent"] = agent
         return {"jsonrpc": "2.0", "id": 1, "result": {
@@ -208,6 +209,35 @@ class TestTheShellsAnswer(unittest.TestCase):
         self.assertTrue(caught.exception.message.startswith("REACH:"))
         self.assertIn("Nothing was run", caught.exception.message)
         self.assertIsNone(reach.read_reach(None, no_shell), "no token: the person, as before")
+
+
+class TestHowTheRequestWasAsked(unittest.TestCase):
+    """#2112: a call is judged by how the request its own token was given for was asked, as `gate::decide` does."""
+
+    def act(self, origin, grade, mode="bypass_all", granted=False):
+        authority = gate.Authority("dangerous", mode, granted)
+        authority.held_by(reach.held_of("t", shell_says(None, agent="mind:main", origin=origin)))
+        return gate.decide(authority, "files", "move", grade)
+
+    def test_only_what_was_heard_or_came_from_a_phone_is_held(self):
+        for origin in ("pressed", "program"):
+            self.assertIsNone(self.act(origin, "sensitive"), origin)
+        for unsaid in ("heard", None, "whispered"):
+            self.assertIn("needs one press", self.act(unsaid, "standard"))
+            self.assertIsNone(self.act(unsaid, "safe"))
+            self.assertIsNone(self.act(unsaid, "standard", granted=True))
+        for grade in ("safe", "standard"):
+            self.assertTrue(self.act("phone", grade, granted=True).startswith("PHONE: "), "and no grant changes it")
+
+    def test_the_words_are_the_rust_gates(self):
+        support.quoted(self, "crates/yantrik-ipc-transport/src/gate.rs",
+                       "was asked from the person's phone, where a mind may only read. Nothing was run and nobody was asked.")
+        support.quoted(self, "crates/yantrik-ipc-transport/src/gate.rs",
+                       "needs one press on the desktop for this request. Ask with request_approval. Nothing was run.")
+
+    def test_a_token_that_names_nobody_has_no_origin(self):
+        self.assertIsNone(reach.held_of("t", shell_says(None, known=False)).origin)
+        self.assertIsNone(reach.held_of(None).origin)
 
 
 class TestASessionRuleIsTheAgentsOwnAtAnAppDoor(support.MachineCase):

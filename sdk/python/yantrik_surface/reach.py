@@ -120,6 +120,18 @@ def agent_in_reply(reply):
     return agent.strip() if isinstance(agent, str) and agent.strip() else None
 
 
+# How a request can have been asked (`yantrik_talk::Origin`).
+ORIGINS = ("pressed", "program", "heard", "phone")
+
+
+def origin_in_reply(reply):
+    """How the request behind the token was asked, in the shell's answer to `reach_of`. Absent, or a
+    word not in `ORIGINS`, is `heard`, which asks for a press."""
+    result = _act_result(reply)
+    origin = result.get("origin") if isinstance(result, dict) else None
+    return origin if origin in ORIGINS else "heard"
+
+
 def known_in_reply(reply):
     """Whether the shell's answer to `reach_of` says the token is live. Any other shape is an
     error, never "yes"."""
@@ -162,11 +174,13 @@ def reach_of(token, ask=None):
 
 class Held(NamedTuple):
     """What the door knows of a call's token: whether it presented one, the verified agent the shell
-    names for it, and its reach (None for a token with no role)."""
+    names for it, its reach (None for a token with no role), and how the request it was given for was
+    asked (None for a token that names nobody)."""
 
     tokened: bool = False
     agent: Optional[str] = None
     reach: Optional[dict] = None
+    origin: Optional[str] = None
 
 
 def held_of(token, ask=None):
@@ -177,7 +191,7 @@ def held_of(token, ask=None):
     reply = (ask or _ask_shell)(token, "what this agent token may reach")
     held = reach_in_reply(reply)
     agent = agent_in_reply(reply) or (held["agent"] if held else None)
-    return Held(True, agent, held)
+    return Held(True, agent, held, origin_in_reply(reply) if agent else None)
 
 
 def standing_of(token, ask=None):
