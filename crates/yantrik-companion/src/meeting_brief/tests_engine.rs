@@ -270,7 +270,9 @@ fn brief_in_a_file(name: &str) -> (std::path::PathBuf, Connection, CalendarEvent
     let conn = Connection::open(dir.join("companion.db")).expect("database file");
     conn.execute_batch("PRAGMA journal_mode = WAL;").expect("wal");
     prepare(&conn);
-    let (n, mut e) = (now(), event("e1", "Q4 planning", now() + Duration::minutes(10), vec![maya()]));
+    // One look at the clock: with two, a second that passed between them puts the meeting just out of the ten minutes.
+    let n = now();
+    let mut e = event("e1", "Q4 planning", n + Duration::minutes(10), vec![maya()]);
     e.description = format!("{SEED} and a line");
     assert_eq!(tick_at(&conn, &Calendar::of(vec![e.clone()]), n, 0).cards.len(), 1);
     (dir, conn, e, n)

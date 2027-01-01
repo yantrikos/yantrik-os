@@ -97,6 +97,13 @@ impl SimpleVAD {
         self.in_speech = false;
     }
 
+    /// An end that was none: speech goes on, and the last `quiet` chunks were silence.
+    fn go_on(&mut self, quiet: usize) {
+        self.in_speech = true;
+        self.speech_chunks_seen = self.min_speech_chunks;
+        self.consecutive_silence = quiet;
+    }
+
     /// Check if currently in a speech segment.
     pub fn is_in_speech(&self) -> bool {
         self.in_speech
