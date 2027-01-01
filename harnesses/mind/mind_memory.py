@@ -253,9 +253,14 @@ def _shown(words: str) -> str:
     return line if len(line) <= ROW_CHARS else line[:ROW_CHARS].rstrip() + " (cut)"
 
 
+# How the engine begins a thought of the Mind's own about its notes. It is about no fact of the person's, and in a recall it takes the place of one:
+# half of the ten lines were such on a machine in use (1 January 2027). `memory_beliefs` still gives them.
+MUSING = "(hypothesis)"
+
+
 def _words(row: Any) -> str:
     words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
-    return _shown(words) if isinstance(words, str) else ""
+    return _shown(words) if isinstance(words, str) and not words.lstrip().lower().startswith(MUSING) else ""
 
 
 def best_rows(text: str) -> Optional[List[Dict[str, Any]]]:
@@ -435,7 +440,7 @@ class MemoryDoor:
         quiet = None
         if tool == "recall":
             rows = None if failed else best_rows(text)
-            quiet = sayable.mark(None if rows is None else map(_own_source, rows))
+            quiet = sayable.mark(rows, _own_source)
             text = text if rows is None else as_lines(rows)
         # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
         # it saves, and a decision told to it would be filed as read (541, 23 December).

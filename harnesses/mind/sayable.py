@@ -16,7 +16,7 @@ To the model, and to every rule about commands and sending, the last three are t
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 PLAIN, SAID, UNSAID, READ = "mind", "said", "unsaid", "read"
 
@@ -58,12 +58,24 @@ def source(read: bool, note: Any, words: str, desktop: Desktop) -> str:
     return {"said": SAID, "this_answer": READ}.get(now if isinstance(now, str) else "", UNSAID)
 
 
-def mark(sources: Optional[Iterable[Optional[str]]]) -> Optional[str]:
-    """The mark for the voice that goes with a recall of rows with these sources: the source of a row that the server says the Mind itself
-    wrote, and None for every other row. No rows that can be read (None): for the whole chat."""
-    if sources is None:
+# How well a memory fits, by the engine's own score. Measured on a memory of some hundred notes (1 January 2027): the note that answers a question
+# had 0.44 and more, and what merely came along stayed under six tenths of it.
+CLEAR, NEAR = 0.4, 0.6
+
+
+def _fitting(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows an answer can have come from: where a memory fits clearly, that one and those near it, and otherwise every row."""
+    def score(row: Dict[str, Any]) -> float:
+        value = row.get("score")
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 1.0
+    best = max((score(row) for row in rows if row.get("kind") == "memory"), default=0.0)
+    return rows if best < CLEAR else [row for row in rows if score(row) >= (NEAR * best if row.get("kind") == "memory" else best)]
+
+
+def mark(rows: Optional[List[Dict[str, Any]]], own: Callable[[Dict[str, Any]], Optional[str]]) -> Optional[str]:
+    """The mark for the voice that goes with a recall of these rows, or none. `own`: the source of a row that the server says the Mind itself
+    wrote, and None for every other row. No rows that can be read: for the whole chat. A note from a chat with mail counts wherever it
+    stands; one of unknown origin only where the answer can have come from it, so that a line nobody asked for does not silence a good one."""
+    if rows is None or any(own(row) == UNSAID for row in rows):
         return WHOLE_CHAT
-    sources = list(sources)
-    if UNSAID in sources:
-        return WHOLE_CHAT
-    return None if all(s in (PLAIN, SAID) for s in sources) else THIS_ANSWER
+    return None if all(own(row) in (PLAIN, SAID) for row in _fitting(rows)) else THIS_ANSWER

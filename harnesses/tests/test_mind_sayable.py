@@ -86,6 +86,26 @@ class WhatIsGiven(Voice):
         for other in (OLD, KEPT, OTHER):
             self.assertEqual(self.recall([TEA, other]), [sayable.THIS_ANSWER], other)
 
+    def test_a_line_that_came_along_does_not_silence_the_one_that_answers(self):
+        def scored(r, score, kind="memory"):
+            return dict(r, score=score, kind=kind)
+        for rows, wanted in (
+                ([scored(BOILER, 0.44), scored(OLD, 0.18), scored(KEPT, 0.3, "belief")], []),
+                ([scored(BOILER, 0.44), scored(OLD, 0.27)], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.44), scored(KEPT, 0.5, "belief")], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.39), scored(OLD, 0.01)], [sayable.THIS_ANSWER]),        # nothing fits clearly: any line may be the one
+                ([scored(BOILER, 0.9), scored(OLD, None)], [sayable.THIS_ANSWER]),
+                ([scored(BOILER, 0.9), scored(LETTER, 0.01)], [sayable.WHOLE_CHAT])):
+            self.assertEqual(self.recall(rows), wanted, rows)
+
+    def test_the_minds_own_musings_take_no_line_and_silence_nothing(self):
+        musing = {"kind": "belief", "statement": "(Hypothesis) The interview entry is the only one that is atomic.", "id": "h", "score": 0.7}
+        facts = [row("n%d is a note." % i, sayable.SAID) for i in range(10)]
+        shown, _ = self.open([r for f in facts for r in (musing, f)]).call("memory_recall", {"query": "x"})
+        self.assertEqual(len(shown.splitlines()), 10)
+        self.assertNotIn("ypothesis", shown)
+        self.assertEqual(self.open([musing]).call("memory_recall", {"query": "x"}), (mind_memory.NOTHING, False))
+
     def test_one_from_a_chat_with_mail_is_for_the_whole_chat_whatever_stands_beside_it(self):
         self.assertEqual(self.recall([TEA, OLD, LETTER, BOILER]), [sayable.WHOLE_CHAT])
 
