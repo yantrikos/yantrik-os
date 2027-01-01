@@ -112,7 +112,7 @@ impl Desk {
                     }
                 }
                 if fails {
-                    let _ = call(&mind, protocol::COMPLETE, with(json!({ "error": "/home/ada/.config broke" })));
+                    let _ = call(&mind, protocol::FAIL, with(json!({ "error": "/home/ada/.config broke" })));
                     continue;
                 }
                 if tells {
