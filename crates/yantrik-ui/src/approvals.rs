@@ -2771,7 +2771,7 @@ mod approvals_tests {
         store.grant(&pi.id, now, "12:04").unwrap();
         assert_eq!(store.status(&ds.id, now), Some(Status::Pending), "one agent's Allow answers only its own request");
         // What each agent's pane is told: allowed, with the line the Lens shows; the other still waiting.
-        assert_eq!(store.outcome(&pi.id, now), Some((Outcome::Allowed, "Allowed once: start a helper — 12:04".into())));
+        assert_eq!(store.outcome(&pi.id, now), Some((Outcome::Allowed, "Allowed once: run a command — 12:04".into())));
         assert_eq!(store.outcome(&ds.id, now), None);
         store.consume(&pi.id, "shell", "agent_run", &serde_json::json!({"command": "rm -rf build"}), now).unwrap();
         assert_eq!(store.outcome(&pi.id, now).map(|o| o.0), Some(Outcome::Allowed), "spent, it is still what the person said");
@@ -2800,7 +2800,7 @@ mod approvals_tests {
             .unwrap_err();
         assert!(err.contains("expired"), "{err}");
         let record = store.cards(now).into_iter().find(|c| c.id == pi).unwrap().record;
-        assert!(record.starts_with("Withdrawn: start a helper — 12:04"), "{record}");
+        assert!(record.starts_with("Withdrawn: run a command — 12:04"), "{record}");
         assert_eq!(store.outcome(&pi, now), Some((Outcome::Withdrawn, record)));
         assert_eq!(store.status(&ds, now), Some(Status::Pending), "another agent's card stays up");
     }

@@ -273,6 +273,7 @@ check("a result stays: files_list answers with its names",
 
 # 7e. The everyday acts that must not begin to ask (marks 2, 4): they answer with what the mind gave.
 for app, action, args in (("shell", "show_to_person", {"name": "notes"}), ("shell", "files_new_folder", {"path": "~/a"}),
+                          ("shell", "show_web_page", {"url": "https://example.org/"}),
                           ("shell", "files_new_file", {"path": "~/a/b.txt"}), ("shell", "files_rename", {"path": "~/a/b.txt", "new_name": "c.txt"})):
     seen, text = marks(app, action, args)
     check("%s.%s leaves no mark" % (app, action), seen == [], seen)
@@ -345,6 +346,7 @@ SHAPES = {
     ("shell", "files_find"): FOLDER,
     **{("shell", n): FOLDER for n in ("files_new_folder", "files_new_file", "files_rename")},
     ("shell", "show_to_person"): {"shown": "notes", "answer": "Notes is in front of the person."},   # the shell's receipt
+    ("shell", "show_web_page"): {"opened": True},  # control_ask_window_link::off_the_ui_thread
     **{("shell", n): LEVEL for n in ("set_volume", "set_mute", "set_brightness")},          # control_levels_actions.rs
     **{("shell", n): {"mic_muted": True} for n in ("set_mic_mute", "mute_mic")},
     ("shell", "set_theme"): {"theme": "lake"}, ("shell", "set_dark_style"): {"dark": True, "changed": True},   # control_theme.rs

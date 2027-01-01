@@ -1,6 +1,7 @@
 use crate::marks::{kind_of, Kind, OWN_APPS, SAFE_APPS};
 
 const SAID: &[&str] = &[
+    "shell.show_web_page",
     "calendar.events_between", "calendar.add_event", "calendar.update_own_event", "weather.add_location", "weather.refresh", "clock.now",
     "music.play", "shell.show_screen", "shell.open_app", "shell.set_volume", "get_weather", "os_apps", "web_search", "memory_remember",
     // The person's own: notes, files, memory.

@@ -341,6 +341,11 @@ class Prompt(Rig):
         self.assertTrue(all(sum(m["role"] == "system" for m in r["messages"]) == 1 for r in self.provider.requests))
         self.assertTrue(all(h["X-Yantrik-Beginning"] == "fixed" for h in self.provider.headers))
 
+    def test_a_request_to_show_a_web_page_uses_the_persons_browser(self):
+        self.assertIn("show_web_page", yantrik_mind.OPEN_RULE)
+        self.assertIn("web_go", yantrik_mind.OPEN_RULE)
+        self.assertIn("files_open", yantrik_mind.OPEN_RULE)
+
     def test_every_act_the_prompt_names_is_one_the_apps_have_with_those_arguments(self):
         # Told and not looked up (DAY_AND_NOTES), so a renamed action must fail here and not on a desktop.
         root = Path(__file__).resolve().parents[2]

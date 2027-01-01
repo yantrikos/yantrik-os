@@ -43,6 +43,8 @@ pub struct Model {
     pub visited: Vec<WindowId>,
     /// The library has been read; until then nothing but `reload` touches it.
     pub ready: bool,
+    /// At most one surface call can be waiting for the startup read.
+    pub first_call: Option<std::sync::mpsc::SyncSender<()>>,
     /// The person has a window (their start has run). An agent's start has none, and weighs no
     /// recovery: that waits for them.
     pub person_here: bool,
@@ -111,6 +113,7 @@ pub struct NoteFile {
 /// One store job, by what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Work {
+    Startup,
     Load,
     /// A save of this document. Only one runs at a time, of any document.
     Save(DocumentId),
@@ -258,6 +261,7 @@ impl Model {
             parked: BTreeMap::new(),
             visited: vec![WindowId::PRIMARY],
             ready: false,
+            first_call: None,
             person_here: false,
             interrupted_held: None,
             busy: None,

@@ -1,6 +1,6 @@
 """Which remembered notes the desktop's voice may read out (#2209).
 
-A note is kept with one of four words, set by the front and never by the model:
+A note is kept with one of these words, set by the front and never by the model:
 
 - `mind`: made before anything was read in the chat.
 - `said`: made after a read, and it may be said all the same: either it is the person's own statement of this very turn, or the desktop
@@ -8,10 +8,12 @@ A note is kept with one of four words, set by the front and never by the model:
   was recalled in it.
 - `unsaid`: made when it might not, because the chat had read mail, a password, a page in the browser or what nobody has named. Recalled,
   it keeps its chat on the screen as the mail itself would.
-- `read`: made after a read, and nothing more is known: every note from before this was kept, and one made while an answer had to stay on
-  the screen for itself alone. Recalled, it keeps that one answer on the screen, and so does a note by another mind or a belief.
+- `unsure`: made while an answer had to stay on the screen for itself alone, or with something of unknown origin in front of the model.
+  Recalled, it keeps that one answer on the screen, and so does a note by another mind or a belief.
+- `read`: made after a read, before the front told these apart. No note is given this word any more. The owner's word is that these older
+  notes are read out (1 January 2027); codes and passwords in them are kept back by the desktop, as everywhere.
 
-To the model, and to every rule about commands and sending, the last three are the same: a note made after reading.
+To the model, and to every rule about commands and sending, all but the first are the same: a note made after reading.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import math
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional
 
-PLAIN, SAID, UNSAID, READ = "mind", "said", "unsaid", "read"
+PLAIN, SAID, UNSAID, UNSURE, OLDER = "mind", "said", "unsaid", "unsure", "read"
 
 # The marks for the voice that go with a recall (`marks.rs` in yantrik-aloud knows them by these names): for the whole chat, for this answer.
 WHOLE_CHAT, THIS_ANSWER = "memory_recall_not_plain", "memory_recall_unsure"
@@ -99,10 +101,10 @@ def source(read: bool, note: Any, chat: Chat, desktop: Desktop) -> str:
     answer = desktop()
     # Only a clear word about this very chat (`follows`) counts; without one the note is as private as the chat could be.
     now = answer.get("voice_now") if isinstance(answer, dict) and answer.get("follows") is True else None
-    kept = {"said": SAID, "this_answer": READ}.get(now if isinstance(now, str) else "", UNSAID)
+    kept = {"said": SAID, "this_answer": UNSURE}.get(now if isinstance(now, str) else "", UNSAID)
     # A note of unknown origin is silent for its own answer only, and it is still in front of the model after that: what is kept of it
     # again stays of unknown origin.
-    return READ if kept == SAID and chat.unsure else kept
+    return UNSURE if kept == SAID and chat.unsure else kept
 
 
 # How well a memory fits, by the engine's own score. Measured on a memory of some hundred notes (1 January 2027): the note that answers a question
@@ -133,4 +135,4 @@ def mark(rows: Optional[List[Dict[str, Any]]], own: Callable[[Dict[str, Any]], O
     stands; one of unknown origin only where the answer can have come from it, so that a line nobody asked for does not silence a good one."""
     if rows is None or any(own(row) == UNSAID for row in rows):
         return WHOLE_CHAT
-    return None if all(own(row) in (PLAIN, SAID) for row in _fitting(rows)) else THIS_ANSWER
+    return None if all(own(row) in (PLAIN, SAID, OLDER) for row in _fitting(rows)) else THIS_ANSWER

@@ -404,6 +404,12 @@ class FirstCallAndOldAddress(unittest.TestCase):
         d.fake_slot = slot
         return d
 
+    def test_a_screen_read_never_starts_a_browser(self):
+        d = self.driver(ports.MIND, [False], lambda: self.fail("screen read started Mind View"))
+        with self.assertRaisesRegex(drv.Refused, "no page"):
+            d.read()
+        self.assertFalse(d.fake_slot.held)
+
     def test_a_minds_first_call_being_tabs_starts_it_too(self):
         """520: with the person's Browser open first, a mind's web_tabs was told "the browser is not
         open. Open it: act shell open_app name=browser", because only some calls started one."""

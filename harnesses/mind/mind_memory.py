@@ -245,7 +245,7 @@ def _noted(row: Dict[str, Any]) -> str:
     if mind != "mind":
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
-    return {sayable.PLAIN: PLAIN, sayable.SAID: READ_TOO, sayable.UNSAID: READ_TOO, sayable.READ: READ_TOO}.get(_own_source(row) or "", "kept")
+    return {sayable.PLAIN: PLAIN, sayable.SAID: READ_TOO, sayable.UNSAID: READ_TOO, sayable.UNSURE: READ_TOO, sayable.OLDER: READ_TOO}.get(_own_source(row) or "", "kept")
 
 
 ROW_CHARS = 400

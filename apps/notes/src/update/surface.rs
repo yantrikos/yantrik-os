@@ -12,7 +12,7 @@ use yantrik_app::Refused;
 
 use super::editing::Undone;
 use super::{editing, outside, recovery, relist, run, said, saving, window, windows};
-use crate::command::{Act, Step, WindowAction};
+use crate::command::{Act, Command, Step, WindowAction};
 use crate::describe::{listed, read_notes};
 use crate::model::{Asked, Expect, Model, Pending};
 use crate::note::Note;
@@ -23,6 +23,21 @@ use crate::Notes;
 
 mod answer;
 pub(super) mod take_back;
+
+/// An explicit settlement follows its job, including its origin. The library
+/// job belongs to startup, so use a separate waiter for this invocation.
+pub(super) fn wait_for_library(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
+    // Reserve the rest of the three-second settlement for the actual file operation.
+    let wait = std::time::Duration::from_secs(2);
+    let deadline = fx.now() + wait;
+    let window = m.pane.window;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    m.first_call = Some(tx);
+    fx.spawn_or(Command::AfterStartup { act: None, window, deadline }, move |_| {
+        let act = rx.recv_timeout(wait).is_ok().then_some(act);
+        Command::AfterStartup { act, window, deadline }
+    });
+}
 
 pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
     m.answer = Value::Null;

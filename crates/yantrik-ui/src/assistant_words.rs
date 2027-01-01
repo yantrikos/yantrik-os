@@ -34,7 +34,8 @@ pub fn action_phrase(id: &str) -> String {
         ("browser.open", "open a web page"),
         ("browser.type", "type into a web page"),
         ("browser.click", "click on a web page"),
-        ("shell.agent_run", "start a helper"),
+        ("shell.agent_run", "run a command"),
+        ("shell.show_web_page", "open a web page"),
         ("shell.request_approval", "ask you first"),
         ("terminal.run", "run a command"),
         ("files.delete", "delete a file"),
@@ -113,7 +114,11 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     };
     // The bridge's own words (`yos-mcp`), by what happened, before any word in them that means something else: a card that
     // was never shown is not a no, and "private state" in a refusal is a conversation that read some, not Private mode.
-    if r.contains("grant could not be spent") {
+    if r.contains("` has no argument `") || r.contains("` needs argument `")
+        || (r.contains("` argument `") && r.contains("` must be "))
+    {
+        "That didn’t work the first time.".into()
+    } else if r.contains("grant could not be spent") {
         format!("Your yes could not be used, so it didn\u{2019}t {doing}.")
     } else if r.contains("could not be asked") || r.contains("no card could be raised") || r.contains("no approval") {
         format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
@@ -300,6 +305,13 @@ mod tests {
             ),
             "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
         );
+    }
+
+    #[test]
+    fn wrong_arguments_are_not_a_denial() {
+        let why = "REFUSED — nothing was run. refused: yos: notes.app.act refused: `open_note` has no argument `file`; it takes: title";
+        assert_eq!(refused_step(why, "os_act", "notes.open_note"), "That didn’t work the first time.");
+        assert_ne!(refused_step("REFUSED — the person said no", "os_act", "notes.open_note"), "That didn’t work the first time.");
     }
 
     #[test]

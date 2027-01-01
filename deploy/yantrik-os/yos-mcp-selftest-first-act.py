@@ -90,7 +90,8 @@ tools = web_tools()
 for tool in tools:
     check("%s says it is the mind's own browser first" % tool["name"], tool["description"].startswith(OWN_BROWSER), tool["description"][:60])
 go = next(t for t in tools if t["name"] == "web_go")["description"]
-check("web_go sends a request to show something to files_open", "files_open" in go, go)
+check("web_go directs web links to show_web_page", "show_web_page" in go, go)
+check("web_go directs local files to files_open", "files_open" in go, go)
 
 opened = files_open()
 check("files_open begins with showing a file to the person", opened.startswith("Show a file to the person"), opened[:60])

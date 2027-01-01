@@ -123,8 +123,17 @@ fn selected_names(ui: &App) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn show_page_action() -> Action {
+    Action::new("show_web_page", "Open this page in your browser. Only in the person's current turn. Use browser.go to browse privately in Mind View.")
+        .kind(yantrik_ipc_contracts::action_kind::ActionKind::Change)
+        .risk("sensitive")
+        .fetches_address("url")
+        .arg(Param::text("url").describe("The complete http or https address to show"))
+}
+
 /// Add the file-browser actions to the shell's control surface.
 pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
+    let for_page = ui.as_weak();
     let for_go = ui.as_weak();
     let for_enter = ui.as_weak();
     let for_open = ui.as_weak();
@@ -136,6 +145,22 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     let up = |w: &slint::Weak<App>| w.upgrade().ok_or_else(|| "the shell is gone".to_string());
 
     let surface = surface
+        .action(
+            show_page_action(),
+            move |args| {
+                let ui = up(&for_page)?;
+                let (attached, situation) = crate::show_turn::place(&ui, &[]);
+                if !crate::show_turn::in_persons_turn(&situation) {
+                    return Err(yantrik_shell_core::show_app::NO_PERSONS_TURN.into());
+                }
+                yantrik_shell_core::show_app::gate(&situation)?;
+                let address = crate::open_url::normalized(args["url"].as_str().unwrap_or_default())?;
+                crate::card_watch::hold_windows("show_web_page")?;
+                let answer = crate::control_ask_window_link::off_the_ui_thread(&address)?;
+                crate::turn_source::note_shown(attached.as_ref());
+                Ok(answer)
+            },
+        )
         .action(
             Action::new("files_go", "Open Files at a folder; answers what is in it")
                 .arg(Param::text("path").describe("An absolute directory path, e.g. /home/user or ~/Documents")),

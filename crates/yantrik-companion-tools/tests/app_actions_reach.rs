@@ -171,7 +171,15 @@ fn exactly_the_actions_that_declare_an_address_or_a_command_line_are_refused_wit
     refused.dedup();
     assert_eq!(
         refused,
-        ["download-manager.add", "shell.agent_input", "shell.agent_run", "shell.send_message", "terminal.run", "terminal.send_input"],
+        [
+            "download-manager.add",
+            "shell.agent_input",
+            "shell.agent_run",
+            "shell.send_message",
+            "shell.show_web_page",
+            "terminal.run",
+            "terminal.send_input",
+        ],
         "an app now declares a reach: is it meant to?"
     );
 }
@@ -201,6 +209,9 @@ fn the_apps_an_unattended_call_may_drive_without_a_describe_declare_no_such_acti
     for open_ended in ["agent_run", "agent_input", "send_message"] {
         assert!(shell.actions.iter().any(|(n, d)| n == open_ended && matches!(d, Some(Declared::OpenEnded))), "shell.{open_ended}");
     }
+    assert!(shell.actions.iter().any(|(n, d)| {
+        n == "show_web_page" && matches!(d, Some(Declared::Address(param)) if param == "url")
+    }), "shell.show_web_page must declare the URL it opens");
 }
 
 /// What `reach::PERSON_ONLY_ACTIONS` names exists: a renamed action must not leave its guard behind, and

@@ -91,7 +91,7 @@ fn launching_an_external_app_is_refused_and_ours_opens() {
     let said = may_launch("terminal", &installed()).unwrap_err();
     assert!(said.contains("open_app terminal") && said.contains("terminal#N"), "{said}");
     assert!(!said.contains("os_describe terminal") && !said.contains("cannot open in your view"), "{said}");
-    assert!(may_launch("browser", &installed()).is_ok());
+    assert!(may_launch("browser", &installed()).is_err());
     assert!(may_launch("files", &installed()).is_ok(), "a screen of the shell has no entry");
 }
 
@@ -181,8 +181,7 @@ fn every_framework_app_is_refused_to_a_mind() {
             assert!(err.ends_with(&format!("use its actions and os_describe {} instead.", a.id)), "{name}: {err}");
         }
     }
-    // What is not a framework app is as it was.
-    assert!(may_launch("browser", &[]).is_ok());
+    // A screen drawn by the shell is still available.
     assert!(may_launch("files", &[]).is_ok());
 }
 
@@ -269,4 +268,29 @@ fn the_types_the_browsers_go_opens_are_the_types_its_own_source_lists() {
     ours.sort_unstable();
     assert_eq!(ours, theirs);
     assert!(!ours.contains(&".pdf"), "go refuses a local pdf");
+}
+
+#[test]
+fn the_display_name_has_the_same_verdict_as_the_program() {
+    let mut external = entry("drawing", "drawing");
+    external.name = "My Sketch Pad".into();
+    let installed = [external, named("yantrik-notes", "Memo Book")];
+    for (id, display) in [("drawing", "  MY Sketch Pad "), ("notes", "memo book")] {
+        let by_id = may_launch(id, &installed).unwrap_err();
+        assert_eq!(may_launch(display, &installed).unwrap_err(), by_id);
+    }
+}
+
+#[test]
+fn a_program_prefix_is_not_an_allowlist() {
+    let wrapper = entry("sample", "yantrik-sample");
+    assert!(may_launch("sample", &[wrapper]).is_err());
+    assert!(may_launch("files", &[entry("files", "__builtin__")]).is_ok());
+}
+
+#[test]
+fn external_routes_are_closed_even_without_catalogue_entries() {
+    for name in [" Browser ", "blender", "YANTRIK-BROWSER", "yantrik-blender"] {
+        assert!(may_launch(name, &[]).is_err(), "{name}");
+    }
 }

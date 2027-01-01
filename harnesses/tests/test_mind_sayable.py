@@ -22,7 +22,7 @@ def row(text, source, mind="mind"):
 
 
 TEA, BOILER = row("Tea, not coffee.", sayable.PLAIN), row("Boiler serviced 12 December.", sayable.SAID)
-LETTER, OLD = row("Letter says the rent goes up.", sayable.UNSAID), row("Noted some day.", sayable.READ)
+LETTER, OLD = row("Letter says the rent goes up.", sayable.UNSAID), row("Noted some day.", sayable.UNSURE)
 KEPT, OTHER = {"text": "Kept long ago.", "rid": "Kept", "created_at": 1.0}, row("Another mind says so.", sayable.SAID, mind="hermes")
 
 
@@ -47,7 +47,7 @@ class WhatIsKept(Voice):
         self.assertEqual(self.yos.scopes(), 0)
 
     def test_after_a_read_it_is_the_desktops_word_and_never_the_models(self):
-        for now, wanted in (("said", sayable.SAID), ("this_answer", sayable.READ), ("whole_chat", sayable.UNSAID)):
+        for now, wanted in (("said", sayable.SAID), ("this_answer", sayable.UNSURE), ("whole_chat", sayable.UNSAID)):
             self.assertEqual(self.kept(read=True, voice_now=now), wanted)
 
     def test_only_a_clear_word_about_this_chat_counts(self):
@@ -94,7 +94,7 @@ class WhatIsKept(Voice):
         door.call("memory_recall", {"query": "x"})
         door.chat.begin("save that again")          # turns later, when the desktop would speak again
         door.call("memory_remember", {"text": "Noted some day."})
-        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.READ)
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.UNSURE)
         door.chat.begin("The dentist is on Monday")
         door.call("memory_remember", {"text": "The dentist is on Monday."})
         self.assertEqual(self.memory.calls[-1][1]["source"], sayable.SAID, "their own statement is theirs all the same")
@@ -163,7 +163,18 @@ class WhatIsGiven(Voice):
             self.assertEqual(door.voice_marks, [sayable.THIS_ANSWER], tool)
             door.chat.begin("keep that")
             door.call("memory_remember", {"text": "The rent goes up in May."})
-            self.assertEqual(self.memory.calls[-1][1]["source"], sayable.READ)
+            self.assertEqual(self.memory.calls[-1][1]["source"], sayable.UNSURE)
+
+    def test_an_older_note_is_read_out_and_what_is_kept_of_it_too(self):
+        older = row("My neighbor is called Nora.", sayable.OLDER)
+        self.assertEqual(self.recall([older, BOILER]), [])
+        self.assertEqual(self.recall([older, OLD]), [sayable.THIS_ANSWER], "one of unknown origin made now is not one of these")
+        self.assertEqual(self.recall([older, LETTER]), [sayable.WHOLE_CHAT])
+        self.assertEqual(self.recall([dict(older, written_by={"mind": "hermes", "via": "mcp"})]), [sayable.THIS_ANSWER], "only the Mind's own")
+        door = self.open([older], voice_now="said")
+        door.call("memory_recall", {"query": "x"})
+        door.call("memory_remember", {"text": "Noted some day."})
+        self.assertEqual(self.memory.calls[-1][1]["source"], sayable.SAID)
 
     def test_one_from_a_chat_with_mail_is_for_the_whole_chat_whatever_stands_beside_it(self):
         self.assertEqual(self.recall([TEA, OLD, LETTER, BOILER]), [sayable.WHOLE_CHAT])

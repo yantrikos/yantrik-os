@@ -1986,6 +1986,7 @@ LEAVES_NO_MARK = {
         "close_cheat_sheet", "close_today", "close_clipboard")},
     **{("shell", name): _NAMED for name in ("files_new_folder", "files_new_file", "files_rename")},
     ("shell", "show_to_person"): "opens the app the mind named on the person's screen, and answers with the shell's receipt",
+    ("shell", "show_web_page"): "opens the supplied address and returns only whether it opened",
     ("shell", "show_where"): "looks a setting up in the desktop's own list of places, or rings one: nothing of the person's is in it",
     ("shell", "time_in"): "the clock of a place the mind named, from the time zone data: nothing of the person's is in it",
     ("shell", "lock"): "locks the screen, and answers that it did",

@@ -75,6 +75,7 @@ fn plain_question(card: &Card, destructive: bool) -> Option<crate::plain_ask::Pl
     match (card.app.as_str(), card.action.as_str()) {
         ("shell", "files_open") => crate::plain_ask::open_file(&card.args, &opens_in_browser),
         ("browser", "go") => crate::plain_ask::browse(&card.args),
+        ("shell", "show_web_page") => crate::plain_ask::show_page(&card.args),
         // What the calendar said when the request came in, born with this card, never asked here.
         ("calendar", "update_event") => crate::plain_move::move_event(&card.args, &|_| card.was.clone(), chrono::Local::now().date_naive()),
         _ => None,
@@ -198,6 +199,13 @@ pub(super) fn for_card(card: &Card, confirmed: bool, destructive: bool, exactly:
     } else {
         summary.trim_end_matches(['.', '?']).to_string()
     };
+    // Keep the exact command, source and warnings on the full card.
+    if card.app == "shell" && card.action == "agent_run" && card.open_ended && !card.session && !destructive
+        && crate::approval_bounds::command_row(&card.args).is_some()
+        && card.wording.confirm.is_empty() && card.wording.asker.is_empty()
+    {
+        return Display { title: "Run this command?".into(), context: String::new(), action, compact: false, web: false };
+    }
     if let Some((title, facts)) = web_question(card) {
         let context = if !trusted {
             facts

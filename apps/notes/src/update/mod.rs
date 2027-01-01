@@ -96,7 +96,7 @@ fn dispatch(m: &mut Model, fx: &mut Effects<Notes>, command: Command) {
         // The focus moved to the window it came from: `describe` says which.
         Command::Activated => fx.changed(MODEL_ONLY),
         Command::WindowNotOpened { window, why } => windows::not_opened(m, fx, window, &why),
-        Command::Load => library::load(m, fx),
+        Command::Load => library::read(m, fx, Work::Startup),
         Command::PersonHere => library::person_here(m, fx),
         Command::Window(action) => window::act(m, fx, action),
         Command::Edit(text) => editing::edit(m, fx, text),
@@ -123,7 +123,21 @@ fn dispatch(m: &mut Model, fx: &mut Effects<Notes>, command: Command) {
             }
             fx.changed(MODEL_ONLY);
         }
+        Command::Surface(act) if m.busy == Some(Work::Startup) => surface::wait_for_library(m, fx, act),
         Command::Surface(act) => surface::act(m, fx, act),
+        Command::AfterStartup { act, window, deadline } => {
+            m.first_call = None;
+            if let Some(act) = act.filter(|_| fx.now() < deadline) {
+                if !m.ready || m.busy.is_some() || m.pane.window != window {
+                    surface::refuse(m, fx, "The library is unavailable or the window changed. Nothing was done.".into());
+                } else {
+                    // Run all the usual guards again, including read-only and recovery.
+                    fx.then(Command::Surface(act));
+                }
+            } else {
+                surface::refuse(m, fx, "The library did not open in time. Nothing was done.".into());
+            }
+        }
         Command::Autosave => saving::autosave(m, fx),
         Command::CloseRequested(window) => closing::requested(m, fx, window),
         Command::Quit => closing::quit(m, fx),

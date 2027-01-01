@@ -64,7 +64,7 @@ class Driver(LocalFilesMixin, ConsoleMixin, ShotMixin, InputsMixin):
     def browser(self):
         return self.sides.current
 
-    def held(self, wait=BUSY_WAIT):
+    def held(self, wait=BUSY_WAIT, *, start=True):
         """The driver, for one action: waited for up to `wait` seconds, then refused as busy."""
         driver = self
 
@@ -75,7 +75,9 @@ class Driver(LocalFilesMixin, ConsoleMixin, ShotMixin, InputsMixin):
                     raise Refused("the browser is busy with another action (a page may be slow to "
                                   "answer); try again in a few seconds")
                 try:
-                    driver.sides.bind(start=True, decision=decision)
+                    side = driver.sides.bind(start=start, decision=decision)
+                    if not start and side == ports.MIND and driver.sides.guard and driver.sides.bound.get(side) is None:
+                        raise Refused("Mind View has no browser open, so there is no page to read.")
                 except BaseException as e:
                     driver.lock.release()
                     raise (PageRefused(str(e)) if isinstance(e, guard.Denied) else e) from None
@@ -250,7 +252,8 @@ class Driver(LocalFilesMixin, ConsoleMixin, ShotMixin, InputsMixin):
         return page
 
     def read(self, tab=None, all=False):
-        with self.held():
+        # yos screen calls read for a visible browser window. Looking must never open a new one.
+        with self.held(start=False):
             t = self._tab(tab)
             page = self._marked(self._run(t, "snapshot", bool(all)))
             page["tab"] = short(t.id)
