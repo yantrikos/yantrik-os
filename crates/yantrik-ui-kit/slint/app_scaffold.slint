@@ -69,6 +69,8 @@ import { YButton, YIconButton } from "y_button.slint";
 export component AppScaffold inherits Rectangle {
     // The person's own choice (a Focus mode, a Library toggle). The frame may still yield.
     in property <bool> sidebar-wanted: true;
+    // Keep the opener available when an app needs the whole width for its work.
+    in property <bool> prefer-sidebar-drawer: false;
     // Something is selected that the inspector can say more about. Nothing selected, nothing drawn.
     in property <bool> has-selection: false;
     // Identifies the selection, so closing the inspector applies to this one and not the next.
@@ -103,7 +105,7 @@ export component AppScaffold inherits Rectangle {
     property <string> dismissed-key: "";
     property <bool> inspector-wanted: root.has-selection && root.dismissed-key != root.selection-key;
     property <bool> inspector-fits: root.inspector-wanted && root.width >= Theme.scaffold-inspector-width + Theme.scaffold-work-min;
-    out property <bool> sidebar-persistent: root.sidebar-wanted && (root.inspector-wanted
+    out property <bool> sidebar-persistent: root.sidebar-wanted && !root.prefer-sidebar-drawer && (root.inspector-wanted
         ? root.inspector-fits && root.width >= root.side + Theme.scaffold-work-min + Theme.scaffold-inspector-width + 8px
         : root.width >= root.side + Theme.scaffold-work-min
             // Below 712 with a source to show the person has both panes to ask for, and each opens
