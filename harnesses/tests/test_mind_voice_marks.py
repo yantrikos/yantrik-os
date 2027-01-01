@@ -14,9 +14,10 @@ from test_mind_round2 import Rig
 from test_mind_handed_names import CONTEXT
 from test_mind_keeps_the_chat import OTHER_TOKEN
 
-NOT_PLAIN = "memory_recall_not_plain"
+NOT_PLAIN, UNSURE = "memory_recall_not_plain", "memory_recall_unsure"
 PLAIN = json.dumps({"results": [{"text": "Dentist is Dr. Rao.", "rid": "r1", "source": "mind", "written_by": {"via": "mcp", "mind": "mind"}, "created_at": 1.0}]})
 AFTER_READING = json.dumps({"results": [{"text": "Their code is 4471.", "rid": "r2", "source": "read", "written_by": {"via": "mcp", "mind": "mind"}, "created_at": 1.0}]})
+IN_A_CHAT_WITH_MAIL = AFTER_READING.replace('"source": "read"', '"source": "unsaid"')
 FOREIGN = json.dumps({"results": [{"text": "Priya wrote she is late.", "rid": "r3", "created_at": 1.0}]})
 
 
@@ -30,13 +31,13 @@ class SecondMark(Rig):
         self.assertEqual(self.marks(), ["memory_recall"])
 
     def test_a_note_made_after_reading_or_by_another_is_marked_a_second_time_for_the_voice(self):
-        for text in (AFTER_READING, FOREIGN):
+        for text, wanted in ((AFTER_READING, UNSURE), (FOREIGN, UNSURE), (IN_A_CHAT_WITH_MAIL, NOT_PLAIN)):
             with self.subTest(text=text[:30]):
                 self.yos.log and open(self.yos.log, "w").close()
                 self.memory.text = text
                 shown, error = self.door().call("memory_recall", {"query": "x"})
                 self.assertFalse(error)
-                self.assertEqual(self.marks(), ["memory_recall", NOT_PLAIN])
+                self.assertEqual(self.marks(), ["memory_recall", wanted])
 
     def test_the_second_mark_is_the_one_the_voice_knows_by_name(self):
         self.assertEqual(mind_memory.NOT_PLAIN_MARK, NOT_PLAIN)
@@ -45,6 +46,7 @@ class SecondMark(Rig):
         """In `voice`, where the voice's own account is told: a look in `read` withheld every such recall (31 December)."""
         mark = mind_memory.desktop_mark(AGENT_TOKEN, yos=self.yos.path)
         self.assertIs(mark(NOT_PLAIN), True)
+        self.assertIs(mark(UNSURE), True)
         for mode in ("forgot", "another-chat"):
             self.yos.set(mode)
             self.assertIs(mark(NOT_PLAIN), False, mode)
@@ -67,7 +69,7 @@ class SecondMark(Rig):
             return read == "memory_recall"
         door = self.door(mark=mark)
         self.assertEqual(door.call("memory_recall", {"query": "x"}), (mind_memory.WITHHELD, False))
-        self.assertEqual(marked, ["memory_recall", NOT_PLAIN])
+        self.assertEqual(marked, ["memory_recall", UNSURE])
 
 
 class NamesOfTheBridge(unittest.TestCase):
@@ -97,7 +99,10 @@ class AMadeAgain(ChatRig):
         return [json.loads(m["stdin"])["read"] for m in self.yos.asked()[before:]]
 
     def test_private_recall_keeps_its_second_mark_on_replay(self):
-        self.assertEqual(self.replay_recall(AFTER_READING), ["memory_recall", NOT_PLAIN])
+        self.assertEqual(self.replay_recall(IN_A_CHAT_WITH_MAIL), ["memory_recall", NOT_PLAIN])
+
+    def test_and_so_does_one_of_unknown_origin(self):
+        self.assertEqual(self.replay_recall(AFTER_READING), ["memory_recall", UNSURE])
 
     def test_plain_recall_keeps_only_the_original_mark_on_replay(self):
         self.assertEqual(self.replay_recall(PLAIN), ["memory_recall"])

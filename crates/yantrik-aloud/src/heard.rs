@@ -3,7 +3,7 @@
 //! account beside them, so a read made again in a later turn is noticed, and what was decided when it happened is kept.
 
 use crate::looked::is_screen_read;
-use crate::marks::{kind_of, Kind};
+use crate::marks::{kind_of, Kind, MEMORY_NOT_PLAIN};
 
 /// One read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub enum Why {
     Mail,
     Password,
     Browser,
+    /// A recalled note that was made after reading what is not said.
+    Note,
     Private,
 }
 
@@ -32,6 +34,7 @@ impl Why {
             Why::Mail => "read your mail",
             Why::Password => "seen your passwords",
             Why::Browser => "read a page in the browser",
+            Why::Note => "read a note I made after your mail or a page",
             Why::Private => "read something private",
         }
     }
@@ -134,6 +137,8 @@ fn why_of(heard: &[Heard]) -> Why {
         Why::Password
     } else if whole().any(|n| n.starts_with("browser")) {
         Why::Browser
+    } else if whole().next().is_some() && whole().all(|n| n == MEMORY_NOT_PLAIN) {
+        Why::Note
     } else {
         Why::Private
     }
