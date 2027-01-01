@@ -1,4 +1,5 @@
 //! Energy detection for a single push-to-talk press. Nothing survives the turn.
+use std::collections::VecDeque;
 use zeroize::Zeroizing;
 use super::{compute_rms, SimpleVAD, VADEvent};
 use yantrik_say::capture::{Capture, Judged, Keep};
@@ -14,6 +15,16 @@ const NOISE_MULTIPLE: f32 = 2.5;
 // the Notes recording's first second of speech (0.0498).
 const LOUD_START: f32 = 0.04;
 const CAP_MARGIN: f32 = 1.5;
+// Where the first frames are not steady the guess at the room is never above this (a threshold of 0.04, over every room measured). People begin to speak as the microphone
+// opens, and then the quietest of the first frames is their voice: taken for the room, the rest of the sentence counted as silence. Of 50
+// recordings that begin with the first word, at three loudnesses, 91 of 150 were cut off in a quiet room, and 16 with these four constants.
+const MOST_AT_FIRST: f32 = LOUD_START / NOISE_MULTIPLE;
+// Quieter than the floor: it follows at once, by no more than this a frame (one frame of a broken sound must not end it).
+const DOWN: f32 = 0.7;
+// Louder than the floor: followed slowly, and only what is near it. A soft word is not the room.
+const NEAR: f32 = 1.5;
+// The silence that ends a sentence is flat. With this many frames over the threshold of its own quietest ones it is soft speech.
+const NOT_FLAT: usize = 3;
 
 pub struct Utterance {
     vad: SimpleVAD,
@@ -24,6 +35,9 @@ pub struct Utterance {
     calibration: Option<Vec<(f32, Zeroizing<Vec<f32>>)>>,
     // What reaches the engine, and the quiet before the first word (#1945, round 3). The detector only judges.
     capture: Capture,
+    // The levels of as many frames as an ending silence holds.
+    last: VecDeque<f32>,
+    ending: usize,
 }
 
 impl Utterance {
@@ -43,6 +57,8 @@ impl Utterance {
             clear_peak: 0.0,
             calibration: Some(Vec::with_capacity(LOOKBACK)),
             capture: Capture::new(keep),
+            last: VecDeque::new(),
+            ending: (silence_ms / 100).max(1) as usize,
         }
     }
 
@@ -75,7 +91,14 @@ impl Utterance {
     }
 
     fn classify(&mut self, rms: f32, chunk: &[f32]) -> VADEvent {
-        let event = self.vad.process_rms(rms);
+        let mut event = self.vad.process_rms(rms);
+        if self.last.len() == self.ending {
+            self.last.pop_front();
+        }
+        self.last.push_back(rms);
+        if event == VADEvent::EndOfSpeech && self.spoke_softly() {
+            event = VADEvent::Silence;
+        }
         // Compare with the threshold used for this frame, including replay.
         if event == VADEvent::Speech && rms > CAP_MARGIN * self.threshold() {
             self.clear_peak = self.clear_peak.max(rms);
@@ -83,6 +106,21 @@ impl Utterance {
         let in_speech = self.vad.is_in_speech() || event == VADEvent::EndOfSpeech;
         self.capture.judged(chunk, rms, Judged { speech: event == VADEvent::Speech, in_speech });
         event
+    }
+
+    /// The silence that would end the sentence goes up and down as speech does: then it is some, and the room is as its quietest frames (the
+    /// second of them: one can be a broken sound).
+    fn spoke_softly(&mut self) -> bool {
+        let mut levels: Vec<f32> = self.last.iter().copied().filter(|level| *level > 0.0).collect();
+        levels.sort_by(f32::total_cmp);
+        let Some(room) = levels.get(1).copied() else { return false };
+        let over = self.minimum.max(room * NOISE_MULTIPLE);
+        if self.last.iter().filter(|level| **level > over).count() < NOT_FLAT {
+            return false;
+        }
+        self.set_floor(room);
+        self.vad.go_on(self.last.iter().rev().take_while(|level| **level <= over).count());
+        true
     }
 
     pub fn push(&mut self, chunk: &[f32]) -> VADEvent {
@@ -100,7 +138,9 @@ impl Utterance {
         let Some(mut pending) = self.calibration.take() else {
             let event = self.classify(rms, chunk);
             // Follow slow changes in the room, never learn the speaker's level.
-            if event == VADEvent::Silence && rms > 0.0 {
+            if rms > 0.0 && rms < self.floor {
+                self.set_floor(rms.max(self.floor * DOWN));
+            } else if event == VADEvent::Silence && rms > 0.0 && rms <= self.floor * NEAR {
                 self.set_floor(self.floor + (rms - self.floor) * 0.05);
             }
             return event;
@@ -117,10 +157,10 @@ impl Utterance {
             return VADEvent::Silence;
         }
 
-        if self.quietest >= LOUD_START {
-            // This first second can be entirely speech. Use a provisional
-            // threshold above the room until quiet frames can update it.
-            self.set_floor(LOUD_START / NOISE_MULTIPLE);
+        // A steady first second is the room, as measured. Otherwise these frames can be entirely speech: use a
+        // provisional threshold above the room until quiet frames can update it.
+        if self.quietest >= LOUD_START || pending.iter().any(|(level, _)| *level > self.threshold()) {
+            self.set_floor(self.quietest.min(MOST_AT_FIRST));
         }
 
         // Replay calibration through the same detector, including any speech
@@ -148,6 +188,45 @@ impl Utterance {
 
 #[cfg(test)]
 mod tests {
+    /// The level of each 100 ms of "Remember that my neighbour Nora has the spare key", measured in the file that was played to the test machine on
+    /// 1 January as the microphone opened. At 0.65 of it, its loudness there, the sentence was cut off in the nineteenth frame.
+    const AT_ONCE: [f32; 24] = [
+        0.058, 0.17, 0.163, 0.095, 0.114, 0.072, 0.075, 0.078, 0.077, 0.084, 0.066, 0.083, 0.061, 0.04, 0.018, 0.001, 0.062, 0.062, 0.065, 0.049, 0.06, 0.018,
+        0.03, 0.015,
+    ];
+
+    fn ends_at(levels: &[f32], room: f32) -> Option<usize> {
+        let mut u = Utterance::keeping(0.01, 800, Keep::All);
+        levels.iter().copied().chain(std::iter::repeat_n(room, 40)).position(|level| u.push(&[level; 8]) == VADEvent::EndOfSpeech)
+    }
+
+    #[test]
+    fn a_sentence_begun_as_the_microphone_opens_is_heard_to_its_end() {
+        for room in [0.0004, 0.003] {
+            for loud in [0.5, 0.65, 1.0, 1.6] {
+                let said: Vec<f32> = AT_ONCE.iter().map(|level| level * loud).collect();
+                let end = ends_at(&said, room).expect("the silence after it ends it");
+                assert!((28..=31).contains(&end), "room {room}, loudness {loud}: ended at frame {end} of 24 and the silence");
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_half_is_not_the_silence_that_ends_a_sentence() {
+        let mut said = vec![0.12; 6];
+        said.extend([0.034, 0.012, 0.036, 0.011, 0.034, 0.038, 0.01, 0.036, 0.034, 0.012, 0.035, 0.03]);
+        let end = ends_at(&said, 0.0005).expect("it ends");
+        assert!(end >= said.len() + 6, "ended at {end}, in the middle of the soft half");
+    }
+
+    #[test]
+    fn one_frame_of_a_broken_sound_does_not_keep_a_noisy_room_open() {
+        let mut said = vec![0.022; 6];
+        said.extend([0.15; 8]);
+        said.extend([0.022, 0.0001, 0.022, 0.022, 0.024, 0.022]);
+        assert!(ends_at(&said, 0.022).is_some_and(|end| end < said.len() + 12));
+    }
+
     use super::*;
 
     /// How much quiet came before the first word is read from the detector's own frames, replay included.
@@ -323,7 +402,7 @@ mod tests {
         for level in &frames {
             u.push(&[*level; 8]);
         }
-        assert_eq!(u.quiet_before_ms(), Some(600), "the soft word is quiet to the detector; the zeros count for nothing");
+        assert_eq!(u.quiet_before_ms(), Some(400), "the soft word is the first one; the zeros count for nothing");
         let samples = u.into_samples();
         assert_eq!(samples.len(), frames.len() * 8, "all of it");
         assert_eq!(&samples[6 * 8..8 * 8], &[0.055; 16]);
