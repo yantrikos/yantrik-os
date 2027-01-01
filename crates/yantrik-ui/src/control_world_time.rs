@@ -6,6 +6,7 @@
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 use serde_json::{json, Value};
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 /// As `now_line` writes the time that goes with a message.
 const AS_SAID: &str = "%a %-d %b %Y, %H:%M (UTC%:z)";
@@ -17,6 +18,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             "What the clock says in another place, with its summer time, and how far it is ahead of this clock or behind it. Changes nothing. \
              `place` is a city, a state, a country with one time zone, or a zone (Asia/Tokyo). `when` is a time on this machine's clock; without it, now.",
         )
+        .kind(ActionKind::Read)
         .risk("safe")
         .arg(Param::text("place").describe("Sydney, Texas, India, Europe/Berlin"))
         .arg(Param::text("when").optional().describe("YYYY-MM-DD HH:MM on this machine's clock")),
