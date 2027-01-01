@@ -154,6 +154,17 @@ pub(crate) fn typed_in_a_field<R>(f: impl FnOnce() -> R) -> R {
     witnessed(Origin::Pressed, f)
 }
 
+/// The shell's own send callbacks, where a tap on a card, a starter or Try again arrives: the words stood there, and the person sent
+/// them. It is a press as Enter is, and no word about the direct lane. What says how it was asked already (the socket, the
+/// microphone, the queue) is left as it is, and words sent anywhere else with no such word are no press.
+pub(crate) fn from_a_tap<R>(f: impl FnOnce() -> R) -> R {
+    if source() == Source::Typed && WITNESS.get().is_none() {
+        witnessed(Origin::Pressed, f)
+    } else {
+        f()
+    }
+}
+
 pub fn carried() -> Carried {
     Carried(source(), request_origin())
 }
@@ -277,6 +288,11 @@ mod origin_tests {
         assert_eq!(from_the_socket(|| heard.run(request_origin)), Heard, "the stricter of the two");
         assert_eq!(typed_in_a_field(|| (request_origin(), lane_origin())), (Pressed, yantrik_say::lane::Origin::Tapped));
         assert_eq!(from_the_socket(|| typed_in_a_field(request_origin)), Program);
+        assert_eq!(from_a_tap(|| (request_origin(), lane_origin())), (Pressed, yantrik_say::lane::Origin::Tapped));
+        assert_eq!(from_the_socket(|| from_a_tap(request_origin)), Program);
+        assert_eq!(spoken(|| from_a_tap(request_origin)), Heard);
+        assert_eq!(heard.run(|| from_a_tap(request_origin)), Heard);
+        assert_eq!(key.run(|| from_a_tap(request_origin)), Pressed);
         let queued = from_the_socket(carried);
         assert_eq!(queued.run(request_origin), Program);
         assert_eq!(asked_as(typed.1, request_origin), Pressed);

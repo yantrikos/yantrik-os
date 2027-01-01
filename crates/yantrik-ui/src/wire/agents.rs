@@ -184,11 +184,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     g.on_chat_with(on(|ui, _state, id| notice(&ui.global::<AgentsState>(), chat_with(ui, &id))));
     g.on_pop_out(on(|ui, state, id| pop_out(ui, state, agent_of_row(&id))));
     g.on_retry_turn(on(|ui, state, key| {
-        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Agents));
+        notice(&ui.global::<AgentsState>(), crate::turn_source::from_a_tap(|| press_retry(&key, RetryControl::Agents)));
         refresh(ui, state, true);
     }));
     g.on_retry_lens_turn(on(|ui, state, key| {
-        notice(&ui.global::<AgentsState>(), press_retry(&key, RetryControl::Lens));
+        notice(&ui.global::<AgentsState>(), crate::turn_source::from_a_tap(|| press_retry(&key, RetryControl::Lens)));
         publish_retry(&ui.global::<AgentsState>(), &Seen::now());
         refresh(ui, state, true);
     }));

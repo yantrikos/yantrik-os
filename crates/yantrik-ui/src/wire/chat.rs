@@ -781,7 +781,7 @@ fn wire_send_message(ui: &App, ctx: &AppContext) {
         }
         // V22: No offline guard — companion handles offline mode internally
         // via OfflineResponder (memory recall + pattern matching + templates)
-        submit(&ui_weak, &bridge, &text, &streams);
+        crate::turn_source::from_a_tap(|| submit(&ui_weak, &bridge, &text, &streams));
     });
     // The composer's own Enter says the same, inside the mark that it was the person's typing
     // (`turn_source::from_the_composer`); a card, a starter and Retry do not. (#1931)
@@ -812,7 +812,7 @@ fn wire_lens_submit(ui: &App, ctx: &AppContext) {
     let streams = streaming::Streams::new();
     ui.on_lens_submit(move |query| {
         if !query.is_empty() {
-            submit(&ui_weak, &bridge, &query, &streams);
+            crate::turn_source::from_a_tap(|| submit(&ui_weak, &bridge, &query, &streams));
         }
     });
 }
