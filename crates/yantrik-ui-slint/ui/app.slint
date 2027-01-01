@@ -1,6 +1,8 @@
 // Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
+import { AudioRoutes, AudioRouteRow, SocketQuestion } from "components/audio_routes.slint";
+export { AudioRoutes, AudioRouteRow }
 import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale, MotionPrefs } from "theme.slint";
 import { YShadow } from "y_shadow.slint";
 // A window frame's glyph wears its app's colour from the one table, not the minds' teal.
@@ -334,6 +336,7 @@ export component App inherits Window {
         if (root.taskbar-menu-open) { root.ordinary-overlay-opened("taskbar-menu"); }
     }
     changed current-screen => {
+        AudioRoutes.opened = 0;
         root.screen-shown(root.current-screen);
         root.mind-menu-open = false;
         root.minds-panel-open = false;
@@ -3870,6 +3873,14 @@ export component App inherits Window {
                     }
                 }
             }
+        }
+
+        if AudioRoutes.socket != "" && !root.guide-interrupted && !root.voice-active
+            && (root.current-screen == 1 || root.current-screen == 7) : SocketQuestion {
+            width: min(330px, parent.width - 32px);
+            height: self.preferred-height;
+            x: parent.width - self.width - 16px;
+            y: max(12px, parent.height - self.height - 64px);
         }
 
         // The vault unlock prompt, in the same corner and under the same rules as the card above.

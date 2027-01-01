@@ -5,6 +5,8 @@
 //! and this slider all end in the same number. The slider used to start at an invented 50 and
 //! move an ALSA mixer the session's audio server does not use.
 
+pub(super) mod devices;
+
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -106,6 +108,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
 
 /// Follow what the system poll drained: the latest `AudioChanged` is the machine's volume now.
 pub fn apply_events(ui: &App, events: &[SystemEvent]) {
+    if events.iter().any(|e| matches!(e, SystemEvent::AudioRoutesChanged)) {
+        devices::refresh();
+    }
     let latest = events.iter().rev().find_map(|e| match e {
         SystemEvent::AudioChanged { volume_pct, muted } => Some(AudioState { volume_pct: *volume_pct, muted: *muted }),
         _ => None,

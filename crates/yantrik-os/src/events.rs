@@ -77,6 +77,8 @@ pub enum SystemEvent {
     },
 
     // ── Sound ──
+    /// Device list, default or port may have changed. No device names on the bus.
+    AudioRoutesChanged,
     /// The default output's volume or mute changed, whoever changed it.
     AudioChanged {
         /// 0-100.

@@ -9,6 +9,7 @@
 // Dismiss: Escape or click outside.
 
 import { PickerState } from "picker_state.slint";
+import { AudioRoutes } from "audio_routes.slint";
 import { Theme } from "theme.slint";
 import { YBrandMark } from "y_brand_mark.slint";
 import { YShadow } from "y_shadow.slint";
@@ -2638,7 +2639,7 @@ export component IntentLens inherits Rectangle {
                             }
                         }
                         Text {
-                            text: root.voice-state == 0 ? "Listening…" :
+                            text: root.voice-state == 0 ? (AudioRoutes.microphone == "" ? "Listening…" : "Listening · " + AudioRoutes.microphone) :
                                 root.voice-state == 1 ? (root.voice-transcribed != "" ? root.voice-transcribed : "Transcribing…") :
                                 "Preparing voice…";
                             color: Theme.chat-text;
