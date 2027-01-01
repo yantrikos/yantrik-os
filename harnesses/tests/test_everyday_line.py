@@ -21,7 +21,7 @@ import yantrik_pi  # noqa: E402
 BRIDGE = Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp"
 STEERING = Path(__file__).resolve().parents[1] / "hermes" / "steering.py"
 NAMES = ("open_app", "set_volume", "set_brightness", "new_note", "add_event", "files_new_folder", "files_new_file",
-         "files_find")
+         "files_find", "time_in")
 
 
 class EverydayLineTests(unittest.TestCase):

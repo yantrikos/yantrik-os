@@ -72,11 +72,11 @@ def _voice() -> str:
 
 
 REMINDER_RULE = ('- "Remind me": os_act calendar.add_event date, time, short title, reminder_minutes 0. '
-                 'Use date and time, not start and end. Survives restart. Confirm only after success.')
+                 'Use date and time, not start and end. Survives restart.')
 
 # The daily shortcuts share the fixed first-request budget with the tool schemas (#2058).
 # test_mind_front checks the names and arguments against the apps.
-DAY_AND_NOTES = ("No describe first: `calendar` events_between from, to (YYYY-MM-DD) gives ids. "
+DAY_AND_NOTES = ("`calendar` events_between from, to (YYYY-MM-DD) gives ids. "
                  "Edit the original, never substitute a note: update_event id + changed title/date/time/duration_min. "
                  "Cancelled, no longer happening or moved without a date: find the event or reminder. "
                  "Ask which if unclear. delete_event id + exact title, date, time (omit for all-day, else HH:MM). "

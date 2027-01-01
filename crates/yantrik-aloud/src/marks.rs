@@ -13,10 +13,10 @@
 /// player. An app that calls itself "calendar" counts as one: the shell does not check whether it is ours, and nothing here pretends to.
 pub const SAFE_APPS: &[&str] = &["calendar", "clock", "weather", "music"];
 
-/// The shell's own settings, which only answer with the value that was set, and opening an app (`shell.<action>`).
+/// The shell's own settings, which only answer with the value that was set, opening an app, and the clock of another place (`shell.<action>`).
 pub const SAFE_SHELL: &[&str] = &[
     "set_volume", "set_mute", "set_brightness", "set_mic_mute", "mute_mic", "set_theme", "set_dark_style", "set_do_not_disturb",
-    "set_power_profile", "set_auto_lock", "open_app",
+    "set_power_profile", "set_auto_lock", "open_app", "time_in",
 ];
 
 /// Reads known by their own name: web search and page, the weather, the list of apps, and remembering something

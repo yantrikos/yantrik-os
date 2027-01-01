@@ -671,6 +671,15 @@ fn clock_in(zone: &str) -> Option<String> {
     (out.status.success() && text.len() == 5).then(|| text.to_string())
 }
 
+/// How far a zone is from UTC at a moment (seconds since 1970), summer time included, from `date` as above.
+pub fn offset_on_system(zone: &str, at: i64) -> Option<chrono::FixedOffset> {
+    if !system_has(zone) {
+        return None;
+    }
+    let out = std::process::Command::new("date").arg(format!("--date=@{at}")).arg("+%z").env("TZ", zone).output().ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok().filter(|_| out.status.success())
+}
+
 /// What the Review row shows for a zone: `Chicago, United States · 16:05`, or the zone's own name
 /// when the tables do not know it (`UTC · 16:05`). Empty for no zone.
 pub fn describe_on_system(zone: &str, chosen_as: &str) -> String {

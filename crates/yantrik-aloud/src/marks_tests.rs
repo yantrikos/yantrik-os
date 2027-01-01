@@ -4,7 +4,7 @@ use crate::marks::is_safe;
 fn the_safe_reads_are_named() {
     for read in [
         "calendar.list", "calendar.today", "Calendar.Add", "clock.now", "weather.forecast", "get_weather", "music.play", "music.pause",
-        "shell.set_volume", "shell.set_theme", "shell.set_do_not_disturb", "shell.open_app", "os_apps",
+        "shell.set_volume", "shell.set_theme", "shell.set_do_not_disturb", "shell.open_app", "shell.time_in", "os_apps",
         "web_search", "web_fetch", "memory_remember",
     ] {
         assert!(is_safe(read), "{read}");
