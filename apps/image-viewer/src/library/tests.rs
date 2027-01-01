@@ -27,7 +27,10 @@ fn the_whole_wall_is_every_picture_in_rows() {
     assert_eq!(l.rows.iter().map(|r| r.tiles.len()).sum::<usize>(), 4);
     assert_eq!(l.status(), "4 pictures");
     assert!(l.answer().is_empty());
-    assert_eq!(l.river.len(), 5, "Aug to Dec");
+    // The river runs to this month, whichever it is when the test runs (it was red on the first of January 2027).
+    let now = Local::now();
+    let months = (now.year() * 12 + now.month() as i32) - (2026 * 12 + 8) + 1;
+    assert_eq!(l.river.len() as i32, months, "August 2026 to this month");
     assert!(l.lit.is_empty());
 }
 
