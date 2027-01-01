@@ -62,7 +62,6 @@ pub struct AppContext {
     pub browser_filter: Rc<RefCell<String>>,
     pub summary_timer: Rc<RefCell<Option<Timer>>>,
     pub browser_multi_selection: Rc<RefCell<BTreeSet<usize>>>,
-    pub telegram: Option<Arc<crate::telegram::TelegramHandle>>,
     pub terminals: Rc<RefCell<Vec<TerminalHandle>>>,
     pub terminal_active: Rc<RefCell<usize>>,
     pub terminal_split_handle: Rc<RefCell<Option<Rc<RefCell<Option<TerminalHandle>>>>>>,
@@ -333,8 +332,8 @@ impl AppContext {
                 to_add_one,
                 // The person's message to the mind answering, and its reply. The router asks only about
                 // a direct message from the person on that channel (`ChatRouter::set_people`).
-                Box::new(|text: &str, context: &[String], policy: &yantrik_chat::policy::ConversationPolicy, asker: &yantrik_chat::router::Asker, outbox: &yantrik_chat::router::Outbox| {
-                    crate::channels::from_phone(text, context, policy.max_reply_length, asker, outbox)
+                Box::new(|text: &str, _: &[String], policy: &yantrik_chat::policy::ConversationPolicy, asker: &yantrik_chat::router::Asker, outbox: &yantrik_chat::router::Outbox| {
+                    crate::channels::from_phone(text, policy.max_reply_length, asker, outbox)
                 }),
                 // Brain callback: nothing is recorded yet, but that a message came.
                 Box::new(|_sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
@@ -511,7 +510,6 @@ impl AppContext {
             browser_filter: Rc::new(RefCell::new(String::new())),
             summary_timer: Rc::new(RefCell::new(None)),
             browser_multi_selection: Rc::new(RefCell::new(BTreeSet::new())),
-            telegram: None, // Legacy poller replaced by chat bridge
             terminals: Rc::new(RefCell::new(Vec::new())),
             terminal_active: Rc::new(RefCell::new(0)),
             terminal_split_handle: Rc::new(RefCell::new(None)),

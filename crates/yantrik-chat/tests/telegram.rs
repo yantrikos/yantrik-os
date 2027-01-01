@@ -48,7 +48,10 @@ fn fake(updates: Vec<Value>) -> (String, Asked) {
                 _ if !path.starts_with(&format!("/bot{KEY}/")) => json!({ "ok": false, "error_code": 401, "description": "Unauthorized" }),
                 "getMe" => json!({ "ok": true, "result": { "username": "yantrik_test_bot" } }),
                 "getUpdates" => {
-                    let new: Vec<&Value> = updates.iter().filter(|u| u["update_id"].as_i64() >= body["offset"].as_i64()).collect();
+                    let offset = body["offset"].as_i64().unwrap();
+                    // As Telegram does: a negative offset counts from the end.
+                    let from = if offset < 0 { updates.len() as i64 + offset } else { 0 };
+                    let new: Vec<&Value> = updates.iter().skip(from.max(0) as usize).filter(|u| u["update_id"].as_i64() >= Some(offset)).collect();
                     json!({ "ok": true, "result": new })
                 }
                 _ => json!({ "ok": true, "result": { "message_id": 7 } }),
@@ -91,13 +94,12 @@ fn a_key_is_checked_by_its_shape_and_then_by_telegram() {
 #[test]
 fn only_the_linked_chat_is_heard_and_nothing_twice() {
     let (url, _) = fake(vec![
-        message(1, 42, "private", json!({ "text": "before the link" })),
         message(2, 99, "private", json!({ "text": "a stranger" })),
         message(3, 42, "private", json!({ "text": "what is on today" })),
         message(4, 42, "private", json!({ "video_note": { "file_id": "v" } })),
         message(5, 42, "private", json!({ "pinned_message": {} })),
     ]);
-    let mut bot = TelegramProvider::new(KEY.into(), "42".into()).at(&url).after(1);
+    let mut bot = TelegramProvider::new(KEY.into(), "42".into()).at(&url);
     assert_eq!(heard(bot.poll().unwrap()), [("42".into(), "text", "what is on today".into()), ("42".into(), "unsupported", String::new())]);
     assert!(bot.poll().unwrap().is_empty());
 }
@@ -123,4 +125,46 @@ fn an_answer_is_sent_as_it_is_written_and_a_long_one_in_three() {
     assert!(asked[0].1.get("parse_mode").is_none() && asked[0].1["link_preview_options"]["is_disabled"] == true);
     assert_eq!(asked.len(), 4);
     assert!(asked[1..].iter().all(|(_, body)| body["chat_id"] == "42" && body["text"].as_str().unwrap().encode_utf16().count() <= 4096));
+}
+
+#[test]
+fn only_what_the_person_wrote_themselves_and_just_now_is_heard() {
+    let said = |n, more: Value| {
+        let mut what = json!({ "text": "delete it all" });
+        what.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        message(n, 42, "private", what)
+    };
+    let edited = json!({ "update_id": 9, "edited_message": said(9, json!({ "edit_date": 5 }))["message"] });
+    let (url, asked) = fake(vec![
+        said(1, json!({ "via_bot": { "id": 7, "is_bot": true } })),
+        said(2, json!({ "edit_date": 5 })),
+        said(3, json!({ "sender_chat": { "id": -5 } })),
+        said(4, json!({ "forward_origin": { "type": "user" } })),
+        said(5, json!({ "forward_date": 3 })),
+        edited,
+        said(10, json!({})),
+    ]);
+    let mut bot = TelegramProvider::new(KEY.into(), "42".into()).at(&url);
+    let events = bot.poll().unwrap();
+    for event in &events[..2] {
+        let InboundEvent::Message(passed_on) = event else { panic!("{event:?}") };
+        assert!(passed_on.raw.is_none() && !format!("{passed_on:?}").contains("delete"), "nothing of it is kept");
+    }
+    assert_eq!(heard(events), [("42".into(), "forwarded", String::new()), ("42".into(), "forwarded", String::new()), ("42".into(), "text", "delete it all".into())]);
+    assert_eq!(asked.lock().unwrap()[0].1["allowed_updates"], json!(["message"]), "edits are not even asked for");
+}
+
+#[test]
+fn what_was_written_before_the_poller_began_is_skipped_once() {
+    let (url, asked) = fake(vec![message(6, 42, "private", json!({ "text": "yesterday" })), message(7, 42, "private", json!({ "text": "an hour ago" }))]);
+    for mut bot in [TelegramProvider::new(KEY.into(), "42".into()), TelegramProvider::for_linking(KEY.into())].map(|bot| bot.at(&url)) {
+        bot.connect().unwrap();
+        assert!(bot.poll().unwrap().is_empty());
+        // A connection that broke is no new beginning.
+        bot.disconnect().unwrap();
+        bot.connect().unwrap();
+    }
+    let asked = asked.lock().unwrap();
+    let offsets: Vec<i64> = asked.iter().filter(|(path, _)| path.ends_with("getUpdates")).map(|(_, body)| body["offset"].as_i64().unwrap()).collect();
+    assert_eq!(offsets, [-1, 8, -1, 8]);
 }

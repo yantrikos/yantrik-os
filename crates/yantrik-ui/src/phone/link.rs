@@ -1,16 +1,19 @@
-//! Which Telegram chat is the person's: the code that says so, and the record of it.
+//! Which Telegram account is the person's: the code that says so, and the record of it. It is the
+//! account that is linked and not a device: whoever is signed in to it can ask.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use super::lock::WhileLocked;
+
 /// How long a code is good.
 pub const LIFE: Duration = Duration::from_secs(10 * 60);
 /// Wrong codes, from whoever sent them, that end a code: six digits cannot be walked.
 pub const WRONG_MOST: usize = 5;
 
-/// A six-digit code on the person's screen. The first private chat that sends it is the phone's.
+/// A six-digit code on the person's screen. The first private chat that sends it is theirs.
 pub struct Code {
     pub digits: String,
     until: Instant,
@@ -57,7 +60,7 @@ impl Code {
     }
 }
 
-/// The phone that is linked. The bot's key is not in it: that is in the credential vault.
+/// The account that is linked. The bot's key is not in it: that is in the credential vault.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     /// The bot's name on Telegram.
@@ -66,14 +69,15 @@ pub struct Link {
     pub chat: String,
     /// The first name its person has on Telegram.
     pub person: String,
-    /// The message that linked it: the ones up to it are not read again.
-    pub after: i64,
+    /// What may be asked about while the screen is locked.
+    #[serde(default)]
+    pub while_locked: WhileLocked,
 }
 
 // By hand, so that neither a name nor an id reaches a log through `{:?}`.
 impl std::fmt::Debug for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Link(<the person's phone>)")
+        f.write_str("Link(<the person's account>)")
     }
 }
 
@@ -150,7 +154,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("phone.json");
         assert!(read(&file).is_none());
-        let link = Link { bot: "a_bot".into(), chat: "42".into(), person: "Ada".into(), after: 9 };
+        let link = Link { bot: "a_bot".into(), chat: "42".into(), person: "Ada".into(), while_locked: WhileLocked { calendar: true, ..Default::default() } };
         keep(&file, Some(&link)).unwrap();
         assert!(read(&file) == Some(link.clone()));
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);

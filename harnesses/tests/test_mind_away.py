@@ -12,6 +12,7 @@ from test_mind_front import AGENT_TOKEN, CREDENTIAL
 
 import away
 import mind_memory
+from plain_loop import ProviderError as BrokeOff
 
 BRIDGE = (Path(__file__).resolve().parents[2] / "deploy" / "yantrik-os" / "yos-mcp").read_text(encoding="utf-8")
 PHONE = {"channel": "telegram", "remote": True, "person": "Ada", "carries": ["text"], "trust": "provider-readable"}
@@ -94,6 +95,39 @@ class FromAPhone(ChatRig):
                     self.assertIn(".kind(ActionKind::Read)", declared)
                     for argument in arguments:
                         self.assertRegex(declared, r'(Param::text|arg)\(\s*"%s"' % argument)
+
+    def test_what_the_lock_shuts_is_told_with_its_sentence_and_not_tried(self):
+        say = "Your computer is locked, and your notes are not open to the phone then. You can change that in Settings, Phone."
+        locked = dict(PHONE, shut={"notes": say})
+        bodies = self.say("what do my notes say?", origin=locked, script=(("os_act", {"app": "App-Notes", "action": "read_notes"}), say))
+        sent = bodies[0]["messages"][-1]["content"]
+        self.assertTrue(sent.startswith(away.FIRST) and away.LOCKED in sent and "`notes`: " + say in sent, sent)
+        self.assertNotIn("`calendar`: ", sent)
+        self.assertEqual(self.results(bodies[1]), [away.SHUT % say])
+        self.assertEqual((self.called, self.told()), ([], [[]]), "it was not tried, and is no read")
+        self.say("the weather?", origin=locked, script=(("os_describe", {"app": "weather"}), "Sunny."))
+        self.assertEqual(self.told(), [[{"name": "os_describe", "app": "weather"}]], "what is open is looked at")
+        again = self.say("and now?")[0]["messages"][-1]["content"]
+        self.assertTrue(again.startswith(away.AGAIN) and away.LOCKED not in again, "the screen is open again")
+        for shut in (None, "notes", ["notes"], {"notes": 1}):
+            self.assertEqual(away.shut_of({"shut": shut}), {})
+
+    def test_an_answer_that_broke_off_or_was_stopped_is_none(self):
+        def breaks(piece):
+            if piece:
+                raise ConnectionResetError()
+        for script in ({"pieces": ["The dentist is at ", "nine."], "before": breaks},):
+            with self.assertRaises(BrokeOff):
+                self.say("when is the dentist?", script=(script,))
+            self.assertEqual(self.told(), [])
+        self.upstream.script = ["The dentist is at nine."]
+        turn, self.recorder = recording_turn("when is the dentist?", agent_token=AGENT_TOKEN, conversation="c-phone")
+        turn.origin, turn.memory_credential = PHONE, CREDENTIAL
+        turn.cancelled.set()
+        with self.assertRaises(BrokeOff):
+            self.front.answer(turn)
+        self.assertEqual(self.told(), [])
+        self.say("and at the desk?", script=({"pieces": ["At nine ", "sharp."], "before": breaks},), origin={}, conversation="main")
 
     def test_a_turn_at_the_desk_is_not_touched(self):
         for origin in ({}, {"channel": "lens", "remote": False}):

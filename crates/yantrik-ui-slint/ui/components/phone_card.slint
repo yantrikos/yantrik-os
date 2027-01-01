@@ -1,12 +1,13 @@
-// Settings → Phone (#2211): the person's own Telegram bot, and the one phone that may write to it.
+// Settings → Phone (#2211): the person's own Telegram bot, and the one account that may write to it.
 //
 // What is shown, and every sentence about what just happened, comes from Rust (wire/phone.rs). The
-// card draws and reports presses. The buttons are `pointer-only`: each is a consent, so no other
+// card draws and reports presses. Buttons and switches are `pointer-only`: each is a consent, so no other
 // process in the session may press one through the accessibility default action.
 
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
+import { YSwitch } from "y_switch.slint";
 
 export global PhoneState {
     // "empty", "checking", "code", "ready" or "linked".
@@ -17,12 +18,17 @@ export global PhoneState {
     in-out property <string> person;
     // What just happened, or what to do about it.
     in-out property <string> note;
+    // What the linked account may ask about while the screen is locked.
+    in-out property <bool> calendar-open;
+    in-out property <bool> notes-open;
+    in-out property <bool> weather-open;
     // What is typed in the field. Cleared as soon as it is handed over.
     in-out property <string> key;
 
     callback connect(string);
     callback new-code();
     callback unlink();
+    callback open-while-locked(string, bool);
 }
 
 component Line inherits Text {
@@ -40,6 +46,19 @@ component Lead inherits Text {
     min-height: self.preferred-height;
 }
 
+component WhileLocked inherits HorizontalLayout {
+    in property <string> app;
+    in property <string> label;
+    in property <bool> on;
+    alignment: start;
+    YSwitch {
+        label: root.label;
+        on: root.on;
+        pointer-only: true;
+        toggled => { PhoneState.open-while-locked(root.app, !root.on); }
+    }
+}
+
 export component PhoneSettings inherits Rectangle {
     background: Theme.bg-card;
     border-radius: 10px;
@@ -52,11 +71,19 @@ export component PhoneSettings inherits Rectangle {
 
         if PhoneState.page == "linked" : VerticalLayout {
             spacing: 10px;
-            Lead { text: "Linked with " + PhoneState.person; }
+            Lead { text: "Linked with the Telegram account of " + PhoneState.person + "."; }
             Line { text: "Write to @" + PhoneState.bot + " in Telegram. Yantrik Mind looks things up for you from there. It changes nothing and sends nothing."; }
             HorizontalLayout {
                 alignment: start;
                 YButton { label: "Unlink"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
+            }
+            Line { text: "While the screen is locked, my phone may ask about"; color: Theme.text-primary; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                WhileLocked { app: "calendar"; label: "Calendar"; on: PhoneState.calendar-open; }
+                WhileLocked { app: "notes"; label: "Notes"; on: PhoneState.notes-open; }
+                WhileLocked { app: "weather"; label: "Weather"; on: PhoneState.weather-open; }
             }
         }
 
@@ -70,7 +97,7 @@ export component PhoneSettings inherits Rectangle {
                 font-weight: 600;
                 letter-spacing: 6px;
             }
-            Line { text: "Open @" + PhoneState.bot + " in Telegram on your phone, press Start and send the code. It is good for ten minutes, and links one phone."; }
+            Line { text: "Open @" + PhoneState.bot + " in Telegram on your phone, press Start and send the code. It is good for ten minutes, and links one account."; }
             HorizontalLayout {
                 alignment: start;
                 YButton { label: "Cancel"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
@@ -90,7 +117,7 @@ export component PhoneSettings inherits Rectangle {
 
         if PhoneState.page == "empty" || PhoneState.page == "checking" : VerticalLayout {
             spacing: 6px;
-            Lead { text: "Link your phone"; }
+            Lead { text: "Link your Telegram account"; }
             Line { text: "1. Open @BotFather in Telegram."; }
             Line { text: "2. Send /newbot and answer its two questions."; }
             Line { text: "3. Paste the key it gives you here."; }
@@ -116,6 +143,8 @@ export component PhoneSettings inherits Rectangle {
                 }
             }
         }
+
+        if PhoneState.page != "code" : Line { text: "Everyone signed in to that account can ask."; }
 
         if PhoneState.note != "" : Line { text: PhoneState.note; color: Theme.text-primary; }
 

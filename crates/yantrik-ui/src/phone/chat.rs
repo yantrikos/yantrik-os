@@ -7,8 +7,9 @@
 //!
 //! **What goes out.** The channel's operator can read it. So an answer is sent only when the Mind
 //! told at the turn's end all that it read ([`Said::reads`]), when everything this chat has read is
-//! of what may be said (`seat::may_leave`), and when no code, password or card number is found in
-//! the text. Everything else stays in this chat's pane, in the workroom, and the phone is told so.
+//! of what may be said (`seat::may_leave`), when no code, password or card number is found in the
+//! text, and when none of it is of an app that the lock shuts (`lock`). [`Answer::stays`] says so, and
+//! is asked again before each message. The rest stays in this chat's pane, in the workroom.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -17,7 +18,8 @@ use yantrik_harness::event::Read;
 use yantrik_harness::{Host, Turn};
 
 use crate::agents::{launch, reaches, AgentId};
-use crate::channels::{gather, Said, PRIVATE};
+use super::lock;
+use crate::channels::{gather, FAILED, PRIVATE};
 use crate::seat;
 
 /// The mind a phone talks to.
@@ -40,6 +42,11 @@ struct Chat {
 fn chats() -> MutexGuard<'static, Vec<Chat>> {
     static CHATS: Mutex<Vec<Chat>> = Mutex::new(Vec::new());
     CHATS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whose phone `agent` answers.
+pub fn who_of(agent: &AgentId) -> Option<Who> {
+    chats().iter().find(|c| c.agent == *agent).map(|c| c.who.clone())
 }
 
 /// The chat `who` has now, if the next message goes on with it.
@@ -78,48 +85,64 @@ pub fn end_all_on(host: &Host, channel: &str) {
     }
 }
 
-/// Ask the Mind `text` for `who`, and what the phone is told. `None`: this chat was ended meanwhile
-/// (`/new`, unlinked), and nobody waits for its answer.
-pub fn ask(host: &Host, who: &Who, text: &str, turn: Turn) -> Option<String> {
-    let agent = match current(host, who).map_or_else(|| begin(host, who), Ok) {
-        Ok(agent) => agent,
-        Err(why) => return Some(not_taken("start", &why)),
-    };
-    // On every door from before the turn is queued until its answer has ended.
-    let hold = match reaches::hold_reading(host, &agent) {
-        Ok(hold) => hold,
-        Err(why) => return Some(not_taken("hold", &why)),
-    };
-    let answer = match launch::send_from_phone(host, &agent, TITLE, text, turn) {
-        Ok(answer) => answer,
-        Err(why) => return Some(not_taken("send", &why)),
-    };
-    let said = gather(answer);
-    drop(hold);
-    match chats().iter_mut().find(|c| c.agent == agent) {
-        Some(chat) => chat.last = Instant::now(),
-        None => return None,
-    }
-    if let Some(failed) = said.failed {
-        return Some(failed);
-    }
-    if !may_go(&agent, text, &said) {
-        tracing::info!("an answer to the phone stayed on this machine");
-        end(host, who, "Not sent to the phone: this answer, or what was read for it, stays on this computer.");
-        return Some(STAYS.into());
-    }
-    Some(said.text)
+/// An answer of the Mind that ended well.
+pub struct Answer {
+    who: Who,
+    agent: AgentId,
+    question: String,
+    pub text: String,
+    reads: Vec<Read>,
 }
 
-/// Whether the answer `said` may be sent where others can read it.
-fn may_go(agent: &AgentId, question: &str, said: &Said) -> bool {
-    // Nothing told is not "nothing read": a mind that could not say it gives nothing out.
-    let Some(reads) = &said.reads else { return false };
-    for Read { name, app } in reads {
-        let app = Some(app.as_str()).filter(|a| !a.is_empty());
-        seat::note_own(agent, Some(name), None, crate::voice_kind::of_an_agent(name, app));
+impl Answer {
+    /// Whether somebody still waits for it: its chat was not ended since (`/new`, unlinked).
+    pub fn wanted(&self) -> bool {
+        who_of(&self.agent).is_some()
     }
-    seat::may_leave(agent) && !yantrik_aloud::codes::hidden(question, &said.text, &said.text)
+
+    /// Why this answer may not be sent where others can read it, as it stands now: what the phone is
+    /// told instead.
+    pub fn stays(&self, locked: bool) -> Option<&'static str> {
+        if !seat::may_leave(&self.agent) || yantrik_aloud::codes::hidden(&self.question, &self.text, &self.text) {
+            return Some(STAYS);
+        }
+        lock::shut_read(&self.who, locked, &self.reads)
+    }
+
+    /// It was held back, or the rest of it: the next message begins a chat that does not know of it.
+    pub fn held_back(&self, host: &Host) {
+        tracing::info!("an answer to the phone stayed on this machine");
+        end(host, &self.who, "Not sent to the phone: this answer, or what was read for it, stays on this computer.");
+    }
+}
+
+/// Ask the Mind `text` for `who`. `Err` is what the phone is told when there is no answer that could
+/// be sent, or nothing: this chat was ended meanwhile (`/new`, unlinked), and nobody waits for it.
+pub fn ask(host: &Host, who: &Who, text: &str, turn: Turn) -> Result<Answer, Option<String>> {
+    let agent = current(host, who).map_or_else(|| begin(host, who), Ok).map_err(|why| Some(not_taken("start", &why)))?;
+    // On every door from before the turn is queued until its answer has ended.
+    let hold = reaches::hold_reading(host, &agent).map_err(|why| Some(not_taken("hold", &why)))?;
+    let answer = launch::send_from_phone(host, &agent, TITLE, text, turn).map_err(|why| Some(not_taken("send", &why)))?;
+    let said = gather(answer);
+    drop(hold);
+    chats().iter_mut().find(|c| c.agent == agent).ok_or(None)?.last = Instant::now();
+    if let Some(failed) = said.failed {
+        return Err(Some(failed));
+    }
+    let answer = Answer { who: who.clone(), agent, question: text.to_string(), text: said.text, reads: said.reads };
+    // Nothing told is not "nothing read": a mind that could not say it gives nothing out.
+    if !said.told {
+        answer.held_back(host);
+        return Err(Some(STAYS.into()));
+    }
+    for Read { name, app } in &answer.reads {
+        let app = Some(app.as_str()).filter(|a| !a.is_empty());
+        seat::note_own(&answer.agent, Some(name), None, crate::voice_kind::of_an_agent(name, app));
+    }
+    if answer.text.trim().is_empty() {
+        return Err(Some(FAILED.into()));
+    }
+    Ok(answer)
 }
 
 fn not_taken(step: &str, why: &str) -> String {

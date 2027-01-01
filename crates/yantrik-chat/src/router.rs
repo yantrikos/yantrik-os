@@ -49,6 +49,8 @@ pub struct Asker {
     pub sent: &'static str,
     /// What an answer may carry there: `text`, `voice`, `photo`.
     pub carries: Vec<String>,
+    /// The link it came over ([`People::link`]): an answer goes out only while that one still holds.
+    pub link: u64,
     /// The conversation it was asked in: where a later answer is sent ([`Outbox::send`]).
     pub conversation: ConversationRef,
 }
@@ -66,24 +68,31 @@ pub struct Channel {
 pub type Channels = Arc<Mutex<HashMap<String, Channel>>>;
 
 /// Who the person is on each channel, `(provider id, sender id)`, shared by the router and whoever
-/// links a phone. See [`ChatRouter::set_people`].
+/// links a phone. See [`ChatRouter::set_people`]. Each naming has a number of its own: who is unlinked and
+/// linked again is not answered what was asked before.
 #[derive(Clone, Default)]
-pub struct People(Arc<Mutex<std::collections::HashSet<(String, String)>>>);
+pub struct People(Arc<Mutex<HashMap<(String, String), u64>>>);
+
+fn next_link() -> u64 {
+    static LINKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    LINKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
 
 impl People {
-    fn held(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), u64>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn has(&self, provider: &str, sender: &str) -> bool {
-        self.held().contains(&(provider.to_string(), sender.to_string()))
+    /// The number of the link by which `sender` is the person on `provider`, if they are.
+    pub fn link(&self, provider: &str, sender: &str) -> Option<u64> {
+        self.held().get(&(provider.to_string(), sender.to_string())).copied()
     }
 
     /// The person on `provider` is `sender` and nobody else, or nobody at all.
     pub fn only(&self, provider: &str, sender: Option<&str>) {
         let mut people = self.held();
-        people.retain(|(p, _)| p != provider);
-        people.extend(sender.map(|s| (provider.to_string(), s.to_string())));
+        people.retain(|(p, _), _| p != provider);
+        people.extend(sender.map(|s| ((provider.to_string(), s.to_string()), next_link())));
     }
 }
 
@@ -102,20 +111,34 @@ pub struct Outbox {
 impl Outbox {
     /// Send `text` to `conversation` on `provider`, and keep it in the transcript.
     pub fn send(&self, provider: &str, conversation: &ConversationRef, text: &str) -> Result<(), String> {
+        self.send_while(provider, conversation, text, &mut || true).map(|_| ())
+    }
+
+    /// The same, asking `may` right before each message it goes out in. At the first no the rest stays
+    /// here. Answers how many went.
+    pub fn send_while(&self, provider: &str, conversation: &ConversationRef, text: &str, may: &mut dyn FnMut() -> bool) -> Result<usize, String> {
         let outbound = {
             let channels = self.channels.lock().map_err(|_| "the channels are shut".to_string())?;
             let channel = channels.get(provider).ok_or_else(|| format!("no channel `{provider}` is running"))?;
             channel.outbound.clone().ok_or_else(|| format!("the `{provider}` channel cannot send yet"))?
         };
-        let receipt = outbound.send(conversation, &OutboundMessage::text(text)).map_err(|e| e.to_string())?;
-        if !(self.paused)() {
+        let mut went = 0;
+        for piece in outbound.pieces(text) {
+            if !may() {
+                break;
+            }
+            let receipt = outbound.send(conversation, &OutboundMessage::text(&piece)).map_err(|e| e.to_string())?;
+            went += 1;
+            if (self.paused)() {
+                continue;
+            }
             if let Ok(db) = self.db.lock() {
                 if let Ok((rowid, _)) = store::get_or_create_conversation(&db, conversation) {
-                    store::store_ai_response(&db, rowid, &receipt.message.id, text, receipt.timestamp_ms);
+                    store::store_ai_response(&db, rowid, &receipt.message.id, &piece, receipt.timestamp_ms);
                 }
             }
         }
-        Ok(())
+        Ok(went)
     }
 }
 
@@ -194,7 +217,7 @@ impl ChatRouter {
     /// every group, where an answer would be read by others, get nothing. With no one named, no
     /// message is ever answered.
     pub fn set_people(&mut self, people: impl IntoIterator<Item = (String, String)>) {
-        *self.people.held() = people.into_iter().collect();
+        *self.people.held() = people.into_iter().map(|who| (who, next_link())).collect();
     }
 
     /// Get a sender for provider threads to push events into.
@@ -277,11 +300,10 @@ impl ChatRouter {
 
         // Only the person's words are kept, and nothing at all while the person is private: a
         // stranger who writes to the bot gets no reply and no row, and cannot grow the store.
-        let from_person = self.people.has(provider_id, &msg.sender.id);
-        if !from_person {
+        let Some(link) = self.people.link(provider_id, &msg.sender.id) else {
             tracing::debug!(provider = provider_id, "Chat: not the person; not answered, not kept");
             return;
-        }
+        };
         let keeping = self.keeping();
 
         // Resolve conversation + policy
@@ -355,6 +377,7 @@ impl ChatRouter {
                     sender_id: msg.sender.id.clone(),
                     sent: msg.content.kind_str(),
                     carries,
+                    link,
                     conversation: msg.conversation.clone(),
                 };
 
@@ -565,6 +588,14 @@ mod delivery_tests {
         assert_eq!(sent.lock().unwrap().as_slice(), ["person-1: you said hello"], "the reply went out through the channel");
         later.send("fake", &ConversationRef::direct("fake", "person-1"), "and later").unwrap();
         assert_eq!(sent.lock().unwrap().last().unwrap(), "person-1: and later", "so does what is sent later");
+        // Asked before each message, and a link that was made again is another one.
+        let mut asked = 0;
+        let went = later.send_while("fake", &ConversationRef::direct("fake", "person-1"), "never", &mut || { asked += 1; false });
+        assert_eq!((went, asked), (Ok(0), 1));
+        assert_eq!(sent.lock().unwrap().last().unwrap(), "person-1: and later");
+        let before = later.people.link("fake", "person-1");
+        later.people.only("fake", Some("person-1"));
+        assert!(before.is_some() && later.people.link("fake", "person-1").is_some_and(|now| Some(now) != before));
         assert!(later.send("nowhere", &ConversationRef::direct("nowhere", "x"), "x").is_err());
     }
 }

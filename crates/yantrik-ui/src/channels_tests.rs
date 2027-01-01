@@ -25,19 +25,32 @@ enum Do {
     SayNothingOfReads,
     /// Wait until the test lets it go on.
     Wait,
+    /// The turn ends in a failure.
+    Fail,
 }
 use Do::*;
 
-struct Sent(Arc<Mutex<Vec<String>>>);
+/// Keeps what is sent, in the messages Telegram takes it in, and lets a test do something right after the first.
+struct Sent(Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>);
 
 impl Outbound for Sent {
     fn send(&self, to: &ConversationRef, message: &OutboundMessage) -> Result<SendReceipt, ChatError> {
         if let OutboundContent::Text(text) = &message.content {
             self.0.lock().unwrap().push(format!("{}: {text}", to.id));
         }
+        if let Some(then) = self.1.lock().unwrap().take() {
+            then();
+        }
         Ok(SendReceipt { message: MessageRef { provider: "telegram".into(), id: "1".into() }, timestamp_ms: 0 })
     }
+
+    fn pieces(&self, text: &str) -> Vec<String> {
+        yantrik_chat::providers::telegram_text::messages(text)
+    }
 }
+
+/// A desktop that is open, not private, and has nothing to start.
+const AT_EASE: Desktop = Desktop { private: || false, locked: || false, ready: |_, _| {} };
 
 /// The desk with one mind, and a phone. `who` names the channel, so that no test meets another's chats.
 struct Desk {
@@ -45,6 +58,7 @@ struct Desk {
     router: ChatRouter,
     provider: &'static str,
     sent: Arc<Mutex<Vec<String>>>,
+    after_first: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     turns: Receiver<Value>,
     go_on: std::sync::mpsc::Sender<()>,
     messages: std::cell::Cell<u32>,
@@ -54,10 +68,10 @@ struct Desk {
 impl Desk {
     /// `id`: the mind's. `script`: what it does in its first turn, its second, and so on.
     fn new(provider: &'static str, id: &str, script: Vec<Vec<Do>>) -> Desk {
-        Desk::with_ready(provider, id, script, || {})
+        Desk::with(provider, id, script, AT_EASE)
     }
 
-    fn with_ready(provider: &'static str, id: &str, script: Vec<Vec<Do>>, ready: fn()) -> Desk {
+    fn with(provider: &'static str, id: &str, script: Vec<Vec<Do>>, desktop: Desktop) -> Desk {
         let file = tempfile::tempdir().unwrap();
         let witness = crate::asked_kept::Kept::at(file.path().join("asked.json"), |_| true);
         let host = crate::agents::durable::install(Host::new(vec![]), file.path().join("inputs")).with_witness(Arc::new(witness));
@@ -86,15 +100,20 @@ impl Desk {
                 if took.send(turn.clone()).is_err() {
                     return;
                 }
-                let (mut reads, mut tells) = (Vec::new(), true);
+                let (mut reads, mut tells, mut fails) = (Vec::new(), true, false);
                 for what in script.next().unwrap_or_else(|| vec![Say("ok")]) {
                     match what {
                         Say(words) => drop(call(&mind, protocol::CHUNK, with(json!({ "delta": words })))),
                         Read(read) => reads.push(read),
                         Mark(name) => crate::seat::note_own(&agent, Some(name), Some(name), crate::voice_kind::of_an_agent(name, None)),
                         SayNothingOfReads => tells = false,
+                        Fail => fails = true,
                         Wait => drop(wait.recv_timeout(Duration::from_secs(20))),
                     }
+                }
+                if fails {
+                    let _ = call(&mind, protocol::COMPLETE, with(json!({ "error": "/home/ada/.config broke" })));
+                    continue;
                 }
                 if tells {
                     let _ = call(&mind, yantrik_harness::event::EVENT, with(json!({ "event": { "kind": "reads", "reads": reads } })));
@@ -105,12 +124,13 @@ impl Desk {
 
         let mut router = ChatRouter::new(Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())));
         let sent: Arc<Mutex<Vec<String>>> = Arc::default();
-        let channel = Channel { capabilities: ProviderCapabilities::minimal(), outbound: Some(Arc::new(Sent(sent.clone()))) };
+        let after_first: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::default();
+        let channel = Channel { capabilities: ProviderCapabilities::minimal(), outbound: Some(Arc::new(Sent(sent.clone(), after_first.clone()))) };
         router.channels().lock().unwrap().insert(provider.into(), channel);
         router.set_people([(provider.to_string(), PERSON.to_string())]);
         let asked = host.clone();
-        router.set_ai_callback(Box::new(move |text, context, policy, asker, outbox| from_phone_on(&asked, ready, text, context, policy.max_reply_length, asker, outbox)));
-        Desk { host, router, provider, sent, turns, go_on, messages: Default::default(), _file: file }
+        router.set_ai_callback(Box::new(move |text, _, policy, asker, outbox| from_phone_on(&asked, desktop, text, policy.max_reply_length, asker, outbox)));
+        Desk { host, router, provider, sent, after_first, turns, go_on, messages: Default::default(), _file: file }
     }
 
     fn send(&self, from: &str, content: MessageContent) {
@@ -238,14 +258,18 @@ fn a_call_of_that_turn_reads_and_does_nothing_else() {
 fn the_apps_are_ready_before_the_mind_is_asked_and_for_nobody_else() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     static READY: AtomicUsize = AtomicUsize::new(0);
-    let ready: fn() = || {
-        std::thread::sleep(Duration::from_millis(50));
-        READY.fetch_add(1, SeqCst);
+    let desktop = Desktop {
+        ready: |who, locked| {
+            assert!(who.1 == PERSON && !locked);
+            std::thread::sleep(Duration::from_millis(50));
+            READY.fetch_add(1, SeqCst);
+        },
+        ..AT_EASE
     };
-    let other = Desk::with_ready("t-ready-other", "hermes", vec![], ready);
+    let other = Desk::with("t-ready-other", "hermes", vec![], desktop);
     other.write("hello");
     other.heard(1);
-    let desk = Desk::with_ready("t-ready", "mind", vec![], ready);
+    let desk = Desk::with("t-ready", "mind", vec![], desktop);
     desk.send("99", MessageContent::Text { text: "what is on tomorrow?".into() });
     desk.write("/start");
     desk.heard(1);
@@ -427,42 +451,6 @@ fn a_word_from_the_desk_does_not_go_on_with_the_phones_chat() {
     desk.nobody_was_asked();
 }
 
-/// What the companion read is not known here, so what it writes is at least searched for a secret.
-#[test]
-fn the_companions_answer_goes_out_unless_a_code_or_a_password_is_in_it() {
-    struct Companion(&'static str);
-    impl yantrik_harness::Harness for Companion {
-        fn id(&self) -> &str {
-            crate::wire::harness::BUILTIN_ID
-        }
-        fn name(&self) -> &str {
-            "Companion"
-        }
-        fn capabilities(&self) -> yantrik_harness::Capabilities {
-            Default::default()
-        }
-        fn health(&self) -> yantrik_harness::Health {
-            yantrik_harness::Health::Ready
-        }
-        fn send(&self, turn: Turn) -> yantrik_harness::Answer {
-            assert!(turn.is_remote());
-            stream(&[self.0, "__DONE__"])
-        }
-    }
-    let asker = Asker {
-        provider: "t-companion".into(),
-        sender_name: "Ada".into(),
-        sender_id: PERSON.into(),
-        sent: "text",
-        carries: vec![],
-        conversation: ConversationRef::direct("t-companion", PERSON),
-    };
-    let message = Message { text: "what does the note say?".into(), with_history: String::new(), asker };
-    let says = |words| answer(&Host::new(vec![Arc::new(Companion(words))]), &message).unwrap();
-    assert_eq!(says("Bring the blue folder."), "Bring the blue folder.");
-    assert_eq!(says("The password is bluehorse."), NOT_FROM_HERE);
-}
-
 #[test]
 fn another_mind_is_not_asked_and_the_phone_is_told_which_one_is() {
     let desk = Desk::new("t-other", "hermes", vec![]);
@@ -498,23 +486,187 @@ fn an_answer_to_a_phone_that_was_unlinked_meanwhile_is_not_sent() {
     assert!(desk.heard(0).is_empty());
 }
 
-fn stream(tokens: &[&str]) -> yantrik_harness::Answer {
-    let (tx, rx) = channel();
-    for t in tokens {
-        tx.send(Chunk::Text((*t).to_string())).unwrap();
+/// The built-in companion is one more mind that no phone is given to, and it would refuse the turn itself.
+#[test]
+fn the_companion_does_not_answer_a_phone() {
+    struct Companion;
+    impl yantrik_harness::Harness for Companion {
+        fn id(&self) -> &str {
+            crate::wire::harness::BUILTIN_ID
+        }
+        fn name(&self) -> &str {
+            "Companion"
+        }
+        fn capabilities(&self) -> yantrik_harness::Capabilities {
+            Default::default()
+        }
+        fn health(&self) -> yantrik_harness::Health {
+            yantrik_harness::Health::Ready
+        }
+        fn send(&self, _: Turn) -> yantrik_harness::Answer {
+            panic!("it was asked")
+        }
     }
-    rx
+    let asker = Asker {
+        provider: "t-companion".into(),
+        sender_name: "Ada".into(),
+        sender_id: PERSON.into(),
+        sent: "text",
+        carries: vec![],
+        link: 1,
+        conversation: ConversationRef::direct("t-companion", PERSON),
+    };
+    let message = Message { text: "what is in my mail?".into(), asker };
+    let said = answer(&Host::new(vec![Arc::new(Companion)]), AT_EASE, &message).err().unwrap().unwrap();
+    assert!(said.ends_with("From your phone you talk to Yantrik Mind: make it the answering mind, or ask again when you are back."), "{said}");
 }
 
 #[test]
-fn the_companions_stream_is_read_as_the_lens_reads_it() {
-    assert_eq!(gather(stream(&["Hello", ", Pranab", "__DONE__", "ignored"])).text, "Hello, Pranab");
-    assert_eq!(gather(stream(&["draft", "__REPLACE__", "final", "__DONE__"])).text, "final");
-    assert_eq!(gather(stream(&["x", "__REPLACE__Private mode is on", "__DONE__"])).text, "Private mode is on");
-    assert_eq!(gather(stream(&["done", "__RUN__:pi:main#3", "__DONE__"])).text, "done");
-    let (tx, rx) = channel();
-    tx.send(Chunk::Failed("/home/pranab/.config/secret path failed".into())).unwrap();
-    assert_eq!(gather(rx).failed.as_deref(), Some(FAILED), "no internal detail goes to a channel");
+fn what_is_passed_on_is_answered_once_and_never_read() {
+    let desk = Desk::new("t-passed-on", "mind", vec![]);
+    for _ in 0..3 {
+        desk.send(PERSON, MessageContent::Forwarded);
+    }
+    desk.nobody_was_asked();
+    assert_eq!(desk.heard(1), [ONLY_YOURS], "one sentence for the three");
+    desk.write("good morning");
+    desk.turn();
+    desk.heard(2);
+    desk.send(PERSON, MessageContent::Forwarded);
+    assert_eq!(desk.heard(3)[2], ONLY_YOURS);
+    desk.send("99", MessageContent::Forwarded);
+    assert_eq!(desk.heard(3).len(), 3, "and nothing to a stranger");
+}
+
+#[test]
+fn a_turn_that_fails_or_is_stopped_sends_none_of_its_words() {
+    let desk = Desk::new("t-fails", "mind", vec![vec![Say("The dentist is at "), Fail], vec![Say("The dentist is at "), Wait], vec![Say(" ")]]);
+    desk.write("when?");
+    desk.turn();
+    assert_eq!(desk.last(1), FAILED, "neither the half of it nor why");
+    desk.write("when?");
+    let agent = conversation(&desk.turn());
+    desk.host.stop_agent(&agent);
+    assert_eq!(desk.last(2), FAILED, "stopped at the desk");
+    desk.go_on.send(()).unwrap();
+    desk.write("and now?");
+    desk.turn();
+    assert_eq!(desk.last(3), FAILED, "an answer with no words");
+}
+
+/// An answer of three messages, and what happens after the first of them.
+fn in_the_middle(provider: &'static str, desktop: Desktop, happens: impl FnOnce(&Desk, AgentId) -> Box<dyn FnOnce() + Send>) -> Vec<String> {
+    let long: &'static str = Box::leak("A line of the answer.\n".repeat(500).into_boxed_str());
+    let desk = Desk::with(provider, "mind", vec![vec![Say(long), Wait]], desktop);
+    desk.write("tell me all");
+    let agent = conversation(&desk.turn());
+    *desk.after_first.lock().unwrap() = Some(happens(&desk, agent));
+    desk.go_on.send(()).unwrap();
+    desk.heard(1);
+    std::thread::sleep(Duration::from_millis(300));
+    let heard = desk.heard(1);
+    assert!(heard[0].starts_with("A line of the answer.") && heard.iter().skip(1).all(|m| !m.contains("A line")), "one of three went: {heard:?}");
+    heard[1..].to_vec()
+}
+
+#[test]
+fn before_each_message_it_is_asked_again_whether_it_may_go() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static PRIVATE_IS_ON: AtomicBool = AtomicBool::new(false);
+    let private = Desktop { private: || PRIVATE_IS_ON.load(SeqCst), ..AT_EASE };
+    assert_eq!(in_the_middle("t-mid-private", private, |_, _| Box::new(|| PRIVATE_IS_ON.store(true, SeqCst))), [PRIVATE_NOW]);
+
+    let unlinked = in_the_middle("t-mid-unlink", AT_EASE, |desk, _| {
+        let people = desk.router.outbox().people;
+        Box::new(move || people.only("t-mid-unlink", None))
+    });
+    assert!(unlinked.is_empty(), "{unlinked:?}");
+
+    let marked = in_the_middle("t-mid-mark", AT_EASE, |_, agent| {
+        Box::new(move || crate::seat::note_own(&agent, Some("email.search"), None, crate::voice_kind::of_an_agent("email.search", None)))
+    });
+    assert_eq!(marked, [chat::STAYS], "a mark that came late");
+
+    let ended = in_the_middle("t-mid-new", AT_EASE, |desk, _| {
+        let host = desk.host.clone();
+        Box::new(move || chat::end(&host, &("t-mid-new".into(), PERSON.into()), "a new chat"))
+    });
+    assert!(ended.is_empty(), "{ended:?}");
+}
+
+#[test]
+fn whoever_is_linked_again_is_not_answered_what_was_asked_before() {
+    let desk = Desk::new("t-relink", "mind", vec![vec![Wait, Say("late")]]);
+    desk.write("hello");
+    desk.turn();
+    let people = desk.router.outbox().people;
+    people.only("t-relink", None);
+    people.only("t-relink", Some(PERSON));
+    desk.go_on.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(desk.heard(0).is_empty());
+}
+
+const LOCKED_DESK: Desktop = Desktop { locked: || true, ..AT_EASE };
+
+#[test]
+fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what_is_open() {
+    use yantrik_ipc_transport::reach;
+    let desk = Desk::with("t-locked", "mind", vec![vec![Wait, Say("ok")], vec![Wait, Say("ok")]], LOCKED_DESK);
+    let who = ("t-locked".to_string(), PERSON.to_string());
+    // What the shell answers a door about the turn's token, while the screen is locked.
+    let asks = |turn: &Value| {
+        let digest = reach::token_digest(turn["agent_token"].as_str().unwrap());
+        crate::control::reach_answer_locked(desk.host.bearer_by_digest(&digest, reach::token_digest))
+    };
+    desk.write("what is on tomorrow?");
+    let turn = desk.turn();
+    assert_eq!(turn["origin"]["shut"], json!({ "calendar": lock::APPS[0].1, "notes": lock::APPS[1].1, "weather": lock::APPS[2].1 }));
+    assert_eq!(asks(&turn).unwrap_err(), crate::control::LOCKED_REFUSAL, "nothing is open, so no door answers");
+    desk.go_on.send(()).unwrap();
+    desk.heard(1);
+
+    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
+    desk.write("and now?");
+    let turn = desk.turn();
+    assert_eq!(turn["origin"]["shut"].as_object().unwrap().keys().collect::<Vec<_>>(), ["notes", "weather"]);
+    let held = reach::held_in_reply(&json!({ "result": asks(&turn).unwrap() })).unwrap();
+    assert_eq!(held.origin, Some(yantrik_talk::Origin::Phone), "and it only reads");
+    let may = |app: &str, action: &str, grade: &str| reach::within(held.reach.as_ref().unwrap(), app, action, grade, &json!({})).is_ok();
+    assert!(may("calendar", "events_between", "safe"));
+    for (app, action) in [("notes", "read_notes"), ("shell", "files_look"), ("email", "open_message"), ("weather", "anything"), ("shell", "start_app")] {
+        assert!(!may(app, action, "safe"), "{app}.{action}");
+    }
+    desk.go_on.send(()).unwrap();
+    desk.heard(2);
+    let until = Instant::now() + Duration::from_secs(10);
+    while asks(&turn).is_ok() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(asks(&turn).is_err(), "the turn has ended, and with it what it opened");
+
+    // No other token gets past the lock, the same mind's at the desk neither.
+    let agent = desk.host.start_agent("mind").unwrap();
+    let digest = desk.host.with_agent_token(&agent, reach::token_digest).unwrap();
+    let bearer = desk.host.bearer_by_digest(&digest, reach::token_digest);
+    assert!(bearer.is_some());
+    assert!(crate::control::reach_answer_locked(bearer).is_err() && crate::control::reach_answer_locked(None).is_err());
+    lock::forget(&who);
+}
+
+#[test]
+fn an_answer_about_what_is_shut_is_the_one_sentence_though_it_was_read() {
+    for (n, (done, said)) in [(read("notes.read_notes"), lock::APPS[1].1), (read("calendar.events_between"), lock::APPS[0].1)].into_iter().enumerate() {
+        let provider: &'static str = Box::leak(format!("t-shut-{n}").into_boxed_str());
+        let script = || vec![vec![done.clone(), Say("It is on Tuesday.")], vec![Say("Good morning.")]];
+        let desk = Desk::with(provider, "mind", script(), LOCKED_DESK);
+        desk.write("when is it?");
+        desk.turn();
+        assert_eq!(desk.last(1), said);
+        desk.write("good morning");
+        desk.turn();
+        assert_eq!(desk.last(2), "Good morning.", "what reads nothing is answered under the lock too");
+    }
 }
 
 #[test]

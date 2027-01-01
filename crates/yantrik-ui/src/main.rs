@@ -339,7 +339,6 @@ mod taint_scope;
 mod voice_kind;
 mod voice_marks;
 mod voice_turns;
-mod telegram;
 mod terminal;
 mod terminal_window;
 mod toplevel_stack;

@@ -24,23 +24,37 @@ struct Bot {
     key: String,
     /// The linked chat, or every one.
     only: Option<String>,
-    after: i64,
+    /// What came up to this message is not given; `None` until it begins.
+    after: Option<i64>,
+}
+
+fn number(event: &InboundEvent) -> i64 {
+    match event {
+        InboundEvent::Message(m) => m.event_id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Cloud {
+    fn last(&self, key: &str) -> i64 {
+        self.waiting.lock().unwrap().get(key).and_then(|held| held.back()).map_or(0, number)
+    }
 }
 
 impl Bots for Fake {
     fn name(&self, key: &str) -> Result<String, ChatError> {
         match key {
-            _ if self.0.down.load(Ordering::SeqCst) => Err(ChatError::Network("down".into())),
+            _ if self.0.down.load(Ordering::SeqCst) => Err(ChatError::Network(format!("curl: no way to https://api.telegram.org/bot{key}/getMe"))),
             KEY => Ok("first_bot".into()),
             OTHER_KEY => Ok("second_bot".into()),
-            _ => Err(ChatError::Auth("Unauthorized".into())),
+            _ => Err(ChatError::Auth(format!("Unauthorized: {key}"))),
         }
     }
-    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None, after })
+    fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: None, after: None })
     }
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
-        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()), after: link.after })
+        Box::new(Bot { cloud: self.0.clone(), key: key.into(), only: Some(link.chat.clone()), after: Some(self.0.last(key)) })
     }
 }
 
@@ -64,6 +78,7 @@ impl ChatProvider for Bot {
         Some(Arc::new(Fake(self.cloud.clone())))
     }
     fn connect(&mut self) -> Result<(), ChatError> {
+        self.after.get_or_insert(self.cloud.last(&self.key));
         Ok(())
     }
     fn disconnect(&mut self) -> Result<(), ChatError> {
@@ -74,15 +89,12 @@ impl ChatProvider for Bot {
     }
     fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
         std::thread::sleep(Duration::from_millis(5));
-        let number = |e: &InboundEvent| match e {
-            InboundEvent::Message(m) => m.event_id.parse::<i64>().unwrap(),
-            other => panic!("{other:?}"),
-        };
+        let after = self.after.expect("it began");
         let mut waiting = self.cloud.waiting.lock().unwrap();
         let held = waiting.entry(self.key.clone()).or_default();
-        held.retain(|e| number(e) > self.after);
+        held.retain(|e| number(e) > after);
         let all: Vec<InboundEvent> = held.iter().cloned().collect();
-        self.after = all.last().map_or(self.after, number);
+        self.after = Some(all.last().map_or(after, number));
         Ok(all.into_iter().filter(|e| matches!((e, &self.only), (_, None)) || matches!(e, InboundEvent::Message(m) if Some(&m.sender.id) == self.only.as_ref())).collect())
     }
     fn send(&mut self, _: &ConversationRef, _: &OutboundMessage) -> Result<SendReceipt, ChatError> {
@@ -200,8 +212,12 @@ impl Rig {
     }
 
     fn link(&self, key: &str) {
+        self.link_as(key, "42");
+    }
+
+    fn link_as(&self, key: &str, who: &str) {
         self.door.connect(key);
-        self.write(key, "42", &self.code());
+        self.write(key, who, &self.code());
         self.until("the phone is linked", |p| matches!(p, Page::Linked { .. }));
     }
 
@@ -245,7 +261,7 @@ fn the_first_private_chat_that_sends_the_code_is_linked_and_is_the_only_one_hear
     rig.write(KEY, "42", &code);
     rig.write(KEY, "99", &code);
     let page = rig.until("linked", |p| matches!(p, Page::Linked { .. }));
-    assert!(page == Page::Linked { bot: "first_bot".into(), person: "Ada".into() });
+    assert!(page == Page::Linked { bot: "first_bot".into(), person: "Ada".into(), while_locked: WhileLocked::default() });
     rig.write(KEY, "99", "what is on today?");
     rig.write(KEY, "42", "what is on today?");
     assert_eq!(rig.asked(1), ["42: what is on today?"], "and the code itself is no question");
@@ -260,6 +276,10 @@ fn the_first_private_chat_that_sends_the_code_is_linked_and_is_the_only_one_hear
 #[test]
 fn five_wrong_codes_burn_it_and_the_right_one_links_nobody_after() {
     let rig = Rig::new();
+    // Written before there was a code: no tries at it.
+    for n in 0..9 {
+        rig.write(KEY, "99", &format!("{n:06}"));
+    }
     rig.door.connect(KEY);
     let code = rig.code();
     for n in 1..=5 {
@@ -313,7 +333,7 @@ fn another_key_stops_the_old_bot_and_its_phone_has_to_be_linked_again() {
     rig.settle();
     assert_eq!(rig.asked(2).len(), 2, "neither is a question");
     rig.write(OTHER_KEY, "42", &rig.code());
-    rig.until("linked again", |p| *p == Page::Linked { bot: "second_bot".into(), person: "Ada".into() });
+    rig.until("linked again", |p| matches!(p, Page::Linked { bot, .. } if bot == "second_bot"));
     rig.write(OTHER_KEY, "42", "five");
     assert_eq!(rig.asked(3)[2], "42: five");
 }
@@ -326,19 +346,21 @@ fn a_linked_phone_is_served_again_after_a_restart_and_waits_for_a_shut_vault() {
     let again = Rig::again(rig.dir.clone(), rig.cloud.clone(), rig.safe.clone());
     assert!(again.page() == Page::Empty, "until it looked");
     again.door.resume();
-    assert!(again.page() == Page::Linked { bot: "first_bot".into(), person: "Ada".into() });
+    assert!(matches!(again.page(), Page::Linked { person, .. } if person == "Ada"));
 
     let _turn = crate::provider_vault::deferred_queue_turn();
     rig.safe.shut.store(true, Ordering::SeqCst);
     let shut = Rig::again(rig.dir.clone(), Arc::default(), rig.safe.clone());
     shut.door.resume();
     assert!(matches!(shut.page(), Page::Linked { .. }) && shut.door.shown().1.contains("unlocked"));
-    shut.write(KEY, "42", "hello");
+    shut.write(KEY, "42", "while nobody listened");
     shut.settle();
     assert!(shut.asked(0).is_empty());
     rig.safe.shut.store(false, Ordering::SeqCst);
     crate::provider_vault::opened();
-    assert_eq!(shut.asked(1), ["42: hello"]);
+    shut.until("it is served", |_| shut.door.shown().1.is_empty());
+    shut.write(KEY, "42", "hello");
+    assert_eq!(shut.asked(1), ["42: hello"], "and not what was written before this poller began");
 }
 
 #[test]
@@ -347,4 +369,93 @@ fn a_shut_vault_links_nothing() {
     rig.safe.shut.store(true, Ordering::SeqCst);
     rig.door.connect(KEY);
     assert!(rig.door.shown() == (Page::Empty, VAULT_SHUT.to_string()));
+}
+
+#[test]
+fn what_is_open_while_locked_is_off_at_first_kept_with_the_link_and_ends_with_it() {
+    let rig = Rig::new();
+    let who = (TELEGRAM.to_string(), "77".to_string());
+    let chosen = |rig: &Rig| match rig.page() {
+        Page::Linked { while_locked, .. } => while_locked,
+        _ => panic!("nobody is linked"),
+    };
+    rig.door.open_while_locked("calendar", true);
+    assert!(rig.page() == Page::Empty, "with nobody linked there is nothing to open");
+    rig.link_as(KEY, "77");
+    assert!(chosen(&rig) == WhileLocked::default() && lock::open(&who, true).is_empty());
+    rig.door.open_while_locked("calendar", true);
+    rig.door.open_while_locked("email", true);
+    assert!(chosen(&rig) == WhileLocked { calendar: true, ..Default::default() });
+    assert_eq!(lock::open(&who, true), ["calendar"]);
+    // The next start of the desktop.
+    drop(rig.door.channels.lock().unwrap().take());
+    let again = Rig::again(rig.dir.clone(), rig.cloud.clone(), rig.safe.clone());
+    again.door.resume();
+    assert!(chosen(&again).calendar);
+    // One that cannot be kept is not opened; one that is shut is shut all the same.
+    std::fs::remove_file(rig.dir.path().join("phone.json")).unwrap();
+    std::fs::create_dir(rig.dir.path().join("phone.json")).unwrap();
+    again.door.open_while_locked("notes", true);
+    assert!(!chosen(&again).notes && again.door.shown().1 == NOT_KEPT_CHOICE);
+    again.door.open_while_locked("calendar", false);
+    assert!(!chosen(&again).calendar && lock::open(&who, true).is_empty());
+    std::fs::remove_dir(rig.dir.path().join("phone.json")).unwrap();
+    again.door.open_while_locked("weather", true);
+    again.door.unlink();
+    assert!(lock::open(&who, true).is_empty());
+    again.link_as(KEY, "77");
+    assert!(chosen(&again) == WhileLocked::default(), "off again for the next link");
+    again.door.unlink();
+}
+
+/// The key goes in by the field and is in the vault after it, and nowhere a mind, a log or a person beside the screen could find it. What
+/// curl is given is looked at in `yantrik-chat` (tests/telegram_key.rs).
+#[test]
+fn the_key_is_in_nothing_that_is_shown_kept_or_logged() {
+    use slint::ComponentHandle;
+    let secret = KEY.split(':').nth(1).unwrap();
+    let (shown, logged) = yantrik_log_catch::logged(|| {
+        let rig = Rig::new();
+        let mut shown = Vec::new();
+        let mut look = |rig: &Rig| shown.push(rig.door.shown().1);
+        // Telegram cannot be reached, and says no: the fakes put the key into their words.
+        rig.cloud.down.store(true, Ordering::SeqCst);
+        rig.door.connect(KEY);
+        look(&rig);
+        rig.cloud.down.store(false, Ordering::SeqCst);
+        let unknown = format!("333:{secret}");
+        rig.door.connect(&unknown);
+        look(&rig);
+        rig.link(KEY);
+        look(&rig);
+        // Everything that is kept beside the vault.
+        for file in std::fs::read_dir(rig.dir.path()).unwrap().flatten() {
+            shown.push(String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).into_owned());
+        }
+        shown
+    });
+    assert_eq!(shown[..2], [NO_ANSWER.to_string(), UNKNOWN_KEY.to_string()], "sentences of ours");
+    assert!(!logged.is_empty(), "the lines are caught");
+    for what in shown.iter().chain(&logged) {
+        assert!(!what.contains(secret), "{what}");
+    }
+    // `describe` of Settings, with the key typed in the field. The shell's other words are read from the same properties, and no file of its
+    // surface names this one (`wire::phone`'s test).
+    let described = std::thread::Builder::new().stack_size(24 * 1024 * 1024).spawn(|| {
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let ui = crate::App::new().unwrap();
+        ui.global::<crate::PhoneState>().set_key(KEY.into());
+        ui.set_settings_category(9);
+        crate::control_settings::section(&ui, 7).to_string()
+    });
+    let described = described.unwrap().join().unwrap();
+    assert!(described.contains("\"category\":9") && !described.contains(secret), "{described}");
+}
+
+struct Headless;
+impl slint::platform::Platform for Headless {
+    fn create_window_adapter(&self) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+    }
 }

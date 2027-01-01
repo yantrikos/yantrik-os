@@ -77,7 +77,7 @@ fn builtin_turn(
 ) {
     let sent = crate::briefing::builtin_text(handover, text, typed); // the companion's own path for "What's going on" (#1416)
     let note = crate::setting_places::directory(text, typed);
-    let (answer, by_model) = bridge.send_message_reporting(sent, false, typed, note);
+    let (answer, by_model) = bridge.send_message_reporting(sent, typed, note);
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
     let bridge = bridge.clone();
     let asked = text.to_string();

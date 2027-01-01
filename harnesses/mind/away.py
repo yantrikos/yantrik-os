@@ -20,10 +20,14 @@ FIRST = ("[from the desktop, not the person] They write from their phone. Answer
          "Look with os_act: `calendar` events_between from, to, `notes` read_notes query, "
          "`shell` files_find words, files_list path, files_look path, time_in city. For the weather: os_describe `weather`. For what they told you: memory_recall. "
          "Describe no other app: an answer after that stays on the computer.")
+LOCKED = ("Their computer is locked, and these are shut to you, so you do not try them. When they ask about one of them, your whole answer is the "
+          "sentence beside it, word for word.")
 AGAIN = "[from the desktop, not the person] Again from their phone: a short answer, and only looking."
 
 NO_TOOL = ("REFUSED — nothing was run. refused: this was asked from their phone, where you only look things up, and %s is not for that. "
            "Say in one sentence that it has to wait until they are at the computer.")
+
+SHUT = "REFUSED — nothing was run. refused: their computer is locked. Your whole answer about this is, word for word: %s"
 
 # How the bridge begins an answer that came from no app: turned away before anything ran. Any other answer, an error too, can hold an app's words.
 _NOTHING_READ = ("REFUSED — nothing was run.", "REFUSED — not done.")
@@ -32,14 +36,25 @@ MOST = 60
 UNTOLD = "more_than_was_told"
 
 
-def before(text: str, first: bool) -> str:
-    return "%s\n\n%s" % (FIRST if first else AGAIN, text)
+def before(text: str, first: bool, shut: Dict[str, str]) -> str:
+    told = FIRST if first else AGAIN
+    if shut:
+        told = "\n".join([told, LOCKED] + ["`%s`: %s" % (app, shut[app]) for app in sorted(shut)])
+    return "%s\n\n%s" % (told, text)
 
 
-def refusal(name: str, arguments: Optional[Dict[str, Any]]) -> Optional[str]:
+def shut_of(origin: Dict[str, Any]) -> Dict[str, str]:
+    """The apps the lock shuts to this turn, each with the desktop's sentence about it (protocol.rs `Origin::shut`)."""
+    shut = origin.get("shut")
+    return {app: say for app, say in shut.items() if isinstance(app, str) and isinstance(say, str)} if isinstance(shut, dict) else {}
+
+
+def refusal(name: str, arguments: Optional[Dict[str, Any]], shut: Dict[str, str]) -> Optional[str]:
     """Why this call is not made from a phone, or None."""
     if name not in TOOLS:
         return NO_TOOL % name
+    if app_of(arguments) in shut:
+        return SHUT % shut[app_of(arguments)]
     if name == "os_describe" and app_of(arguments) in CLOSED:
         return NO_TOOL % ("a look at " + (app_of(arguments) or "the desktop"))
     return None
@@ -52,9 +67,10 @@ def app_of(arguments: Optional[Dict[str, Any]]) -> str:
 
 
 class Reads:
-    """What one turn has read, by name."""
+    """What one turn has read, by name. `shut`: what it may not (`shut_of`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, shut: Optional[Dict[str, str]] = None) -> None:
+        self.shut = shut or {}
         self._seen: List[Tuple[str, str]] = []
 
     def note(self, name: str, app: str = "") -> None:

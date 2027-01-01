@@ -87,10 +87,13 @@ impl Harness for Companion {
     }
 
     fn send(&self, turn: Turn) -> Answer {
-        // Asked from a phone, the companion reads and changes nothing for it.
-        let remote = turn.is_remote();
-        let tokens = self.bridge.send_message_from(turn.text, remote);
         let (tx, rx) = std::sync::mpsc::channel();
+        // What the companion read for an answer is not known, so nothing from a phone reaches it (#2211).
+        if turn.is_remote() {
+            let _ = tx.send(Chunk::Failed(yantrik_harness::host::PHONE_NOT_TAKEN.into()));
+            return rx;
+        }
+        let tokens = self.bridge.send_turn(turn.text);
         // A thread rather than draining here: send() must return at once so the panel can start
         // rendering, and the companion's channel produces for as long as the model is talking.
         std::thread::Builder::new()

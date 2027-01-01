@@ -1412,16 +1412,6 @@ impl Host {
         Ok(AgentId::new(harness_id, AgentId::MAIN))
     }
 
-    /// Send a turn to a built-in harness by id, whichever mind is active: a caller that decided
-    /// on the built-in is not redirected by a switch made in between. `None` when `harness_id` is
-    /// no built-in.
-    pub fn send_builtin(&self, harness_id: &str, turn: Turn) -> Option<Answer> {
-        if let Some(why) = self.paused() {
-            return Some(failed(why));
-        }
-        self.builtin(harness_id).map(|b| b.send(turn))
-    }
-
     /// [`Host::send_to`], but only while the agent still holds the token `held` says it held:
     /// an agent stopped and remade between a hold and its turn would carry a token nothing holds.
     pub fn send_to_holding(&self, agent: &AgentId, turn: Turn, held: impl Fn(&str) -> bool) -> Result<Answer, String> {

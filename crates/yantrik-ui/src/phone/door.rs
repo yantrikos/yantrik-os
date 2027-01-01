@@ -19,6 +19,7 @@ use yantrik_chat::providers::telegram::{looks_like_a_key, TelegramProvider};
 use yantrik_companion::chat_bridge::ChatHandle;
 
 use super::link::{self, Code, Heard, Link};
+use super::lock::{self, WhileLocked};
 use crate::provider_vault::{KeyVault, VaultError};
 
 /// The channel's id, and where its key is in the vault.
@@ -31,10 +32,11 @@ const NO_ANSWER: &str = "Telegram did not answer. Check the connection and try a
 const VAULT_SHUT: &str = "Unlock the credential vault, then try again.";
 const VAULT_SILENT: &str = "The key could not be kept in the credential vault. Try again.";
 const KEY_GONE: &str = "The key is no longer in the credential vault. Paste it again.";
-const NOT_KEPT: &str = "This could not be saved, so the phone was not linked. Try again.";
+const NOT_KEPT: &str = "This could not be saved, so the account was not linked. Try again.";
+const NOT_KEPT_CHOICE: &str = "This could not be saved. Try again.";
 const EXPIRED: &str = "The code was good for ten minutes. Get a new one.";
 const BURNED: &str = "Five wrong codes were sent to the bot, so that code is no longer good. Get a new one.";
-const LINKED: &str = "This phone is linked. Ask me anything you would look up at your desk. Send /help to see what I can do from here.";
+const LINKED: &str = "This Telegram account is linked. Ask me anything you would look up at your desk. Send /help to see what I can do from here.";
 
 /// What the page shows.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -48,14 +50,14 @@ pub enum Page {
     Code { bot: String, digits: String },
     /// The bot is known and nobody is linked.
     Ready { bot: String },
-    Linked { bot: String, person: String },
+    Linked { bot: String, person: String, while_locked: WhileLocked },
 }
 
 /// Telegram, or a stand-in for it in the tests.
 pub trait Bots: Send + Sync {
     fn name(&self, key: &str) -> Result<String, ChatError>;
-    /// Hears every private chat, to find the one that sends the code. Not what came up to message `after`.
-    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider>;
+    /// Hears every private chat, to find the one that sends the code.
+    fn linking(&self, key: &str) -> Box<dyn ChatProvider>;
     /// Hears the linked chat and no other.
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider>;
 }
@@ -66,11 +68,11 @@ impl Bots for Telegram {
     fn name(&self, key: &str) -> Result<String, ChatError> {
         TelegramProvider::for_linking(key.into()).bot_name()
     }
-    fn linking(&self, key: &str, after: i64) -> Box<dyn ChatProvider> {
-        Box::new(TelegramProvider::for_linking(key.into()).after(after))
+    fn linking(&self, key: &str) -> Box<dyn ChatProvider> {
+        Box::new(TelegramProvider::for_linking(key.into()))
     }
     fn serving(&self, key: &str, link: &Link) -> Box<dyn ChatProvider> {
-        Box::new(TelegramProvider::new(key.into(), link.chat.clone()).after(link.after))
+        Box::new(TelegramProvider::new(key.into(), link.chat.clone()))
     }
 }
 
@@ -86,9 +88,8 @@ pub struct Door {
     file: PathBuf,
     /// What the page shows, and a sentence about what just happened.
     shown: Mutex<(Page, String)>,
-    /// The last message heard for a code, and the bot it was sent to. Telegram gives the last ones again
-    /// to whoever asks next, and the wrong codes that ended one code would end the next one too.
-    heard: Mutex<(String, i64)>,
+    /// Who is linked, as it is kept in `file`.
+    linked: Mutex<Option<Link>>,
     /// Counts the presses: see the module's words.
     turn: AtomicU64,
     /// Held while a phone is linked or cut off, so that neither happens in the middle of the other.
@@ -113,10 +114,26 @@ fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn who_of(link: &Link) -> super::chat::Who {
+    (TELEGRAM.to_string(), link.chat.clone())
+}
+
+fn page_of(link: &Link) -> Page {
+    Page::Linked { bot: link.bot.clone(), person: link.person.clone(), while_locked: link.while_locked }
+}
+
+/// What the page says of a key that did not do. Never Telegram's words, nor curl's.
+fn no_to(why: &ChatError) -> &'static str {
+    match why {
+        ChatError::Auth(_) => UNKNOWN_KEY,
+        _ => NO_ANSWER,
+    }
+}
+
 impl Door {
     pub fn new(bots: Box<dyn Bots>, vault: Vault, start: StartChannels, file: PathBuf) -> Arc<Door> {
         let channels = Mutex::new(start(false));
-        Arc::new(Door { bots, vault, start, channels, file, shown: Mutex::default(), heard: Mutex::default(), turn: AtomicU64::new(0), moving: Mutex::new(()), changed: OnceLock::new() })
+        Arc::new(Door { bots, vault, start, channels, file, shown: Mutex::default(), linked: Mutex::default(), turn: AtomicU64::new(0), moving: Mutex::new(()), changed: OnceLock::new() })
     }
 
     pub fn shown(&self) -> (Page, String) {
@@ -147,7 +164,6 @@ impl Door {
     pub fn resume(self: &Arc<Self>) {
         let turn = self.turn.load(Ordering::SeqCst);
         let Some(link) = link::read(&self.file) else { return };
-        let page = Page::Linked { bot: link.bot.clone(), person: link.person.clone() };
         let mut key = self.key();
         // The vault answers through a worker that has much to do as the desktop starts.
         for _ in 0..5 {
@@ -161,6 +177,7 @@ impl Door {
         if !self.is_current(turn) {
             return;
         }
+        let page = self.remember(&link);
         match key {
             Ok(Some(key)) => {
                 self.serve(&key, &link);
@@ -168,7 +185,7 @@ impl Door {
             }
             Ok(None) => self.show(page, KEY_GONE),
             Err(VaultError::Locked) => {
-                self.show(page, "Your phone is answered once the credential vault is unlocked.");
+                self.show(page, "Your Telegram account is answered once the credential vault is unlocked.");
                 let door = self.clone();
                 crate::provider_vault::after_open(move || {
                     // Off the thread that opened it, which may be the one that draws.
@@ -179,7 +196,7 @@ impl Door {
                     });
                 });
             }
-            Err(VaultError::Failed) => self.show(page, "The credential vault did not answer, so your phone is not answered. Restart the desktop."),
+            Err(VaultError::Failed) => self.show(page, "The credential vault did not answer, so your Telegram account is not answered. Restart the desktop."),
         }
     }
 
@@ -198,14 +215,13 @@ impl Door {
             return self.show(before, NO_KEY);
         }
         self.show(Page::Checking, "");
-        let answer = self.bots.name(key);
+        let answer = self.bots.name(key).and_then(|bot| Ok((bot, self.ears(key)?)));
         if !self.is_current(turn) {
             return;
         }
-        let bot = match answer {
-            Ok(bot) => bot,
-            Err(ChatError::Auth(_)) => return self.show(before, UNKNOWN_KEY),
-            Err(_) => return self.show(before, NO_ANSWER),
+        let (bot, ears) = match answer {
+            Ok(both) => both,
+            Err(why) => return self.show(before, no_to(&why)),
         };
         // From here on no other press comes between: a key is not kept after an Unlink.
         let _moving = locked(&self.moving);
@@ -218,7 +234,7 @@ impl Door {
             Err(VaultError::Failed) => return self.show(before, VAULT_SILENT),
         }
         self.cut();
-        self.show_a_code(turn, key, bot);
+        self.show_a_code(turn, bot, ears);
     }
 
     /// Another code for the bot that is known.
@@ -227,16 +243,55 @@ impl Door {
         let (page, _) = self.shown();
         let Page::Ready { bot } = page.clone() else { return };
         let key = self.key();
+        let ears = key.as_ref().ok().and_then(Option::as_ref).map(|key| self.ears(key));
         let _moving = locked(&self.moving);
         if !self.is_current(turn) {
             return;
         }
         match key {
-            Ok(Some(key)) => self.show_a_code(turn, &key, bot),
+            Ok(Some(_)) => match ears {
+                Some(Ok(ears)) => self.show_a_code(turn, bot, ears),
+                Some(Err(why)) => self.show(page, no_to(&why)),
+                None => {}
+            },
             Ok(None) => self.show(Page::Empty, KEY_GONE),
             Err(VaultError::Locked) => self.show(page, VAULT_SHUT),
             Err(VaultError::Failed) => self.show(page, VAULT_SILENT),
         }
+    }
+
+    /// What is written to the bot from now on. What came before is no try at a code: it is skipped here,
+    /// before a code is shown.
+    fn ears(&self, key: &str) -> Result<Box<dyn ChatProvider>, ChatError> {
+        let mut ears = self.bots.linking(key);
+        ears.connect()?;
+        Ok(ears)
+    }
+
+    /// The person opens `app` to the linked account while the screen is locked, or shuts it. Only at the
+    /// unlocked desktop.
+    pub fn open_while_locked(&self, app: &str, on: bool) {
+        let _moving = locked(&self.moving);
+        if crate::picker::choose::locked() {
+            return;
+        }
+        let Some(mut link) = locked(&self.linked).clone() else { return };
+        let Some(choice) = link.while_locked.with(app, on) else { return };
+        link.while_locked = choice;
+        let kept = link::keep(&self.file, Some(&link));
+        // What is shut is shut at once, kept or not.
+        if kept.is_ok() || !on {
+            self.remember(&link);
+        }
+        let Some(link) = locked(&self.linked).clone() else { return };
+        self.show(page_of(&link), if kept.is_ok() { "" } else { NOT_KEPT_CHOICE });
+    }
+
+    /// `link` is the one that holds, and what it opens under the lock with it.
+    fn remember(&self, link: &Link) -> Page {
+        lock::set(&who_of(link), link.while_locked);
+        *locked(&self.linked) = Some(link.clone());
+        page_of(link)
     }
 
     /// Nobody is linked from now on, and the key is forgotten. Also what ends a code that is shown.
@@ -245,7 +300,7 @@ impl Door {
         self.press();
         let was_linked = matches!(self.shown().0, Page::Linked { .. });
         self.cut();
-        self.show(Page::Empty, if was_linked { "Your phone is no longer linked." } else { "" });
+        self.show(Page::Empty, if was_linked { "Your Telegram account is no longer linked." } else { "" });
         let forget = |vault: Option<Arc<dyn KeyVault>>| vault.map_or(Ok(()), |vault| vault.remove(KEY_ID));
         if forget((self.vault)()) == Err(VaultError::Locked) {
             crate::provider_vault::after_open(|| {
@@ -265,6 +320,9 @@ impl Door {
             channels.end(TELEGRAM);
         }
         crate::channels::forget(TELEGRAM);
+        if let Some(link) = locked(&self.linked).take() {
+            lock::forget(&who_of(&link));
+        }
         if let Err(why) = link::keep(&self.file, None) {
             tracing::error!(kind = yantrik_ipc_transport::service_kind(&why), "the record of the linked phone could not be removed");
         }
@@ -285,22 +343,20 @@ impl Door {
         }
     }
 
-    fn show_a_code(self: &Arc<Self>, turn: u64, key: &str, bot: String) {
+    fn show_a_code(self: &Arc<Self>, turn: u64, bot: String, ears: Box<dyn ChatProvider>) {
         let Some(code) = Code::fresh(Instant::now()) else {
             return self.show(Page::Ready { bot }, "No code could be made. Try again.");
         };
         self.show(Page::Code { bot: bot.clone(), digits: code.digits.clone() }, "");
-        let (door, key) = (self.clone(), key.to_string());
-        let waits = std::thread::Builder::new().name("phone-link".into()).spawn(move || door.wait_for(turn, code, &key, bot));
+        let door = self.clone();
+        let waits = std::thread::Builder::new().name("phone-link".into()).spawn(move || door.wait_for(turn, code, ears, bot));
         if waits.is_err() {
             tracing::error!("no thread to wait for the phone's code");
         }
     }
 
     /// Hear the bot's private chats until one sends the code, the code ends, or something else is pressed.
-    fn wait_for(self: Arc<Self>, turn: u64, mut code: Code, key: &str, bot: String) {
-        let after = Some(locked(&self.heard).clone()).filter(|(of, _)| *of == bot).map_or(0, |(_, last)| last);
-        let mut ears = self.bots.linking(key, after);
+    fn wait_for(self: Arc<Self>, turn: u64, mut code: Code, mut ears: Box<dyn ChatProvider>, bot: String) {
         while self.is_current(turn) {
             if code.burned() || code.expired(Instant::now()) {
                 return self.show(Page::Ready { bot }, if code.burned() { BURNED } else { EXPIRED });
@@ -314,35 +370,37 @@ impl Door {
             }
             for event in heard {
                 let InboundEvent::Message(message) = event else { continue };
-                *locked(&self.heard) = (bot.clone(), message.event_id.parse().unwrap_or(0));
                 if message.conversation.kind != ConversationKind::Direct || message.sender.is_bot {
                     continue;
                 }
                 if code.hear(message.content.text().unwrap_or_default(), Instant::now()) == Heard::Right {
-                    return self.link(turn, key, bot, &message);
+                    return self.link(turn, bot, &message);
                 }
             }
         }
     }
 
-    fn link(&self, turn: u64, key: &str, bot: String, message: &InboundMessage) {
+    fn link(&self, turn: u64, bot: String, message: &InboundMessage) {
+        let key = self.key();
         let _moving = locked(&self.moving);
         if !self.is_current(turn) {
             return;
         }
+        let Ok(Some(key)) = key else { return self.show(Page::Ready { bot }, VAULT_SHUT) };
         // The first name alone: it is what the page says.
-        let person = message.sender.display_name.split_whitespace().next().unwrap_or("your phone").chars().filter(|c| !c.is_control()).take(40).collect();
-        let link = Link { bot, chat: message.sender.id.clone(), person, after: message.event_id.parse().unwrap_or(0) };
+        let person = message.sender.display_name.split_whitespace().next().unwrap_or("yours").chars().filter(|c| !c.is_control()).take(40).collect();
+        let link = Link { bot, chat: message.sender.id.clone(), person, while_locked: WhileLocked::default() };
         if let Err(why) = link::keep(&self.file, Some(&link)) {
             tracing::error!(kind = yantrik_ipc_transport::service_kind(&why), "the linked phone could not be kept");
             return self.show(Page::Ready { bot: link.bot }, NOT_KEPT);
         }
-        self.serve(key, &link);
-        tracing::info!("a phone was linked");
-        if let Some(sender) = self.bots.serving(key, &link).outbound() {
+        let page = self.remember(&link);
+        self.serve(&key, &link);
+        tracing::info!("a Telegram account was linked");
+        if let Some(sender) = self.bots.serving(&key, &link).outbound() {
             let _ = sender.send(&ConversationRef::direct(TELEGRAM, &link.chat), &OutboundMessage::text(LINKED));
         }
-        self.show(Page::Linked { bot: link.bot, person: link.person }, "");
+        self.show(page, "");
     }
 }
 

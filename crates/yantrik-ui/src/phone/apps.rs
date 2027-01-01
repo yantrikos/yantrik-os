@@ -2,25 +2,22 @@
 //!
 //! At the desk a mind's first call starts such an app (`start_app`). From a phone its token refuses
 //! that as everything that is no read, so "what is on tomorrow?" would fail until Calendar had been
-//! opened by hand. So the desktop starts them itself, and the Mind still starts nothing.
-//!
-//! Not while the screen is locked: nothing is started for a mind at the desk then either.
+//! opened by hand. So the desktop starts them itself, and the Mind still starts nothing. While the
+//! screen is locked these are only the ones the person opened to the phone (`lock`).
 
 use std::time::{Duration, Instant};
 
+use super::chat::Who;
+use super::lock;
 use crate::wire::app_service;
 
-/// What the Mind is told to look in from a phone (`harnesses/mind/away.py`), besides the files.
-const ASKED_ABOUT: [&str; 3] = ["calendar", "notes", "weather"];
 /// As long as an app that is asked for is waited for anywhere else (`START_BOUND` in `yos`).
 const WAIT: Duration = Duration::from_secs(15);
 
-pub fn ready() {
-    if crate::picker::choose::locked() {
-        return;
-    }
+/// Have the apps that `who` may ask about now answer.
+pub fn ready(who: &Who, locked: bool) {
     let installed = crate::apps::Catalogue::shared().get();
-    wait_for(&ASKED_ABOUT, WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
+    wait_for(&lock::open(who, locked), WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
 }
 
 /// Ask `starting` for each app until none is, or `most` has passed. They all start at once.
@@ -52,13 +49,14 @@ mod tests {
         let began = Instant::now();
         wait_for(&["hangs"], Duration::from_millis(250), |_| true);
         assert!(began.elapsed() < Duration::from_secs(3));
+        wait_for(&[], WAIT, |app| panic!("{app} is shut, and was started"));
     }
 
     /// The Mind is told of these apps, and each of them does start on demand.
     #[test]
     fn they_are_the_apps_the_mind_is_told_of() {
         let told = include_str!("../../../../harnesses/mind/away.py");
-        for app in ASKED_ABOUT {
+        for (app, _) in lock::APPS {
             assert!(told.contains(&format!("`{app}`")), "{app}");
             assert!(yantrik_shell_core::framework::by_id(app).is_some(), "{app}");
         }
