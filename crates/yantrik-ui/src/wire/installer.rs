@@ -22,6 +22,7 @@ use crate::wire::installer_unpack;
 use crate::wire::settings::{ProviderStore, ProviderStoreEntry};
 use crate::{App, CityChoice, InstallerDisk, KeyboardChoice};
 
+mod provider_file;
 mod subids;
 
 /// Wire the installer callbacks.
@@ -611,7 +612,7 @@ fn install_to_target(
 
     // ── Step 10: Configure AI provider ───────────────────────────
     progress(70, "Configuring AI provider...");
-    configure_ai(mount_dir, state);
+    configure_ai(mount_dir, state)?;
 
     // ── Step 11: Remove live-boot packages (not needed on installed system) ──
     progress(73, "Removing live-boot packages...");
@@ -908,7 +909,7 @@ pub(crate) fn holds_no_key(text: &str) -> bool {
 
 /// Write AI provider config and user_name into the installed system's config.yaml,
 /// and the provider entry — key included — into the new user's providers.yaml.
-fn configure_ai(mount_dir: &str, state: &InstallerState) {
+fn configure_ai(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     let config_path = format!("{mount_dir}/opt/yantrik/config.yaml");
     if let Ok(content) = std::fs::read_to_string(&config_path) {
         let _ = sudo_write(&config_path, &installed_config_yaml(&content, state));
@@ -930,11 +931,7 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     // than the live user's, create_user deleted that home with `userdel -r` and
     // the store went with it.
     if let Some(yaml) = installed_providers_yaml(state) {
-        let providers_path = format!("{settings_dir}/providers.yaml");
-        if sudo_write(&providers_path, &yaml).is_ok() {
-            // sudo tee creates the file world-readable; it holds a secret.
-            let _ = run_cmd("chmod", &["600", &providers_path]);
-        }
+        provider_file::save(mount_dir, username, &yaml)?;
     }
 
     // ── The sharing choice, the text size and the model the person picked with the provider,
@@ -974,6 +971,7 @@ fn configure_ai(mount_dir: &str, state: &InstallerState) {
     let _ = chroot_cmd(mount_dir, &["chown", "-R",
         &format!("{username}:{username}"),
         &format!("/home/{username}/.config/yantrik")]);
+    Ok(())
 }
 
 /// The layout to install: the chosen one if it is a layout at all, US otherwise. Checked here
