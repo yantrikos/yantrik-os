@@ -147,6 +147,7 @@ fn every_deciding_call_and_the_landing_are_logged_at_info() {
 
 /// A compositor that says what the test scripts it to, and keeps what it was asked.
 struct Fake {
+    chat: bool,
     /// What `focused` answers, one per reading; the last repeats.
     focus: RefCell<Vec<Option<String>>>,
     mapped_after: usize,
@@ -166,7 +167,7 @@ struct Fake {
 
 impl Fake {
     fn new(focus: &[Option<&str>], mapped_after: usize, holder: Holder, presents: bool) -> Fake {
-        Fake { focus: RefCell::new(focus.iter().map(|f| f.map(String::from)).collect()), mapped_after, reads: RefCell::new(0), holder, presents, forwards: true, forward_seq: RefCell::new(vec![]), placing_for: RefCell::new(0), watch: None, calls: RefCell::new(vec![]) }
+        Fake { chat: false, focus: RefCell::new(focus.iter().map(|f| f.map(String::from)).collect()), mapped_after, reads: RefCell::new(0), holder, presents, forwards: true, forward_seq: RefCell::new(vec![]), placing_for: RefCell::new(0), watch: None, calls: RefCell::new(vec![]) }
     }
     fn calls(&self) -> Vec<String> {
         self.calls.borrow().clone()
@@ -174,6 +175,7 @@ impl Fake {
 }
 
 impl Compositor for Fake {
+    fn chat_visible(&self) -> bool { self.chat }
     fn focused(&self) -> Option<String> {
         let mut f = self.focus.borrow_mut();
         if f.len() > 1 { f.remove(0) } else { f[0].clone() }
@@ -235,6 +237,20 @@ fn the_window_read_last_before_the_map_is_the_one_given_back_to() {
     let c = Fake::new(&[Some("Notes"), Some("Terminal"), Some("Browser")], 2, Holder::Open, true);
     run(&c, Landing::Corner, false);
     assert_eq!(c.calls(), ["place", "present Browser", "raise"]);
+}
+
+#[test]
+fn an_automatic_start_leaves_the_chat_in_front() {
+    for holder in [Some(SHELL), Some("Notes"), None] {
+        let mut c = Fake::new(&[holder], 1, Holder::Open, true);
+        c.chat = true;
+        run(&c, Landing::Corner, false);
+        assert_eq!(c.calls(), ["place", "minimise landing: chat is open"]);
+    }
+    let mut c = Fake::new(&[Some(SHELL)], 1, Holder::Open, true);
+    c.chat = true;
+    run(&c, Landing::Corner, true);
+    assert_eq!(c.calls(), ["place"], "the person's chip still opens Mind View");
 }
 
 #[test]
