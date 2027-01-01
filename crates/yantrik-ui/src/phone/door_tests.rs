@@ -392,11 +392,11 @@ fn what_is_open_while_locked_is_off_at_first_kept_with_the_link_and_ends_with_it
     rig.door.open_while_locked("calendar", true);
     assert!(rig.page() == Page::Empty, "with nobody linked there is nothing to open");
     rig.link_as(KEY, "77");
-    assert!(chosen(&rig) == WhileLocked::default() && lock::open(&who, true).is_empty());
+    assert!(chosen(&rig) == WhileLocked::default() && lock::open_apps(&who, true).is_empty());
     rig.door.open_while_locked("calendar", true);
     rig.door.open_while_locked("email", true);
     assert!(chosen(&rig) == WhileLocked { calendar: true, ..Default::default() });
-    assert_eq!(lock::open(&who, true), ["calendar"]);
+    assert_eq!(lock::open_apps(&who, true), ["calendar"]);
     // The next start of the desktop.
     drop(rig.door.channels.lock().unwrap().take());
     let again = Rig::again(rig.dir.clone(), rig.cloud.clone(), rig.safe.clone());
@@ -408,11 +408,11 @@ fn what_is_open_while_locked_is_off_at_first_kept_with_the_link_and_ends_with_it
     again.door.open_while_locked("notes", true);
     assert!(!chosen(&again).notes && again.door.shown().1 == NOT_KEPT_CHOICE);
     again.door.open_while_locked("calendar", false);
-    assert!(!chosen(&again).calendar && lock::open(&who, true).is_empty());
+    assert!(!chosen(&again).calendar && lock::open_apps(&who, true).is_empty());
     std::fs::remove_dir(rig.dir.path().join("phone.json")).unwrap();
     again.door.open_while_locked("weather", true);
     again.door.unlink();
-    assert!(lock::open(&who, true).is_empty());
+    assert!(lock::open_apps(&who, true).is_empty());
     again.link_as(KEY, "77");
     assert!(chosen(&again) == WhileLocked::default(), "off again for the next link");
     again.door.unlink();
