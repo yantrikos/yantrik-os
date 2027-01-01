@@ -304,7 +304,7 @@ fn is_memory_recall(name: &str) -> bool {
     matches!(name, "recall" | "memory_recall" | "memory_search" | "search_memory" | "recall_memory" | "memory_get" | "memory_read")
 }
 
-fn is_memory_save(name: &str) -> bool {
+pub(super) fn is_memory_save(name: &str) -> bool {
     matches!(name, "remember" | "memory_remember" | "save_user_fact" | "memory_save" | "memory_write" | "memory_add" | "save_memory")
 }
 

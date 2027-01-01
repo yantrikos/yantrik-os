@@ -63,10 +63,14 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
     let mut blocks = Vec::new();
     // The calls go above the words, as a reply's timeline does: never in the middle of them.
     let mut steps = Vec::new();
+    let mut saves = 0;
     // Where the list numbering starts afresh: a call between two pieces of text breaks a list, as
     // the tool block between them does live.
     let mut segment = 0;
     for item in &turn.items {
+        if !matches!(item, Item::Card(_)) {
+            saves = 0;
+        }
         match item {
             Item::Text(capped) => {
                 let said = capped.text();
@@ -80,7 +84,7 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
             Item::Card(card) => {
                 crate::markdown_blocks::number_lists(&mut blocks[segment..]);
                 segment = blocks.len();
-                steps.push(crate::wire::lens_timeline::step_block(card));
+                crate::wire::lens_timeline::restored_step(&mut steps, &mut saves, card);
             }
             // What the mind was told of the person's day is for the mind, and openable in Agents: the Lens did not
             // show it while the reply was made, and does not after a restart (seen on VM 541, 24 December 2026).
@@ -112,6 +116,7 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
     crate::markdown_blocks::number_lists(&mut blocks[segment..]);
     // A reply's own trail lines are the same calls told again; the store's are kept.
     blocks.retain(|b| b.block_type != "tool");
+    let mut steps = crate::wire::lens_timeline::blocks(&steps);
     steps.extend(blocks);
     (text.join("\n\n"), steps)
 }
@@ -196,6 +201,19 @@ mod tests {
 
     fn kinds(m: &MessageData) -> Vec<String> {
         m.blocks.iter().map(|b| b.block_type.to_string()).collect()
+    }
+
+    #[test]
+    fn restored_memory_saves_match_the_live_timeline() {
+        let saves = (0..16).map(|n| {
+            let mut c = Card::new(&format!("c{n}"), "memory_remember", "", serde_json::Value::Null, Provenance::Reported, 150);
+            c.state = crate::agents::model::CallState::Ok;
+            c.summary = "{\n  \"saved\": true\n}".into();
+            Item::Card(c)
+        });
+        let (_, blocks) = reply(&turn(1, "Remember", saves.collect(), true));
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "Saved 16 facts to memory");
     }
 
     #[test]

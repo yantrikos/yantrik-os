@@ -96,7 +96,11 @@ impl Entry {
 pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<Entry> {
     let steps = tracker.steps(a, t);
     let mut out = Vec::new();
+    let mut saves = 0;
     for (i, seen) in tracker.seen().iter().enumerate() {
+        if !matches!(seen, Seen::Card(_)) {
+            saves = 0;
+        }
         match seen {
             Seen::Thinking => out.push(Entry::Thinking { secs: tracker.thought_for(t), text: thinking_of(t) }),
             Seen::Question(request) => {
@@ -120,10 +124,12 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
                     Seen::Card(call) => t.cards().find(|c| c.call == *call),
                     _ => None,
                 };
-                out.push(match card {
-                    Some(card) => Entry::Step { step: with_result(step, card), detail: Some(detail_of(card)) },
-                    None => Entry::Step { step, detail: None },
-                });
+                if let Some(card) = card {
+                    push_card(&mut out, &mut saves, step, card);
+                } else {
+                    saves = 0;
+                    out.push(Entry::Step { step, detail: None });
+                }
             }
         }
     }
@@ -135,6 +141,26 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
         out.push(Entry::Status(lens_steps::current_line(&steps, live)));
     }
     out
+}
+
+/// A successful save returns a JSON receipt. Leave it in the call details.
+/// For a run, count the saves without attributing one receipt to the whole group.
+fn push_card(out: &mut Vec<Entry>, saves: &mut usize, step: Step, card: &Card) {
+    let shown = card.shown();
+    if card.state == CallState::Ok && super::step_words::is_memory_save(&shown.name)
+        && !crate::assistant_words::is_refusal(&shown.summary)
+    {
+        *saves += 1;
+        if *saves == 1 {
+            out.push(Entry::Step { step, detail: Some(detail_of(card)) });
+        } else if let Some(Entry::Step { step, detail }) = out.last_mut() {
+            step.text = format!("Saved {saves} facts to memory");
+            *detail = None;
+        }
+    } else {
+        *saves = 0;
+        out.push(Entry::Step { step: with_result(step, card), detail: Some(detail_of(card)) });
+    }
 }
 
 /// "Looked at your calendar — 3 events": the step's words and, once it has ended, its result.
@@ -196,15 +222,14 @@ fn question_entry(q: &Question, live: bool) -> Entry {
 
 /// A call as one step of a reply, for a reply put back from the store (`lens_history`): its words,
 /// its result, and what it opens to.
-pub fn step_block(card: &Card) -> ContentBlock {
+pub fn restored_step(out: &mut Vec<Entry>, saves: &mut usize, card: &Card) {
     let shown = card.shown();
     let phrase = super::step_words::of_call(&shown.name, &shown.target, &shown.args, &shown.preview);
     let step = match card.state {
         CallState::Failed | CallState::Interrupted => Step { text: phrase.failed(), state: StepState::Failed, action: true },
         _ => Step { text: phrase.done(), state: StepState::Done, action: true },
     };
-    let entry = Entry::Step { step: with_result(step, card), detail: Some(detail_of(card)) };
-    blocks(std::slice::from_ref(&entry)).remove(0)
+    push_card(out, saves, step, card);
 }
 
 /// The blocks a bubble carries for its timeline, in order, ahead of its text. The step's state
@@ -425,6 +450,24 @@ mod tests {
             closed: closed.into(),
             asked: 103,
         })
+    }
+
+    #[test]
+    fn saved_facts_read_as_one_line_and_a_failure_breaks_the_run() {
+        let saved = |i| card(&format!("t{i}"), "memory_remember", serde_json::Value::Null, CallState::Ok, "{\n  \"saved\": true\n}");
+        let mut items: Vec<_> = (0..16).map(saved).collect();
+        items.push(card("failed", "memory_remember", serde_json::Value::Null, CallState::Failed, "offline"));
+        items.push(saved(17));
+        let a = agent(items, Some(140));
+        let mut tracker = Tracker::default();
+        tracker.observe(&a, &a.turns[0], 140);
+        let entries = of(&tracker, &a, &a.turns[0], None);
+        let said = lines(&entries);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said[0].1, "Saved 16 facts to memory");
+        assert_eq!(said[1].2, "failed");
+        assert_eq!(said[2].1, "Saved that to memory");
+        println!("{said:?}");
     }
 
     fn lines(entries: &[Entry]) -> Vec<(&'static str, String, &'static str)> {
