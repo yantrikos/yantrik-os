@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn a_stopped_turn_answers_the_next_heartbeat_dropped_and_keeps_the_agent_until_the_harness_closes_it() {
         let (host, session, agent) = attached();
-        let answer = host.send_to(&agent, Turn::new("tidy the photos")).unwrap();
+        let answer = host.send_to(&agent, Turn::typed("tidy the photos")).unwrap();
         let turn_id = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         assert_eq!(beat(&host, &session, turn_id), json!({}), "a running turn's heartbeat is answered plainly");
         assert!(!host.stopping(&agent), "nothing is stopping yet");
@@ -205,7 +205,7 @@ mod tests {
         let told = host.handle(protocol::POLL, &json!({ "session": session })).unwrap();
         assert_eq!(told["cancelled"], json!([turn_id]));
         assert!(told.get("ended").is_none(), "the conversation is not ended");
-        assert!(host.send_to(&agent, Turn::new("again")).is_ok(), "the agent stays");
+        assert!(host.send_to(&agent, Turn::typed("again")).is_ok(), "the agent stays");
 
         host.handle(protocol::COMPLETE, &json!({ "session": session, "turn_id": turn_id })).unwrap();
         assert!(!host.stopping(&agent), "closed: no longer stopping");
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn a_second_stop_before_the_harness_closes_the_turn_is_false_and_cancels_once() {
         let (host, session, agent) = attached();
-        let _answer = host.send_to(&agent, Turn::new("tidy the photos")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("tidy the photos")).unwrap();
         let turn_id = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
 
         assert!(host.stop_turn(&agent, turn_id));
@@ -240,10 +240,10 @@ mod tests {
     #[test]
     fn a_stop_for_a_turn_that_ended_does_not_drop_the_next_one() {
         let (host, session, agent) = attached();
-        let _first = host.send_to(&agent, Turn::new("one")).unwrap();
+        let _first = host.send_to(&agent, Turn::typed("one")).unwrap();
         let first = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         host.handle(protocol::COMPLETE, &json!({ "session": session, "turn_id": first })).unwrap();
-        let _second_answer = host.send_to(&agent, Turn::new("two")).unwrap();
+        let _second_answer = host.send_to(&agent, Turn::typed("two")).unwrap();
         let second = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         assert_ne!(first, second);
         assert_eq!(host.live_turn(&agent), Some(second));
@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn a_stop_before_the_harness_polls_fails_the_queued_turn_and_it_is_never_handed_over() {
         let (host, session, agent) = attached();
-        let answer = host.send_to(&agent, Turn::new("delete the old backups")).unwrap();
+        let answer = host.send_to(&agent, Turn::typed("delete the old backups")).unwrap();
         let queued = host.live_turn(&agent).expect("a queued turn is a turn the person can see");
 
         assert!(host.stop_turn(&agent, queued));
@@ -274,12 +274,12 @@ mod tests {
     #[test]
     fn a_stop_drops_every_turn_up_to_the_newest_seen_and_leaves_a_later_one() {
         let (host, session, agent) = attached();
-        let _one = host.send_to(&agent, Turn::new("one")).unwrap();
+        let _one = host.send_to(&agent, Turn::typed("one")).unwrap();
         let first = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
-        let two = host.send_to(&agent, Turn::new("two")).unwrap();
+        let two = host.send_to(&agent, Turn::typed("two")).unwrap();
         let seen = host.live_turn(&agent).unwrap();
         assert!(seen > first, "the queued turn is the newest");
-        let _three = host.send_to(&agent, Turn::new("three")).unwrap();
+        let _three = host.send_to(&agent, Turn::typed("three")).unwrap();
 
         assert!(host.stop_turn(&agent, seen));
         assert_eq!(two.iter().last(), Some(Chunk::Failed(STOPPED.into())));
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn the_host_says_when_the_harness_heard_a_stop() {
         let (host, session, agent) = attached();
-        let _answer = host.send_to(&agent, Turn::new("tidy the photos")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("tidy the photos")).unwrap();
         let turn_id = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         let handed = host.flights_up_to(&agent, turn_id);
         assert_eq!(handed, vec![turn_id]);
@@ -320,7 +320,7 @@ mod tests {
 
         use super::super::STOP_GRACE;
         let (host, session, agent) = attached();
-        let _answer = host.send_to(&agent, Turn::new("browse five sites")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("browse five sites")).unwrap();
         let turn_id = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         assert!(host.stop_turn(&agent, turn_id));
         assert_eq!(host.stop_heard(&agent, &[turn_id]), Heard::Waiting);

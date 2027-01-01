@@ -50,6 +50,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use yantrik_ipc_contracts::action_kind::ActionKind;
+
 use crate::{always_asked::always_asked, reach::Origin, SyncRpcClient};
 
 // ── The ceiling ─────────────────────────────────────────────────────
@@ -696,6 +698,19 @@ pub fn agent_token_of(params: &serde_json::Value, args: &mut serde_json::Value) 
 
 // ── The decision ────────────────────────────────────────────────────
 
+/// Declared reads that save, switch or open something in the person's window on the way. Each is a
+/// read at the desk, where the person sees it happen. From a phone nobody is there to see it.
+const NOT_FROM_A_PHONE: &[(&str, &[&str])] = &[
+    ("notes", &["open_note", "reload", "preview", "focus", "set_folder", "open_in_new_window"]),
+    ("calendar", &["set_view", "select_day", "show_date", "show_month", "go_to_today"]),
+    ("email", &["select_folder", "open_message"]),
+];
+
+/// Whether `app.action` is a read for a request from a phone: declared one, and not on that list.
+pub fn reads_for_a_phone(app: &str, action: &str, kind: Option<ActionKind>) -> bool {
+    kind == Some(ActionKind::Read) && !NOT_FROM_A_PHONE.iter().any(|(a, actions)| a.eq_ignore_ascii_case(app) && actions.contains(&action))
+}
+
 /// A restriction on one verified call, separate from the person's mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalHold {
@@ -755,16 +770,15 @@ impl Authority {
 
     /// Use only the kind published by the dispatching surface. Reads keep the
     /// ordinary phone and mode checks. Legacy doors without kinds use grades.
-    pub fn for_action(&self, kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>) -> std::borrow::Cow<'_, Self> {
+    pub fn for_action(&self, app_id: &str, action: &str, kind: Option<ActionKind>) -> std::borrow::Cow<'_, Self> {
         use std::borrow::Cow;
-        use yantrik_ipc_contracts::action_kind::ActionKind;
         let (Some(hold @ (ApprovalHold::Heard { phone } | ApprovalHold::Away { phone })), Some(kind)) = (self.asks_above, kind) else {
             return Cow::Borrowed(self);
         };
         let mut bound = self.clone();
         bound.asks_above = match (kind, hold) {
+            (_, ApprovalHold::Away { .. }) if !reads_for_a_phone(app_id, action, Some(kind)) => Some(hold),
             (ActionKind::Read, _) => phone.map(ApprovalHold::Phone),
-            (_, ApprovalHold::Away { .. }) => Some(hold),
             _ => Some(ApprovalHold::HeardChange),
         };
         Cow::Owned(bound)
@@ -2134,13 +2148,13 @@ mod tests {
     /// makes more of it, and the refusal asks for no card.
     #[test]
     fn a_call_asked_from_a_phone_reads_and_does_nothing_else() {
-        use yantrik_ipc_contracts::action_kind::ActionKind::{self, *};
-        for mode in ["ask", "auto", "bypass", BYPASS] {
+        use ActionKind::*;
+        for mode in ["ask", "auto", BYPASS] {
             let mut a = at("dangerous", mode);
             a.mode.session_rules.push(("mail".into(), "send".into(), "test:main".into()));
             a.granted = true;
             a.held_by(&crate::reach::Held { tokened: true, agent: Some("test:main".into()), origin: Some(Origin::Phone), ..Default::default() });
-            let as_kind = |kind: Option<ActionKind>, action: &str, grade: &str| decide(&a.for_action(kind), "mail", action, grade, "");
+            let as_kind = |kind: Option<ActionKind>, action: &str, grade: &str| decide(&a.for_action("mail", action, kind), "mail", action, grade, "");
             assert!(as_kind(Some(Read), "list", "safe").is_ok(), "{mode}");
             for (kind, grade) in [(Some(Make), "safe"), (Some(Change), "standard"), (Some(Send), "sensitive"), (Some(Delete), "sensitive"), (None, "safe")] {
                 let err = as_kind(kind, "send", grade).unwrap_err();
@@ -2149,6 +2163,34 @@ mod tests {
             assert!(decide(&a, "shell", "taint_mark", "safe", "").is_ok());
             assert!(decide(&a, "mail", "taint_mark", "safe", "").is_err(), "the shell's own, and nobody else's");
         }
+    }
+
+    /// The list names actions as their apps do: each is there, and declared a read.
+    #[test]
+    fn what_is_no_read_from_a_phone_is_named_as_its_app_names_it() {
+        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+        fn sources(dir: &std::path::Path, into: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+                if entry.is_dir() && entry.file_name().is_some_and(|n| n != "tests") {
+                    sources(&entry, into);
+                } else if entry.extension().is_some_and(|e| e == "rs") {
+                    into.extend(std::fs::read_to_string(&entry).unwrap().split_whitespace());
+                }
+            }
+        }
+        for (app, actions) in NOT_FROM_A_PHONE {
+            let mut text = String::new();
+            sources(&apps.join(app).join("src"), &mut text);
+            for action in *actions {
+                let declared = ["Action::new(", "act("].iter().find_map(|make| text.split_once(&format!("{make}\"{action}\",")));
+                let (_, rest) = declared.unwrap_or_else(|| panic!("{app} has no action `{action}`"));
+                let until = rest.find("|a|").into_iter().chain(rest.find("|_|")).min().unwrap_or(rest.len());
+                assert!(rest[..until].contains(".kind(ActionKind::Read)"), "{app}.{action} is not declared a read, so it needs no place on the list");
+                assert!(!reads_for_a_phone(app, action, Some(ActionKind::Read)));
+            }
+        }
+        assert!(reads_for_a_phone("notes", "read_notes", Some(ActionKind::Read)));
+        assert!(!reads_for_a_phone("notes", "read_notes", None) && !reads_for_a_phone("notes", "read_notes", Some(ActionKind::Change)));
     }
 
     /// A session rule is the agent's own (#1687): the one Hermes was given for `terminal.run` does not

@@ -13,38 +13,42 @@ use yantrik_talk::Origin::{self, *};
 
 use super::*;
 use crate::agents::{launch, reaches};
+use crate::asked_kept::Kept;
 use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
 use crate::control_agents::{delegating_caller, hand_off, new_agent, send_to_agent};
 
-/// A host whose one harness is this test's process, as the shell makes it. The resolver is the
-/// shell's one global, so a desk is held alone.
+/// A host whose one harness is this test's process, as the shell makes it. The harness is one that may
+/// take every kind of turn: it runs under what is the mind account here, and says it has no shell. The
+/// resolver is the shell's one global, so a desk is held alone.
 pub(crate) struct Desk {
     pub host: Host,
     session: String,
     id: &'static str,
+    /// What the shell keeps over a restart.
+    file: Arc<tempfile::TempDir>,
     _resolver: std::sync::MutexGuard<'static, ()>,
     _peer: CallerScope,
 }
 
 impl Desk {
     pub(crate) fn new(id: &'static str) -> Desk {
-        Desk::with(id, json!([]))
+        Desk::with(id, Arc::new(tempfile::tempdir().unwrap()), json!([]))
     }
 
-    /// The same, its harness showing what it held of a desktop that is gone.
-    fn with(id: &'static str, resume: Value) -> Desk {
+    /// The shell starts again beside the same file, and the harness shows what it held.
+    fn with(id: &'static str, file: Arc<tempfile::TempDir>, resume: Value) -> Desk {
         let resolver = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        let host = Host::new(vec![]).with_rekeyed(reaches::rekeyed);
+        let host = Host::new(vec![]).with_witness(Arc::new(Kept::at(file.path().join("asked.json"), |_| true)));
         install_resolver(Arc::new(HostTokens::new(host.clone())));
         let peer = CallerScope::enter(Some(Peer { pid: std::process::id() as i32, uid: crate::control_approvals::own_uid(), gid: 0, the_mind: false }));
-        let mut desk = Desk { host, session: String::new(), id, _resolver: resolver, _peer: peer };
+        let mut desk = Desk { host, session: String::new(), id, file, _resolver: resolver, _peer: peer };
         desk.attach(resume);
         desk
     }
 
     fn attach(&mut self, resume: Value) -> Value {
-        let hello = json!({ "id": self.id, "name": self.id, "conversations": true, "resume": resume });
-        let reply = self.host.handle_from(protocol::ATTACH, &hello, Some(std::process::id()), None).unwrap();
+        let hello = json!({ "id": self.id, "name": self.id, "conversations": true, "no_shell_of_its_own": true, "resume": resume });
+        let reply = self.host.handle_from(protocol::ATTACH, &hello, Some(std::process::id()), Some(1)).unwrap();
         self.session = reply["session"].as_str().unwrap().to_string();
         reply
     }
@@ -54,7 +58,7 @@ impl Desk {
     }
 
     fn rpc(&self, method: &str, params: Value) -> Value {
-        self.host.handle_from(method, &params, Some(std::process::id()), None).unwrap()
+        self.host.handle_from(method, &params, Some(std::process::id()), Some(1)).unwrap()
     }
 
     pub(crate) fn poll(&self) -> Value {
@@ -91,13 +95,13 @@ impl Desk {
         let answer = crate::control::reach_answer(&digest, self.host.bearer_by_digest(&digest, reach::token_digest));
         let mut authority = Authority { ceiling: "dangerous".into(), mode: Mode::named(mode), granted: false, asks_above: None };
         authority.held_by(&reach::held_in_reply(&json!({ "result": answer })).unwrap());
-        decide(&authority.for_action(Some(kind)), "mail", "act", grade, "")
+        decide(&authority.for_action("mail", "act", Some(kind)), "mail", "act", grade, "")
     }
 
     /// The same call at the shell's own table, where a card is made or not.
     fn table(&self, token: &str, kind: ActionKind) -> Decision {
         let _token = AgentTokenScope::enter(Some(token.to_string()));
-        hold(Decision::Run { unasked: true }, of_the_call(), Some(kind), "mail.act")
+        hold(Decision::Run { unasked: true }, of_the_call(), Some(kind), "mail", "act")
     }
 
     /// Both say the same, for everything a mind may do.
@@ -135,18 +139,26 @@ fn with<R>(token: &str, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The late call of one request during the next, and after it: as strict as the stricter of the two.
 #[test]
-fn a_late_call_is_judged_by_its_own_request_after_the_next_has_begun() {
-    for (first, second) in [(Heard, Pressed), (Pressed, Heard), (Phone, Pressed), (Heard, Program)] {
+fn a_late_call_is_judged_by_its_own_request_or_a_stricter_one_since() {
+    for (first, second, late) in [
+        (Heard, Pressed, Heard),
+        (Pressed, Heard, Heard),
+        (Pressed, Phone, Phone),
+        (Phone, Pressed, Phone),
+        (Heard, Program, Heard),
+    ] {
         let desk = Desk::new("talk-late");
         let one = desk.turn(first);
         desk.expect(&one, first);
         let (running, two) = desk.take(second);
         desk.expect(&two, second);
-        desk.expect(&one, first);
+        desk.expect(&one, late);
         desk.done(&running);
-        desk.expect(&one, first);
         desk.expect(&two, second);
+        desk.turn(Pressed);
+        desk.expect(&one, late);
     }
 }
 
@@ -154,10 +166,10 @@ fn a_late_call_is_judged_by_its_own_request_after_the_next_has_begun() {
 fn a_person_who_types_is_never_asked_twice_nor_given_another_token() {
     let desk = Desk::new("talk-typed");
     let first = desk.turn(Pressed);
-    for _ in 0..100 {
-        assert_eq!(desk.turn(Pressed), first);
+    for n in 0..100 {
+        assert_eq!(desk.turn(if n % 9 == 0 { Program } else { Pressed }), first);
     }
-    desk.expect(&first, Pressed);
+    desk.expect(&first, Program);
 }
 
 /// A helper's token is its own, as strict as the call that started it, and stays so while its giver
@@ -186,6 +198,7 @@ fn a_helper_is_asked_as_its_giver_was_and_never_better() {
         desk.done(&more);
         desk.done(&running);
         settled(&helper);
+        desk.expect(&token(&part), Heard);
         // The person types in its own pane: that turn is pressed, and what it does late of the others is not.
         launch::send_on(&desk.host, &helper, "typed in the pane", Pressed).unwrap();
         let typed = desk.poll();
@@ -229,7 +242,7 @@ fn a_retired_token_starts_nothing_new() {
         assert!(begun.unwrap_err().contains("starts nothing new"));
     }
     assert!(with(&heard, delegating_caller).is_ok());
-    desk.expect(&pressed, Pressed);
+    desk.expect(&pressed, Heard);
 }
 
 /// What a role may touch is on every token the role's agent has, before it has it.
@@ -297,28 +310,82 @@ fn a_queued_send_is_asked_as_it_was_said() {
         let held = queue.due(|_| false, 1).unwrap();
         let queued = desk.turn(asked_as(held.asked, request_origin));
         desk.expect(&queued, origin);
-        desk.expect(&now, running);
+        desk.expect(&now, Heard);
     }
 }
 
 #[test]
-fn a_harness_that_comes_back_and_a_shell_that_starts_again_confer_no_press() {
+fn a_harness_that_comes_back_makes_nothing_current_by_it() {
     let mut desk = Desk::new("talk-back");
     let pressed = desk.turn(Pressed);
     let heard = desk.turn(Heard);
     desk.attach(json!([{ "conversation": "main", "agent_token": pressed }]));
-    desk.expect(&pressed, Pressed);
+    desk.expect(&pressed, Heard);
     desk.expect(&heard, Heard);
     assert!(with(&pressed, refuse_retired).is_err(), "shown again, and still retired");
     assert_eq!(desk.turn(Heard), heard, "what it showed is not what it is given");
-    drop(desk);
-    // The desktop starts again, and the harness shows it the pressed one.
-    let desk = Desk::with("talk-back", json!([{ "conversation": "main", "agent_token": pressed }]));
-    desk.expect(&pressed, Heard);
-    let typed = desk.turn(Pressed);
-    assert_ne!(typed, pressed);
-    desk.expect(&typed, Pressed);
-    desk.expect(&pressed, Heard);
+}
+
+/// A restart of the shell: with the file, with none, and with one that cannot be read.
+#[test]
+fn a_restart_of_the_shell_changes_nothing_for_who_types_and_loosens_nothing_else() {
+    for (spoken, file, back, same) in [
+        // The chat was typed: the token stays, and so does the mind behind it.
+        (None, "kept", Program, true),
+        (None, "broken", Heard, false),
+        // Something was heard or came from a phone in it, and the typed token was there then.
+        (Some(Heard), "kept", Heard, false),
+        (Some(Phone), "kept", Phone, false),
+        (Some(Heard), "broken", Heard, false),
+    ] {
+        let desk = Desk::new("talk-again");
+        let typed = desk.turn(Pressed);
+        let strict = spoken.map(|asked| desk.turn(asked));
+        let dir = desk.file.clone();
+        let path = dir.path().join("asked.json");
+        assert_eq!(path.exists(), spoken.is_some(), "a typed chat writes nothing");
+        drop(desk);
+        for shown in strict.iter().chain([&typed]) {
+            if file == "broken" {
+                std::fs::write(&path, b"{ not the file").unwrap();
+            }
+            let case = format!("{spoken:?} {file}");
+            let desk = Desk::with("talk-again", dir.clone(), json!([{ "conversation": "main", "agent_token": shown }]));
+            desk.expect(shown, back);
+            let (turn, next) = desk.take(Pressed);
+            assert_eq!((next == *shown, turn["rekeyed"] != true), (same, same), "{case}");
+            desk.expect(shown, back);
+            desk.expect(&next, Pressed);
+            desk.done(&turn);
+        }
+    }
+}
+
+/// Pi, a gateway and a mind that runs as the person are refused what was heard, and are as before for
+/// what is typed. Yantrik Mind takes it.
+#[test]
+fn a_heard_turn_is_refused_to_every_mind_but_the_one_held_whole() {
+    let desk = Desk::new("mind");
+    desk.expect(&desk.turn(Heard), Heard);
+    let me = Some(std::process::id());
+    for (hello, uid) in [
+        (json!({ "id": "pi", "name": "Pi", "conversations": true }), Some(1)),
+        (json!({ "id": "hermes", "name": "Hermes", "gateway": true, "no_shell_of_its_own": true }), Some(1)),
+        (json!({ "id": "codex", "name": "Codex", "no_shell_of_its_own": true }), None),
+    ] {
+        desk.host.handle_from(protocol::ATTACH, &hello, me, uid).unwrap();
+        let agent = desk.host.ensure_main(hello["id"].as_str().unwrap()).unwrap();
+        for asked in [Heard, Phone] {
+            let why = desk.host.send_to(&agent, Turn::new("x").asked(asked)).unwrap_err();
+            assert!(why.ends_with("sent to it."), "{why}");
+        }
+        assert!(desk.host.send_to(&agent, Turn::typed("x")).is_ok());
+    }
+    // Handing the work to a helper on such a mind is no way around it.
+    let heard = desk.turn(Heard);
+    let why = with(&heard, || new_agent(&desk.host, &delegating_caller().unwrap(), "pi", "do it for me")).unwrap_err();
+    assert!(why.ends_with("sent to it."), "{why}");
+    assert!(desk.host.agents().iter().all(|a| a.id.harness() != "pi" || a.id.conversation() == AgentId::MAIN), "and it holds no place");
 }
 
 #[test]
@@ -334,32 +401,30 @@ fn after_thirty_two_more_a_token_is_nobodys_at_the_door_too() {
     assert!(with(&first, || crate::control_agent_terminal::calling_agent()).unwrap().is_err(), "the shell's own doors refuse it");
 }
 
-/// A recipe's agents begin later: they are asked as the strictest request its asker started one in,
-/// and as heard when nobody can say.
+/// A recipe's agents begin later: they are asked as the strictest request its asker started one in.
 #[test]
 fn a_recipes_work_is_asked_as_the_recipe_was() {
     let desk = Desk::new("talk-recipe");
     let me = desk.main();
-    assert_eq!(of_recipe(None), Program);
-    assert_eq!(of_recipe(Some(&me)), Heard, "nobody witnessed it");
-    let pressed = desk.turn(Pressed);
-    with(&pressed, || note_recipe(&Caller::Agent(me.clone())));
-    assert_eq!(of_recipe(Some(&me)), Pressed);
-    let heard = desk.turn(Heard);
-    with(&heard, || note_recipe(&Caller::Agent(me.clone())));
-    let pressed = desk.turn(Pressed);
-    with(&pressed, || note_recipe(&Caller::Agent(me.clone())));
-    assert_eq!(of_recipe(Some(&me)), Heard);
+    assert_eq!((of_recipe(None), of_recipe(Some(&me))), (Program, Program));
+    for (asked, then) in [(Pressed, Program), (Heard, Heard), (Pressed, Heard)] {
+        let token = desk.turn(asked);
+        with(&token, || note_recipe(&Caller::Agent(me.clone()))).unwrap();
+        assert_eq!(of_recipe(Some(&me)), then);
+    }
 }
 
 #[test]
 fn a_refusal_always_stands_and_a_phone_is_never_asked_for() {
     for origin in [Pressed, Program, Heard, Phone] {
-        let plan = hold(Decision::Refuse { why: "plan".into() }, origin, Some(Change), "x.y");
+        let plan = hold(Decision::Refuse { why: "plan".into() }, origin, Some(Change), "x", "y");
         assert!(matches!(plan, Decision::Refuse { why } if why == "plan"));
     }
     for kind in [Some(Read), Some(Change), None] {
-        assert!(matches!(hold(Decision::Ask, Phone, kind, "x.y"), Decision::Refuse { .. }), "no card, for a read either");
+        assert!(matches!(hold(Decision::Ask, Phone, kind, "x", "y"), Decision::Refuse { .. }), "no card, for a read either");
     }
-    assert!(matches!(hold(Decision::Run { unasked: false }, Heard, None, "x.y"), Decision::Ask), "what declares nothing is no read");
+    assert!(matches!(hold(Decision::Run { unasked: false }, Heard, None, "x", "y"), Decision::Ask), "what declares nothing is no read");
+    let look = |action| hold(Decision::Run { unasked: true }, Phone, Some(Read), "notes", action);
+    assert!(matches!(look("read_notes"), Decision::Run { .. }));
+    assert!(matches!(look("open_note"), Decision::Refuse { .. }), "a read at the desk, where the person sees it open");
 }

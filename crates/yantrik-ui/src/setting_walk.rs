@@ -281,7 +281,7 @@ fn all_pages() {
 fn unknown_questions_get_static_names_and_pages_only() {
     let text = "Where can I change the wallpaper on my phone?";
     let context = r#"{"notes":["existing"],"machine":{}}"#;
-    let turn = yantrik_harness::Turn::new(text).with_context(with_directory(context.into(), text, true));
+    let turn = yantrik_harness::Turn::typed(text).with_context(with_directory(context.into(), text, true));
     assert_eq!(turn.text, text);
     let data: Value = serde_json::from_str(turn.context.as_deref().unwrap()).unwrap();
     assert_eq!(data["notes"][0], "existing");

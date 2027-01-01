@@ -236,6 +236,11 @@ pub struct Attach {
     /// its token, and the desktop never queues a turn for it.
     #[serde(default = "yes")]
     pub takes_turns: bool,
+    /// This mind acts with the desktop's tools and nothing else: it has no shell, no program runner and
+    /// no file tool of its own. Only such a mind, under the mind account, is given what was heard with
+    /// no key pressed or came from a phone. Absent means that it has one.
+    #[serde(default)]
+    pub no_shell_of_its_own: bool,
     /// Asks for a second token, for the harness's own background work (`hermes:gateway`): the
     /// reply carries it as `gateway_token`. A harness whose tools bridge is started by the
     /// harness's runtime, not by the harness itself, runs under the mind account's door
@@ -473,6 +478,7 @@ mod tests {
             resume: Vec::new(),
             shared: false,
             takes_turns: true,
+            no_shell_of_its_own: false,
             gateway: false,
         })
         .unwrap();
@@ -556,6 +562,7 @@ mod tests {
             resume: vec![resume.clone()],
             shared: false,
             takes_turns: true,
+            no_shell_of_its_own: false,
             gateway: false,
         })] {
             assert!(!printed.contains(token) && !printed.contains(&credential), "{printed}");

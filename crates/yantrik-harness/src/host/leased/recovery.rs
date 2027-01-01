@@ -65,6 +65,7 @@ impl Host {
                 uid: peer.uid,
                 token: r.agent_token.clone(),
                 earlier: Vec::new(),
+                keys: None,
                 fresh: None,
                 session: session.into(),
                 restoring: true,
@@ -118,6 +119,7 @@ impl Host {
                 });
                 let mut f = Flight::new(r.conversation.clone(), tx);
                 f.models = crate::host::model_calls::Models::new(&proof.input.text);
+                f.asked = proof.input.witness();
                 f.origin = proof.input.origin;
                 for (request_id, prompt) in pending {
                     if let Ok(event) = serde_json::from_value(json!({"kind":"request","request_id":request_id,

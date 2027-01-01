@@ -59,7 +59,7 @@ fn claim(h: &Host, s: &Value, offer: &Value) -> Value {
 fn begin(h: &Host, name: &str) -> (AgentId, Answer, Value, Value) {
     let s = join(h, name, json!([]))["session"].clone();
     let agent = h.ensure_main(name).unwrap();
-    let rx = h.send_to(&agent, Turn::new("held")).unwrap();
+    let rx = h.send_to(&agent, Turn::typed("held")).unwrap();
     let offer = ask(h, &s)["offer"].clone();
     let job = claim(h, &s, &offer);
     assert_eq!(job["text"], "held");
@@ -84,7 +84,7 @@ fn held_poll_thaws_after_stop_without_spending_an_attempt() {
         assert!(Instant::now() < end);
         std::thread::yield_now();
     }
-    let _rx = h.send_to(&agent, Turn::new("not yet")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("not yet")).unwrap();
     let reply = held.join().unwrap();
     assert!(reply["offer"].is_object() && reply.get("turn_id").is_none() && reply.get("text").is_none());
     assert!(h.stop_turn(&agent, 1));
@@ -99,7 +99,7 @@ fn a_stale_offer_cannot_spend_the_current_head_or_deliver_twice() {
     let h = desk.open();
     let s = join(&h, "pi", json!([]))["session"].clone();
     let agent = h.ensure_main("pi").unwrap();
-    let _rx = h.send_to(&agent, Turn::new("only once")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("only once")).unwrap();
     let offer = ask(&h, &s)["offer"].clone();
     desk.tick(10_000);
     let mut req = json!({"session":s,"claim":offer});
@@ -262,7 +262,7 @@ fn only_a_live_holder_can_admit_a_child_and_stop_spans_both() {
     assert!(db
         .accept("pi", child.conversation(), &sub, desk.owner.as_ref())
         .is_err());
-    let _answer = h.send_staged(&child, Some(&parent), Default::default(), |_, _| Ok(sub)).unwrap();
+    let _answer = h.send_staged(&child, Some(&parent), yantrik_talk::Origin::Pressed.into(), |_, _| Ok(sub)).unwrap();
     assert!(h.stop_turn(&agent, 1));
     assert_eq!(state(&h, 1), RunState::Cancelled);
     assert_eq!(state(&h, 2), RunState::Cancelled);
@@ -685,7 +685,7 @@ fn parallel_turns_share_a_harness_but_not_the_stop_handle() {
     let h = desk.open();
     let (one, _rx, msg, _) = begin(&h, "pi");
     let two = h.start_agent("pi").unwrap();
-    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
     let session = &msg["session"];
     let offer = ask(&h, session)["offer"].clone();
     assert_eq!(claim(&h, session, &offer)["text"], "second");
@@ -713,7 +713,7 @@ fn identical_briefs_can_finish_together_or_stop_one_without_cutting_a_sibling() 
             let mut jobs = vec![(rx, msg)];
             for _ in 1..count {
                 let agent = h.start_agent("pi").unwrap();
-                let rx = h.send_to(&agent, Turn::new("held")).unwrap();
+                let rx = h.send_to(&agent, Turn::typed("held")).unwrap();
                 let job = claim(&h, &session, &ask(&h, &session)["offer"]);
                 assert_eq!(job["text"], "held");
                 let lease = json!({"generation":1,"proof":"a".repeat(64),"agent_token":job["agent_token"],"session":session});

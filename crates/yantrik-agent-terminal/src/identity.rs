@@ -162,7 +162,7 @@ impl AgentResolver for TokenTable {
 
 /// An agent found where nobody keeps how it was asked: no evidence of a press.
 fn unwitnessed((agent, pid): (AgentId, Option<u32>)) -> Bearer {
-    Bearer { agent, pid, origin: Default::default(), retired: false }
+    Bearer { agent, pid, origin: Default::default(), voice: false, retired: false }
 }
 
 /// The one rule every resolver applies to what its lookup found, against `/proc`.
@@ -318,7 +318,7 @@ mod tests {
             .unwrap();
         let session = attached["session"].as_str().unwrap().to_string();
         let agent = host.start_agent("pi").unwrap();
-        let _answer = host.send_to(&agent, Turn::new("tidy the photos")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("tidy the photos")).unwrap();
         let handed = host.handle_from(protocol::POLL, &json!({ "session": session }), harness_pid, None).unwrap();
         (host, agent, handed["agent_token"].as_str().unwrap().to_string())
     }

@@ -21,7 +21,7 @@ fn one_live_call_one_press_and_an_independent_sibling() {
     let h = desk.open();
     let (one, _rx, msg, _) = begin(&h, "pi");
     let two = h.start_agent("pi").unwrap();
-    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
     let session = &msg["session"];
     assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
     let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});

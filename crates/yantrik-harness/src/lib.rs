@@ -78,7 +78,7 @@ pub struct Turn {
     pub options: Option<protocol::TurnOptions>,
     /// How it was asked, as the shell witnessed it: the turn's token is for this. Not said, it
     /// counts as heard without a press.
-    pub asked: yantrik_talk::Origin,
+    pub asked: host::Asked,
 }
 
 impl Turn {
@@ -96,14 +96,26 @@ impl Turn {
         self
     }
 
-    pub fn asked(mut self, asked: yantrik_talk::Origin) -> Self {
-        self.asked = asked;
+    /// Words the person typed.
+    pub fn typed(text: impl Into<String>) -> Self {
+        Self::new(text).asked(yantrik_talk::Origin::Pressed)
+    }
+
+    pub fn asked(mut self, asked: impl Into<host::Asked>) -> Self {
+        self.asked = asked.into();
         self
     }
 
     /// How it was asked, for its token: one from a phone is a phone's, whatever else is said.
-    pub fn witness(&self) -> yantrik_talk::Origin {
-        if self.is_remote() { yantrik_talk::Origin::Phone } else { self.asked }
+    /// What the harness answers itself (`/stop`, `/new`) reaches no mind, so nothing hangs on it.
+    pub fn witness(&self) -> host::Asked {
+        if self.is_remote() {
+            yantrik_talk::Origin::Phone.into()
+        } else if host::answered_by_the_harness(&self.text) {
+            yantrik_talk::Origin::Program.into()
+        } else {
+            self.asked
+        }
     }
 
     pub fn with_options(mut self, options: protocol::TurnOptions) -> Self {

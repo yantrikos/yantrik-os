@@ -150,6 +150,11 @@ The desktop's **Agents** view (`design/agents-workspace-2026-09-23.md`) shows on
 agent, and an agent is **one conversation with one mind**: `<harness>:<conversation>`, like
 `pi:c-7f3a91`.
 
+**No shell of its own (`no_shell_of_its_own: true`).** What the desktop heard with no key pressed, and what comes from
+the person's phone, goes only to a mind that runs under the mind account (by the kernel's word) and says here that it
+acts with the desktop's tools alone: no shell, no program runner and no file tool of its own. Yantrik Mind does. Left
+out, it means that the mind has one. Such a turn is refused for any other mind, and for one with a gateway token.
+
 **The gateway token (`gateway: true`).** A harness whose tools bridge is started by the harness's own
 runtime, not by the harness (Hermes starts its MCP servers itself, handing them nothing but an
 environment), has no way to give that bridge a conversation's `agent_token`, and a mind running as
@@ -180,8 +185,8 @@ running. (Turns used to be handed out newest first; they are not any more.)
 was created and the same for every turn of that conversation that is asked in the same way. A turn
 asked in another way than the one before (spoken with no key held after typed, say) carries a new
 token and `"rekeyed": true`: give it to the tools you start from here on, and let what runs under
-the old one finish there. The desktop judges each act by the token it came with, so an act of the
-earlier request stays that request's however late it comes. Pass the token to the tools you start for
+the old one finish there. The desktop judges each act by the token it came with, or by a
+stricter request that came since, so an old token is never a looser one to keep. Pass the token to the tools you start for
 that conversation as `YANTRIK_AGENT_TOKEN` — the `yos-mcp` bridge a conversation uses — and to
 nothing else: not the model, not a log. The shell resolves a token back to its agent, and checks
 the caller descends from the process that attached (the kernel's `SO_PEERCRED` at `attach`), so an

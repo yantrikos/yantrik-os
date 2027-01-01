@@ -4,11 +4,9 @@
 //! that comes late, from a helper or out of a queue, is judged by its own request and never by the
 //! turn that is open when it arrives. Press evidence is not a speech-confidence flag or a reusable
 //! approval. Lost evidence tightens the rule.
-use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
 use yantrik_harness::host::Bearer;
 use yantrik_ipc_contracts::action_kind::ActionKind;
+use yantrik_ipc_transport::gate;
 use yantrik_talk::{Effect, Origin};
 
 use crate::agents::AgentId;
@@ -34,6 +32,12 @@ pub(crate) fn of_the_call() -> Origin {
     }
 }
 
+/// Whether the request behind the call was really said aloud. `heard` is also what nobody can vouch
+/// for, and a card says so in other words.
+pub(crate) fn said_aloud() -> bool {
+    matches!(crate::control_agent_terminal::bearer(), Some(Ok(Bearer { voice: true, .. })))
+}
+
 /// How work is asked that `caller` hands over in the call being dispatched: as its own request was.
 pub(crate) fn handed_by(caller: &Caller) -> Origin {
     match caller {
@@ -55,18 +59,12 @@ pub(crate) fn refuse_retired() -> Result<(), String> {
     }
 }
 
-/// How each agent asked for the recipes it started, the strictest of them: a recipe's agents begin
-/// later, with no call to read it from. In memory only, so after a restart it counts as heard.
-fn recipes() -> MutexGuard<'static, HashMap<String, Origin>> {
-    static RECIPES: OnceLock<Mutex<HashMap<String, Origin>>> = OnceLock::new();
-    RECIPES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `agent` starts a recipe in the call being dispatched.
-pub(crate) fn note_recipe(caller: &Caller) {
-    if let Caller::Agent(me) = caller {
-        let asked = handed_by(caller);
-        recipes().entry(me.0.clone()).and_modify(|was| *was = was.inherit(asked)).or_insert(asked);
+/// `caller` starts a recipe in the call being dispatched. A recipe's agents begin later, with no call
+/// to read it from, so how it was asked is kept with the tokens'. The strictest is, for each agent.
+pub(crate) fn note_recipe(caller: &Caller) -> Result<(), String> {
+    match caller {
+        Caller::NoAgent => Ok(()),
+        Caller::Agent(me) => crate::asked_kept::shell().keep_recipe(&me.0, handed_by(caller)),
     }
 }
 
@@ -74,17 +72,17 @@ pub(crate) fn note_recipe(caller: &Caller) {
 pub(crate) fn of_recipe(asked_by: Option<&AgentId>) -> Origin {
     match asked_by {
         None => Origin::Program,
-        Some(agent) => recipes().get(&agent.0).copied().unwrap_or_default(),
+        Some(agent) => crate::asked_kept::shell().of_recipes(&agent.0),
     }
 }
 
 /// What the mode decided, held to how the call was asked. A refusal always stands. What a heard
 /// request changes needs the press of a card; from a phone only a read that asks nobody runs.
-pub(crate) fn hold(decision: Decision, origin: Origin, kind: Option<ActionKind>, what: &str) -> Decision {
+pub(crate) fn hold(decision: Decision, origin: Origin, kind: Option<ActionKind>, app: &str, action: &str) -> Decision {
     match decision {
         Decision::Refuse { .. } => decision,
-        Decision::Run { .. } if origin == Origin::Phone && kind == Some(ActionKind::Read) => decision,
-        _ if origin == Origin::Phone => Decision::Refuse { why: yantrik_ipc_transport::gate::only_reads_from_a_phone(what) },
+        Decision::Run { .. } if origin == Origin::Phone && gate::reads_for_a_phone(app, action, kind) => decision,
+        _ if origin == Origin::Phone => Decision::Refuse { why: gate::only_reads_from_a_phone(&format!("{app}.{action}")) },
         Decision::Run { .. } if needs_card(origin, kind) => Decision::Ask,
         _ => decision,
     }

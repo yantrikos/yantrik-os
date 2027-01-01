@@ -381,7 +381,7 @@ fn hand_over(
     if let Some(options) = crate::picker::turn_options(&active, "lens") {
         turn = turn.with_options(options);
     }
-    turn = turn.asked(crate::turn_source::request_origin());
+    turn = turn.asked(crate::turn_source::request_asked());
     crate::picker::files_sent(ui_weak);
     let answering = active.clone();
     let run_of = crate::agents::feed::main_agent(&active);

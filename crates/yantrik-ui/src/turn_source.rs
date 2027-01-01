@@ -123,6 +123,12 @@ pub(crate) fn request_origin() -> Origin {
     })
 }
 
+/// [`request_origin`], and whether it was really a voice that said the words.
+pub(crate) fn request_asked() -> yantrik_harness::host::Asked {
+    let origin = request_origin();
+    yantrik_harness::host::Asked { origin, voice: origin == Origin::Heard && source() == Source::Spoken }
+}
+
 fn witnessed<R>(mark: Origin, f: impl FnOnce() -> R) -> R {
     struct Reset(Option<Origin>);
     impl Drop for Reset {
@@ -283,6 +289,8 @@ mod origin_tests {
         assert_eq!(typed.run(request_origin), Pressed);
         assert_eq!(key.run(request_origin), Pressed);
         assert_eq!(key.run(lane_origin), yantrik_say::lane::Origin::Spoken);
+        let voice = |how: Carried| how.run(request_asked).voice;
+        assert_eq!((voice(heard), voice(key), voice(typed), request_asked().voice), (true, false, false, false));
         assert_eq!(heard.run(request_origin), Heard);
         assert_eq!(from_the_socket(|| typed.run(request_origin)), Program);
         assert_eq!(from_the_socket(|| heard.run(request_origin)), Heard, "the stricter of the two");

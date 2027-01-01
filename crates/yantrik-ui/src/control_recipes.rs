@@ -71,7 +71,7 @@ pub fn actions(surface: ControlSurface, companion: CompanionHandle) -> ControlSu
             let inputs = inputs_arg(args)?;
             let caller = crate::control_agents::delegating_caller()?;
             let leave = leave_for(&caller)?;
-            crate::talk_request::note_recipe(&caller);
+            crate::talk_request::note_recipe(&caller)?;
             let handle = start.clone();
             // The worker may be in the middle of an answer: wait for it off the UI thread.
             let work = move || {

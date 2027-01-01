@@ -47,7 +47,7 @@ fn poll(h: &Host, session: &str) -> Value {
 fn submit(h: &Host) -> (String, AgentId, Answer) {
     let session = attach(h);
     let agent = h.start_agent("durable-test").unwrap();
-    let answer = h.send_to(&agent, Turn::new("private payload")).unwrap();
+    let answer = h.send_to(&agent, Turn::typed("private payload")).unwrap();
     (session, agent, answer)
 }
 
@@ -62,7 +62,7 @@ fn a_proven_adapter_rejoins_the_saved_input_and_can_end_the_same_run() {
         // registry, where the person's Lens must never become an agent row.
         let agent = h.start_agent_for(name, false).unwrap();
         let meta = AgentMeta::new(agent.clone(), "Test");
-        let (_rx, key) = send_visible(&h, &meta, Turn::new("private payload"), None, None, "visible", false).unwrap();
+        let (_rx, key) = send_visible(&h, &meta, Turn::typed("private payload"), None, None, "visible", false).unwrap();
         let mut offer = poll(&h, session.as_str().unwrap())["offer"].clone();
         offer["proof"] = "a".repeat(64).into();
         let job = call(&h, protocol::POLL, json!({"session":session, "claim":offer})).unwrap();
@@ -108,7 +108,7 @@ fn child_survives_two_reopens_without_a_transcript_or_an_early_attempt() {
         let mut meta = AgentMeta::new(child.clone(), "Test");
         meta.parent = Some(agent.clone());
         let options = TurnOptions { model: "local/test".into(), effort: "medium".into(), ..Default::default() };
-        let input = Turn::new("child input").with_origin(Origin::desk()).with_context("trusted frame").with_options(options);
+        let input = Turn::typed("child input").with_origin(Origin::desk()).with_context("trusted frame").with_options(options);
         let _rx = send(&h, &meta, input, Some(&parent), None).unwrap();
         let db = h.run_store().unwrap();
         assert_eq!(db.children(1).unwrap()[0].child_run_id, 2);
@@ -174,8 +174,8 @@ fn verified_parent_must_still_be_in_flight_at_commit() {
     let child = h.start_agent("durable-test").unwrap();
     let mut meta = AgentMeta::new(child.clone(), "Test");
     meta.parent = Some(a.clone());
-    let error = h.send_staged(&child, Some(&proof), Default::default(), |target, inputs| {
-        let staged = owner(inputs).unwrap().stage_for(target, Turn::new("child"), &meta, Some(&proof), None, None)?;
+    let error = h.send_staged(&child, Some(&proof), yantrik_talk::Origin::Pressed.into(), |target, inputs| {
+        let staged = owner(inputs).unwrap().stage_for(target, Turn::typed("child"), &meta, Some(&proof), None, None)?;
         call(&h, protocol::COMPLETE, json!({"session":s, "turn_id":1})).unwrap();
         Ok(staged)
     }).unwrap_err();
@@ -193,11 +193,11 @@ fn unavailable_storage_never_acknowledges_or_queues_a_turn() {
     let h = desk.open();
     let s = attach(&h);
     let agent = h.start_agent("durable-test").unwrap();
-    assert!(h.send_to(&agent, Turn::new("secret")).unwrap_err().contains("0700"));
+    assert!(h.send_to(&agent, Turn::typed("secret")).unwrap_err().contains("0700"));
     assert!(call(&h, protocol::POLL, json!({"session":s})).is_err());
     assert!(h.live_turn(&agent).is_none());
     fs::remove_file(&bad).unwrap();
-    let _rx = h.clone().send_to(&agent, Turn::new("retry")).unwrap();
+    let _rx = h.clone().send_to(&agent, Turn::typed("retry")).unwrap();
     assert_eq!(poll(&h, &s)["text"], "retry");
     assert!(poll(&h, &s)["turn_id"].is_null());
 }
@@ -305,7 +305,7 @@ fn erase_revokes_matching_input_and_keeps_unrelated_work() {
     let h = desk.open();
     let (s, agent, _rx) = submit(&h);
     let path = desk.path(&h, 1);
-    let _later = h.send_to(&agent, Turn::new("something else")).unwrap();
+    let _later = h.send_to(&agent, Turn::typed("something else")).unwrap();
     let search = Search::new(&[Needle::of("private payload")]);
     let mut plan = erase::Queued::prepare(Some(&h), &agent).unwrap();
     plan.search(&search);
@@ -352,7 +352,7 @@ fn a_restarted_role_needs_the_original_catalog_reach_and_budget() {
     reaches::hold(&h, &a, role).unwrap();
     let mut meta = AgentMeta::new(a.clone(), "Test");
     meta.role = Some(role.meta());
-    let submit = |meta: &AgentMeta, version: &str| send(&h, meta, Turn::new("review"), None, Some(version));
+    let submit = |meta: &AgentMeta, version: &str| send(&h, meta, Turn::typed("review"), None, Some(version));
     assert!(submit(&meta, "stale").is_err());
     meta.started = 1;
     assert!(submit(&meta, &role.digest()).is_err());
@@ -386,7 +386,7 @@ fn a_changed_attachment_is_blocked_even_when_its_length_matches() {
     };
     let options = TurnOptions { attachments: vec![file], ..Default::default() };
     assert!(policy::files_available(Some(&options)));
-    let _answer = h.send_to(&a, Turn::new("read").with_options(options)).unwrap();
+    let _answer = h.send_to(&a, Turn::typed("read").with_options(options)).unwrap();
     fs::write(&path, b"other").unwrap();
     assert!(poll(&h, &s)["turn_id"].is_null());
     assert!(h.run_store().unwrap().attempts(1).unwrap().is_empty());
@@ -418,11 +418,11 @@ fn live_mode_changes_do_not_reject_queued_or_subsequent_messages() {
         assert_eq!(poll(&h, &s)["turn_id"], 1);
         call(&h, protocol::COMPLETE, json!({"session":s,"turn_id":1})).unwrap();
         let main = h.ensure_main("durable-test").unwrap();
-        let _main = h.send_to(&main, Turn::new("queued")).unwrap();
+        let _main = h.send_to(&main, Turn::typed("queued")).unwrap();
         mind_mode::person_set_mode(next, Bypass::Minutes15);
         assert_eq!(mind_mode::current(), next);
         let meta = AgentMeta::new(a, "Test");
-        let _answer = send(&h, &meta, Turn::new("again"), None, None).unwrap();
+        let _answer = send(&h, &meta, Turn::typed("again"), None, None).unwrap();
         assert_eq!(poll(&h, &s)["text"], "queued");
         assert_eq!(poll(&h, &s)["text"], "again");
         let db = h.run_store().unwrap();
@@ -467,11 +467,11 @@ fn retry_after_database_becomes_available_recovers_existing_queue_first() {
     let h = desk.open();
     let s = attach(&h);
     let main = h.ensure_main("durable-test").unwrap();
-    assert!(h.send_to(&main, Turn::new("no")).unwrap_err().contains("send again"));
+    assert!(h.send_to(&main, Turn::typed("no")).unwrap_err().contains("send again"));
     assert!(h.run_store().is_none());
     fs::remove_dir(&path).unwrap();
     fs::rename(&saved, &path).unwrap();
-    let _answer = h.send_to(&main, Turn::new("new")).unwrap();
+    let _answer = h.send_to(&main, Turn::typed("new")).unwrap();
     assert_eq!(h.live_turn(&a), Some(1));
     assert_eq!(poll(&h, &s)["text"], "private payload");
     assert_eq!(poll(&h, &s)["text"], "new");
@@ -486,7 +486,7 @@ fn a_failed_migration_does_not_replace_the_database() {
     let h = desk.open();
     attach(&h);
     let a = h.ensure_main("durable-test").unwrap();
-    assert!(h.send_to(&a, Turn::new("no")).unwrap_err().contains("upgrade"));
+    assert!(h.send_to(&a, Turn::typed("no")).unwrap_err().contains("upgrade"));
     assert!(db.prepare("SELECT unrecognized FROM runs").is_ok());
     assert!(recovery_notice(&h).is_none());
 }
@@ -519,7 +519,7 @@ fn erase_withdraws_corrupt_objects_and_keeps_readable_non_matches() {
     let (s, a, _rx) = submit(&h);
     let path = desk.path(&h, 1);
     fs::write(&path, b"broken").unwrap();
-    let _other = h.send_to(&a, Turn::new("keep")).unwrap();
+    let _other = h.send_to(&a, Turn::typed("keep")).unwrap();
     let mut plan = erase::Queued::prepare(Some(&h), &a).unwrap();
     plan.search(&Search::new(&[Needle::of("unrelated")]));
     assert_eq!(plan.apply(Some(&h)).unwrap(), 1);
@@ -534,9 +534,9 @@ fn desk_message_explains_an_active_phone_hold() {
     attach(&h);
     let a = h.start_agent("durable-test").unwrap();
     let hold = reaches::hold_remote(&h, &a).unwrap();
-    assert!(h.send_to(&a, Turn::new("desk")).unwrap_err().contains("phone"));
+    assert!(h.send_to(&a, Turn::typed("desk")).unwrap_err().contains("phone"));
     drop(hold);
-    assert!(h.send_to(&a, Turn::new("desk")).is_ok());
+    assert!(h.send_to(&a, Turn::typed("desk")).is_ok());
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn claim_and_stop_retire_objects_even_after_an_idle_sweep() {
     let desk = Desk::new();
     let h = desk.open();
     let (s, a, _rx) = submit(&h);
-    let _rx2 = h.send_to(&a, Turn::new("later")).unwrap();
+    let _rx2 = h.send_to(&a, Turn::typed("later")).unwrap();
     let first = desk.path(&h, 1);
     let second = desk.path(&h, 2);
     sweep(&h);

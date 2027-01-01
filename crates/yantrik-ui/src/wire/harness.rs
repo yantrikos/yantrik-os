@@ -216,8 +216,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             yantrik_app_runtime::notify::send(notice);
         }
     });
-    // What an agent is held to hangs on its tokens: a new one is held before the harness has it.
-    let host = host.with_rekeyed(crate::agents::reaches::rekeyed);
+    // What a mind's tokens were made for is kept over a restart, and what an agent is held to is on a
+    // new one before the harness has it.
+    let host = host.with_witness(crate::asked_kept::shell());
     let host = host.with_carry_on(|agent| crate::agents::store().read(|s| s.agent(agent).is_some_and(|a| a.may_carry_on())));
     let _ = HOST.set(host.clone());
 

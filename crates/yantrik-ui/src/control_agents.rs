@@ -489,7 +489,8 @@ pub fn send_to_agent(host: &Host, caller: &Caller, target: &AgentId, text: &str)
     agents::store().read(|s| may_direct(caller, target, s, "send to"))?;
     seat::carry(&seat_of(caller), &Seat::receiver(target));
     // A word that is handed over is never asked better than the last the agent had, nor than the giver was.
-    let asked = talk_request::handed_by(caller).inherit(host.origin_of(target).unwrap_or_default());
+    let asked = talk_request::handed_by(caller);
+    let asked = host.origin_of(target).map_or(asked, |was| asked.inherit(was));
     launch::send_on(host, target, text, asked)?;
     Ok(json!({
         "agent": target,
@@ -1257,6 +1258,19 @@ mod tests {
 
     // ── Handing work to a role ──
 
+    /// The calls made while this is held come from the agent with `token`, as the shell's dispatch has them.
+    fn called_with(host: &Host, token: &str) -> impl Drop {
+        use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
+        struct Call(control::AgentTokenScope, control::CallerScope, std::sync::MutexGuard<'static, ()>);
+        impl Drop for Call {
+            fn drop(&mut self) {}
+        }
+        let alone = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        install_resolver(std::sync::Arc::new(yantrik_agent_terminal::HostTokens::new(host.clone())));
+        let me = control::Caller { pid: std::process::id() as i32, uid: crate::control_approvals::own_uid(), gid: 0, the_mind: false };
+        Call(control::AgentTokenScope::enter(Some(token.to_string())), control::CallerScope::enter(Some(me)), alone)
+    }
+
     fn attach(host: &Host, id: &str, conversations: bool) -> String {
         let attach = json!({ "id": id, "name": id, "conversations": conversations });
         host.handle_from(protocol::ATTACH, &attach, Some(std::process::id()), None).unwrap()["session"]
@@ -1302,7 +1316,7 @@ mod tests {
         let host = Host::new(vec![]);
         let _pi = attach(&host, "pi-remote", true);
         let agent = agents::model::AgentId::new("pi-remote", agents::model::AgentId::MAIN);
-        let _answer = host.send_to(&agent, yantrik_harness::Turn::new("hello")).unwrap();
+        let _answer = host.send_to(&agent, yantrik_harness::Turn::typed("hello")).unwrap();
         let token = host.with_agent_token(&agent, |t| t.to_string()).unwrap();
         assert!(reaches::lookup(&token).is_none(), "at the desk, no role, not held");
 
@@ -1429,6 +1443,7 @@ mod tests {
         let parent = AgentId(started["agent"].as_str().unwrap().to_string());
         let parent_token = handed_out(&host, &session)[parent.conversation()]["agent_token"].as_str().unwrap().to_string();
         let as_parent = Caller::Agent(parent.clone());
+        let call = called_with(&host, &parent_token);
 
         let kids: Vec<Handed> = ["researcher", "writer", "scribe"]
             .iter()
@@ -1450,6 +1465,7 @@ mod tests {
         let stopped = stop_agent(&host, &Caller::NoAgent, &parent).unwrap();
         assert_eq!(stopped["children_stopped"].as_array().map(Vec::len), Some(3), "{stopped}");
 
+        drop(call);
         // A Reviewer (safe) the person started: it may hand work to the Red team (safe), not to the
         // Coder (sensitive), and it may not start a plain agent.
         let reviewer = hand_off(&host, &Caller::NoAgent, &shipped(), "reviewer", "review it", "").unwrap();
@@ -1458,6 +1474,8 @@ mod tests {
         assert!(err.contains("is the Reviewer, at most `safe`, and cannot hand work to the Coder"), "{err}");
         let err = new_agent(&host, &as_reviewer, "pi", "do anything").unwrap_err();
         assert!(err.contains("works within a reach"), "{err}");
+        let token = handed_out(&host, &session)[reviewer.agent.conversation()]["agent_token"].as_str().unwrap().to_string();
+        let _call = called_with(&host, &token);
         let red = hand_off(&host, &as_reviewer, &shipped(), "red-team", "attack it", "").unwrap();
         assert_eq!(red.role.id, "red-team");
         stop_agent(&host, &Caller::NoAgent, &reviewer.agent).unwrap();
@@ -1632,7 +1650,7 @@ mod tests {
         // The parent: an agent of its own, holding a token, with a note waiting for its next turn
         // — the kind of thing a child must not be handed.
         let parent = host.start_agent("glue").unwrap();
-        let _answer = host.send_to(&parent, yantrik_harness::Turn::new("plan the release")).unwrap();
+        let _answer = host.send_to(&parent, yantrik_harness::Turn::typed("plan the release")).unwrap();
         let handed = poll();
         let parent_token = handed["agent_token"].as_str().unwrap().to_string();
         finish(&handed);
@@ -1640,6 +1658,7 @@ mod tests {
         agents::store().upsert_agent(AgentMeta::new(parent.clone(), "Glue"));
 
         let caller = Caller::Agent(parent.clone());
+        let _call = called_with(&host, &parent_token);
         let started = new_agent(&host, &caller, "glue", "write the changelog").unwrap();
         let child = AgentId(started["agent"].as_str().unwrap().to_string());
         assert_eq!(started["parent"], json!(parent.0), "{started}");

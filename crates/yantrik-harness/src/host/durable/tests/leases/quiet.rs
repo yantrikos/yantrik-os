@@ -255,7 +255,7 @@ fn a_cut_turns_late_request_is_not_taken_for_the_chat_still_open() {
         let h = desk.open();
         let (_one, _rx, msg, _) = begin(&h, name);
         let two = h.start_agent(name).unwrap();
-        let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+        let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
         let session = &msg["session"];
         assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
         let cancel: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
@@ -328,7 +328,7 @@ fn a_label_of_a_run_that_is_not_in_flight_tracks_nothing_and_books_to_no_other_c
     let h = desk.open();
     let (_one, _rx, msg, _) = begin(&h, "hermes");
     let two = h.start_agent("hermes").unwrap();
-    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
     let session = &msg["session"];
     assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
     assert!(!h.run_in_flight("pi", 1), "another harness has no such run");
@@ -359,7 +359,7 @@ fn two_chats_in_flight_are_told_apart_by_their_labels_not_by_their_words() {
     let h = desk.open();
     let (one, _rx, msg, _) = begin(&h, "hermes");
     let two = h.start_agent("hermes").unwrap();
-    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
     let session = &msg["session"];
     assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
     for (run, expected) in [(1, &one), (2, &two)] {
@@ -394,7 +394,7 @@ fn a_run_that_never_labelled_is_judged_by_its_words_next_to_one_that_did() {
     let h = desk.open();
     let (one, _rx, msg, _) = begin(&h, "hermes");
     let two = h.start_agent("hermes").unwrap();
-    let _answer = h.send_to(&two, Turn::new("second")).unwrap();
+    let _answer = h.send_to(&two, Turn::typed("second")).unwrap();
     let session = &msg["session"];
     assert_eq!(claim(&h, session, &ask(&h, session)["offer"])["text"], "second");
     // Run 1 sends a labelled request; run 2 never does.

@@ -42,11 +42,11 @@ impl Pending {
         old_session: String,
         until: i64,
         now: i64,
-        asked: Origin,
+        asked: Asked,
     ) -> Self {
         Self {
             agent,
-            asked,
+            asked: Some(asked),
             tx: Some(tx),
             rejoined: None,
             recovery_token: Default::default(),
@@ -81,7 +81,8 @@ impl Pending {
         now: i64,
         nonce: String,
     ) -> Self {
-        let mut p = Self::wait_for_press(agent, tx, id, String::new(), until, now, Origin::default());
+        let mut p = Self::wait_for_press(agent, tx, id, String::new(), until, now, Asked::default());
+        p.asked = None;
         p.rejoined = Some("Pi".into());
         p.retry.as_mut().unwrap().key = format!("{}:{}:{nonce}", id.run_id, id.generation);
         p

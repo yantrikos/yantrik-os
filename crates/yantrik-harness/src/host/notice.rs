@@ -304,7 +304,7 @@ mod tests {
         }
 
         // With a turn in flight it is the agent's status line, unchanged, and nothing is stored.
-        let reply = host.send(Turn::new("how is the backup?"));
+        let reply = host.send(Turn::typed("how is the backup?"));
         let turn = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         let answer = host
             .handle(protocol::EVENT, &json!({ "session": session, "turn_id": turn, "event": { "kind": "notice", "text": "still copying" } }))

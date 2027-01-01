@@ -444,7 +444,7 @@ where
         // shell and the bridge ask.
         let published = self.effective_grade(name, spec.permission);
         let published = spec.raised_for.as_ref().map_or(published, |r| r.grade_for(args, published));
-        let bound = authority.for_action(spec.kind);
+        let bound = authority.for_action(&self.app_id, name, spec.kind);
         decide_recorded_as(&bound, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description_for_call(args), args)?;
 
         // The guard. A caller that read state, decided, and asked for this action gets to say what

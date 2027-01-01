@@ -248,7 +248,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // A token that is not believed names no agent and could spend no Allow: it is judged as no agent, as before.
         let asked_as = if matches!(caller, Some(Err(_))) { yantrik_talk::Origin::Program } else { crate::talk_request::of_the_call() };
         let heard = crate::talk_request::needs_card(asked_as, declared.kind);
-        let decision = crate::talk_request::hold(decision, asked_as, declared.kind, &format!("{app}.{action}"));
+        let decision = crate::talk_request::hold(decision, asked_as, declared.kind, &app, &action);
         match decision {
             // The same sentence the bridge relays, from the same function, so a mind
             // that reached the shell directly and one that came through the bridge hear
@@ -328,9 +328,7 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
         // line; `parsed` reaches the store untouched and the grant binds to those bytes.
         // Explain the extra press without replacing the verified identity.
         let explained = if heard {
-            // One token for all of a gateway's work: the card cannot say that it was this very request.
-            let shared = caller.as_ref().is_some_and(|c| c.as_ref().is_ok_and(|a| a.conversation() == crate::agents::AgentId::GATEWAY));
-            let why = if shared { "This mind was asked something without a key pressed." } else { "You said this without pressing a key." };
+            let why = if crate::talk_request::said_aloud() { "You said this without pressing a key." } else { "No key press stands behind this request." };
             format!("{why} {explained}").trim_end().to_owned()
         } else {
             explained

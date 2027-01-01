@@ -164,7 +164,7 @@ mod tests {
         let attach = json!({ "id": id, "name": id, "conversations": true });
         let session = host.handle(protocol::ATTACH, &attach).unwrap()["session"].as_str().unwrap().to_string();
         let agent = AgentId::new(id, AgentId::MAIN);
-        let _answer = host.send_to(&agent, Turn::new("a long task")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("a long task")).unwrap();
         let turn = host.handle(protocol::POLL, &json!({ "session": session })).unwrap()["turn_id"].as_u64().unwrap();
         (host, session, agent, turn)
     }
@@ -193,7 +193,7 @@ mod tests {
             .unwrap()
             .to_string();
         let agent = AgentId::new("stop-probe", AgentId::MAIN);
-        let answer = host.send_to(&agent, Turn::new("a long task")).unwrap();
+        let answer = host.send_to(&agent, Turn::typed("a long task")).unwrap();
         let turn = host.handle_from(protocol::POLL, &json!({ "session": session }), Some(std::process::id()), None).unwrap();
         let turn_id = turn["turn_id"].as_u64().expect("handed the turn");
         let beat = || {
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(beat(), json!({ "dropped": true }));
         assert!(host.stopping(&agent), "Stopping… until the harness closes it");
         assert!(matches!(answer.iter().last(), Some(Chunk::Failed(_))), "the reader is told it was stopped");
-        assert!(host.send_to(&agent, Turn::new("next")).is_ok(), "the agent stays");
+        assert!(host.send_to(&agent, Turn::typed("next")).is_ok(), "the agent stays");
     }
 
     /// M1: the mind's open question is closed with the person's reason, as `/stop` does it, and
@@ -246,7 +246,7 @@ mod tests {
     fn stop_over_a_turn_that_is_gone_stops_nothing_and_says_what_is_true() {
         let (host, session, agent, turn) = running("stop-gone");
         host.handle(protocol::COMPLETE, &json!({ "session": session, "turn_id": turn })).unwrap();
-        let _next = host.send_to(&agent, Turn::new("the next one")).unwrap();
+        let _next = host.send_to(&agent, Turn::typed("the next one")).unwrap();
         let next = host.live_turn(&agent).unwrap();
         assert!(next > turn);
 
@@ -266,7 +266,7 @@ mod tests {
         let attach = json!({ "id": "stop-queued", "name": "q", "conversations": true });
         let session = host.handle(protocol::ATTACH, &attach).unwrap()["session"].as_str().unwrap().to_string();
         let agent = AgentId::new("stop-queued", AgentId::MAIN);
-        let answer = host.send_to(&agent, Turn::new("delete the old backups")).unwrap();
+        let answer = host.send_to(&agent, Turn::typed("delete the old backups")).unwrap();
         store().open_turn(&agent, "delete the old backups");
         let seen = host.live_turn(&agent);
         assert!(seen.is_some(), "the Lens would show Stop with this turn");
@@ -372,7 +372,7 @@ mod tests {
         assert!(reaches::lookup(&token).is_some(), "so does the reach it names");
 
         host.handle(protocol::COMPLETE, &json!({ "session": session, "turn_id": turn })).unwrap();
-        let _next = host.send_to(&agent, Turn::new("again")).unwrap();
+        let _next = host.send_to(&agent, Turn::typed("again")).unwrap();
         let again = reaches::hold_remote(&host, &agent).unwrap();
         assert!(reaches::lookup(&token).is_some(), "the next turn runs under it");
         drop(held);

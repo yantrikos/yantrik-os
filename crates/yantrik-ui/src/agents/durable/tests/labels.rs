@@ -14,7 +14,7 @@ fn recovered(desk: &Desk, id: &str, lens: bool) -> (Host, recovery_message::Rest
     connect(&h, id);
     let agent = h.ensure_main(id).unwrap();
     let meta = AgentMeta::new(agent.clone(), "Test Mind");
-    let (_rx, key) = send_visible(&h, &meta, Turn::new("request"), None, None, "request", lens).unwrap();
+    let (_rx, key) = send_visible(&h, &meta, Turn::typed("request"), None, None, "request", lens).unwrap();
     drop(h);
     let h = desk.open();
     sweep(&h);
