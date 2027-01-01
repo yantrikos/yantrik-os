@@ -390,6 +390,13 @@ class MemoryDoor:
         """The desktop's `taint_mark` for what this conversation read, by the tool's name."""
         return bool(self._mark(name))
 
+    def held(self) -> List[str]:
+        """The reads the desktop says it holds for this conversation, or none where it does not say."""
+        answer = self._voice()
+        if not isinstance(answer, dict) or answer.get("follows") is not True:
+            return []
+        return [name for key in ("read", "voice") for name in (answer.get(key) or []) if isinstance(name, str)]
+
     def owns(self, name: str) -> bool:
         return name.startswith(PREFIX) and name[len(PREFIX):] in TOOLS
 
@@ -600,9 +607,14 @@ class MindTools:
     # What the desktop can be asked that returns nothing of the person's pages, mail or files.
     NOT_READING = ("os_apps",)
 
-    def __init__(self, desktop: Any, make_door: Callable[[str, str], MemoryDoor]) -> None:
+    def __init__(self, desktop: Any, make_door: Callable[[str, str], MemoryDoor],
+                 make_desktop: Optional[Callable[[str], Any]] = None) -> None:
         self.desktop = desktop
         self._make_door = make_door
+        # Builds the desktop's tools for a new token (`take_token`). Without it none can be taken.
+        self._make_desktop = make_desktop
+        # What this chat has read, by name, for a bridge that takes over from another.
+        self._chat_reads: List[str] = []
         self._door: Optional[MemoryDoor] = None
         self._credential = ""
         self._token = ""
@@ -622,7 +634,26 @@ class MindTools:
         """The chat starts over: what was read in the last one is out of the model's sight."""
         self._read = False
         self._chat = sayable.Chat()
+        self._chat_reads = []
         self._lean.new_chat()
+
+    def take_token(self, token: str) -> None:
+        """The next calls are made under `token`, by a bridge of its own. The old bridge ends once the
+        calls it has are answered.
+
+        A bridge keeps what it could not tell the desktop (`marks_lost`), and the new one cannot know
+        it. So the desktop is asked first whether it holds every read of this chat, and is told what it
+        does not. Where it will not hold one this raises, and the chat is started over by its record."""
+        if self._make_desktop is None:
+            raise RuntimeError("no way to start another bridge")
+        if self._conversation == MAIN_CHAT and self._chat_reads:
+            door = self._make_door(self._credential, token)
+            held = door.held()
+            if not all(name in held or door.mark(name) for name in self._chat_reads):
+                raise RuntimeError("a read of this chat could not be marked")
+        old, self.desktop = self.desktop, self._make_desktop(token)
+        self._token = token
+        (getattr(old, "retire", None) or old.close)()
 
     def heard(self, words: str, theirs: bool = False) -> None:
         """The message of this turn, for which descriptions this chat needs (`lean`). `theirs`: it is the person's own, typed or spoken, and a
@@ -671,12 +702,15 @@ class MindTools:
             return False
         for name in names:
             self._chat.read(name)
+        self._chat_reads = names
         self._read = self._chat.unsure = True
         return True
 
     def _noted_read(self, name: str, arguments: Any) -> None:
         name = bridge_name(name, arguments)
         self._chat.read(name)
+        if name not in self._chat_reads and OTHER_READS not in self._chat_reads:
+            self._chat_reads.append(name if len(self._chat_reads) < MOST_READ_NAMES else OTHER_READS)
         if name not in self._reads:
             if len(self._reads) < MOST_READ_NAMES:
                 self._reads.append(name)

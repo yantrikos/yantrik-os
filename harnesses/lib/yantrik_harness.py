@@ -482,7 +482,7 @@ class Turn:
     def __init__(self, harness: "Harness", session: str, turn_id: int, text: str,
                  context: Optional[str] = None, conversation: str = MAIN,
                  agent_token: str = "", options: Optional[Dict[str, Any]] = None,
-                 memory_credential: str = "") -> None:
+                 memory_credential: str = "", rekeyed: bool = False) -> None:
         self.harness = harness
         self.session = session
         self.turn_id = turn_id
@@ -493,6 +493,9 @@ class Turn:
         # (AGENT_TOKEN_ENV), never to the model and never into a log.
         self.conversation = conversation or MAIN
         self.agent_token = agent_token or ""
+        # The token is a new one for the same conversation: this turn was asked in another way than
+        # the last (spoken after typed, say), and its tools must act under the new one.
+        self.rekeyed = bool(rekeyed)
         # The `mem-` credential the desktop issues with a turn to a mind the person granted its
         # memory (#447), for the memory server only. Like the token: never to the model, never
         # in a log, and never to anything but the memory server it is meant for.
@@ -831,6 +834,9 @@ class Handler:
         restarted — and it will never be asked anything again. Let go of what it holds. Called on
         the poll loop's thread, so it must not block: close a process on a thread of its own."""
 
+    # A handler made by `PerConversation` may also have `take_token(token)`: from here on its tools act
+    # under `token`, and what it holds of the chat stays. It raises when it cannot, and is made again.
+
 
 class PerConversation(Handler):
     """One handler per conversation, made when the conversation's first turn arrives.
@@ -844,6 +850,9 @@ class PerConversation(Handler):
     desktop has started that conversation over (its `main` after the agent was stopped, or after
     the desktop restarted); the old handler is closed and a new one made, so a process started
     under an old token never answers for a new agent.
+
+    Except when the desktop says it is the same conversation under a new token (`turn.rekeyed`): a
+    handler that can `take_token` is given it and goes on with its history.
     """
 
     conversations = True
@@ -879,7 +888,27 @@ class PerConversation(Handler):
             entry = self._held.get(conversation)
         return entry[0] if entry else None
 
+    def _rekey(self, turn: Turn) -> None:
+        """Give the conversation's handler the turn's new token, if it can take one. Where it cannot,
+        nothing is changed here and `_for` makes the handler again, as for any other new token."""
+        with self._lock:
+            entry = self._held.get(turn.conversation)
+        if not turn.rekeyed or not turn.agent_token or entry is None or entry[1] == turn.agent_token:
+            return
+        take = getattr(entry[0], "take_token", None)
+        if take is None:
+            return
+        try:
+            take(turn.agent_token)
+        except Exception as exc:  # noqa: BLE001 — the handler is made again, which needs nothing of this one
+            self.log("a mind could not take its new token, so it is made again: %s" % type(exc).__name__)
+            return
+        with self._lock:
+            if self._held.get(turn.conversation) is entry:
+                self._held[turn.conversation] = (entry[0], turn.agent_token)
+
     def _for(self, turn: Turn) -> Handler:
+        self._rekey(turn)
         stale: Optional[Handler] = None
         with self._lock:
             entry = self._held.get(turn.conversation)
@@ -1141,7 +1170,8 @@ class Harness:
                                     conversation=conversation,
                                     agent_token=str(reply.get("agent_token") or ""),
                                     options=reply.get("options"),
-                                    memory_credential=str(reply.get("memory_credential") or ""))
+                                    memory_credential=str(reply.get("memory_credential") or ""),
+                                    rekeyed=reply.get("rekeyed") is True)
                 if self._leases:
                     if "_lease" not in reply:
                         continue
@@ -1789,6 +1819,10 @@ class McpTools:
         self._write_lock = threading.Lock()
         self._pending: Dict[int, Dict[str, Any]] = {}
         self._pending_lock = threading.Lock()
+        # The calls a bridge process has not answered, one this side gave up waiting for too.
+        self._owed: Dict[int, subprocess.Popen] = {}
+        self._answered = threading.Condition(self._pending_lock)
+        self._retired = False
         self._next_id = 0
         self._tools: Optional[List[Dict[str, Any]]] = None
 
@@ -1853,10 +1887,30 @@ class McpTools:
             proc, self._proc = self._proc, None
         end_process(proc)
 
+    def retire(self) -> None:
+        """Another bridge takes this one's place. It takes no new call, and it ends once the calls it
+        has are answered: they were asked under its token, and are finished under it."""
+        with self._proc_lock:
+            self._retired = True
+            proc = self._proc
+        if proc is None:
+            return
+
+        def end_when_answered() -> None:
+            until = time.monotonic() + MCP_TIMEOUT + MCP_WAIT_MOST
+            with self._answered:
+                while self._owed and proc.poll() is None and time.monotonic() < until:
+                    self._answered.wait(5.0)
+            self.close()
+
+        threading.Thread(target=end_when_answered, name="mcp-retire", daemon=True).start()
+
     # ── plumbing ────────────────────────────────────────────────────────
 
     def _ensure(self) -> None:
         with self._proc_lock:
+            if self._retired:
+                raise McpError("this bridge was replaced by another, so nothing was asked of it")
             if self._proc is not None and self._proc.poll() is None:
                 return
             if self._proc is not None:
@@ -1900,8 +1954,10 @@ class McpTools:
                     continue  # a stray line on stdout is not a reason to lose the bridge
                 if not isinstance(msg, dict) or msg.get("id") is None:
                     continue
-                with self._pending_lock:
+                with self._answered:
                     slot = self._pending.get(msg["id"])
+                    self._owed.pop(msg["id"], None)
+                    self._answered.notify_all()
                 if slot is None:
                     continue
                 slot["message"] = msg
@@ -1914,6 +1970,9 @@ class McpTools:
                     proc.stdout.close()
             except Exception:
                 pass
+            with self._answered:
+                self._owed = {i: p for i, p in self._owed.items() if p is not proc}
+                self._answered.notify_all()
             self._wake_all("the desktop bridge stopped before it answered")
 
     def _wake_all(self, why: str) -> None:
@@ -1933,8 +1992,14 @@ class McpTools:
             msg_id = self._next_id
             slot: Dict[str, Any] = {"event": threading.Event()}
             self._pending[msg_id] = slot
+            self._owed[msg_id] = self._proc  # type: ignore[assignment]
         try:
-            self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+            try:
+                self._write({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params})
+            except McpError:
+                with self._answered:
+                    self._owed.pop(msg_id, None)
+                raise
             if not slot["event"].wait(timeout):
                 raise McpError(
                     "%s did not answer within %ds. The desktop may be busy rather than broken; "

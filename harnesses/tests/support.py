@@ -161,7 +161,7 @@ class FakeDesktop:
 
     def ask(self, text: str, context: Optional[str] = None, conversation: Optional[str] = None,
             agent_token: Optional[str] = None, options: Optional[dict] = None,
-            memory_credential: Optional[str] = None) -> int:
+            memory_credential: Optional[str] = None, rekeyed: bool = False) -> int:
         """Type something into the panel. Returns the turn id it will be handed out as."""
         with self.lock:
             turn_id = self._next_turn
@@ -177,6 +177,8 @@ class FakeDesktop:
                 turn["memory_credential"] = memory_credential
             if options is not None:
                 turn["options"] = options
+            if rekeyed:
+                turn["rekeyed"] = True
             self.queue.append(turn)
             self.deltas[turn_id] = []
             self.events[turn_id] = []
