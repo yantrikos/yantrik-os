@@ -93,7 +93,7 @@ class FromAPhone(ChatRig):
                     declared = code[code.index('"%s",' % act):].split("Action::new(")[0]
                     self.assertIn(".kind(ActionKind::Read)", declared)
                     for argument in arguments:
-                        self.assertIn('("%s")' % argument, declared)
+                        self.assertRegex(declared, r'(Param::text|arg)\(\s*"%s"' % argument)
 
     def test_a_turn_at_the_desk_is_not_touched(self):
         for origin in ({}, {"channel": "lens", "remote": False}):
