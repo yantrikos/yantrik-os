@@ -179,6 +179,7 @@ mod tests {
             ("control_window_titles_regression_tests.rs", include_str!("control_window_titles_regression_tests.rs")),
             ("control_workroom.rs", include_str!("control_workroom.rs")),
             ("control_workshop.rs", include_str!("control_workshop.rs")),
+            ("control_world_time.rs", include_str!("control_world_time.rs")),
         ];
         let movers = [
             "set_current_screen(",

@@ -759,9 +759,10 @@ mod text_tests {
             include_str!("control.rs"),
             include_str!("control_levels_actions.rs"),
             include_str!("control_files.rs"),
+            include_str!("control_world_time.rs"),
         ]
         .concat();
-        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find"] {
+        for name in ["open_app", "set_volume", "set_brightness", "files_new_folder", "files_new_file", "files_find", "time_in"] {
             assert!(line.contains(name), "{name} is not in the line");
             assert!(shell.contains(&format!("\"{name}\"")), "{name} is not a shell action any more");
         }
