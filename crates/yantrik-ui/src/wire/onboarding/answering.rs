@@ -110,7 +110,7 @@ fn ask(host: &Host, id: &str) -> Result<[Proof; 3], String> {
     }
     // A harness without isolated conversations cannot safely run this check.
     let agent = host.start_agent_for(id, false)?;
-    let turn = Turn::new("What is 17 times 23? Reply with just the number. Do not use any tools.").with_context("first-run-check");
+    let turn = Turn::new("What is 17 times 23? Reply with just the number. Do not use any tools.").with_context("first-run-check").asked(yantrik_talk::Origin::Program);
     let result = host.send_to(&agent, turn).map(|answer| read(answer, Duration::from_secs(90)));
     crate::agents::launch::let_go(host, &agent, "First-run checks finished.");
     result

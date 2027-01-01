@@ -277,7 +277,7 @@ mod tests {
             .unwrap()
             .to_string();
         let agent = host.start_agent("pi").unwrap();
-        let reader = host.send_to(&agent, Turn::new("forget my sister's name")).unwrap();
+        let reader = host.send_to(&agent, Turn::typed("forget my sister's name")).unwrap();
         let run = call(host, protocol::POLL, json!({ "session": session }))["turn_id"].as_u64().unwrap();
         for delta in ["Your sister is Pri", "ya."] {
             call(host, protocol::CHUNK, json!({ "session": session, "turn_id": run, "delta": delta }));
@@ -382,7 +382,7 @@ mod tests {
         let host = Host::new(vec![]);
         let session = call(&host, protocol::ATTACH, json!({ "id": "pi", "name": "pi" }))["session"].as_str().unwrap().to_string();
         let agent = host.ensure_main("pi").unwrap();
-        let _answer = host.send_to(&agent, Turn::new("hi")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("hi")).unwrap();
         let run = call(&host, protocol::POLL, json!({ "session": session }))["turn_id"].as_u64().unwrap();
         assert!(redact(&host, &session, run, "forget")["refused"].as_str().unwrap().contains("keeps no runs"));
     }

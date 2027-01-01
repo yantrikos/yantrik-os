@@ -28,7 +28,7 @@ impl Host {
         self.reap(&mut state);
         let h = state.attached.get(agent.harness())?;
         let live = h.agents.get(agent.conversation())?;
-        if !same_secret(&live.token, token) {
+        if !same_secret(live.keys.now(), token) {
             return None;
         }
         let mut flights = h.in_flight.iter().filter(|(_, f)| f.tx.is_some() && f.conversation == agent.conversation());

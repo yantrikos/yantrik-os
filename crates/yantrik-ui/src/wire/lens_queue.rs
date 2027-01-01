@@ -254,6 +254,8 @@ pub struct Queued {
     pub typed: bool,
     /// Whether the person said it aloud: its answer is read aloud when it is sent, as it would have been at once.
     pub spoken: bool,
+    /// How it was asked (`turn_source::request_origin`), for the token of the turn it will be.
+    pub asked: yantrik_talk::Origin,
     /// Whether it is the words of "Ask the Mind instead": sent with no files, whenever it is sent.
     pub bare: bool,
 }
@@ -276,11 +278,12 @@ impl Queue {
             held.agent = agent.clone();
             held.mind = mind.to_string();
             held.typed = typed;
+            held.asked = Default::default();
             held.bare = false;
             held.during_switch = crate::picker::choose::changing();
             return true;
         }
-        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, spoken: false, bare: false });
+        self.held = Some(Queued { during_switch: crate::picker::choose::changing(), text: text.to_string(), agent: agent.clone(), mind: mind.to_string(), row: bubble(), transcript, typed, spoken: false, asked: Default::default(), bare: false });
         false
     }
 
@@ -288,6 +291,13 @@ impl Queue {
     pub fn mark_spoken(&mut self, spoken: bool) {
         if let Some(held) = self.held.as_mut() {
             held.spoken = spoken;
+        }
+    }
+
+    /// How the message held was asked. Not said, it counts as heard.
+    pub fn mark_asked(&mut self, asked: yantrik_talk::Origin) {
+        if let Some(held) = self.held.as_mut() {
+            held.asked = asked;
         }
     }
 
@@ -397,6 +407,7 @@ pub fn hold_at(ui: &App, text: &str, composer: &Composer, shown: Option<usize>) 
             .unwrap_or(0)
         });
         q.mark_spoken(crate::turn_source::source() == crate::turn_source::Source::Spoken);
+        q.mark_asked(crate::turn_source::request_origin());
         if crate::say_lane::sending_bare() {
             q.mark_bare();
         }
@@ -477,8 +488,8 @@ fn withdraw(ui: &App, held: Option<Queued>) -> bool {
 }
 
 /// The queued message, if its mind has finished: its bubble becomes the person's ordinary one,
-/// and the words are handed back, with whether the person typed them, whether they go with no files, and whether they were said aloud, to be sent as a turn. Taken once.
-pub fn due(ui: &App) -> Option<(String, bool, bool, bool)> {
+/// and the words are handed back with their marks, to be sent as a turn. Taken once.
+pub fn due(ui: &App) -> Option<Queued> {
     // Its mind may finish behind the lock: the vault is shut then, and the words wait for the person, and after the unlock for the
     // password they just typed to have been tried on the vault (a second or so).
     if crate::vault_unlock::screen_locked() || crate::vault_unlock::being_opened() {
@@ -492,7 +503,7 @@ pub fn due(ui: &App) -> Option<(String, bool, bool, bool)> {
     let held = QUEUE.with(|q| q.borrow_mut().due(working, transcript))?;
     with_model(ui, |model| set_role(model, held.row, "user", None));
     publish(ui, false);
-    Some((held.text, held.typed, held.bare, held.spoken))
+    Some(held)
 }
 
 /// What the queued bubble says under the words: whose finishing sends it, and that a second
@@ -633,6 +644,19 @@ mod tests {
         queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
         queue.hold("and Houston?", &agent, "Hermes Agent", 7, false, || panic!("no second bubble"));
         assert!(!queue.due(|_| false, 7).unwrap().typed, "a replacement takes the replacing message's mark");
+    }
+
+    /// A message queued behind a turn is asked as it was when it was queued, not as the turn that is open when it goes.
+    #[test]
+    fn a_queued_message_keeps_how_it_was_asked() {
+        use yantrik_talk::Origin::{Heard, Pressed};
+        let agent = AgentId::new("hermes", AgentId::MAIN);
+        let mut queue = Queue::default();
+        queue.hold("and Austin?", &agent, "Hermes Agent", 7, true, || 5);
+        queue.mark_asked(crate::turn_source::from_the_composer(crate::turn_source::request_origin));
+        assert_eq!(queue.held().unwrap().asked, Pressed);
+        queue.hold("and Houston?", &agent, "Hermes Agent", 7, true, || panic!("no second bubble"));
+        assert_eq!(queue.due(|_| false, 7).unwrap().asked, Heard, "words that replaced them bring their own mark, or none");
     }
 
     #[test]

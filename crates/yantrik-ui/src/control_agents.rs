@@ -74,6 +74,7 @@ use crate::agents::model::{Agent, Item, Turn};
 use crate::agents::{self, launch, reaches, AgentId, RecipeOrigin, Store};
 use crate::marks_held::Marks;
 use crate::seat::{self, Seat};
+use crate::talk_request;
 use crate::App;
 
 /// How many live agents one agent may have started (design decision 1).
@@ -117,6 +118,7 @@ pub(crate) fn delegating_caller() -> Result<Caller, String> {
     crate::turn_source::refuse_the_companion(&crate::mind_view::requester_now())?;
     let caller = caller()?;
     refuse_from_phone(&caller)?;
+    talk_request::refuse_retired()?;
     Ok(caller)
 }
 
@@ -282,6 +284,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     // registry, in-process, as it spends grants in-process; and nothing an earlier run published
     // is held any more — those tokens are gone.
     yantrik_ipc_transport::reach::read_reach_with(reaches::lookup);
+    // How the request a token was given for was asked, and which live agent it is: of this very token, whatever its agent does now.
+    yantrik_ipc_transport::reach::read_origin_with(|token| host().ok().and_then(|h| h.bearer(token)).map(|b| b.origin));
     // And which live agent a token is, role or none: a session rule is that agent's own (#1687).
     yantrik_ipc_transport::reach::read_agent_with(|token| {
         host().ok().and_then(|h| h.agent_for_token(token)).map(|(id, _)| id.to_string())
@@ -466,7 +470,7 @@ pub fn new_agent(host: &Host, caller: &Caller, mind: &str, task: &str) -> Result
         seat::carry(&from, &Seat::receiver(agent));
         Ok::<(), String>(())
     };
-    let how = launch::Start { before_first_turn: Some(&carry), ..Default::default() };
+    let how = launch::Start { before_first_turn: Some(&carry), asked: talk_request::handed_by(caller), ..Default::default() };
     let agent = launch::start_with(host, &mind, task, parent, how)?;
     tracing::info!(agent = %agent, parent_id = ?parent.map(|p| p.to_string()), "an agent was started from the socket");
     let said = format!(
@@ -484,7 +488,10 @@ pub fn send_to_agent(host: &Host, caller: &Caller, target: &AgentId, text: &str)
     }
     agents::store().read(|s| may_direct(caller, target, s, "send to"))?;
     seat::carry(&seat_of(caller), &Seat::receiver(target));
-    launch::send_on(host, target, text)?;
+    // A word that is handed over is never asked better than the last the agent had, nor than the giver was.
+    let asked = talk_request::handed_by(caller);
+    let asked = host.origin_of(target).map_or(asked, |was| asked.inherit(was));
+    launch::send_on(host, target, text, asked)?;
     Ok(json!({
         "agent": target,
         "sent": true,
@@ -603,16 +610,18 @@ pub fn hand_off(host: &Host, caller: &Caller, catalog: &Catalog, role: &str, tas
         Caller::NoAgent => None,
         Caller::Agent(me) => Some(me),
     };
-    hand_off_as(host, parent, None, catalog, role, task, context)
+    hand_off_as(host, parent, None, talk_request::handed_by(caller), catalog, role, task, context)
 }
 
 /// [`hand_off`], for whoever the work is from: `parent`, the agent handing it over — or, for a
 /// recipe, the agent that asked for the run, whose children the recipe's agents are — and
-/// `recipe`, the run whose Agent step it is. Every rule is the same.
+/// `recipe`, the run whose Agent step it is. `asked`: how the work was. Every rule is the same.
+#[allow(clippy::too_many_arguments)]
 pub fn hand_off_as(
     host: &Host,
     parent: Option<&AgentId>,
     recipe: Option<&RecipeOrigin>,
+    asked: yantrik_talk::Origin,
     catalog: &Catalog,
     role: &str,
     task: &str,
@@ -675,6 +684,7 @@ pub fn hand_off_as(
         before_first_turn: Some(&hold),
         recipe: recipe.cloned(),
         continue_main: false,
+        asked,
     };
     let agent = launch::start_with(host, &mind, &role.first_turn(task, context), parent, how)?;
     watch_budget(host.clone(), agent.clone(), role.name.clone(), role.budget.minutes);
@@ -814,7 +824,8 @@ pub fn start_for_recipe(host: &Host, catalog: &Catalog, call: &AgentCall<'_>, as
     } else {
         false
     };
-    let handed = hand_off_as(host, asked_by.as_ref(), Some(&origin), catalog, call.role, call.task, call.context)
+    let asked = talk_request::of_recipe(asked_by.as_ref());
+    let handed = hand_off_as(host, asked_by.as_ref(), Some(&origin), asked, catalog, call.role, call.task, call.context)
         .map_err(AgentRefusal::Fail)?;
     if !carded {
         let mode = crate::mind_mode::current();
@@ -1004,7 +1015,8 @@ pub fn release_for_recipe(host: &Host, recipe_id: &str, agent: &AgentId, why: &s
 
 /// The Agents screen's New agent → from the catalog: the person hands `task` to `role`.
 pub fn hand_off_from_screen(role: &str, task: &str) -> Result<AgentId, String> {
-    hand_off(host()?, &Caller::NoAgent, &Catalog::load(), role, task, "").map(|handed| handed.agent)
+    let pressed = yantrik_talk::Origin::Pressed;
+    hand_off_as(host()?, None, None, pressed, &Catalog::load(), role, task, "").map(|handed| handed.agent)
 }
 
 /// A role's budget in minutes, held: when it runs out the agent is stopped — its conversation let
@@ -1246,6 +1258,19 @@ mod tests {
 
     // ── Handing work to a role ──
 
+    /// The calls made while this is held come from the agent with `token`, as the shell's dispatch has them.
+    fn called_with(host: &Host, token: &str) -> impl Drop {
+        use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
+        struct Call(control::AgentTokenScope, control::CallerScope, std::sync::MutexGuard<'static, ()>);
+        impl Drop for Call {
+            fn drop(&mut self) {}
+        }
+        let alone = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        install_resolver(std::sync::Arc::new(yantrik_agent_terminal::HostTokens::new(host.clone())));
+        let me = control::Caller { pid: std::process::id() as i32, uid: crate::control_approvals::own_uid(), gid: 0, the_mind: false };
+        Call(control::AgentTokenScope::enter(Some(token.to_string())), control::CallerScope::enter(Some(me)), alone)
+    }
+
     fn attach(host: &Host, id: &str, conversations: bool) -> String {
         let attach = json!({ "id": id, "name": id, "conversations": conversations });
         host.handle_from(protocol::ATTACH, &attach, Some(std::process::id()), None).unwrap()["session"]
@@ -1291,7 +1316,7 @@ mod tests {
         let host = Host::new(vec![]);
         let _pi = attach(&host, "pi-remote", true);
         let agent = agents::model::AgentId::new("pi-remote", agents::model::AgentId::MAIN);
-        let _answer = host.send_to(&agent, yantrik_harness::Turn::new("hello")).unwrap();
+        let _answer = host.send_to(&agent, yantrik_harness::Turn::typed("hello")).unwrap();
         let token = host.with_agent_token(&agent, |t| t.to_string()).unwrap();
         assert!(reaches::lookup(&token).is_none(), "at the desk, no role, not held");
 
@@ -1310,7 +1335,7 @@ mod tests {
             granted: false,
             asks_above: None,
         };
-        authority.held_by(&yantrik_ipc_transport::reach::Held { tokened: true, agent: Some(held.agent.clone()), reach: Some(held.clone()) });
+        authority.held_by(&yantrik_ipc_transport::reach::Held { origin: Some(yantrik_talk::Origin::Pressed), tokened: true, agent: Some(held.agent.clone()), reach: Some(held.clone()) });
         assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "list", "safe", "List").is_ok());
         assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "move", "standard", "Move a file").unwrap_err().starts_with("GRANT:"), "in bypass, a phone's act asks");
         authority.mode = yantrik_ipc_transport::gate::Mode::named("bypass_all"); assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "move", "standard", "Move a file").is_ok(), "full bypass asks nothing, a phone's act included");
@@ -1418,6 +1443,7 @@ mod tests {
         let parent = AgentId(started["agent"].as_str().unwrap().to_string());
         let parent_token = handed_out(&host, &session)[parent.conversation()]["agent_token"].as_str().unwrap().to_string();
         let as_parent = Caller::Agent(parent.clone());
+        let call = called_with(&host, &parent_token);
 
         let kids: Vec<Handed> = ["researcher", "writer", "scribe"]
             .iter()
@@ -1439,6 +1465,7 @@ mod tests {
         let stopped = stop_agent(&host, &Caller::NoAgent, &parent).unwrap();
         assert_eq!(stopped["children_stopped"].as_array().map(Vec::len), Some(3), "{stopped}");
 
+        drop(call);
         // A Reviewer (safe) the person started: it may hand work to the Red team (safe), not to the
         // Coder (sensitive), and it may not start a plain agent.
         let reviewer = hand_off(&host, &Caller::NoAgent, &shipped(), "reviewer", "review it", "").unwrap();
@@ -1447,6 +1474,8 @@ mod tests {
         assert!(err.contains("is the Reviewer, at most `safe`, and cannot hand work to the Coder"), "{err}");
         let err = new_agent(&host, &as_reviewer, "pi", "do anything").unwrap_err();
         assert!(err.contains("works within a reach"), "{err}");
+        let token = handed_out(&host, &session)[reviewer.agent.conversation()]["agent_token"].as_str().unwrap().to_string();
+        let _call = called_with(&host, &token);
         let red = hand_off(&host, &as_reviewer, &shipped(), "red-team", "attack it", "").unwrap();
         assert_eq!(red.role.id, "red-team");
         stop_agent(&host, &Caller::NoAgent, &reviewer.agent).unwrap();
@@ -1621,7 +1650,7 @@ mod tests {
         // The parent: an agent of its own, holding a token, with a note waiting for its next turn
         // — the kind of thing a child must not be handed.
         let parent = host.start_agent("glue").unwrap();
-        let _answer = host.send_to(&parent, yantrik_harness::Turn::new("plan the release")).unwrap();
+        let _answer = host.send_to(&parent, yantrik_harness::Turn::typed("plan the release")).unwrap();
         let handed = poll();
         let parent_token = handed["agent_token"].as_str().unwrap().to_string();
         finish(&handed);
@@ -1629,6 +1658,7 @@ mod tests {
         agents::store().upsert_agent(AgentMeta::new(parent.clone(), "Glue"));
 
         let caller = Caller::Agent(parent.clone());
+        let _call = called_with(&host, &parent_token);
         let started = new_agent(&host, &caller, "glue", "write the changelog").unwrap();
         let child = AgentId(started["agent"].as_str().unwrap().to_string());
         assert_eq!(started["parent"], json!(parent.0), "{started}");

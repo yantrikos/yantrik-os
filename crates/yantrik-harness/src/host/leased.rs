@@ -161,7 +161,7 @@ impl Host {
         retry: Option<(LeaseId, i64)>,
     ) -> Result<Right, String> {
         let secret = params["claim"]["proof"].as_str().ok_or(STALE)?;
-        let owner = binding(&target.session, secret, &target.token, peer)?;
+        let owner = binding(&target.session, secret, target.given(), peer)?;
         let now = (self.boot_clock)();
         let claim = match retry {
             Some((id, until)) => store.claim_pressed(id, &owner, now, until).map_err(|_| ()),

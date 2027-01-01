@@ -36,7 +36,8 @@ pub fn wire_ask(ui: &App) {
         ui.set_lens_open(true);
         ui.invoke_open_lens();
         ui.set_lens_chat_mode(true);
-        ui.invoke_send_message(words);
+        // What was typed in the launcher, and nothing else: the person's own submission, as in the composer.
+        crate::turn_source::typed_in_a_field(|| ui.invoke_send_message(words));
     });
 }
 

@@ -19,7 +19,7 @@ Eight methods on the `harness` socket, all spoken by the harness:
 
 ```text
 harness.attach   {id, name, detail?, tools?, memory?, conversations?, gateway?}  → {session, as, features?, initiative?, gateway_token?}
-harness.poll     {session, feedback_ack?}  → {turn_id, text, context, conversation, agent_token, origin?, options?} | {}
+harness.poll     {session, feedback_ack?}  → {turn_id, text, context, conversation, agent_token, rekeyed?, origin?, options?} | {}
                                           … either may also carry cancelled: [turn_id], ended: [conversation],
                                             answers: [{turn_id, request_id, answer}], initiative,
                                             notice_feedback: [{seq, notice_id, kind, seen_at, opened_at, at}]
@@ -150,6 +150,11 @@ The desktop's **Agents** view (`design/agents-workspace-2026-09-23.md`) shows on
 agent, and an agent is **one conversation with one mind**: `<harness>:<conversation>`, like
 `pi:c-7f3a91`.
 
+**No shell of its own (`no_shell_of_its_own: true`).** What the desktop heard with no key pressed, and what comes from
+the person's phone, goes only to a mind that runs under the mind account (by the kernel's word) and says here that it
+acts with the desktop's tools alone: no shell, no program runner and no file tool of its own. Yantrik Mind does. Left
+out, it means that the mind has one. Such a turn is refused for any other mind, and for one with a gateway token.
+
 **The gateway token (`gateway: true`).** A harness whose tools bridge is started by the harness's own
 runtime, not by the harness (Hermes starts its MCP servers itself, handing them nothing but an
 environment), has no way to give that bridge a conversation's `agent_token`, and a mind running as
@@ -177,7 +182,11 @@ once. `/stop` alone does not wait, because it is how a person interrupts the tur
 running. (Turns used to be handed out newest first; they are not any more.)
 
 **Agent tokens.** Every turn carries `agent_token`: 128 random bits as hex, minted when the agent
-was created and the same for every turn of that conversation. Pass it to the tools you start for
+was created and the same for every turn of that conversation that is asked in the same way. A turn
+asked in another way than the one before (spoken with no key held after typed, say) carries a new
+token and `"rekeyed": true`: give it to the tools you start from here on, and let what runs under
+the old one finish there. The desktop judges each act by the token it came with, or by a
+stricter request that came since, so an old token is never a looser one to keep. Pass the token to the tools you start for
 that conversation as `YANTRIK_AGENT_TOKEN` — the `yos-mcp` bridge a conversation uses — and to
 nothing else: not the model, not a log. The shell resolves a token back to its agent, and checks
 the caller descends from the process that attached (the kernel's `SO_PEERCRED` at `attach`), so an
@@ -575,6 +584,7 @@ well: every panel that draws no cards, and every reader of the transcript, still
 
 ```python
 turn.conversation, turn.agent_token            # which agent this turn is for
+turn.rekeyed                                   # the token is new for the same conversation
 turn.notes, turn.notes_before(turn.text)        # what the desktop has to tell it since its last turn
 turn.tool_start(call, name, target="", args={}) # also writes the trail line (trail=False not to)
 turn.tool_output(call, delta, stream="stdout")  # cut into pieces under 64 KiB for you
@@ -593,7 +603,8 @@ Harness("pi", "Pi", PerConversation(lambda conversation, token: PiMind(config, t
 
 `PerConversation` announces `conversations`, makes a handler when a conversation's first turn
 arrives, closes it (`close()`) when the desktop ends that conversation or a turn arrives under a
-new token, and keeps `concurrent = False` per conversation: a second message to the same
+new token, and keeps the record of the chat for the one made after it. When the turn is `rekeyed`, a
+handler with `take_token(token)` is given the new token instead and keeps its history. It also keeps `concurrent = False` per conversation: a second message to the same
 conversation still gets "still working on the previous request", while different conversations
 run at once. `/stop` and `/new` act on their own conversation only. Against a desktop too old for
 `harness.event`, the events are skipped after one log line and the trail lines carry on.

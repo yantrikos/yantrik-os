@@ -174,7 +174,7 @@ fn a_spoken_message_that_waited_in_the_queue_is_answered_aloud_when_its_turn_com
     let hold = between(queue, "pub fn hold_at(", "if crate::say_lane::sending_bare()");
     assert!(hold.contains("turn_source::source() == crate::turn_source::Source::Spoken"));
     let chat = include_str!("wire/chat.rs");
-    let due = between(chat, "if let Some((text, typed, bare, spoken)) = super::lens_queue::due(&ui)", "super::lens_queue::pending()");
+    let due = between(chat, "if let Some(super::lens_queue::Queued { text, typed, bare, spoken, asked, .. }) = super::lens_queue::due(&ui)", "super::lens_queue::pending()");
     assert!(due.contains("crate::turn_source::spoken(send)"), "sent on a spoken turn: {due}");
 }
 

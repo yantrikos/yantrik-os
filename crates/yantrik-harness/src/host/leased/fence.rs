@@ -145,7 +145,7 @@ impl Host {
                     {
                         if let Ok(Some(until)) = store.retry_window(id, now) {
                             let agent = AgentId::new(&name, &flight.conversation);
-                            let tx = flight.tx.take().unwrap();
+                            let (tx, asked) = (flight.tx.take().unwrap(), flight.asked);
                             state.pending.insert(
                                 run,
                                 durable::Pending::wait_for_press(
@@ -155,6 +155,7 @@ impl Host {
                                     h.session.clone(),
                                     until,
                                     now.elapsed_ms,
+                                    asked,
                                 ),
                             );
                             self.retire_turn(state, run, reason);
@@ -216,13 +217,13 @@ impl Host {
         if local && !acted {
             if let Ok(Some(until)) = store.retry_window(id, now) {
                 let agent = AgentId::new(&name, &flight.conversation);
-                let tx = flight.tx.take().unwrap();
+                let (tx, asked) = (flight.tx.take().unwrap(), flight.asked);
                 // The call that was cut is still being answered to the harness (its error is still to be
                 // written): ending the flight must not stop it. Its helpers are not spared.
                 flight.models.forget_call(&handle);
                 state.pending.insert(
                     run,
-                    durable::Pending::wait_for_press(agent, tx, id, session, until, now.elapsed_ms).cut(),
+                    durable::Pending::wait_for_press(agent, tx, id, session, until, now.elapsed_ms, asked).cut(),
                 );
                 remember_cut(&mut state, &name, prompt);
                 self.retire_turn(&mut state, run, "The answer was cut off.");
@@ -276,10 +277,11 @@ impl Host {
                 h.wake.notify();
                 f.settle(Some(reason.into()));
                 if f.right.is_some() {
-                    // Retire the agent credential along with this generation.
+                    // Withdraw the agent credential along with this generation, and the earlier
+                    // ones: none of them names anybody from here on.
                     if let Some(agent) = h.agents.get_mut(&f.conversation) {
                         agent.memory = None;
-                        agent.token = mint_token().unwrap_or_default();
+                        agent.keys = Keys::fresh(mint_token().unwrap_or_default());
                     }
                     if let Some(i) = &self.inputs {
                         i.fenced(&AgentId::new(name, &f.conversation))

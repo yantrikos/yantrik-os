@@ -4,7 +4,7 @@ fn visible(h: &Host, lens: bool) -> (AgentId, String) {
     attach(h);
     let agent = h.ensure_main("durable-test").unwrap();
     let meta = AgentMeta::new(agent.clone(), "Test Mind");
-    let (_, key) = send_visible(h, &meta, Turn::new("adapter handover"), None, None, "visible request", lens).unwrap();
+    let (_, key) = send_visible(h, &meta, Turn::typed("adapter handover"), None, None, "visible request", lens).unwrap();
     (agent, key.unwrap())
 }
 
@@ -194,6 +194,6 @@ fn failed_poll_reopens_back_off_but_a_send_can_retry_immediately() {
     assert!(try_poll().is_err());
     assert!(h.run_store().is_none());
     let main = h.ensure_main("durable-test").unwrap();
-    let _answer = h.send_to(&main, Turn::new("new")).unwrap();
+    let _answer = h.send_to(&main, Turn::typed("new")).unwrap();
     assert_eq!(try_poll().unwrap()["text"], "new");
 }

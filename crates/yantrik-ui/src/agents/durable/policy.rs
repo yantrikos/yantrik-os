@@ -46,10 +46,12 @@ impl Binding {
         if t.uid != Some(self.uid) {
             return false;
         }
+        // A message can wait past a change of the agent's token: the one it was saved under still names the agent.
+        let named = t.earlier.iter().chain([&t.token]).any(|token| self.token_hash == token_digest(token));
         if self.session_hash == token_digest(&t.session) {
-            return self.token_hash == token_digest(&t.token);
+            return named;
         }
-        self.token_hash == token_digest(&t.token)
+        named
             || self.process.as_ref().is_some_and(|p| t.pid.and_then(process).as_ref() == Some(p))
             || self.service.as_ref().is_some_and(|s| t.pid.and_then(service).as_ref() == Some(s))
     }

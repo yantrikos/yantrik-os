@@ -217,7 +217,7 @@ mod tests {
         let started = Instant::now();
         let poll = thread::spawn(move || h.handle(protocol::POLL, &waiting(&s)).unwrap());
         held_for(&host, 1);
-        let _answer = host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::new("hello")).unwrap();
+        let _answer = host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::typed("hello")).unwrap();
         let reply = poll.join().unwrap();
         assert_eq!(reply["text"], "hello");
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -245,7 +245,7 @@ mod tests {
         let poll = thread::spawn(move || h.handle(protocol::POLL, &waiting(&s)).unwrap());
         held_for(&host, 1);
         // A turn in flight, then stopped: the harness is told, and not after 30 seconds.
-        let _answer = host.send_to(&agent, Turn::new("x")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("x")).unwrap();
         let first = poll.join().unwrap();
         assert!(first["turn_id"].is_u64());
         let h = host.clone();
@@ -322,7 +322,7 @@ mod tests {
     fn a_turn_already_waiting_is_not_slept_on() {
         let host = host(Duration::from_secs(30));
         let session = attach(&host, "pi");
-        let _answer = host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::new("x")).unwrap();
+        let _answer = host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::typed("x")).unwrap();
         let started = Instant::now();
         let reply = host.handle(protocol::POLL, &waiting(&session)).unwrap();
         assert_eq!(reply["text"], "x");
@@ -379,7 +379,7 @@ mod tests {
         let seam = slot.clone();
         let host = hooked(host(Duration::from_secs(30)), move || {
             let host = seam.lock().unwrap().clone().expect("host set");
-            host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::new("late")).unwrap();
+            host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::typed("late")).unwrap();
         });
         *slot.lock().unwrap() = Some(host.clone());
         let session = attach(&host, "pi");

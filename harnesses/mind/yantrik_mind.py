@@ -25,6 +25,7 @@ import os
 import pwd
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -294,6 +295,7 @@ class MindFront(PlainLoop):
         self._system_text = system_text()
         # An act may carry the sentence that ends the turn (#2066); `YANTRIK_MIND_CLOSING=0` for measuring without it.
         self.closes = closing.enabled()
+        self._answering, self._count = 0, threading.Lock()
         # This turn's first request is given the record of the chat (`chat_again`), or told that it is left out.
         self._with_record = False
         self._left_out = False
@@ -379,7 +381,23 @@ class MindFront(PlainLoop):
         if fresh is not None:
             fresh()
 
+    def take_token(self, token: str) -> None:
+        """This chat goes on under a new token: its history stays, its tools are another bridge's. Not
+        while a turn still runs in it (one the desktop gave up on): its calls would go out under the new one."""
+        if self._answering:
+            raise RuntimeError("a turn is still running")
+        self.tools.take_token(token)
+
     def answer(self, turn: Turn) -> None:
+        with self._count:
+            self._answering += 1
+        try:
+            self._turn(turn)
+        finally:
+            with self._count:
+                self._answering -= 1
+
+    def _turn(self, turn: Turn) -> None:
         # Raises ProviderError, with a sentence the person can act on, when there is no model.
         self.config.reload()
         begin = getattr(self.tools, "begin_turn", None)
@@ -421,18 +439,20 @@ def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional
             limit: int = MAX_CONVERSATIONS, door: Optional[Any] = None) -> PerConversation:
     """The Mind as the desktop runs it: a history and a bridge per conversation.
 
-    One bridge each, because the bridge is where the agent's token goes. `make_tools(token)`
-    builds it; the default is `yos-mcp` with the engine's memory beside it. `door(credential,
+    One bridge each, because the bridge is where the agent's token goes. When the token changes the
+    history stays and the bridge is replaced (`MindFront.take_token`). `make_tools(token)` builds it; the default is `yos-mcp` with the engine's memory beside it. `door(credential,
     token)` builds a turn's memory connection, for the tests."""
 
     def make_door(credential: str, token: str) -> mind_memory.MemoryDoor:
         return mind_memory.MemoryDoor(credential, mind_memory.desktop_mark(token), log=log, voice=mind_memory.desktop_voice(token))
 
+    def bridge(token: str) -> McpTools:
+        return McpTools("Yantrik Mind", VERSION, env=bridge_env(token))
+
     def tools_for(token: str) -> Any:
         if make_tools is not None:
             return make_tools(token)
-        desktop = McpTools("Yantrik Mind", VERSION, env=bridge_env(token))
-        return mind_memory.MindTools(desktop, door or make_door)
+        return mind_memory.MindTools(bridge(token), door or make_door, make_desktop=bridge)
 
     def make(conversation: str, token: str) -> MindFront:
         own = FrontConfig(config.settings_path, config.hosts)
@@ -477,7 +497,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     config = FrontConfig()
     mind = handler(config, log=journal(lambda: config.secrets))
     harness = Harness(id="mind", name="Yantrik Mind", handler=mind,
-                      detail=DETAIL, tools=True, memory=True, marks_recall=True, handover_context=True, needs_model=config.has_none)
+                      detail=DETAIL, tools=True, memory=True, marks_recall=True, handover_context=True, needs_model=config.has_none,
+                      no_shell_of_its_own=True)
     print("Yantrik Mind front: attaching as mind", file=sys.stderr)
     try:
         harness.run()

@@ -52,6 +52,8 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+/// How the request behind a token was asked.
+pub use yantrik_talk::Origin;
 
 use crate::gate::{grade, settings_path, LADDER};
 
@@ -150,6 +152,17 @@ type AgentReader = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 static AGENT: OnceLock<Box<AgentReader>> = OnceLock::new();
 
+type OriginReader = dyn Fn(&str) -> Option<Origin> + Send + Sync;
+
+static ORIGIN: OnceLock<Box<OriginReader>> = OnceLock::new();
+
+/// Install how this process tells where the request behind a token came from: the token of the
+/// call itself, never the turn its agent has open. The shell calls it once, with the lookup that
+/// answers the other processes. A second call changes nothing.
+pub fn read_origin_with(read: impl Fn(&str) -> Option<Origin> + Send + Sync + 'static) {
+    let _ = ORIGIN.set(Box::new(read));
+}
+
 /// Install how this process names the live agent a token belongs to (`<mind>:<conversation>`),
 /// role or no role. The shell calls it once, with its harness host; every other process asks the
 /// shell. A second call changes nothing.
@@ -220,7 +233,7 @@ pub fn reach_of(token: &str) -> Result<Option<Reach>, String> {
     if let Some(read) = READER.get() {
         return Ok(read(token));
     }
-    ask_the_shell(token).map(|(_, reach)| reach)
+    ask_the_shell(token).map(|held| held.reach)
 }
 
 /// What the door knows about a call's token: whether it presented one, the verified agent the
@@ -231,6 +244,8 @@ pub fn reach_of(token: &str) -> Result<Option<Reach>, String> {
 /// role's reach would read a desk agent as "no agent" and let a rule keyed `""` cover it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
+    /// How the request behind this token was asked. `None` for no token, or one that names nobody.
+    pub origin: Option<Origin>,
     /// The call carried an agent token.
     pub tokened: bool,
     /// The agent the shell says the token belongs to, `None` for a token it does not know.
@@ -253,9 +268,11 @@ pub fn held_of(token: Option<&str>) -> Result<Held, String> {
     if let Some(read) = READER.get() {
         let reach = read(token);
         let agent = AGENT.get().and_then(|agent| agent(token)).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
-        return Ok(Held { tokened: true, agent, reach });
+        // An agent whose request nobody witnessed is held as a heard one.
+        let origin = agent.as_ref().map(|_| ORIGIN.get().and_then(|read| read(token)).unwrap_or_default());
+        return Ok(Held { tokened: true, agent, reach, origin });
     }
-    ask_the_shell(token).map(|(agent, reach)| Held { tokened: true, agent, reach })
+    ask_the_shell(token)
 }
 
 /// The agent `token` belongs to, as a record spells it (`agent <mind>:<conversation>`); `None` for a token the shell does not know
@@ -268,25 +285,37 @@ pub fn identity_of(token: &str) -> Option<String> {
 /// `reach_of` over the shell's socket, asked by the token's digest; the token itself is never
 /// sent to anything but the process it was issued by.
 #[cfg(unix)]
-fn ask_the_shell(token: &str) -> Result<(Option<String>, Option<Reach>), String> {
+fn ask_the_shell(token: &str) -> Result<Held, String> {
     let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(REACH_ROUNDTRIP)
         .call("app.act", serde_json::json!({ "action": "reach_of", "args": { "token_sha256": token_digest(token) } }))
         .map_err(|e| format!("the shell did not say what this agent token may reach ({})", e.message))?;
-    let reach = reach_in_reply(&reply)?;
-    let agent = agent_in_reply(&reply).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
-    Ok((agent, reach))
+    held_in_reply(&reply)
 }
 
 #[cfg(not(unix))]
-fn ask_the_shell(_token: &str) -> Result<(Option<String>, Option<Reach>), String> {
+fn ask_the_shell(_token: &str) -> Result<Held, String> {
     Err("there is no shell socket to ask on this platform".into())
+}
+
+/// All of the shell's answer to `reach_of` about one token.
+pub fn held_in_reply(reply: &Value) -> Result<Held, String> {
+    let reach = reach_in_reply(reply)?;
+    let agent = agent_in_reply(reply).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
+    let origin = agent.as_ref().map(|_| origin_in_reply(reply));
+    Ok(Held { tokened: true, agent, reach, origin })
 }
 
 /// The verified agent in the shell's answer to `reach_of`: `{"result": {"agent": "<id>" | null}}`.
 /// Absent, null or not a non-empty string is "no verified agent", which only ever tightens.
 pub fn agent_in_reply(reply: &Value) -> Option<String> {
     reply.get("result")?.get("agent")?.as_str().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string)
+}
+
+/// How the request was asked, in the shell's answer to `reach_of`: `{"result": {"origin": "pressed"}}`.
+/// Absent or a word this process does not know is the default, which asks for a press.
+pub fn origin_in_reply(reply: &Value) -> Origin {
+    reply["result"]["origin"].as_str().and_then(Origin::parse).unwrap_or_default()
 }
 
 /// The reach in the shell's answer to `reach_of`: `{"result": {"reach": <Reach> | null}}`. An
@@ -639,6 +668,21 @@ mod tests {
     #[test]
     fn no_token_is_the_persons_call_and_meets_no_reach() {
         assert!(permits(None, "system-monitor", "kill_process", "dangerous", &json!({})).is_ok());
+    }
+
+    /// A door that is not told how a request was asked, or told in a word it does not know, asks for a press.
+    #[test]
+    fn a_doors_word_on_how_it_was_asked_is_the_shells_or_the_strict_one() {
+        let held = |origin: Value| held_in_reply(&json!({ "result": { "reach": null, "agent": "pi:main", "origin": origin } })).unwrap();
+        assert_eq!(held(json!("pressed")).origin, Some(Origin::Pressed));
+        assert_eq!(held(json!("phone")).origin, Some(Origin::Phone));
+        for unknown in [json!(null), json!("whispered"), json!(true)] {
+            assert_eq!(held(unknown).origin, Some(Origin::Heard));
+        }
+        let older = held_in_reply(&json!({ "result": { "reach": null, "agent": "pi:main", "heard": false } })).unwrap();
+        assert_eq!(older.origin, Some(Origin::Heard), "a shell that says it the old way is not believed to have said pressed");
+        let nobody = held_in_reply(&json!({ "result": { "reach": null, "agent": null, "origin": null } })).unwrap();
+        assert_eq!((nobody.agent, nobody.origin), (None, None));
     }
 
     /// #189: a door takes the shell's word for a token's reach, and never "no reach" from an

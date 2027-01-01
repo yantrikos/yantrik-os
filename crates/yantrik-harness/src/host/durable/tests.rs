@@ -130,7 +130,7 @@ fn crash_after_commit_before_enqueue_recovers_one_child_after_verified_rebind() 
         let h = disk.open(&owner);
         let session = attach(&h);
         let parent = h.ensure_main("pi").unwrap();
-        let _rx = h.send_to(&parent, Turn::new("parent")).unwrap();
+        let _rx = h.send_to(&parent, Turn::typed("parent")).unwrap();
         let parent_id = poll(&h, &session).unwrap()["turn_id"].as_u64().unwrap();
         let store = h.run_store().unwrap();
         let task = store.turn(parent_id).unwrap().unwrap().task_id;
@@ -138,7 +138,7 @@ fn crash_after_commit_before_enqueue_recovers_one_child_after_verified_rebind() 
         let mut sub = request("child", &child);
         sub.task = TaskLink::Existing(task);
         sub.parent = Some(ParentLink { run_id: parent_id });
-        owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("private input").with_context("context"));
+        owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::typed("private input").with_context("context"));
         // End the process at the commit boundary. No host queue entry or wake.
         let accepted = store.accept("pi", child.conversation(), &sub, owner.as_ref()).unwrap();
         let run_store::Admission::New { run_id, .. } = accepted else { panic!() };
@@ -175,7 +175,7 @@ fn failed_write_has_no_claimable_work_or_count() {
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     disk.sql("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'write failed'); END");
-    assert_eq!(h.send_to(&agent, Turn::new("private")).unwrap_err(), NOT_SAVED);
+    assert_eq!(h.send_to(&agent, Turn::typed("private")).unwrap_err(), NOT_SAVED);
     assert!(h.run_store().unwrap().accepted(1, 0).unwrap().is_empty());
     assert_eq!(h.agents()[0].turns, 0);
     assert_eq!(h.live_turn(&agent), None);
@@ -192,7 +192,7 @@ fn missing_or_unreadable_required_store_never_falls_back() {
         let h = Host::new(vec![]).with_required_runs(store, owner.clone());
         let session = attach(&h);
         let agent = h.ensure_main("pi").unwrap();
-        assert_eq!(h.send_to(&agent, Turn::new("input")).unwrap_err(), NOT_SAVED);
+        assert_eq!(h.send_to(&agent, Turn::typed("input")).unwrap_err(), NOT_SAVED);
         assert_eq!(poll(&h, &session).unwrap_err(), NOT_SAVED);
         assert!(owner.saved.lock().unwrap().is_empty());
     }
@@ -204,7 +204,7 @@ fn failed_claim_leaves_the_queue_and_notes_for_a_later_poll() {
     let h = disk.open(&Arc::new(Owner::default()));
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
-    let _rx = h.send_to(&agent, Turn::new("hi")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("hi")).unwrap();
     let id = h.live_turn(&agent).unwrap();
     assert!(h.note_for(&agent, "later".into()));
     disk.sql("CREATE TRIGGER fail BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT,'no space'); END");
@@ -226,7 +226,7 @@ fn replay_and_two_pollers_produce_only_one_assignment() {
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     let sub = request("once", &agent);
-    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("once"));
+    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::typed("once"));
     let submit = || h.accept_turn(&agent, |_, _| Ok(sub.clone())).unwrap();
     let Admission::New { run_id, answer: _answer, .. } = submit() else { panic!() };
     assert!(matches!(submit(), Admission::Existing {run_id: r, ..} if r == run_id));
@@ -249,11 +249,11 @@ fn queued_stop_is_atomic_and_cannot_be_revived_by_restart() {
     let h = disk.open(&owner);
     attach(&h);
     let agent = h.ensure_main("pi").unwrap();
-    let first = h.send_to(&agent, Turn::new("one")).unwrap();
+    let first = h.send_to(&agent, Turn::typed("one")).unwrap();
     let a = h.live_turn(&agent).unwrap();
-    let second = h.send_to(&agent, Turn::new("two")).unwrap();
+    let second = h.send_to(&agent, Turn::typed("two")).unwrap();
     let b = h.live_turn(&agent).unwrap();
-    let _third = h.send_to(&agent, Turn::new("three")).unwrap();
+    let _third = h.send_to(&agent, Turn::typed("three")).unwrap();
     let c = h.live_turn(&agent).unwrap();
     disk.sql(&format!(
         "CREATE TRIGGER fail BEFORE UPDATE ON runs WHEN OLD.run_id={b} BEGIN SELECT RAISE(ABORT,'fail'); END"
@@ -284,7 +284,7 @@ fn stop_while_resolving_wins_before_the_claim() {
     let h = disk.open(&owner);
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
-    let _rx = h.send_to(&agent, Turn::new("one")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("one")).unwrap();
     let run = h.live_turn(&agent).unwrap();
     let other = h.clone();
     *owner.during_read.lock().unwrap() = Some(Box::new(move || assert!(other.cancel_run(run))));
@@ -319,12 +319,12 @@ fn recovered_fifo_crosses_pages_and_new_work_joins_the_tail() {
     attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     for i in 0..65 {
-        let _rx = h.send_to(&agent, Turn::new(i.to_string())).unwrap();
+        let _rx = h.send_to(&agent, Turn::typed(i.to_string())).unwrap();
     }
     drop(h);
     let h = disk.open(&owner);
     let session = attach(&h);
-    let _rx = h.send_to(&agent, Turn::new("65")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("65")).unwrap();
     for i in 0..66 {
         let job = poll(&h, &session).unwrap();
         assert_eq!(job["text"], i.to_string());
@@ -356,7 +356,7 @@ fn attach_cannot_resume_a_turn_that_never_started() {
     let h = disk.open(&Arc::new(Owner::default()));
     attach(&h);
     let agent = h.ensure_main("pi").unwrap();
-    let _rx = h.send_to(&agent, Turn::new("one")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("one")).unwrap();
     let id = h.live_turn(&agent).unwrap();
     for expected in [RunState::Accepted, RunState::Cancelled] {
         if expected == RunState::Cancelled {
@@ -379,11 +379,11 @@ fn a_busy_conversation_allows_a_stop_command_and_other_agents_to_pass() {
     let session = attach(&h);
     let a = h.ensure_main("pi").unwrap();
     let b = h.start_agent("pi").unwrap();
-    let _first = h.send_to(&a, Turn::new("first")).unwrap();
+    let _first = h.send_to(&a, Turn::typed("first")).unwrap();
     assert_eq!(poll(&h, &session).unwrap()["text"], "first");
-    let _later = h.send_to(&a, Turn::new("later")).unwrap();
-    let _other = h.send_to(&b, Turn::new("other")).unwrap();
-    let _stop = h.send_to(&a, Turn::new("/stop")).unwrap();
+    let _later = h.send_to(&a, Turn::typed("later")).unwrap();
+    let _other = h.send_to(&b, Turn::typed("other")).unwrap();
+    let _stop = h.send_to(&a, Turn::typed("/stop")).unwrap();
     assert_eq!(poll(&h, &session).unwrap()["text"], "other");
     assert_eq!(poll(&h, &session).unwrap()["text"], "/stop");
     assert!(poll(&h, &session).unwrap()["turn_id"].is_null());
@@ -396,7 +396,7 @@ fn no_claim_on_pause_or_session_replacement_during_resolution() {
     let h = disk.open(&owner);
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
-    let _rx = h.send_to(&agent, Turn::new("one")).unwrap();
+    let _rx = h.send_to(&agent, Turn::typed("one")).unwrap();
     let run = h.live_turn(&agent).unwrap();
     h.pause(Some("paused".into()));
     assert!(poll(&h, &session).unwrap()["turn_id"].is_null());
@@ -417,8 +417,8 @@ fn check_bad_head(sql: &'static str, restart: bool, during_claim: bool) {
     let mut session = attach(&h);
     let a = h.ensure_main("pi").unwrap();
     let b = h.start_agent("pi").unwrap();
-    let listener = h.send_to(&a, Turn::new("first")).unwrap();
-    let _other = h.send_to(&b, Turn::new("second")).unwrap();
+    let listener = h.send_to(&a, Turn::typed("first")).unwrap();
+    let _other = h.send_to(&b, Turn::typed("second")).unwrap();
     if during_claim {
         let path = disk.0.clone();
         *owner.during_read.lock().unwrap() = Some(Box::new(move || {
@@ -491,7 +491,7 @@ fn a_failed_claim_reuses_the_same_proposed_role_binding() {
     let h = disk.open(&owner);
     attach(&h);
     let agent = h.start_agent("pi").unwrap();
-    let _answer = h.send_to(&agent, Turn::new("saved")).unwrap();
+    let _answer = h.send_to(&agent, Turn::typed("saved")).unwrap();
     drop(h);
     let h = disk.open(&owner);
     let session = attach(&h);
@@ -514,7 +514,7 @@ fn a_confirmed_fresh_send_keeps_the_original_listener() {
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     run_store::FAIL_AFTER_ACCEPT.set(true);
-    let _answer = h.send_to(&agent, Turn::new("saved")).unwrap();
+    let _answer = h.send_to(&agent, Turn::typed("saved")).unwrap();
     assert_eq!(poll(&h, &session).unwrap()["turn_id"], 1);
     assert!(h.take_resumed().is_empty());
     complete(&h, &session, 1);
@@ -530,7 +530,7 @@ fn confirmed_save_after_lost_commit_reply_is_delivered_once() {
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     let sub = request("lost", &agent);
-    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("saved"));
+    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::typed("saved"));
     let submit = || h.accept_turn(&agent, |_, _| Ok(sub.clone())).unwrap();
     run_store::FAIL_AFTER_ACCEPT.set(true);
     assert!(matches!(submit(), Admission::Existing { task_id: 1, run_id: 1 }));
@@ -554,7 +554,7 @@ fn replay_of_an_accepted_turn_missing_from_memory_repairs_the_queue() {
     let session = attach(&h);
     let agent = h.ensure_main("pi").unwrap();
     let sub = request("replay", &agent);
-    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::new("saved"));
+    owner.saved.lock().unwrap().insert(sub.input_ref.clone(), Turn::typed("saved"));
     h.run_store().unwrap().accept("pi", agent.conversation(), &sub, owner.as_ref()).unwrap();
     let admission = h.accept_turn(&agent, |_, _| Ok(sub)).unwrap();
     assert!(matches!(admission, Admission::Existing { task_id: 1, run_id: 1 }));
@@ -568,8 +568,8 @@ fn a_failed_event_write_keeps_the_queue_and_listener_until_commit() {
     let h = disk.open(&Arc::new(Owner::default()));
     let session = attach(&h);
     let a = h.ensure_main("pi").unwrap();
-    let listener = h.send_to(&a, Turn::new("bad")).unwrap();
-    let _next = h.send_to(&a, Turn::new("good")).unwrap();
+    let listener = h.send_to(&a, Turn::typed("bad")).unwrap();
+    let _next = h.send_to(&a, Turn::typed("good")).unwrap();
     disk.sql(BAD_REACH);
     disk.sql("CREATE TRIGGER fail BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'no space'); END");
     assert!(poll(&h, &session).is_err());
@@ -590,8 +590,8 @@ fn losing_to_a_concurrent_claim_never_fails_the_winner() {
     let session = attach(&h);
     let a = h.ensure_main("pi").unwrap();
     let b = h.start_agent("pi").unwrap();
-    let _one = h.send_to(&a, Turn::new("one")).unwrap();
-    let _two = h.send_to(&b, Turn::new("two")).unwrap();
+    let _one = h.send_to(&a, Turn::typed("one")).unwrap();
+    let _two = h.send_to(&b, Turn::typed("two")).unwrap();
     let other = RunStore::open(&disk.0).unwrap();
     *owner.during_read.lock().unwrap() = Some(Box::new(move || {
         other.claim_first(1, "other", "first").unwrap();

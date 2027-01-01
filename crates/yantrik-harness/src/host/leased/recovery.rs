@@ -64,6 +64,9 @@ impl Host {
                 pid: peer.pid,
                 uid: peer.uid,
                 token: r.agent_token.clone(),
+                earlier: Vec::new(),
+                keys: None,
+                fresh: None,
                 session: session.into(),
                 restoring: true,
             };
@@ -83,6 +86,7 @@ impl Host {
         r: &Resume,
         proof: Survivor,
         kept: &mut HashMap<u64, Flight>,
+        keys: Keys,
     ) -> Result<Value, String> {
         let run = proof.id.run_id;
         let h = state.attached.get_mut(key).ok_or(STALE)?;
@@ -115,6 +119,7 @@ impl Host {
                 });
                 let mut f = Flight::new(r.conversation.clone(), tx);
                 f.models = crate::host::model_calls::Models::new(&proof.input.text);
+                f.asked = proof.input.witness();
                 f.origin = proof.input.origin;
                 for (request_id, prompt) in pending {
                     if let Ok(event) = serde_json::from_value(json!({"kind":"request","request_id":request_id,
@@ -135,7 +140,7 @@ impl Host {
             receipt: digest(&proof.secret),
         });
         h.in_flight.insert(run, flight);
-        let mut live = Agent::new(r.agent_token.clone());
+        let mut live = Agent::with_keys(keys);
         live.turns = 1;
         h.agents.insert(r.conversation.clone(), live);
         state.issued.insert(r.conversation.clone());

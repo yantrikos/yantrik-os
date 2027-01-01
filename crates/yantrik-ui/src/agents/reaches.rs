@@ -9,6 +9,9 @@
 //! - every other app and service reads the file this writes, `agent-reach.json` beside the mode
 //!   file, which keeps a SHA-256 of each agent's token and never the token.
 //!
+//! An agent has a new token when it is asked in another way than before (`host::keys`), and answers
+//! to its earlier ones still: the reach is kept once, for all of them ([`rekeyed`]).
+//!
 //! An agent that is stopped is let go ([`release`]); its token names nothing any more anyway. The
 //! file is written whole each time, to a temporary name and renamed over, so a door reads the old
 //! file or the new one and never half of either.
@@ -26,9 +29,22 @@ use super::model::AgentId;
 /// whose harness went without a Stop, and the oldest of those go first.
 const MOST: usize = 64;
 
-static LIVE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+/// One agent's reach, and the digest of every token that carries it.
+#[derive(Clone)]
+struct Live {
+    tokens: Vec<String>,
+    reach: Reach,
+}
 
-fn live() -> MutexGuard<'static, Vec<Entry>> {
+impl Live {
+    fn carried_by(&self, digest: &str) -> bool {
+        self.tokens.iter().any(|t| t == digest)
+    }
+}
+
+static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
+
+fn live() -> MutexGuard<'static, Vec<Live>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -48,13 +64,28 @@ pub fn hold(host: &Host, agent: &AgentId, role: &Role) -> Result<(), String> {
         .with_agent_token(agent, reach::token_digest)
         .ok_or_else(|| format!("`{agent}` is not live, so there is no token to hold to the {}'s reach", role.name))?;
     let mut entries = live();
-    entries.retain(|e| e.reach.agent != agent.0 && e.token_sha256 != digest);
-    entries.push(Entry { token_sha256: digest, reach: role.reach_for(&agent.0) });
+    entries.retain(|e| e.reach.agent != agent.0 && !e.carried_by(&digest));
+    entries.push(Live { tokens: vec![digest], reach: role.reach_for(&agent.0) });
     if entries.len() > MOST {
         let extra = entries.len() - MOST;
         entries.drain(..extra);
     }
     write(&entries).map_err(|why| format!("the {}'s reach could not be published: {why}", role.name))
+}
+
+/// `agent` answers to `tokens` from now on, the newest of them not yet handed out. One with no reach
+/// has nothing to carry over. An `Err` keeps the turn back: an agent a door cannot hold gets no token.
+pub fn rekeyed(agent: &AgentId, tokens: &[String]) -> Result<(), String> {
+    let mut entries = live();
+    let Some(held) = entries.iter_mut().find(|e| e.reach.agent == agent.0) else { return Ok(()) };
+    let before = std::mem::replace(&mut held.tokens, tokens.iter().map(|t| reach::token_digest(t)).collect());
+    write(&entries).map_err(|_| {
+        if let Some(held) = entries.iter_mut().find(|e| e.reach.agent == agent.0) {
+            held.tokens = before;
+        }
+        tracing::error!(agent = %agent, "an agent's reach could not be put on its new token");
+        "what this agent is held to could not be put on its new token, so the turn was not given to it".to_string()
+    })
 }
 
 /// Publish against the proposed token before a recovered conversation is
@@ -63,13 +94,13 @@ pub(super) fn restore(agent: &AgentId, token: &str, role: &Role) -> Result<(), S
     let digest = reach::token_digest(token);
     let mut entries = live();
     let held = role.reach_for(&agent.0);
-    if let Some(entry) = entries.iter().find(|e| e.token_sha256 == digest) {
+    if let Some(entry) = entries.iter().find(|e| e.carried_by(&digest)) {
         return if entry.reach == held { Ok(()) } else { Err("the live role changed".into()) };
     }
     if entries.len() >= MOST {
         return Err("too many saved role bindings".into());
     }
-    entries.push(Entry { token_sha256: digest, reach: held });
+    entries.push(Live { tokens: vec![digest], reach: held });
     if let Err(e) = write(&entries) {
         entries.pop();
         return Err(e);
@@ -79,7 +110,7 @@ pub(super) fn restore(agent: &AgentId, token: &str, role: &Role) -> Result<(), S
 
 /// The agents held for a turn from a phone: how many such turns each is answering, and the reach
 /// it was under before the first, to put back when the last ends (`None`: it had no role).
-static REMOTE: Mutex<Vec<(String, usize, Option<Entry>)>> = Mutex::new(Vec::new());
+static REMOTE: Mutex<Vec<(String, usize, Option<Live>)>> = Mutex::new(Vec::new());
 
 /// What an agent answering a turn from the person's phone may do (design/channels-2026-09-29.md):
 /// read unasked ([`REMOTE_ASKS_ABOVE`]); anything up to [`REMOTE_CEILING`] only once the person
@@ -123,8 +154,8 @@ pub fn hold_remote(host: &Host, agent: &AgentId) -> Result<RemoteHold, String> {
     }
     let mut entries = live();
     let before = entries.iter().find(|e| e.reach.agent == agent.0).cloned();
-    let mut held = before.clone().unwrap_or_else(|| Entry {
-        token_sha256: digest.clone(),
+    let mut held = before.clone().unwrap_or_else(|| Live {
+        tokens: Vec::new(),
         reach: Reach {
             agent: agent.0.clone(),
             role: "remote".into(),
@@ -134,7 +165,9 @@ pub fn hold_remote(host: &Host, agent: &AgentId) -> Result<RemoteHold, String> {
             asks_above: None,
         },
     });
-    held.token_sha256 = digest.clone();
+    if !held.carried_by(&digest) {
+        held.tokens.push(digest.clone());
+    }
     held.reach.asks_above = Some(REMOTE_ASKS_ABOVE.into());
     let lower = |c: &str| yantrik_ipc_transport::gate::grade(c).unwrap_or(usize::MAX);
     if lower(&held.reach.ceiling) > lower(REMOTE_CEILING) {
@@ -167,8 +200,11 @@ fn release_remote(agent: &AgentId) {
         remote.remove(at).2
     };
     let mut entries = live();
+    // The phone's turn had a token of its own: what the agent is under again, it is under with that one too.
+    let tokens = entries.iter().find(|e| e.reach.agent == agent.0).map(|e| e.tokens.clone());
     entries.retain(|e| e.reach.agent != agent.0);
-    if let Some(entry) = before {
+    if let Some(mut entry) = before {
+        entry.tokens = tokens.unwrap_or(entry.tokens);
         entries.push(entry);
     }
     if let Err(why) = write(&entries) {
@@ -191,15 +227,14 @@ pub fn release(agent: &AgentId) {
 
 /// The reach a token carries, for the shell's own dispatch.
 pub fn lookup(token: &str) -> Option<Reach> {
-    let digest = reach::token_digest(token);
-    live().iter().find(|e| e.token_sha256 == digest).map(|e| e.reach.clone())
+    lookup_digest(&reach::token_digest(token))
 }
 
 /// The reach the token with this digest carries: what a door in another process asks the shell
 /// for (#189), by digest so the token itself never travels.
 pub fn lookup_digest(token_sha256: &str) -> Option<Reach> {
     let digest = token_sha256.trim().to_ascii_lowercase();
-    live().iter().find(|e| e.token_sha256 == digest).map(|e| e.reach.clone())
+    live().iter().find(|e| e.carried_by(&digest)).map(|e| e.reach.clone())
 }
 
 /// The reach `agent` is held to, if it was started as a role.
@@ -217,13 +252,15 @@ pub fn reset() {
     }
 }
 
-fn write(entries: &[Entry]) -> Result<(), String> {
+fn write(live: &[Live]) -> Result<(), String> {
+    let entries: Vec<Entry> =
+        live.iter().flat_map(|e| e.tokens.iter().map(|t| Entry { token_sha256: t.clone(), reach: e.reach.clone() })).collect();
     let path = path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = path.with_extension(format!("json.{}", std::process::id()));
-    std::fs::write(&tmp, reach::file_text(entries)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, reach::file_text(&entries)).map_err(|e| format!("{}: {e}", tmp.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -119,7 +119,7 @@ fn turn_for(id: &str, uid: u32) -> Value {
         .unwrap()
         .to_string();
     let agent = yantrik_harness::AgentId::new(id, yantrik_harness::AgentId::MAIN);
-    let _answer = host.send_to(&agent, yantrik_harness::Turn::new("hi")).unwrap();
+    let _answer = host.send_to(&agent, yantrik_harness::Turn::typed("hi")).unwrap();
     let turn = host.handle_from(protocol::POLL, &json!({ "session": session }), Some(4242), Some(uid)).unwrap();
     assert_eq!(turn["text"], "hi");
     turn

@@ -321,7 +321,7 @@ refusal of the act itself is error `-32602`, whose `message` is the sentence giv
 | 7 | every argument is of its declared type, or converts to it without loss (§4) | `` `<action>` argument `<param>` must be <wanted>, and <kind> arrived `` — or, for an enum, `` `<action>` argument `<param>` must be one of `<v1>`, `<v2>`, …, and another string arrived `` — or, for an array item, `` `<action>` argument `<param>` must be <wanted>, and `<param>[<i>]` is <kind> `` (the first wrong argument in declaration order) |
 | 8 | the ceiling, on the grade | `CEILING: …` (§7) |
 | 9 | the grant, if the call carries one — spent only now, past the arguments and the ceiling, against the arguments **as sent** | ``GRANT: `<id>` does not authorise <app>.<action> — <the shell's reason> Nothing was run; a grant covers one action, once, with the arguments the person was shown.`` |
-| 10 | the mode, the session rules and the description | `GRANT: …` (§7) |
+| 10 | how the request behind the `agent_token` was asked, as the shell says it of that very token (heard with no press: anything but a read needs a grant, in every mode; from a phone: only a read, and no grant changes it), then the mode, the session rules and the description | `GRANT: …` (§7), or `PHONE: …` |
 | 11 | `expect_revision`, when given, is the current revision | `STALE: this app is at revision <current> and you acted on <expected>. It now reports: <summary>. Read it again before deciding.` |
 | 12 | the handler, with every argument converted to its declared type (§4) and every declared default filled in | the handler's own sentence, as it returned it |
 

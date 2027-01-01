@@ -184,6 +184,7 @@ fn verified() -> crate::approvals::Verified {
         raised_by_desktop: false,
         turn: None,
         caller: String::new(),
+        asked_with: String::new(),
     }
 }
 

@@ -507,6 +507,8 @@ class Authority:
         # Above this level every act asks, whatever the mode, and no session rule answers: the
         # agent is answering a turn from the person's phone (`gate::Authority::asks_above`).
         self.asks_above = asks_above
+        # How the request was asked (`gate::ApprovalHold`): heard with no press, or from a phone.
+        self.origin = None
 
     def held_by(self, held):
         """Hold the call to its reach's `asks_above`, and key its session rules by the agent the shell
@@ -524,6 +526,7 @@ class Authority:
         reach = held.reach
         level = reach.get("asks_above") if isinstance(reach, dict) else None
         self.asks_above = None if level is None else (grade(level) if grade(level) is not None else 0)
+        self.origin = getattr(held, "origin", None)
 
     @classmethod
     def now(cls, settings=None, mode=None):
@@ -600,8 +603,16 @@ def decide(authority, app_id, action, graded, purpose=""):
     level, refusal = within_ceiling(authority.ceiling, app_id, action, graded)
     if refusal is not None:
         return refusal
+    origin = getattr(authority, "origin", None)
+    if origin == "phone":
+        # A surface declares no reads here, so nothing can be told for one.
+        return ("PHONE: %s.%s was asked from the person's phone, where a mind may only read. Nothing "
+                "was run and nobody was asked." % (app_id, action))
     if authority.granted:
         return None
+    if origin == "heard" and level > 0:
+        return ("GRANT: %s.%s needs one press on the desktop for this request. Ask with "
+                "request_approval. Nothing was run." % (app_id, action))
     mode = authority.mode
     if level > 0 and _always.always_asks(purpose) and mode.name != "bypass_all":
         return _always.refusal(app_id, action, mode.name == "plan", _HOW, _PLAN)

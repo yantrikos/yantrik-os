@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use yantrik_agent_terminal::{
-    AgentId, AgentResolver, HostTokens, JobId, JobState, Jobs, Limits, NoAgents, RunAnswer, Sealed,
+    AgentId, AgentResolver, Bearer, HostTokens, JobId, JobState, Jobs, Limits, NoAgents, RunAnswer, Sealed,
     DEFAULT_WAIT,
 };
 use yantrik_app_runtime::control::{self, Action, App as ControlSurface, Param};
@@ -136,7 +136,11 @@ impl Call {
     }
 
     pub(crate) fn agent(&self) -> Result<AgentId, String> {
-        resolver().resolve(self.token.as_deref().unwrap_or_default(), self.pid)
+        self.bearer().map(|b| b.agent)
+    }
+
+    fn bearer(&self) -> Result<Bearer, String> {
+        resolver().bearer(self.token.as_deref().unwrap_or_default(), self.pid)
     }
 }
 
@@ -155,6 +159,14 @@ pub fn calling_agent() -> Option<Result<AgentId, String>> {
     let call = Call::current();
     call.token.as_ref()?;
     Some(call.agent())
+}
+
+/// [`calling_agent`] with what its token says beside the name: how the request it was given for was
+/// asked, and whether a later token took its place. Read in the same place.
+pub fn bearer() -> Option<Result<Bearer, String>> {
+    let call = Call::current();
+    call.token.as_ref()?;
+    Some(call.bearer())
 }
 
 /// As [`calling_agent`], but the token is checked against `pid` rather than the socket peer

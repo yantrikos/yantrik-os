@@ -85,7 +85,7 @@ fn main() {
     eprintln!("asking `{id}` a question over the socket…\n");
 
     let mut text = String::new();
-    for chunk in host.send(Turn::new("hello from the OS")) {
+    for chunk in host.send(Turn::typed("hello from the OS")) {
         match chunk {
             Chunk::Text(part) => {
                 text.push_str(&part);

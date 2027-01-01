@@ -297,6 +297,17 @@ class HarnessTests(unittest.TestCase):
         self.start(Echo(), marks_recall=True)
         self.assertIs(self.desktop.attachments[0].get("marks_recall"), True)
 
+    def test_only_yantrik_mind_says_that_it_has_no_shell_of_its_own(self):
+        self.start(Echo())
+        self.assertNotIn("no_shell_of_its_own", self.desktop.attachments[0], "left out, it means that there is one")
+        saying = sorted(str(p.relative_to(support.HARNESSES)) for p in support.HARNESSES.rglob("*.py")
+                        if "tests" not in p.parts and p.name != "yantrik_harness.py" and "no_shell_of_its_own" in p.read_text("utf-8"))
+        self.assertEqual(saying, [os.path.join("mind", "yantrik_mind.py")])
+
+    def test_a_mind_with_no_shell_says_so(self):
+        self.start(Echo(), no_shell_of_its_own=True)
+        self.assertIs(self.desktop.attachments[0].get("no_shell_of_its_own"), True)
+
     def test_a_mind_without_a_model_says_so_as_it_attaches(self):
         for none, said in ((True, True), (False, None)):
             self.desktop.attachments.clear()

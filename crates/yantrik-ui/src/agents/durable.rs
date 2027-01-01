@@ -46,6 +46,15 @@ struct Envelope {
     context: Option<String>,
     origin: Option<Origin>,
     options: Option<TurnOptions>,
+    /// How it was asked, for the token of the turn it will be after a restart of the shell.
+    #[serde(default)]
+    asked: Option<String>,
+}
+
+/// An input with no word of it was saved before the desktop told these apart: as a program's. A word
+/// it does not know is no witness.
+fn asked_in(word: Option<&str>) -> yantrik_talk::Origin {
+    word.map_or(yantrik_talk::Origin::Program, |word| yantrik_talk::Origin::parse(word).unwrap_or_default())
 }
 
 use storage::Owner;
@@ -98,7 +107,7 @@ fn submit(
         return host.send_to(&meta.id, input).map(|answer| (answer, None));
     }
     let mut key = None;
-    let answer = host.send_staged(&meta.id, parent, |target, inputs| {
+    let answer = host.send_staged(&meta.id, parent, input.witness(), |target, inputs| {
         let owner = owner(inputs).ok_or(AcceptError::Invalid("the shell input owner is unavailable"))?;
         let submission = owner.stage_for(target, input, meta, parent, role_digest, display)?;
         key = Some(submission.key.clone());
@@ -131,6 +140,7 @@ impl Owner {
         let deadline = meta.role.as_ref().map(|r| {
             (started as i64).saturating_mul(1000).saturating_add(i64::from(r.minutes) * 60_000)
         });
+        let asked = turn.witness().origin;
         let mut labels = Vec::new();
         let previous = if let Some(parent) = parent {
             Some(db.turn(parent.run_id())?.ok_or(AcceptError::NoSuchParent(parent.run_id()))?)
@@ -177,7 +187,7 @@ impl Owner {
             key: key.clone(), binding, agent: meta.id.clone(), parent: meta.parent.clone(), recipe: meta.recipe.clone(),
             role: meta.role.clone(), version: version.clone(), reach: held, labels: labels.clone(),
             started, deadline, title: meta.title.clone(), text: turn.text, context: turn.context,
-            origin: turn.origin, options: turn.options,
+            asked: Some(asked.as_str().into()), origin: turn.origin, options: turn.options,
         };
         let input_ref = vault.save(&saved).map_err(|_| unavailable())?;
         let task = link.unwrap_or_else(|| TaskLink::Root(TaskSpec {
@@ -265,8 +275,9 @@ impl Inputs for Owner {
         if let Err(resolution) = policy::restore(&saved, target) {
             return resolution;
         }
+        let asked = asked_in(saved.asked.as_deref()).into();
         Resolution::Ready(Box::new(Turn {
-            text: saved.text, context: saved.context, origin: saved.origin, options: saved.options,
+            text: saved.text, context: saved.context, origin: saved.origin, options: saved.options, asked,
         }))
     }
 }

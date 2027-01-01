@@ -8,6 +8,7 @@ description = "How an agent harness attaches to Yantrik OS — the OS holds whic
 # A notice is checked with the store's own rule, and answered in its words
 # (design/initiative-inbox-2026-10-16.md). Serde types only; nothing here dials a socket.
 yantrik-ipc-contracts = { workspace = true }
+yantrik-talk = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

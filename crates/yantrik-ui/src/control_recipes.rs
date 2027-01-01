@@ -69,7 +69,9 @@ pub fn actions(surface: ControlSurface, companion: CompanionHandle) -> ControlSu
                 return Err("`recipe` is empty".into());
             }
             let inputs = inputs_arg(args)?;
-            let leave = leave_for(&crate::control_agents::delegating_caller()?)?;
+            let caller = crate::control_agents::delegating_caller()?;
+            let leave = leave_for(&caller)?;
+            crate::talk_request::note_recipe(&caller)?;
             let handle = start.clone();
             // The worker may be in the middle of an answer: wait for it off the UI thread.
             let work = move || {
@@ -177,6 +179,10 @@ fn request(
     // agents would carry on unheld.
     crate::turn_source::refuse_the_companion(&crate::mind_view::requester_now())?;
     crate::control_agents::refuse_from_phone(&crate::control_agents::caller()?)?;
+    // Holding a recipe back or ending it starts nothing; the other two set it going again.
+    if matches!(op, RecipeOp::Answer(_) | RecipeOp::Resume) {
+        crate::talk_request::refuse_retired()?;
+    }
     let view = resolve(want)?;
     if !allowed(&view) {
         return Err(format!("`{}` {refusal} — it is {}", view.name, view.status));

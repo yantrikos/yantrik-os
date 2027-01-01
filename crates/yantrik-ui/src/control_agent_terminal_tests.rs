@@ -198,7 +198,7 @@ fn the_actions_answer_for_the_agent_the_token_names_and_nobody_else() {
     let session = host.handle_from(protocol::ATTACH, &attach, me, None).unwrap()["session"].as_str().unwrap().to_string();
     let agent = host.start_agent("pi").unwrap();
     let turn = |text: &str| {
-        let _answer = host.send_to(&agent, Turn::new(text)).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed(text)).unwrap();
         let handed = as_harness(&host, protocol::POLL, &json!({ "session": session })).unwrap();
         as_harness(&host, protocol::COMPLETE, &json!({ "session": session, "turn_id": handed["turn_id"] })).unwrap();
         handed

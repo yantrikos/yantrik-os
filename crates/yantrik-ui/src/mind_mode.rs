@@ -2863,6 +2863,7 @@ mod mind_mode_tests {
                 raised_by_desktop: false,
                 turn: None,
                 caller: String::new(),
+                asked_with: String::new(),
             },
             app: "files".into(),
             action: "move".into(),

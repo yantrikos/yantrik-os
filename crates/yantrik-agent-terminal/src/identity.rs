@@ -40,7 +40,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::AgentId;
+use crate::{AgentId, Bearer};
 
 /// What a call is told when its token names no agent.
 pub const NO_AGENT: &str = "no agent holds this token";
@@ -53,8 +53,12 @@ const ANCESTRY_BOUND: usize = 64;
 /// Turn a token and the kernel's account of the caller into an agent, or a sentence saying why not.
 pub trait AgentResolver: Send + Sync {
     /// `caller_pid` is the socket peer's pid as the kernel reported it, never anything the caller
-    /// wrote.
-    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String>;
+    /// wrote. What comes back is of this token and no other the agent has.
+    fn bearer(&self, token: &str, caller_pid: Option<u32>) -> Result<Bearer, String>;
+
+    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String> {
+        self.bearer(token, caller_pid).map(|b| b.agent)
+    }
 }
 
 /// Knows no tokens. Every call is answered [`NO_AGENT`] — inert, but a real answer rather than a
@@ -63,7 +67,7 @@ pub trait AgentResolver: Send + Sync {
 pub struct NoAgents;
 
 impl AgentResolver for NoAgents {
-    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String> {
+    fn bearer(&self, token: &str, caller_pid: Option<u32>) -> Result<Bearer, String> {
         verify(token, None, caller_pid)
     }
 }
@@ -76,16 +80,16 @@ impl<F> AgentResolver for Lookup<F>
 where
     F: Fn(&str) -> Option<(AgentId, Option<u32>)> + Send + Sync,
 {
-    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String> {
+    fn bearer(&self, token: &str, caller_pid: Option<u32>) -> Result<Bearer, String> {
         let found = if token.trim().is_empty() { None } else { (self.0)(token.trim()) };
-        verify(token, found, caller_pid)
+        verify(token, found.map(unwitnessed), caller_pid)
     }
 }
 
 /// The shell's resolver: tokens are the harness host's, callers are the kernel's.
 ///
-/// [`Host::agent_for_token`](yantrik_harness::Host::agent_for_token) says which live agent a
-/// token names and the pid of the harness process that attached for it (read from `SO_PEERCRED`
+/// [`Host::bearer`](yantrik_harness::Host::bearer) says which live agent a token names, how the
+/// request it was given for was asked, and the pid of the harness process that attached for it (read from `SO_PEERCRED`
 /// at attach); the caller's pid comes from the socket the call arrived on. The token is believed
 /// only when the caller is that harness or runs under it. A harness the host has no pid for — it
 /// attached over a transport that could not say — vouches for nobody, and the refusal says why.
@@ -118,8 +122,8 @@ impl<D> AgentResolver for HostTokens<D>
 where
     D: Fn(u32, u32) -> bool + Send + Sync,
 {
-    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String> {
-        let found = if token.trim().is_empty() { None } else { self.host.agent_for_token(token.trim()) };
+    fn bearer(&self, token: &str, caller_pid: Option<u32>) -> Result<Bearer, String> {
+        let found = if token.trim().is_empty() { None } else { self.host.bearer(token.trim()) };
         verify_with(token, found, caller_pid, &self.descends)
     }
 }
@@ -150,28 +154,33 @@ impl TokenTable {
 }
 
 impl AgentResolver for TokenTable {
-    fn resolve(&self, token: &str, caller_pid: Option<u32>) -> Result<AgentId, String> {
+    fn bearer(&self, token: &str, caller_pid: Option<u32>) -> Result<Bearer, String> {
         let found = self.entries.lock().unwrap_or_else(|e| e.into_inner()).get(token.trim()).cloned();
-        verify(token, found, caller_pid)
+        verify(token, found.map(unwitnessed), caller_pid)
     }
+}
+
+/// An agent found where nobody keeps how it was asked: no evidence of a press.
+fn unwitnessed((agent, pid): (AgentId, Option<u32>)) -> Bearer {
+    Bearer { agent, pid, origin: Default::default(), voice: false, retired: false }
 }
 
 /// The one rule every resolver applies to what its lookup found, against `/proc`.
 fn verify(
     token: &str,
-    found: Option<(AgentId, Option<u32>)>,
+    found: Option<Bearer>,
     caller_pid: Option<u32>,
-) -> Result<AgentId, String> {
+) -> Result<Bearer, String> {
     verify_with(token, found, caller_pid, &descends_from)
 }
 
 /// The rule, with the process-tree check handed in.
 fn verify_with(
     token: &str,
-    found: Option<(AgentId, Option<u32>)>,
+    found: Option<Bearer>,
     caller_pid: Option<u32>,
     descends: &dyn Fn(u32, u32) -> bool,
-) -> Result<AgentId, String> {
+) -> Result<Bearer, String> {
     if token.trim().is_empty() {
         return Err("no agent token came with this call, so it belongs to no agent. An agent's \
                     calls carry the token its harness was given with the agent's first turn, \
@@ -179,16 +188,17 @@ fn verify_with(
                     YANTRIK_AGENT_TOKEN in yos's environment) — never among the arguments."
             .to_string());
     }
-    let Some((agent, harness)) = found else {
+    let Some(found) = found else {
         return Err(format!(
             "{NO_AGENT}. Tokens are issued by this desktop when an agent starts, and a token from \
              an earlier session or another machine names nothing here."
         ));
     };
-    let Some(harness) = harness else {
+    let Some(harness) = found.pid else {
         return Err(format!(
-            "the harness holding this token for {agent} attached without a process this machine \
-             could see, so the token cannot be checked against the caller; refused."
+            "the harness holding this token for {} attached without a process this machine \
+             could see, so the token cannot be checked against the caller; refused.",
+            found.agent
         ));
     };
     let Some(caller) = caller_pid.filter(|pid| *pid > 0) else {
@@ -203,7 +213,7 @@ fn verify_with(
              harness started; refused."
         ));
     }
-    Ok(agent)
+    Ok(found)
 }
 
 /// Whether `pid` is `ancestor` or runs under it, walking up `/proc` with
@@ -308,7 +318,7 @@ mod tests {
             .unwrap();
         let session = attached["session"].as_str().unwrap().to_string();
         let agent = host.start_agent("pi").unwrap();
-        let _answer = host.send_to(&agent, Turn::new("tidy the photos")).unwrap();
+        let _answer = host.send_to(&agent, Turn::typed("tidy the photos")).unwrap();
         let handed = host.handle_from(protocol::POLL, &json!({ "session": session }), harness_pid, None).unwrap();
         (host, agent, handed["agent_token"].as_str().unwrap().to_string())
     }

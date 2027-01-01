@@ -127,7 +127,7 @@ impl Script {
         let (answer, key) = agents::durable::send_visible(
             &self.host,
             &meta,
-            Turn::new(text),
+            Turn::typed(text),
             None,
             None,
             text,
