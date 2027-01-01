@@ -139,6 +139,15 @@ pub trait Accounts: Send + Sync {
     fn search_account(&self) -> Result<Target, Refusal> {
         Err(Refusal::new(404, "no_search_account", "No account of yours does a search for this desktop."))
     }
+    /// Every account whose search the shell may use, in no order that matters: the gateway puts the free ones before the ones that cost
+    /// money (#2121, step 2). Each is a target or why not. By default the one [`Self::search_account`] gives.
+    fn search_accounts(&self) -> Vec<Result<Target, Refusal>> {
+        vec![self.search_account()]
+    }
+    /// What the person said to the question of a search that costs money at this account (kept with the account).
+    fn search_consent(&self, _account: &str) -> crate::account_search_price::Consent {
+        crate::account_search_price::Consent::Unasked
+    }
     /// What this account's model takes in one request ([`crate::fit`]). Unknown unless an
     /// implementation says: a request is then sent as it is.
     fn room(&self, _account: &str, _model: &str) -> crate::fit::Room {
@@ -417,7 +426,7 @@ impl Gateway {
             shrunk: None,
             counted: None,
             limit: None,
-            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0, cost_cents: 0,
         };
         let result = self.tracked_forward(grant, req, out, &mut call);
         if let Err(refusal) = result {

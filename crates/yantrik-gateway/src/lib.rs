@@ -33,6 +33,9 @@
 pub mod account_search;
 pub mod account_search_client;
 pub mod account_search_http;
+pub mod account_search_claude;
+mod account_search_claude_serve;
+pub mod account_search_price;
 mod account_search_serve;
 pub mod account_search_source;
 pub use account_search_serve::SHELL;
@@ -87,6 +90,8 @@ pub mod waiting;
 
 #[cfg(test)]
 mod account_search_tests;
+#[cfg(test)]
+mod account_search_claude_tests;
 #[cfg(test)]
 mod account_search_source_tests;
 #[cfg(test)]

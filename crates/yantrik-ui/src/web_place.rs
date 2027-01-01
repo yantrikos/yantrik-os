@@ -12,7 +12,7 @@ use yantrik_companion::tools::browser::{search, search_account_first, Found, Off
 /// What the gateway has for the search, from the setting: the account answers instead of the engines only when SearXNG is not set.
 pub fn choose(setting: Place, source: impl FnOnce() -> Option<String>) -> Place {
     match setting {
-        Place::Browser => source().map_or(Place::Browser, Place::Account),
+        Place::Browser => source().map_or(Place::Browser, |name| Place::Account(yantrik_gateway::account_search_price::place_label(&name))),
         other => other,
     }
 }
@@ -39,9 +39,21 @@ pub fn limit_of(place: &Place) -> Duration {
 }
 
 /// The search in the account's place: [`search_account_first`], the engines being the shell's browser's own.
-pub fn search_in_account(words: &Words, place: &Place, wanted: &dyn Fn() -> bool) -> Result<Found, String> {
-    let ask = |q: &str| crate::gateway::search::ask(q, wanted).map(|hits| hits.into_iter().map(|h| Offer { title: h.title, address: h.address, extract: h.extract }).collect());
+pub fn search_in_account(words: &Words, place: &Place, paid: Option<&yantrik_gateway::account_search_price::Press>, bill: &std::sync::atomic::AtomicU32, wanted: &dyn Fn() -> bool) -> Result<Found, String> {
+    let ask = |q: &str| crate::gateway::search::ask(q, paid, bill, wanted).map(|hits| hits.into_iter().map(|h| {
+        // The date is outside text, kept inside the same bounded result as its title.
+        let title = match h.page_age { Some(date) => format!("{} ({date})", h.title), None => h.title };
+        Offer { title, address: h.address, extract: h.extract }
+    }).collect());
     search_account_first(words, place, &now_fresh(), wanted, ask, || search(words, &Place::Browser, wanted))
+}
+
+pub fn outcome(by: Option<&str>, cents: u32) -> String {
+    let mut words = by.map_or_else(|| " · No usable results".into(), |source| format!(" · Answered by {source}"));
+    if cents > 0 {
+        words.push_str(&format!(" · Claude search fee {cents} cent{}", if cents == 1 { "" } else { "s" }));
+    }
+    words
 }
 
 #[cfg(test)]

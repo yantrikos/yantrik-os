@@ -31,6 +31,7 @@ pub struct Hit {
     pub title: String,
     pub address: String,
     pub extract: String,
+    pub page_age: Option<String>,
 }
 
 /// Why nothing came of a search, in a word the gateway turns into a sentence of its own. Never Groq's text.
@@ -67,24 +68,13 @@ pub fn parse(reply: &[u8]) -> Result<Vec<Hit>, Failure> {
     }
     let reply: Value = serde_json::from_slice(reply).map_err(|_| Failure::Unreadable)?;
     let tools = reply["choices"][0]["message"]["executed_tools"].as_array().ok_or(Failure::NoResults)?;
-    let options = { let mut o = Options::page(0); o.plain_http = true; o };
+    let options = result_options();
     let mut seen = HashSet::new();
     let hits: Vec<Hit> = tools
         .iter()
         .filter_map(|tool| tool["search_results"]["results"].as_array())
         .flatten()
-        .filter_map(|r| {
-            let mut address = yantrik_public_fetch::parse(r["url"].as_str()?, &options).ok()?;
-            if address.as_str().len() > ADDRESS_CHARS || yantrik_public_fetch::literal_refusal(address.as_str(), &options).is_some() {
-                return None;
-            }
-            address.set_fragment(None);
-            let host = address.host_str().unwrap_or_default().to_string();
-            let title = one_line(r["title"].as_str().unwrap_or_default(), TITLE_CHARS);
-            let title = if title.is_empty() { host } else { title };
-            let extract = one_line(r["content"].as_str().unwrap_or_default(), EXTRACT_CHARS);
-            seen.insert(address.to_string()).then(|| Hit { title, address: address.to_string(), extract })
-        })
+        .filter_map(|r| hit_of(r["url"].as_str()?, r["title"].as_str().unwrap_or_default(), r["content"].as_str().unwrap_or_default(), &options, &mut seen))
         .take(MOST_RESULTS)
         .collect();
     if hits.is_empty() {
@@ -93,8 +83,29 @@ pub fn parse(reply: &[u8]) -> Result<Vec<Hit>, Failure> {
     Ok(hits)
 }
 
+/// How an address of a result is read: the check of a page fetch, with `http` let through here (the shell drops it again).
+pub(crate) fn result_options() -> Options {
+    let mut o = Options::page(0);
+    o.plain_http = true;
+    o
+}
+
+/// One result as the shell is given it, or none: outside text cleaned and cut, an address of the internet only, each address once (`seen`).
+pub(crate) fn hit_of(url: &str, title: &str, content: &str, options: &Options, seen: &mut HashSet<String>) -> Option<Hit> {
+    let mut address = yantrik_public_fetch::parse(url, options).ok()?;
+    if address.as_str().len() > ADDRESS_CHARS || yantrik_public_fetch::literal_refusal(address.as_str(), options).is_some() {
+        return None;
+    }
+    address.set_fragment(None);
+    let host = address.host_str().unwrap_or_default().to_string();
+    let title = one_line(title, TITLE_CHARS);
+    let title = if title.is_empty() { host } else { title };
+    let extract = one_line(content, EXTRACT_CHARS);
+    seen.insert(address.to_string()).then(|| Hit { title, address: address.to_string(), extract, page_age: None })
+}
+
 /// `text` as one line with single spaces, nothing hidden or turning the direction, at most `most` characters.
-fn one_line(text: &str, most: usize) -> String {
+pub(crate) fn one_line(text: &str, most: usize) -> String {
     let line = shown_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= most {
         return line;

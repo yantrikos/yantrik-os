@@ -133,7 +133,9 @@ fn what_stands_between_an_allow_and_the_request_is_read_in_this_order() {
 #[test]
 fn an_allow_and_then_a_stop_sends_nothing() {
     let (send, read) = (body("send_search"), body("read_page"));
-    assert!(send.contains("web_send::send(&gates, crate::web_place::limit_of(place), request)"), "a search's time is its place's");
+    let dispatch = "web_send::send(&gates, crate::web_place::limit_of(place), move |wanted| request(wanted, &worker))";
+    assert!(send.contains(dispatch), "a search keeps the place's timeout and the Stop check inside the billed request");
+    assert!(send.find(dispatch).unwrap() < send.find("bill.load(").unwrap(), "read the cost after the send returns");
     assert!(read.contains("web_send::send(&gates, REQUEST_MOST, request)"), "a page's is the engines' own");
     for (what, code) in [("send_search", send), ("read_page", read)] {
         assert!(code.contains("web_send::send(&gates, "), "{what}: the one way a request leaves");

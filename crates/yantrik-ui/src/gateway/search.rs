@@ -17,6 +17,18 @@ fn known() -> &'static Known {
     KNOWN.get_or_init(Known::default)
 }
 
+/// The account whose question of money is to be put before the next search, as last found: read with the name, by the same worker.
+fn asking() -> &'static Mutex<Option<String>> {
+    static ASKING: Mutex<Option<String>> = Mutex::new(None);
+    &ASKING
+}
+
+/// The account whose question ("Search with your Claude account? …") is due before the next search, as last found. For the drawing thread:
+/// it reads nothing.
+pub(crate) fn question() -> Option<String> {
+    asking().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The name of the account whose search is used now, as last found (shared, Groq's own address, its key within reach, room left today, and
 /// Private mode off): for the drawing thread. It reads nothing; when what it knows is old, a worker finds it again. `None` before that, and
 /// when the gateway is not running.
@@ -32,7 +44,11 @@ pub(crate) fn source() -> Option<String> {
 
 /// [`source`] found again now, which reads the vault: for a worker, never the drawing thread.
 pub(crate) fn source_fresh() -> Option<String> {
-    match known().refresh(|| super::GATEWAY.get()?.search_source()) {
+    match known().refresh(|| {
+        let gateway = super::GATEWAY.get()?;
+        *asking().lock().unwrap_or_else(|e| e.into_inner()) = gateway.search_question();
+        gateway.search_source()
+    }) {
         Some(name) => name,
         None => known().peek(Instant::now()).0,
     }
@@ -42,6 +58,7 @@ pub(crate) fn source_fresh() -> Option<String> {
 /// What was found before is forgotten at once: a changed account makes it wrong.
 pub(crate) fn look_up() {
     known().forget();
+    *asking().lock().unwrap_or_else(|e| e.into_inner()) = None;
     std::thread::spawn(|| {
         source_fresh();
     });
@@ -62,13 +79,14 @@ fn token() -> Result<String, String> {
     Ok(token)
 }
 
-/// Ask the account's search for `words`. `Err` is a sentence of ours or the gateway's, never the account's text.
-pub(crate) fn ask(words: &str, wanted: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
+/// Ask the account's search for `words`; `paid`: the person answered "Only this time" to the question of a search that costs money.
+/// `Err` is a sentence of ours or the gateway's, never the account's text.
+pub(crate) fn ask(words: &str, paid: Option<&yantrik_gateway::account_search_price::Press>, bill: &std::sync::atomic::AtomicU32, wanted: &dyn Fn() -> bool) -> Result<Vec<Hit>, String> {
     if super::GATEWAY.get().is_none() {
         return Err("the desktop's own gateway is not running".to_string());
     }
     // A search that did not answer leaves the account unknown until a worker has looked again: the next one does not wait for it.
-    yantrik_gateway::account_search_client::ask(&token()?, words, &|| !wanted()).inspect_err(|_| known().forget())
+    yantrik_gateway::account_search_client::ask_paid(&token()?, words, paid, bill, &|| !wanted()).inspect_err(|_| known().forget())
 }
 
 #[cfg(test)]

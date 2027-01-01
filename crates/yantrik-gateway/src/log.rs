@@ -96,6 +96,9 @@ pub struct Call {
     /// How many thinking blocks kept from an earlier step the provider left out of this call's request (#2110): a count, never a word.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub dropped_thinking: u32,
+    /// What the call cost besides its tokens, in cents (a search at an account that charges for one, #2121): a number only.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cost_cents: u32,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -257,7 +260,7 @@ mod tests {
     use super::*;
 
     fn call(model: &str) -> Call {
-        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0 }
+        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None, paced: None, cached_tokens: 0, dropped_thinking: 0, cost_cents: 0 }
     }
 
     /// #1162 M1: each call has a key of its own, which survives the log's round trip.

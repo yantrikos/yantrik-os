@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
-use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, Found, PageText, Place, Words};
+use yantrik_companion::tools::browser::{search, search_unstarted, warm_browser, with_way_out, Found, PageText, Place, Words};
 
 use crate::agent_asks::{self, Kind, Quiet, State, Waiting as Asking};
 use crate::approvals::{self, Status};
@@ -358,9 +358,22 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
     let desk = DESK.mind().map_err(str::to_string)?;
     let asking = Asking::<WebAsk>::enter(&c.agent)?;
     let card = search_card(&words, &place);
+    // A search that costs money asks once, before the first one, in every mode (it is about money): on the screen beside the card.
+    let question = matches!(place, Place::Account(_)).then(crate::gateway::paid_card::due).flatten();
     let id = raise(&c, SEARCH_QUESTION, SEARCH_QUESTION_PURPOSE, &card, ui)?;
     let work = move || {
         let (_desk, _asking) = (desk, asking);
+        let mut place = place;
+        let mut paid = None;
+        if let Some(question) = &question {
+            // Nothing is sent to that account before the person has answered. A "No" is kept, and the engines the card named are asked.
+            let Some(answer) = question.wait(&*still_wanted(&c)) else { return Err(STOPPED.to_string()) };
+            question.settle(answer).map_err(|why| format!("your answer could not be kept ({why}). Nothing was sent."))?;
+            match answer {
+                crate::gateway::paid_card::Answer::No => place = Place::Browser,
+                _ => paid = Some(question.press(words.as_str(), answer)),
+            }
+        }
         if let Some(id) = &id {
             answered(&c, id, SEARCH_QUESTION, &card, "search")?;
         }
@@ -372,11 +385,12 @@ fn search_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde
             Warm::Failed(said) => Some(said),
         };
         let (asked, at) = (words.clone(), place.clone());
-        send_search(&c, &words, &place, allowed, move |wanted| match (&at, &unstarted) {
+        send_search(&c, &words, &place, allowed, move |wanted, bill| match (&at, &unstarted) {
             // The account's own search first; the engines only when the card said so (`web_place::search_in_account`).
-            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, wanted),
-            (_, None) => search(&asked, &at, wanted),
-            (_, Some(said)) => search_unstarted(&asked, &at, wanted, said),
+            (Place::Account(_), _) => crate::web_place::search_in_account(&asked, &at, paid.as_ref(), bill, wanted),
+            // With no account that can search, the engines' bot check names a way out (`with_way_out`); none is taken to get past it.
+            (_, None) => with_way_out(&at, search(&asked, &at, wanted)),
+            (_, Some(said)) => with_way_out(&at, search_unstarted(&asked, &at, wanted, said)),
         })
     };
     agent_asks::off_the_ui_thread(work)
@@ -396,7 +410,7 @@ fn warm_first(c: &Caller, place: &Place) -> Warm {
 /// The Allow is given (or nothing needed one): `web_send::send` (the checks, the setting, the receipt, the outside text marked, the
 /// request with its own time, the checks again), then what is remembered, and only then the answer. `request` is the real `search`
 /// (a test hands its own).
-fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce(&dyn Fn() -> bool) -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
+fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request: impl FnOnce(&dyn Fn() -> bool, &std::sync::atomic::AtomicU32) -> Result<Found, String> + Send + 'static) -> Result<serde_json::Value, String> {
     let gates = Gates {
         may_go: &|| may_go_now(&c.agent, c.turn).map(str::to_string),
         may_show: &|| may_show_now(&c.agent, c.turn).map(str::to_string),
@@ -407,7 +421,20 @@ fn send_search(c: &Caller, words: &Words, place: &Place, allowed: bool, request:
         mark_outside: &|| c.outside.mark(SEARCH),
         wanted: still_wanted(c),
     };
-    let found = web_send::send(&gates, crate::web_place::limit_of(place), request).inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
+    let bill = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let worker = bill.clone();
+    let result = web_send::send(&gates, crate::web_place::limit_of(place), move |wanted| request(wanted, &worker));
+    let cents = bill.load(std::sync::atomic::Ordering::Relaxed);
+    if result.is_ok() || cents > 0 {
+        // Keep the pre-send route and add the actual outcome to that same receipt.
+        let answered = result.as_ref().ok().map(|found| found.by);
+        leaving(c, |w| {
+            if let Some(last) = w.searches.last_mut().filter(|s| s.words == words.as_str() && s.place == place.shown()) {
+                last.place.push_str(&crate::web_place::outcome(answered, cents));
+            }
+        }).map_err(|_| "The search ran, but its receipt could not be updated.".to_string())?;
+    }
+    let found = result.inspect_err(|_| crate::search_pages::note_failed(&c.agent, c.turn))?;
     let (text, shown) = found.for_a_mind(words);
     let addresses = found.hits.iter().take(shown).map(|h| normal(h.address.as_str())).collect();
     turns().searched(&c.whose, addresses, Instant::now());

@@ -84,3 +84,10 @@ fn the_account_is_looked_up_at_the_start_of_the_desktop_and_when_the_accounts_ch
     let look_up = code.split("pub(crate) fn look_up() ").nth(1).unwrap().split("\n}\n").next().unwrap();
     assert!(look_up.contains("known().forget()") && look_up.contains("std::thread::spawn") && look_up.contains("source_fresh()"), "a worker, never the drawing thread: {look_up}");
 }
+
+#[test]
+fn the_result_names_the_answering_engine_even_when_the_account_also_billed() {
+    assert_eq!(super::outcome(Some("DuckDuckGo"), 1), " · Answered by DuckDuckGo · Claude search fee 1 cent");
+    assert_eq!(super::outcome(Some("Groq"), 0), " · Answered by Groq");
+    assert_eq!(super::outcome(None, 2), " · No usable results · Claude search fee 2 cents");
+}

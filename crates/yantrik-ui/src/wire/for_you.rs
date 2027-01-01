@@ -277,6 +277,7 @@ pub fn tick(ui: &App) {
 
     let mut cards = cards;
     cards.extend(crate::gateway::card::for_you_cards(&crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default(), ui.get_lens_open()));
+    cards.extend(crate::gateway::paid_card::for_you_cards(ui.get_lens_open()));
     let changed = DRAWN.with(|d| {
         let mut d = d.borrow_mut();
         if *d == cards {
@@ -410,7 +411,7 @@ fn toast(ui: &App, n: &Notification) {
 
 /// Press a card's one button: open what it names, as the person, if its check still holds.
 pub(crate) fn open_action(ui: &App, id: &str) {
-    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, 0) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && (crate::gateway::card::pressed_in_for_you(id, 0) || crate::gateway::paid_card::pressed_in_for_you(id, 0)) {
         return tick(ui);
     }
     if crate::control::locked_screen(ui.get_current_screen()) {
@@ -434,7 +435,7 @@ pub(crate) fn open_action(ui: &App, id: &str) {
 /// Press a card's second button: the words it carries go into the ask bar, ready to read and edit.
 /// The person presses send; nothing is sent for them, and no mind is asked.
 pub(crate) fn ask_action(ui: &App, id: &str) {
-    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, 1) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && (crate::gateway::card::pressed_in_for_you(id, 1) || crate::gateway::paid_card::pressed_in_for_you(id, 1)) {
         return tick(ui);
     }
     if crate::control::locked_screen(ui.get_current_screen()) {
@@ -466,7 +467,7 @@ pub(crate) fn ask_action(ui: &App, id: &str) {
 /// card away. Neither deletes anything. The folder must be one Prepare for me made (directly in
 /// `Documents/Prepared`, not hidden, not a link); anything else is said on the card and left.
 pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
-    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, if kind == "open_folder" { 2 } else { 3 }) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && (crate::gateway::card::pressed_in_for_you(id, if kind == "open_folder" { 2 } else { 3 }) || crate::gateway::paid_card::pressed_in_for_you(id, if kind == "open_folder" { 2 } else { 3 })) {
         return tick(ui);
     }
     if crate::control::locked_screen(ui.get_current_screen()) {

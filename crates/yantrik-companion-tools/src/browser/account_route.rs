@@ -20,6 +20,16 @@ pub struct Offer {
     pub extract: String,
 }
 
+/// The name the results and the receipt give an account's search: one of the places we know, never a name the person typed.
+fn shown_name(name: &str) -> &'static str {
+    match name {
+        "Groq" => "Groq",
+        // The card and the receipt of a search that costs money say so beside the name.
+        n if n == "Claude" || n.starts_with("Claude (about ") => "Claude",
+        _ => "Your account",
+    }
+}
+
 const BEGINNING: &str = "The search could not run: ";
 
 /// Search for `words` in an account's own search. `now` is the place as the setting is now: when it is not `place`, nothing is sent. `ask`
@@ -51,11 +61,11 @@ pub fn search_account_first(
     let trouble = match ask(words.as_str()) {
         Ok(raw) => {
             let raw = raw.into_iter().map(|o| Raw { title: o.title, url: o.address, snippet: o.extract }).collect();
-            let found = Found::from_account("Groq", raw);
+            let found = Found::from_account(shown_name(name), raw);
             if !found.hits.is_empty() {
                 return Ok(found);
             }
-            format!("{name} gave no usable results")
+            format!("{} gave no usable results", shown_name(name))
         }
         Err(why) => why.trim().trim_end_matches('.').to_string(),
     };

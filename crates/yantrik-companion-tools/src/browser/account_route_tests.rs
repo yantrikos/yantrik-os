@@ -191,3 +191,26 @@ fn other_places_are_not_this_route() {
         assert!(r.asked.borrow().is_empty() && !r.engines.get());
     }
 }
+
+#[test]
+fn the_results_name_the_account_that_answered_not_the_one_that_was_there_before() {
+    let claude = Place::Account("Claude".into());
+    let r = run(claude.clone(), claude, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert_eq!(r.out.unwrap().by, "Claude");
+    let r = run(groq(), groq(), &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert_eq!(r.out.unwrap().by, "Groq");
+    // A name we do not know is said as it is not: never a name the person typed.
+    let other = Place::Account("Anything the person typed".into());
+    let r = run(other.clone(), other, &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert_eq!(r.out.unwrap().by, "Your account");
+}
+
+#[test]
+fn a_place_that_costs_money_says_so_beside_its_name_and_the_results_and_the_sentence_still_say_claude() {
+    let costs = Place::Account("Claude (about 1 cent a search)".into());
+    assert_eq!(costs.shown(), "Claude (about 1 cent a search), or DuckDuckGo and Google if that fails");
+    let r = run(costs.clone(), costs.clone(), &|| true, Ok(vec![offer("Moon", "https://moon.example/")]), engines_found());
+    assert_eq!(r.out.unwrap().by, "Claude");
+    let r = run(costs.clone(), costs, &|| true, Ok(vec![]), Err("The search could not run: DuckDuckGo asked for a bot check. Nothing was found out.".into()));
+    assert_eq!(r.out.unwrap_err(), "The search could not run: Claude gave no usable results, and DuckDuckGo asked for a bot check. Nothing was found out.");
+}

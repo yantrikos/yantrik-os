@@ -30,6 +30,20 @@ pub(crate) fn read_capped(reader: impl Read, most: u64) -> Result<Vec<u8>, Unrea
 /// POST `body` to `<base_url>/chat/completions` with `key`, for at most `within` in all.
 pub(crate) fn post(base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<Answered, Unreachable> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let headers: Vec<(&str, String)> = key.filter(|k| !k.is_empty()).map(|k| ("Authorization", format!("Bearer {k}"))).into_iter().collect();
+    post_to(&url, &headers, body, within, most)
+}
+
+/// POST `body` to `<base_url>/messages` the way Anthropic's native API is spoken to: the key in `x-api-key` and the version named.
+pub(crate) fn post_native(base_url: &str, key: Option<&str>, body: &[u8], within: Duration, most: u64) -> Result<Answered, Unreachable> {
+    let url = format!("{}/messages", base_url.trim_end_matches('/'));
+    let mut headers = vec![("anthropic-version", crate::account_search_claude::ANTHROPIC_VERSION.to_string())];
+    headers.extend(key.filter(|k| !k.is_empty()).map(|k| ("x-api-key", k.to_string())));
+    post_to(&url, &headers, body, within, most)
+}
+
+/// POST `body` to `url` with `headers`, for at most `within` in all.
+fn post_to(url: &str, headers: &[(&str, String)], body: &[u8], within: Duration, most: u64) -> Result<Answered, Unreachable> {
     let cut = crate::interrupt::upstream_flag();
     let config = ureq::config::Config::builder()
         .timeout_global(Some(within))
@@ -40,9 +54,9 @@ pub(crate) fn post(base_url: &str, key: Option<&str>, body: &[u8], within: Durat
         .build();
     // This send's own sockets: a Stop, Private mode or a shell that has gone away close them, as they close a chat's.
     let agent = yantrik_ml::interruptible_http(config, &cut);
-    let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json");
-    if let Some(k) = key.filter(|k| !k.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {k}"));
+    let mut req = agent.post(url).header("Content-Type", "application/json").header("Accept", "application/json");
+    for (name, value) in headers {
+        req = req.header(*name, value);
     }
     let slow = |e: &ureq::Error| matches!(e, ureq::Error::Timeout(_));
     let unreachable = |slow: bool| match (cut.is_cut(), slow) {
