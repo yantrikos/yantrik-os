@@ -1790,6 +1790,7 @@ pub fn publish(
                 });
                 Ok(serde_json::json!({
                     "reach": crate::agents::reaches::lookup_digest(digest),
+                    "heard": agent.as_ref().is_none_or(crate::talk_request::heard),
                     "known": known,
                     "agent": agent.map(|id| id.to_string()),
                 }))

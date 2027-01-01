@@ -444,7 +444,8 @@ where
         // shell and the bridge ask.
         let published = self.effective_grade(name, spec.permission);
         let published = spec.raised_for.as_ref().map_or(published, |r| r.grade_for(args, published));
-        decide_recorded_as(authority, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description_for_call(args), args)?;
+        let bound = authority.for_action(spec.kind);
+        decide_recorded_as(&bound, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description_for_call(args), args)?;
 
         // The guard. A caller that read state, decided, and asked for this action gets to say what
         // it was looking at; if the app has moved on, the action does not happen. Refusing is
@@ -553,6 +554,28 @@ mod tests {
         assert_eq!(schema["parameters"]["properties"]["focus"]["type"], "boolean");
         // Only the required argument is listed as required.
         assert_eq!(schema["parameters"]["required"], json!(["title"]));
+    }
+
+    #[test]
+    fn heard_dispatch_uses_the_apps_kind_before_the_grade() {
+        use yantrik_ipc_contracts::action_kind::ActionKind::*;
+        let mut authority = open();
+        authority.held_by(&yantrik_ipc_transport::reach::Held {
+            tokened: true, agent: Some("test:main".into()), heard: true, ..Default::default()
+        });
+        for (kind, grade, card) in [(Send, "safe", true), (Change, "safe", true), (Delete, "sensitive", true), (Read, "standard", false)] {
+            let reg = surface("mail", None, vec![(
+                Action::new("example", "An example").risk(grade).kind(kind),
+                Box::new(|_| Ok(json!(true))),
+            )]);
+            let call = |a| reg.act("example", &json!({}), None, "test", a);
+            let result = call(&authority);
+            assert_eq!(result.is_err(), card, "{kind:?}: {result:?}");
+            if card {
+                assert!(result.unwrap_err().starts_with("GRANT:"));
+                assert!(call(&Authority { granted: true, ..authority.clone() }).is_ok());
+            }
+        }
     }
 
     #[test]

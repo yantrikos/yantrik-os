@@ -696,6 +696,14 @@ pub fn agent_token_of(params: &serde_json::Value, args: &mut serde_json::Value) 
 
 // ── The decision ────────────────────────────────────────────────────
 
+/// A restriction on one verified call, separate from the person's mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalHold {
+    Phone(usize),
+    Heard { phone: Option<usize> },
+    HeardChange,
+}
+
 /// What is known about one call before its action runs: the ceiling and the mode as the files
 /// say them, and whether a grant was attached and spent.
 #[derive(Clone, Debug)]
@@ -705,10 +713,8 @@ pub struct Authority {
     /// A grant was attached to the call and the shell spent it. Never true for a grant the
     /// shell refused: that refusal ends the call.
     pub granted: bool,
-    /// Above this level (on [`LADDER`]) the call asks, whatever the mode, and no session rule
-    /// answers for it: the agent calling is answering a turn from the person's phone
-    /// (design/channels-2026-09-29.md), set from its reach. `None` for everyone else.
-    pub asks_above: Option<usize>,
+    /// A phone has a grade threshold. A hands-free turn needs a press even in Bypass.
+    pub asks_above: Option<ApprovalHold>,
 }
 
 impl Authority {
@@ -733,7 +739,28 @@ impl Authority {
             (None, false) => String::new(),
         };
         let reach = held.reach.as_ref();
-        self.asks_above = reach.and_then(|r| r.asks_above.as_deref()).map(|level| grade(level).unwrap_or(0));
+        let phone = reach.and_then(|r| r.asks_above.as_deref()).map(|level| grade(level).unwrap_or(0));
+        self.asks_above = if held.heard {
+            Some(ApprovalHold::Heard { phone })
+        } else {
+            phone.map(ApprovalHold::Phone)
+        };
+    }
+
+    /// Use only the kind published by the dispatching surface. Reads keep the
+    /// ordinary phone and mode checks. Legacy doors without kinds use grades.
+    pub fn for_action(&self, kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>) -> std::borrow::Cow<'_, Self> {
+        use std::borrow::Cow;
+        use yantrik_ipc_contracts::action_kind::ActionKind;
+        let (Some(ApprovalHold::Heard { phone }), Some(kind)) = (self.asks_above, kind) else {
+            return Cow::Borrowed(self);
+        };
+        let mut bound = self.clone();
+        bound.asks_above = match kind {
+            ActionKind::Read => phone.map(ApprovalHold::Phone),
+            _ => Some(ApprovalHold::HeardChange),
+        };
+        Cow::Owned(bound)
     }
 
     /// Spend grant `id` for exactly `app_id.action(args)`, whose surface grades it `graded` —
@@ -816,6 +843,17 @@ pub fn decide_as(
     }
     let mode = &authority.mode;
 
+    // The shell has already verified the request. Only a grant spent for these
+    // arguments can satisfy it. Do not loosen Plan or borrow a session rule.
+    let needs_press = match authority.asks_above {
+        Some(ApprovalHold::HeardChange) => true,
+        Some(ApprovalHold::Heard { .. }) => level > 0,
+        _ => false,
+    };
+    if needs_press {
+        return Err(format!("GRANT: {app_id}.{action} needs one press on the desktop for this request. Ask with request_approval. Nothing was run."));
+    }
+
     // An action that declares it is the person's to allow every time ([`ALWAYS_ASKS`]) runs only
     // with a grant: no mode but full bypass (which asks nothing, #1357), no session rule and no standing rule stands in. After
     // the ceiling (above); `safe` is exempt, as for the other sentences.
@@ -842,7 +880,10 @@ pub fn decide_as(
         || level > mode.allows().max(grade(SOCKET_FLOOR).unwrap());
     // Held from a phone: above its level it asks in every mode but full bypass, which asks
     // nothing (the owner's "any approvals", #1357), and a card is raised for it.
-    let held_above = authority.asks_above.filter(|above| level > *above && mode.name != "bypass_all");
+    let held_above = match authority.asks_above {
+        Some(ApprovalHold::Phone(above)) if level > above && mode.name != BYPASS => Some(above),
+        _ => None,
+    };
     let held = held_above.is_some();
     if !asks && !held {
         return Ok(());
@@ -1064,7 +1105,7 @@ mod tests {
             assert!(capped.starts_with("CEILING:"), "{mode}: {capped}");
             // And not for a call held from the phone, except in full bypass, which asks nothing.
             let mut held = with("dangerous", mode);
-            held.asks_above = Some(0);
+            held.asks_above = Some(ApprovalHold::Phone(0));
             assert_eq!(decide(&held, "shell", "agent_run", "sensitive", run).is_ok(), mode == "bypass_all", "{mode}");
         }
 
@@ -1092,7 +1133,7 @@ mod tests {
     fn a_call_held_from_a_phone_asks_above_its_level_in_every_mode_but_full_bypass() {
         for mode in ["plan", "ask", "auto"] {
             let mut held = at("dangerous", mode);
-            held.asks_above = Some(0);
+            held.asks_above = Some(ApprovalHold::Phone(0));
             assert!(decide(&held, "notes", "list_notes", "safe", "List them").is_ok(), "{mode}: a read runs");
             let err = decide(&held, "notes", "new_note", "standard", "Make a note").unwrap_err();
             assert!(err.starts_with("GRANT:"), "{mode}: asked: {err}");
@@ -1105,17 +1146,17 @@ mod tests {
         // Full bypass asks nothing, "any approvals" included (#1357, round 4): the hold runs there
         // (audited by the shell), on an action that cannot be undone as on a plain one.
         let mut full = at("dangerous", "bypass_all");
-        full.asks_above = Some(0);
+        full.asks_above = Some(ApprovalHold::Phone(0));
         assert!(decide(&full, "calendar", "delete_event", "sensitive", "Take an event off the calendar. It is not recoverable").is_ok());
         assert!(decide(&full, "notes", "new_note", "standard", "Make a note").is_ok());
         // Auto keeps the hold's own sentence.
         let mut plain = at("dangerous", "auto");
-        plain.asks_above = Some(0);
+        plain.asks_above = Some(ApprovalHold::Phone(0));
         let err = decide(&plain, "notes", "new_note", "standard", "Make a note").unwrap_err();
         assert!(err.contains("answers a turn from the person's phone"), "{err}");
         // Plan keeps plan's own sentence: it raises no card, for a phone or anybody.
         let mut planned = at("dangerous", "plan");
-        planned.asks_above = Some(0);
+        planned.asks_above = Some(ApprovalHold::Phone(0));
         let err = decide(&planned, "notes", "new_note", "standard", "Make a note").unwrap_err();
         assert!(err.contains("plan mode") && !err.contains("phone"), "{err}");
 
@@ -1124,7 +1165,7 @@ mod tests {
             ceiling: "dangerous".into(),
             mode: Mode { name: "auto".into(), session_rules: vec![("notes".into(), "new_note".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
-            asks_above: Some(0),
+            asks_above: Some(ApprovalHold::Phone(0)),
         };
         assert!(decide(&ruled, "notes", "new_note", "standard", "Make a note").is_err());
     }
@@ -1432,7 +1473,7 @@ mod tests {
             ceiling: "dangerous".into(),
             mode: Mode { name: "auto".into(), session_rules: vec![("terminal".into(), "run".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
-            asks_above: Some(0),
+            asks_above: Some(ApprovalHold::Phone(0)),
         };
         let err = decide(&held, "terminal", "run", "sensitive", RUN).unwrap_err();
         assert!(err.contains("person's phone"), "{err}");
@@ -2053,6 +2094,24 @@ mod tests {
         assert_eq!((plan["outcome"].as_str(), plan["door"].as_str()), (Some("GRANT"), Some("refuse")), "plan refuses it, rule or not");
     }
 
+    #[test]
+    fn hearing_without_a_press_needs_a_grant_at_dispatch_even_in_bypass() {
+        for action in ["send", "change", "delete"] {
+            let mut a = at("dangerous", BYPASS);
+            a.mode.session_rules.push(("mail".into(), action.into(), "test:main".into()));
+            a.mode.standing_rules.push(("mail".into(), action.into()));
+            let mut sender = crate::reach::Held { tokened: true, agent: Some("test:main".into()), ..Default::default() };
+            a.held_by(&sender);
+            assert!(decide(&a, "mail", action, "sensitive", "").is_ok());
+            sender.heard = true;
+            a.held_by(&sender);
+            assert!(decide(&a, "mail", action, "sensitive", "").is_err());
+            assert!(decide(&a, "mail", "list", "safe", "").is_ok());
+            a.granted = true;
+            assert!(decide(&a, "mail", action, "sensitive", "").is_ok());
+        }
+    }
+
     /// A session rule is the agent's own (#1687): the one Hermes was given for `terminal.run` does not
     /// cover another agent, and nothing covers a caller that runs as no agent but a rule given to none.
     #[test]
@@ -2063,7 +2122,7 @@ mod tests {
             let mut a = at("dangerous", "ask");
             a.mode.session_rules = rules;
             // A desk agent: a token the shell names, with no role and so no reach.
-            let held = crate::reach::Held { tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
+            let held = crate::reach::Held { heard: false, tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
             a.held_by(&held);
             a
         };
@@ -2074,7 +2133,7 @@ mod tests {
         assert!(decide(&as_agent("", vec![rule("")]), "terminal", "run", "sensitive", run).is_ok(), "a rule given to no agent covers none");
         assert!(decide(&as_agent("hermes:main", vec![rule("")]), "terminal", "run", "sensitive", run).is_err());
         let mut unnamed = as_agent("", vec![rule("")]);
-        unnamed.held_by(&crate::reach::Held { tokened: true, agent: None, reach: None });
+        unnamed.held_by(&crate::reach::Held { heard: false, tokened: true, agent: None, reach: None });
         assert!(decide(&unnamed, "terminal", "run", "sensitive", run).is_err(), "a token the shell cannot name is covered by no rule, `\"\"` included");
         let read = mode_from(r#"{"mode":"ask","session_rules":[{"app":"terminal","action":"run","agent":"hermes:main"},{"app":"terminal","action":"run"}]}"#, 0);
         assert_eq!(read.session_rules, vec![rule("hermes:main"), rule("")], "a rule from a shell that named no agent covers no agent");

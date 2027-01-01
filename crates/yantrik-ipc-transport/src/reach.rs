@@ -150,6 +150,14 @@ type AgentReader = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 static AGENT: OnceLock<Box<AgentReader>> = OnceLock::new();
 
+type HeardReader = dyn Fn(&str) -> bool + Send + Sync;
+static HEARD: OnceLock<Box<HeardReader>> = OnceLock::new();
+
+/// The shell installs the same lookup that answers the other processes.
+pub fn read_heard_with(read: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    let _ = HEARD.set(Box::new(read));
+}
+
 /// Install how this process names the live agent a token belongs to (`<mind>:<conversation>`),
 /// role or no role. The shell calls it once, with its harness host; every other process asks the
 /// shell. A second call changes nothing.
@@ -220,7 +228,7 @@ pub fn reach_of(token: &str) -> Result<Option<Reach>, String> {
     if let Some(read) = READER.get() {
         return Ok(read(token));
     }
-    ask_the_shell(token).map(|(_, reach)| reach)
+    ask_the_shell(token).map(|held| held.reach)
 }
 
 /// What the door knows about a call's token: whether it presented one, the verified agent the
@@ -231,6 +239,8 @@ pub fn reach_of(token: &str) -> Result<Option<Reach>, String> {
 /// role's reach would read a desk agent as "no agent" and let a rule keyed `""` cover it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Held {
+    /// The verified request requires a physical press before it changes anything.
+    pub heard: bool,
     /// The call carried an agent token.
     pub tokened: bool,
     /// The agent the shell says the token belongs to, `None` for a token it does not know.
@@ -253,9 +263,10 @@ pub fn held_of(token: Option<&str>) -> Result<Held, String> {
     if let Some(read) = READER.get() {
         let reach = read(token);
         let agent = AGENT.get().and_then(|agent| agent(token)).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
-        return Ok(Held { tokened: true, agent, reach });
+        let heard = agent.as_deref().is_some_and(|id| HEARD.get().is_none_or(|read| read(id)));
+        return Ok(Held { tokened: true, agent, reach, heard });
     }
-    ask_the_shell(token).map(|(agent, reach)| Held { tokened: true, agent, reach })
+    ask_the_shell(token)
 }
 
 /// The agent `token` belongs to, as a record spells it (`agent <mind>:<conversation>`); `None` for a token the shell does not know
@@ -268,18 +279,19 @@ pub fn identity_of(token: &str) -> Option<String> {
 /// `reach_of` over the shell's socket, asked by the token's digest; the token itself is never
 /// sent to anything but the process it was issued by.
 #[cfg(unix)]
-fn ask_the_shell(token: &str) -> Result<(Option<String>, Option<Reach>), String> {
+fn ask_the_shell(token: &str) -> Result<Held, String> {
     let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(REACH_ROUNDTRIP)
         .call("app.act", serde_json::json!({ "action": "reach_of", "args": { "token_sha256": token_digest(token) } }))
         .map_err(|e| format!("the shell did not say what this agent token may reach ({})", e.message))?;
     let reach = reach_in_reply(&reply)?;
     let agent = agent_in_reply(&reply).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
-    Ok((agent, reach))
+    let heard = agent.is_some() && reply["result"]["heard"].as_bool() != Some(false);
+    Ok(Held { tokened: true, agent, reach, heard })
 }
 
 #[cfg(not(unix))]
-fn ask_the_shell(_token: &str) -> Result<(Option<String>, Option<Reach>), String> {
+fn ask_the_shell(_token: &str) -> Result<Held, String> {
     Err("there is no shell socket to ask on this platform".into())
 }
 
