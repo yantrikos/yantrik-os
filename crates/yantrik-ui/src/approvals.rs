@@ -1414,6 +1414,21 @@ fn hhmm() -> String {
     crate::app_context::current_time_hhmm()
 }
 
+/// Raise a card in a test. The store is the shell's one, and shows three questions at most: those of tests beside this one are
+/// answered in a moment.
+#[cfg(test)]
+pub(crate) fn when_there_is_room(raise: impl Fn() -> Result<Requested, String>) -> Requested {
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match raise() {
+            Ok(card) => return card,
+            Err(full) if full.contains("already waiting") && Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+            // Which cards are in the way, by what they ask for.
+            Err(why) => panic!("{why} {:?}", pending().iter().map(|c| format!("{} {}.{}", c.requester, c.app, c.action)).collect::<Vec<_>>()),
+        }
+    }
+}
+
 pub fn request(
     requester: &str,
     verified: Verified,
