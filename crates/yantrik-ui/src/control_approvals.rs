@@ -4437,3 +4437,6 @@ mod gateway_card_tests {
 #[cfg(test)]
 #[path = "control_approvals_take_backs_tests.rs"]
 mod take_backs_tests;
+#[cfg(test)]
+#[path = "control_approvals_keys_tests.rs"]
+mod keys_tests;

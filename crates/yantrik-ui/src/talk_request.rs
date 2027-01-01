@@ -89,3 +89,7 @@ pub(crate) fn hold(decision: Decision, origin: Origin, kind: Option<ActionKind>,
         _ => decision,
     }
 }
+
+#[cfg(test)]
+#[path = "talk_request_tests.rs"]
+pub(crate) mod tests;
