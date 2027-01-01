@@ -54,7 +54,8 @@ fn days_ahead(at: DateTime<Local>) -> String {
 }
 
 fn line(now: &Now, at: DateTime<Local>) -> String {
-    let mut said = vec![at.format("%a %-d %b %Y, %H:%M").to_string(), days_ahead(at)];
+    // With how far the clock is from UTC: without it "what time is it in Tokyo" took a command, and the permission for it (#2207).
+    let mut said = vec![at.format("%a %-d %b %Y, %H:%M (UTC%:z)").to_string(), days_ahead(at)];
     if let Some((volume, muted)) = now.volume {
         said.push(format!("volume {volume}%, {}", if muted { "muted" } else { "not muted" }));
     }
@@ -95,9 +96,9 @@ mod tests {
     fn the_line_says_the_levels_and_the_open_apps() {
         let now = Now { volume: Some((55, false)), brightness: Some(80), open: vec!["notes".into(), "calendar".into(), "notes".into()] };
         assert_eq!(
-            line(&now, at()),
+            line(&now, at()).replace(&at().format("(UTC%:z)").to_string(), "(its distance from UTC)"),
             "Now, read as this message was sent (anything earlier in the chat may have changed): \
-             Wed 23 Dec 2026, 00:28; the days ahead: Thu 24 Dec, Fri 25 Dec, Sat 26 Dec, Sun 27 Dec, Mon 28 Dec, Tue 29 Dec, \
+             Wed 23 Dec 2026, 00:28 (its distance from UTC); the days ahead: Thu 24 Dec, Fri 25 Dec, Sat 26 Dec, Sun 27 Dec, Mon 28 Dec, Tue 29 Dec, \
              Wed 30 Dec; volume 55%, not muted; brightness 80%; open: calendar, notes."
         );
     }
