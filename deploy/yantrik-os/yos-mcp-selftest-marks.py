@@ -323,6 +323,9 @@ SHAPES = {
     ("shell", "open_app"): {"launching": "email", "describe_as": "email", "window": "appeared", "where": "on the desktop", "shown": True,
                             "app": {"state": "Mail: %s from Dr. Rao" % OTHER, "actions": ["open_message {id}", "search {query}"]}},
     ("shell", "show_app"): {"showing": "email"},                                # control.rs `show_app`
+    # control_world_time.rs `answer`: four facts of the clock.
+    ("shell", "time_in"): {"there": "Sat 2 Jan 2027, 02:16 (UTC+11:00)", "here": "Fri 1 Jan 2027, 15:16 (UTC+00:00)",
+                           "zone": "Australia/Sydney", "difference": "11 h ahead of here"},
     ("shell", "lock"): {"locked": True},                                        # control.rs `lock`
     # setting_places.rs `show_where` and `place`: the index's own words, never the page's.
     ("shell", "show_where"): {"status": "matched", "place": {"id": "shell.set_wallpaper", "words": ["wallpaper"], "page": "Appearance",
