@@ -19,6 +19,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::wire::dock::chat;
+
 /// How long a page has to show up before the desktop stops looking for it: a cold browser start
 /// on a small VM takes a few seconds.
 const ARRIVAL: Duration = Duration::from_secs(12);
@@ -33,6 +35,7 @@ const POLL: Duration = Duration::from_millis(300);
 /// such a browser says so (`browser_holder::NOT_DRIVABLE`). Follow-up issue: see the PR comment.
 pub fn open(url: &str) -> Result<(), String> {
     let url = normalized(url)?;
+    let panel = chat::panel_at_launch();
     let before = foreign_windows();
     let child = Command::new("xdg-open")
         .arg(&url)
@@ -41,7 +44,7 @@ pub fn open(url: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("the browser could not be opened: {e}"))?;
-    bring_forward(before, child);
+    bring_forward(before, child, panel);
     Ok(())
 }
 
@@ -62,7 +65,7 @@ pub fn open_apart(url: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("the browser could not be opened: {e}"))?;
-    bring_forward(before, child);
+    bring_forward(before, child, None);
     Ok(())
 }
 
@@ -124,30 +127,31 @@ fn only_foreign(windows: impl IntoIterator<Item = (String, String)>) -> Vec<(Str
     windows.into_iter().filter(|(app, _)| !app.is_empty() && !crate::windows::is_ours(app)).collect()
 }
 
-/// The title of a window in `now` that was not in `before`: one that appeared, or one whose
+/// The Wayland app id and title of a window not in `before`: one that appeared, or one whose
 /// title changed (a browser that took the page as a tab).
-fn arrived(before: &[(String, String)], now: &[(String, String)]) -> Option<String> {
+fn arrived(before: &[(String, String)], now: &[(String, String)]) -> Option<(String, String)> {
     let mut left: Vec<&(String, String)> = before.iter().collect();
     for w in now {
         match left.iter().position(|b| *b == w) {
             Some(i) => {
                 left.swap_remove(i);
             }
-            None => return Some(w.1.clone()),
+            None => return Some(w.clone()),
         }
     }
     None
 }
 
 /// Wait, off the caller's thread, for the page's window, bring it forward, then reap the opener.
-fn bring_forward(before: Vec<(String, String)>, mut child: std::process::Child) {
+fn bring_forward(before: Vec<(String, String)>, mut child: std::process::Child, panel: Option<u64>) {
     let _ = std::thread::Builder::new().name("open-url".into()).spawn(move || {
         let deadline = Instant::now() + ARRIVAL;
         let mut presented = false;
         while Instant::now() < deadline {
             std::thread::sleep(POLL);
-            if let Some(title) = arrived(&before, &foreign_windows()) {
-                presented = crate::windows::present(&title);
+            if let Some((app, title)) = arrived(&before, &foreign_windows()) {
+                presented = panel.is_some_and(|id| chat::place_external(id, &app, &title))
+                    || crate::windows::present(&title);
                 break;
             }
         }
@@ -188,14 +192,14 @@ mod tests {
     fn the_window_a_page_arrived_in_is_the_one_that_changed() {
         let before = vec![w("chromium", "Liveperf - Chromium"), w("blender", "(Unsaved) - Blender 4.3.2")];
         let tab = vec![w("chromium", "API Keys - GroqCloud - Chromium"), w("blender", "(Unsaved) - Blender 4.3.2")];
-        assert_eq!(arrived(&before, &tab).as_deref(), Some("API Keys - GroqCloud - Chromium"));
+        assert_eq!(arrived(&before, &tab), Some(w("chromium", "API Keys - GroqCloud - Chromium")));
         let mut new_window = before.clone();
         new_window.push(w("chromium", "Sign up - Cloudflare - Chromium"));
-        assert_eq!(arrived(&before, &new_window).as_deref(), Some("Sign up - Cloudflare - Chromium"));
+        assert_eq!(arrived(&before, &new_window), Some(w("chromium", "Sign up - Cloudflare - Chromium")));
         assert_eq!(arrived(&before, &before), None, "nothing changed, nothing is brought forward");
         // Two windows of the same title: only an extra one counts as arrived.
         let two = vec![w("foot", "Terminal"), w("foot", "Terminal")];
-        assert_eq!(arrived(&two[..1], &two).as_deref(), Some("Terminal"));
+        assert_eq!(arrived(&two[..1], &two), Some(w("foot", "Terminal")));
         assert_eq!(arrived(&two, &two), None);
     }
 
@@ -211,7 +215,7 @@ mod tests {
             w("chromium", "Liveperf - Chromium"),
             w("chromium", "Sign up - Chromium"),
         ]);
-        assert_eq!(arrived(&before, &now).as_deref(), Some("Sign up - Chromium"));
+        assert_eq!(arrived(&before, &now), Some(w("chromium", "Sign up - Chromium")));
         let only_ours = only_foreign([w("yantrik-email", "Email: Sign in"), w("chromium", "Liveperf - Chromium")]);
         assert_eq!(arrived(&before, &only_ours), None, "an app's retitle brings nothing forward");
     }
