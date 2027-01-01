@@ -1,0 +1,124 @@
+// Settings → Phone (#2211): the person's own Telegram bot, and the one phone that may write to it.
+//
+// What is shown, and every sentence about what just happened, comes from Rust (wire/phone.rs). The
+// card draws and reports presses. The buttons are `pointer-only`: each is a consent, so no other
+// process in the session may press one through the accessibility default action.
+
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+import { YInput } from "y_input.slint";
+
+export global PhoneState {
+    // "empty", "checking", "code", "ready" or "linked".
+    in-out property <string> page: "empty";
+    // The bot's name on Telegram, without the @.
+    in-out property <string> bot;
+    in-out property <string> digits;
+    in-out property <string> person;
+    // What just happened, or what to do about it.
+    in-out property <string> note;
+    // What is typed in the field. Cleared as soon as it is handed over.
+    in-out property <string> key;
+
+    callback connect(string);
+    callback new-code();
+    callback unlink();
+}
+
+component Line inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.fs-caption;
+    wrap: word-wrap;
+    min-height: self.preferred-height;
+}
+
+component Lead inherits Text {
+    color: Theme.text-primary;
+    font-size: Theme.fs-body;
+    font-weight: 600;
+    wrap: word-wrap;
+    min-height: self.preferred-height;
+}
+
+export component PhoneSettings inherits Rectangle {
+    background: Theme.bg-card;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        if PhoneState.page == "linked" : VerticalLayout {
+            spacing: 10px;
+            Lead { text: "Linked with " + PhoneState.person; }
+            Line { text: "Write to @" + PhoneState.bot + " in Telegram. Yantrik Mind looks things up for you from there. It changes nothing and sends nothing."; }
+            HorizontalLayout {
+                alignment: start;
+                YButton { label: "Unlink"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
+            }
+        }
+
+        if PhoneState.page == "code" : VerticalLayout {
+            spacing: 10px;
+            Lead { text: "Send this code to @" + PhoneState.bot; }
+            Text {
+                text: PhoneState.digits;
+                color: Theme.text-primary;
+                font-size: 34px;
+                font-weight: 600;
+                letter-spacing: 6px;
+            }
+            Line { text: "Open @" + PhoneState.bot + " in Telegram on your phone, press Start and send the code. It is good for ten minutes, and links one phone."; }
+            HorizontalLayout {
+                alignment: start;
+                YButton { label: "Cancel"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
+            }
+        }
+
+        if PhoneState.page == "ready" : VerticalLayout {
+            spacing: 10px;
+            Lead { text: "@" + PhoneState.bot + " is ready"; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                YButton { label: "Get a code"; pointer-only: true; clicked => { PhoneState.new-code(); } }
+                YButton { label: "Forget this bot"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
+            }
+        }
+
+        if PhoneState.page == "empty" || PhoneState.page == "checking" : VerticalLayout {
+            spacing: 6px;
+            Lead { text: "Link your phone"; }
+            Line { text: "1. Open @BotFather in Telegram."; }
+            Line { text: "2. Send /newbot and answer its two questions."; }
+            Line { text: "3. Paste the key it gives you here."; }
+        }
+
+        if PhoneState.page != "code" : HorizontalLayout {
+            spacing: 10px;
+            YInput {
+                horizontal-stretch: 1;
+                mode: 2;
+                placeholder: PhoneState.page == "empty" || PhoneState.page == "checking" ? "Your bot's key" : "Another bot's key";
+                disabled: PhoneState.page == "checking";
+                value <=> PhoneState.key;
+            }
+            VerticalLayout {
+                alignment: start;
+                YButton {
+                    label: PhoneState.page == "checking" ? "Checking…" : "Connect";
+                    loading: PhoneState.page == "checking";
+                    disabled: PhoneState.page == "checking" || PhoneState.key == "";
+                    pointer-only: true;
+                    clicked => { PhoneState.connect(PhoneState.key); }
+                }
+            }
+        }
+
+        if PhoneState.note != "" : Line { text: PhoneState.note; color: Theme.text-primary; }
+
+        Line { text: "Telegram can read what goes through a bot, so mail, passwords, codes and card numbers are never sent there."; }
+    }
+}

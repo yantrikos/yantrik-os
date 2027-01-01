@@ -35,6 +35,7 @@ const SETTINGS_SECTIONS: &[(&str, i32)] = &[
     ("system", 6),
     ("skills", 7),
     ("harnesses", 8),
+    ("phone", 9),
 ];
 
 /// Refuse, with a reason a caller can act on, to open or pin an app that will not open.
@@ -2004,7 +2005,7 @@ pub fn publish(
                 .arg(
                     Param::text("section")
                         .optional()
-                        .describe("For `settings`: appearance, ai, desktop, network, accounts, privacy, system, skills, harnesses"),
+                        .describe("For `settings`: appearance, ai, desktop, network, accounts, privacy, system, skills, harnesses, phone"),
                 ),
             move |args| {
                 let ui = screen_ui()?;

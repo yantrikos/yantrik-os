@@ -15,7 +15,7 @@ macro_rules! index {
     ($($page:literal => $title:literal { $(
         $target:literal $id:literal $name:literal [$($word:literal),+] $help:literal $actions:literal;
     )+ })+) => {
-        pub const PAGES: [&str; 9] = [$($title),+];
+        pub const PAGES: [&str; 10] = [$($title),+];
         pub static PLACES: &[Place] = &[$($(Place {
             #[cfg(test)] actions: $actions,
             id: $id, target: $target, page: $page, name: $name,
@@ -107,6 +107,9 @@ index! {
         98 "minds.notices" "Initiative notices" ["notices","initiative notices","initiative reminders","inbox only","inbox notices"] "review the individual notice choices in Initiative." "set-family";
         99 "minds.questions" "Questions you switched off" ["questions you switched off","disabled questions","ask again","questions i switched off"] "review Questions you switched off in Initiative." "allow-question";
         100 "minds.names" "Mind names" ["mind names","mind identity","who each mind's name belongs to"] "review who each mind’s name belongs to." "forget";
+    }
+    9 => "Phone" {
+        110 "phone.link" "Link your phone" ["link your phone","link my phone","link a phone","unlink my phone","phone link","telegram","telegram bot","ask from my phone","bot key"] "paste your Telegram bot's key and send the bot the code that is shown." "connect new-code unlink";
     }
 }
 
@@ -278,6 +281,7 @@ mod coverage {
             (5, "components/ask_window_always"),
             (7, "skill_store"),
             (8, "components/initiative_settings"),
+            (9, "components/phone_card"),
         ] {
             check(page, &read(name));
         }
