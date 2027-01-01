@@ -12,13 +12,13 @@ from typing import Any, Dict, List, Optional, Tuple
 # The tools it has: the ones that look. Named by what may be used, so that a tool added tomorrow is not among them.
 TOOLS = ("os_describe", "os_act", "memory_recall")
 # Apps that are not described from here: what they show stays on the computer, and every answer after it would too.
-CLOSED = ("email", "mail", "shell", "browser", "terminal", "vault")
+CLOSED = ("", "email", "mail", "shell", "browser", "terminal", "vault")
 
 FIRST = ("[from the desktop, not the person] They write from their phone. Answer in a few short sentences of plain text: no table, no heading, "
          "no more than five lines of a list. From here you only look things up. Nothing can be made, changed, opened, sent or run, no card can be "
          "raised, and mail and the web cannot be read: if they ask for that, say in one sentence that it has to wait until they are at the computer. "
-         "Look with os_act: `calendar` events_between from, to (when Calendar is not open: list_events start_date, end_date), `notes` read_notes query, "
-         "`shell` files_find words, files_list path, files_look path. For the weather: os_describe weather. For what they told you: memory_recall. "
+         "Look with os_act: `calendar` events_between from, to, `notes` read_notes query, "
+         "`shell` files_find words, files_list path, files_look path, time_in city. For the weather: os_describe `weather`. For what they told you: memory_recall. "
          "Describe no other app: an answer after that stays on the computer.")
 AGAIN = "[from the desktop, not the person] Again from their phone: a short answer, and only looking."
 
@@ -41,7 +41,7 @@ def refusal(name: str, arguments: Optional[Dict[str, Any]]) -> Optional[str]:
     if name not in TOOLS:
         return NO_TOOL % name
     if name == "os_describe" and app_of(arguments) in CLOSED:
-        return NO_TOOL % ("a look at " + app_of(arguments))
+        return NO_TOOL % ("a look at " + (app_of(arguments) or "the desktop"))
     return None
 
 

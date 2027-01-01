@@ -204,16 +204,18 @@ impl Door {
             Err(ChatError::Auth(_)) => return self.show(before, UNKNOWN_KEY),
             Err(_) => return self.show(before, NO_ANSWER),
         };
+        // From here on no other press comes between: a key is not kept after an Unlink.
+        let _moving = locked(&self.moving);
+        if !self.is_current(turn) {
+            return;
+        }
         match (self.vault)().map_or(Err(VaultError::Failed), |vault| crate::provider_vault::keep(&*vault, KEY_ID, key)) {
             Ok(()) => {}
             Err(VaultError::Locked) => return self.show(before, VAULT_SHUT),
             Err(VaultError::Failed) => return self.show(before, VAULT_SILENT),
         }
-        let _moving = locked(&self.moving);
-        if self.is_current(turn) {
-            self.cut();
-            self.show_a_code(turn, key, bot);
-        }
+        self.cut();
+        self.show_a_code(turn, key, bot);
     }
 
     /// Another code for the bot that is known.
@@ -221,7 +223,12 @@ impl Door {
         let turn = self.press();
         let (page, _) = self.shown();
         let Page::Ready { bot } = page.clone() else { return };
-        match self.key() {
+        let key = self.key();
+        let _moving = locked(&self.moving);
+        if !self.is_current(turn) {
+            return;
+        }
+        match key {
             Ok(Some(key)) => self.show_a_code(turn, &key, bot),
             Ok(None) => self.show(Page::Empty, KEY_GONE),
             Err(VaultError::Locked) => self.show(page, VAULT_SHUT),

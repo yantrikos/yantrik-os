@@ -81,6 +81,20 @@ class FromAPhone(ChatRig):
         self.assertTrue(again.startswith(away.AGAIN), again[:200])
         self.assertEqual(self.told(), [[]], "nothing was read, and that is told too")
 
+    def test_every_look_it_is_told_of_is_one_the_apps_declare_a_read_with_those_arguments(self):
+        root = Path(__file__).resolve().parents[2]
+        for source, acts in (("apps/calendar/src/intents/reading.rs", {"events_between": ("from", "to")}), ("apps/notes/src/intents/library.rs", {"read_notes": ("query",)}),
+                             ("crates/yantrik-ui/src/control_files.rs", {"files_find": ("words",), "files_list": ("path",), "files_look": ("path",)}),
+                             ("crates/yantrik-ui/src/control_world_time.rs", {"time_in": ("city",)})):
+            code = (root / source).read_text(encoding="utf-8")
+            for act, arguments in acts.items():
+                with self.subTest(act=act):
+                    self.assertIn("%s %s" % (act, ", ".join(arguments)), away.FIRST)
+                    declared = code[code.index('"%s",' % act):].split("Action::new(")[0]
+                    self.assertIn(".kind(ActionKind::Read)", declared)
+                    for argument in arguments:
+                        self.assertIn('("%s")' % argument, declared)
+
     def test_a_turn_at_the_desk_is_not_touched(self):
         for origin in ({}, {"channel": "lens", "remote": False}):
             body = self.say("what is on today?", origin=origin, conversation="main")[0]
@@ -99,7 +113,7 @@ class FromAPhone(ChatRig):
     def test_what_writes_runs_or_sends_is_not_run_though_the_model_calls_it(self):
         for name, arguments in (("memory_remember", {"text": "x"}), ("memory_forget", {"kind": "memory", "target": "r1"}), ("run_command", {"command": "ls"}),
                                 ("new_agent", {"mind": "pi", "task": "t"}), ("web_search", {"query": "x"}), ("os_screen", {}), ("more_tools", {"group": "web"}),
-                                ("a_tool_of_tomorrow", {}), ("os_describe", {"app": "email"}), ("os_describe", {"app": "App-Email"}), ("os_describe", {"app": "shell"})):
+                                ("a_tool_of_tomorrow", {}), ("os_describe", {"app": "email"}), ("os_describe", {"app": "App-Email"}), ("os_describe", {"app": "shell"}), ("os_describe", {})):
             with self.subTest(name=name, arguments=arguments):
                 bodies = self.say("do it", script=((name, arguments), "It has to wait."))
                 self.assertIn("REFUSED — nothing was run.", self.results(bodies[1])[-1])

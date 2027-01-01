@@ -78,7 +78,7 @@ fn line(now: &Now, at: DateTime<Local>) -> String {
 /// The day and the hour and nothing else of the desk, in `context`'s `notes`: for a turn from the person's phone.
 pub fn from_a_phone(context: String) -> String {
     let at = Local::now();
-    crate::briefing::with_note(&context, &format!("It is {}; {}.", at.format("%a %-d %b %Y, %H:%M"), days_ahead(at)))
+    crate::briefing::with_note(&context, &format!("It is {}; {}.", at.format("%a %-d %b %Y, %H:%M (UTC%:z)"), days_ahead(at)))
 }
 
 /// `context` with the line in its `notes`, for a turn the person typed; as it is for any other.

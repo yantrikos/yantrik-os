@@ -54,6 +54,10 @@ struct Desk {
 impl Desk {
     /// `id`: the mind's. `script`: what it does in its first turn, its second, and so on.
     fn new(provider: &'static str, id: &str, script: Vec<Vec<Do>>) -> Desk {
+        Desk::with_ready(provider, id, script, || {})
+    }
+
+    fn with_ready(provider: &'static str, id: &str, script: Vec<Vec<Do>>, ready: fn()) -> Desk {
         let file = tempfile::tempdir().unwrap();
         let witness = crate::asked_kept::Kept::at(file.path().join("asked.json"), |_| true);
         let host = crate::agents::durable::install(Host::new(vec![]), file.path().join("inputs")).with_witness(Arc::new(witness));
@@ -105,7 +109,7 @@ impl Desk {
         router.channels().lock().unwrap().insert(provider.into(), channel);
         router.set_people([(provider.to_string(), PERSON.to_string())]);
         let asked = host.clone();
-        router.set_ai_callback(Box::new(move |text, context, policy, asker, outbox| from_phone_on(&asked, text, context, policy.max_reply_length, asker, outbox)));
+        router.set_ai_callback(Box::new(move |text, context, policy, asker, outbox| from_phone_on(&asked, ready, text, context, policy.max_reply_length, asker, outbox)));
         Desk { host, router, provider, sent, turns, go_on, messages: Default::default(), _file: file }
     }
 
@@ -205,7 +209,7 @@ fn a_call_of_that_turn_reads_and_does_nothing_else() {
         gate::decide(&authority.for_action(app, action, kind), app, action, grade, "")
     };
     for mode in ["ask", "auto", "bypass", "bypass_all"] {
-        for (app, action, grade) in [("notes", "read_notes", "safe"), ("calendar", "events_between", "safe"), ("shell", "files_find", "safe"), ("shell", "files_look", "standard")] {
+        for (app, action, grade) in [("notes", "read_notes", "safe"), ("calendar", "events_between", "safe"), ("shell", "files_find", "safe"), ("shell", "files_look", "standard"), ("shell", "time_in", "safe")] {
             assert!(door(mode, app, action, grade, Some(Read)).is_ok(), "{mode} {app}.{action}");
         }
         for (app, action, grade, kind) in [
@@ -218,6 +222,7 @@ fn a_call_of_that_turn_reads_and_does_nothing_else() {
             ("shell", "request_approval", "safe", None),
             ("email", "open_message", "safe", Some(Read)),
             ("shell", "web_search", "standard", None),
+            ("shell", "start_app", "standard", None),
         ] {
             let said = door(mode, app, action, grade, kind).unwrap_err();
             assert!(said.starts_with("PHONE: "), "{mode} {app}.{action}: {said}");
@@ -228,9 +233,31 @@ fn a_call_of_that_turn_reads_and_does_nothing_else() {
     assert_eq!(desk.last(1), "done");
 }
 
+/// The apps are started by the desktop, for a question of the person's that the Mind is given, and before it is.
+#[test]
+fn the_apps_are_ready_before_the_mind_is_asked_and_for_nobody_else() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    static READY: AtomicUsize = AtomicUsize::new(0);
+    let ready: fn() = || {
+        std::thread::sleep(Duration::from_millis(50));
+        READY.fetch_add(1, SeqCst);
+    };
+    let other = Desk::with_ready("t-ready-other", "hermes", vec![], ready);
+    other.write("hello");
+    other.heard(1);
+    let desk = Desk::with_ready("t-ready", "mind", vec![], ready);
+    desk.send("99", MessageContent::Text { text: "what is on tomorrow?".into() });
+    desk.write("/start");
+    desk.heard(1);
+    assert_eq!(READY.load(SeqCst), 0);
+    desk.write("what is on tomorrow?");
+    desk.turn();
+    assert_eq!(READY.load(SeqCst), 1);
+}
+
 /// The shell's own reads are published as that, and nothing beside them.
 #[test]
-fn the_shell_declares_the_reads_of_files_and_nothing_else() {
+fn the_shell_declares_the_reads_of_files_and_the_clock_and_nothing_else() {
     let src = std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap();
     let mut declared = Vec::new();
     for path in src.flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("control") && p.is_file()) {
@@ -240,7 +267,7 @@ fn the_shell_declares_the_reads_of_files_and_nothing_else() {
         }
     }
     declared.sort();
-    assert_eq!(declared, ["files_find", "files_list", "files_look"], "another one that reads needs its handler read, and a line here");
+    assert_eq!(declared, ["files_find", "files_list", "files_look", "time_in"], "another one that reads needs its handler read, and a line here");
 }
 
 #[test]
@@ -317,7 +344,7 @@ fn mail_read_in_one_turn_holds_back_the_answer_of_the_next_too() {
 
 #[test]
 fn what_may_be_said_goes_out_unless_a_code_or_a_password_is_in_it() {
-    let reads = || vec![read("calendar.events_between"), read("notes.read_notes"), read("shell.files_look"), read("shell.files_find"), read("memory_recall")];
+    let reads = || vec![read("calendar.events_between"), read("notes.read_notes"), read("shell.files_look"), read("shell.files_find"), read("shell.time_in"), read("memory_recall")];
     let turn = |words| [reads(), vec![Say(words)]].concat();
     for (n, (words, goes)) in [
         ("The note says: bring the blue folder.", true),
@@ -398,6 +425,42 @@ fn a_word_from_the_desk_does_not_go_on_with_the_phones_chat() {
     let why = crate::agents::launch::send_on(&desk.host, &agent, "and now delete it", yantrik_talk::Origin::Pressed).unwrap_err();
     assert!(why.contains("asked from your phone"), "{why}");
     desk.nobody_was_asked();
+}
+
+/// What the companion read is not known here, so what it writes is at least searched for a secret.
+#[test]
+fn the_companions_answer_goes_out_unless_a_code_or_a_password_is_in_it() {
+    struct Companion(&'static str);
+    impl yantrik_harness::Harness for Companion {
+        fn id(&self) -> &str {
+            crate::wire::harness::BUILTIN_ID
+        }
+        fn name(&self) -> &str {
+            "Companion"
+        }
+        fn capabilities(&self) -> yantrik_harness::Capabilities {
+            Default::default()
+        }
+        fn health(&self) -> yantrik_harness::Health {
+            yantrik_harness::Health::Ready
+        }
+        fn send(&self, turn: Turn) -> yantrik_harness::Answer {
+            assert!(turn.is_remote());
+            stream(&[self.0, "__DONE__"])
+        }
+    }
+    let asker = Asker {
+        provider: "t-companion".into(),
+        sender_name: "Ada".into(),
+        sender_id: PERSON.into(),
+        sent: "text",
+        carries: vec![],
+        conversation: ConversationRef::direct("t-companion", PERSON),
+    };
+    let message = Message { text: "what does the note say?".into(), with_history: String::new(), asker };
+    let says = |words| answer(&Host::new(vec![Arc::new(Companion(words))]), &message).unwrap();
+    assert_eq!(says("Bring the blue folder."), "Bring the blue folder.");
+    assert_eq!(says("The password is bluehorse."), NOT_FROM_HERE);
 }
 
 #[test]

@@ -25,11 +25,13 @@ use crate::phone::chat;
 pub const PRIVATE: &str = "Private mode is on, so nothing was sent.";
 const ONLY_TEXT: &str = "I can only read text from here so far.";
 const STARTING: &str = "The desktop is still starting; ask again in a moment.";
-const HELLO: &str = "Hello! Ask me about your calendar, your notes, your files or the weather. From here I only look things up, I change nothing. Send /new to start a new chat.";
+const HELLO: &str = "Hello! Ask me about your calendar, your notes, your files or the weather; from here I only look things up, and /new starts a new chat.";
 const NEW: &str = "This is a new chat. What would you like to know?";
 const NEXT: &str = "I will take this one next.";
 const TOO_MANY: &str = "I still have two messages of yours, so this one was not sent. Ask again when I have answered.";
 const FAILED: &str = "The answer did not come. Try again in a moment.";
+/// Of the companion, whose answers to a phone are shown nowhere else.
+const NOT_FROM_HERE: &str = "That answer has something in it that stays on your computer. Ask again when you are there.";
 
 /// Who besides the person can read a channel: `e2e` when it is end-to-end to this box, else
 /// `provider-readable` — the operator can read it, as Telegram can a bot's chats. An unknown
@@ -65,12 +67,13 @@ fn busy() -> MutexGuard<'static, Vec<Busy>> {
 /// through `outbox`.
 pub fn from_phone(text: &str, context: &[String], max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
     match crate::wire::harness::host() {
-        Some(host) => from_phone_on(host, text, context, max_reply, asker, outbox),
+        Some(host) => from_phone_on(host, crate::phone::apps::ready, text, context, max_reply, asker, outbox),
         None => Some(STARTING.into()),
     }
 }
 
-fn from_phone_on(host: &Host, text: &str, context: &[String], max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
+/// `ready` is called before the Mind is asked: it starts what the Mind is to look in.
+fn from_phone_on(host: &Host, ready: fn(), text: &str, context: &[String], max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) -> Option<String> {
     if let Some(said) = at_once(crate::private_mode::is_on(), asker.sent, text) {
         return Some(said.into());
     }
@@ -98,8 +101,13 @@ fn from_phone_on(host: &Host, text: &str, context: &[String], max_reply: Option<
     let spawned = std::thread::Builder::new().name("phone-turn".into()).spawn(move || {
         let mut next = Some(message);
         while let Some(message) = next {
-            let said = answer(&host, &message);
-            deliver(said, max_reply, &message.asker, &outbox);
+            if host.active_id() == chat::MIND {
+                ready();
+            }
+            // Not for a phone that was unlinked while it waited.
+            if outbox.people.has(&message.asker.provider, &message.asker.sender_id) {
+                deliver(answer(&host, &message), max_reply, &message.asker, &outbox);
+            }
             next = place.next();
         }
     });
@@ -200,7 +208,9 @@ fn answer(host: &Host, message: &Message) -> Option<String> {
         return Some(match host.send_builtin(&active, turn) {
             Some(answer) => {
                 let said = gather(answer);
-                said.failed.unwrap_or(said.text)
+                // What it read is not known, so only the text is judged.
+                let secret = yantrik_aloud::codes::hidden(&message.text, &said.text, &said.text);
+                said.failed.unwrap_or(if secret { NOT_FROM_HERE.to_string() } else { said.text })
             }
             None => "The desktop's companion is not available right now.".to_string(),
         });
