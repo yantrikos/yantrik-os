@@ -31,7 +31,7 @@ const STOPPED_LINE: &str = concat!(
 );
 
 /// Added when a message the person had queued in the Lens behind the turn went with it.
-const QUEUED_LINE: &str = " The message you had queued was not sent.";
+const QUEUED_LINE: &str = " What you had queued was not sent.";
 
 /// A second Stop while the first waits for the mind to hear it.
 const ALREADY_LINE: &str =

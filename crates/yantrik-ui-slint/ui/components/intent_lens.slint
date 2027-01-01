@@ -1268,11 +1268,11 @@ export component IntentLens inherits Rectangle {
     in property <string> composer-mode: "";
     in property <string> composer-placeholder: "";
     in property <string> composer-asks: "";
-    // The queued message's line: whose finishing sends it, and a note when it replaced another.
+    // Whose turn the message is waiting for.
     in property <string> queued-mind: "";
     in property <string> queued-note: "";
     // The × on the queued message: it is taken back, never sent.
-    callback cancel-queued();
+    callback cancel-queued(int);
     // The composer's mode chip: the mind-mode label ("Ask"). The chip opens the existing choice.
     in property <string> mode-label: "Ask";
     // Where the mind runs, as the header says it: "Built-in mind" or "Attached mind".
@@ -2467,12 +2467,12 @@ export component IntentLens inherits Rectangle {
                                 group-start: idx == 0 || root.messages[idx - 1].role != msg.role || root.messages[idx - 1].mind != msg.mind;
                                 live: idx == root.live-steps-row ? root.live-steps : [];
                                 questions: idx == root.live-steps-row ? root.questions : [];
-                                queued-mind: root.queued-mind;
+                                queued-mind: msg.mind != "" ? msg.mind : root.queued-mind;
                                 queued-note: root.queued-note;
                                 open-run(run) => { root.open-run(run); }
                                 retry => { root.retry(); }
                                 question-answer(agent, request, answer, pressed) => { root.question-answer(agent, request, answer, pressed); }
-                                cancel-queued => { root.cancel-queued(); }
+                                cancel-queued => { root.cancel-queued(idx); }
                             }
                         }
                     }

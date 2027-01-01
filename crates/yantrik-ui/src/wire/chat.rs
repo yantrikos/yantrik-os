@@ -637,9 +637,9 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     let ui_weak = ui.as_weak();
     ui.on_lens_cancel_queued({
         let ui_weak = ui_weak.clone();
-        move || {
+        move |row| {
             if let Some(ui) = ui_weak.upgrade() {
-                super::lens_queue::cancel(&ui);
+                super::lens_queue::cancel_row(&ui, row as usize);
             }
         }
     });
@@ -658,7 +658,9 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
             let aside = bare.then(crate::picker::set_files_aside);
             // A message the person said aloud is answered aloud when its turn comes, as it would have been at once.
             let send = || dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
-            crate::turn_source::asked_as(asked, || if spoken { crate::turn_source::spoken(send) } else { send() });
+            super::lens_queue::send_before_waiting(&ui, || {
+                crate::turn_source::asked_as(asked, || if spoken { crate::turn_source::spoken(send) } else { send() });
+            });
             drop(aside);
             crate::picker::files_sent(&ui_weak);
         }
