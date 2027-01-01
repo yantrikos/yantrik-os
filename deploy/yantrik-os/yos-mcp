@@ -4604,6 +4604,10 @@ def run_tool_once(tool, args, present=None):
         # call again would meet the same answer — a policy answer, not a fault to retry.
         mark_act(surface_name(app), args.get("action"))   # a page's own words
         return policy_answer(re.sub(r"^yos: (\S+\.app\.act refused: )?(PAGE: )?", "", err.strip())), False
+    if p.returncode != 0 and tool["name"] == "os_act" and TURNED_AWAY.match(refusal_words(err)):
+        # Asked from the person's phone and no read, or the screen is locked. Said by the desktop's own rule before any handler
+        # ran: nothing was read, so nothing is marked, and a mind can say so to the phone (#2211).
+        return policy_answer(refusal_words(err)), False
     if p.returncode != 0 and tool["name"] == "os_act" and begins(err, "REACH:"):
         # This agent was started as a catalog role, and the act is outside the role's reach. A
         # policy answer, as GRANT is: the desktop is healthy and said no, naming the role.
@@ -4781,6 +4785,9 @@ def short_note(note):
 
 # The surface's own check of a call, before any handler sees it (yantrik-surface's args.rs and
 # registry.rs): only of these is it certain that nothing ran.
+# The whole sentence of the gate (`only_reads_from_a_phone`) and of the lock (`LOCKED_REFUSAL`), so that no app's own no is taken for one.
+TURNED_AWAY = re.compile(r"(PHONE: \S+ was asked from the person's phone, where a mind may only read\. Nothing was run and nobody was asked\."
+                         r"|LOCKED: the desktop is waiting for the person to sign in)$")
 _NEVER_BEGAN = re.compile(r"^(`[^`]+` (needs argument |has no argument |argument `[^`]+` must be )|(this app|\S+) has no action |"
                           r"\S+ is part of the (shell|desktop's plumbing), not an app)")
 

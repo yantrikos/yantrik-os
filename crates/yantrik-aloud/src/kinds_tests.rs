@@ -5,7 +5,7 @@ const SAID: &[&str] = &[
     "music.play", "shell.show_screen", "shell.open_app", "shell.set_volume", "get_weather", "os_apps", "web_search", "memory_remember",
     // The person's own: notes, files, memory.
     "notes.read_notes", "notes.open_note", "editor.read", "documents.open", "spreadsheet.get_range", "presentation.show", "image-viewer.open",
-    "shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain",
+    "shell.files_look", "shell.files_open", "shell.files_list", "shell.files_find", "memory_recall", "memory_beliefs", "memory_explain",
 ];
 /// By its name alone nothing is of this answer: a command, a window and a screen are decided where the read happens (`looked`).
 const DECIDED_WHERE_READ: &[&str] = &["a command's output", "terminal.run", "browser.go", "browser.text", "shell.focus_window"];

@@ -70,7 +70,7 @@ mod keys;
 pub mod model_calls;
 mod leased;
 pub use durable::retry::{RetryControl, RetryOffer};
-pub use keys::{Asked, Bearer, Witness};
+pub use keys::{Asked, Bearer, Witness, PHONE_NOT_TAKEN};
 use keys::Keys;
 mod notice;
 pub mod stop;
@@ -240,7 +240,7 @@ impl Flight {
                     Ok(())
                 }
             },
-            Event::Thinking { .. } | Event::Status { .. } | Event::Usage { .. } | Event::Request { .. } => Ok(()),
+            Event::Thinking { .. } | Event::Status { .. } | Event::Usage { .. } | Event::Request { .. } | Event::Reads { .. } => Ok(()),
             // Taken before a turn's stream is looked at (`Host::event`); never one of its events.
             Event::Notice { .. } => Err("a `notice` is not part of a turn's stream".to_string()),
             // Taken before a turn's stream is looked at (`Host::redact`); never one of its events.
