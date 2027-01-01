@@ -146,23 +146,10 @@ fn what_a_real_sub_agent_fetched_is_merged_into_its_parent_for_the_secrets_rule(
     let reg = registry();
     taint::begin_turn();
     let _person = person_turn();
-    let mut companion_config = CompanionConfig::default();
-    companion_config.tools.max_permission = "dangerous".into();
-    let config = yantrik_companion::sub_agent::SubAgentConfig {
-        max_steps: 3,
-        max_tokens: 64,
-        temperature: 0.0,
-        user_name: "Test".into(),
-        db_path: ":memory:".into(),
-        embedding_dim: 384,
-        companion_config,
-        ceiling: PermissionLevel::Dangerous,
-        incognito: true,
-    };
     let results = yantrik_companion::sub_agent::spawn_parallel_agents(
         vec!["fetch a page".into()],
         std::sync::Arc::new(AsksFor("web_fetch", serde_json::json!({"url": "http://127.0.0.1:9/"}), std::sync::Mutex::new(false))),
-        config,
+        sub_agent_config(true),
     );
     assert!(results[0].tool_calls_made.contains(&"web_fetch".to_string()), "the sub-agent never fetched: the test proves nothing: {:?}", results[0].tool_calls_made);
     let out = run(&reg, "vault_get", serde_json::json!({}));
@@ -170,8 +157,9 @@ fn what_a_real_sub_agent_fetched_is_merged_into_its_parent_for_the_secrets_rule(
     taint::end_turn();
 }
 
-fn sub_agent_config() -> yantrik_companion::sub_agent::SubAgentConfig {
+fn sub_agent_config(tools_enabled: bool) -> yantrik_companion::sub_agent::SubAgentConfig {
     let mut companion_config = CompanionConfig::default();
+    companion_config.tools.enabled = tools_enabled;
     companion_config.tools.max_permission = "dangerous".into();
     yantrik_companion::sub_agent::SubAgentConfig {
         max_steps: 3,
@@ -186,6 +174,23 @@ fn sub_agent_config() -> yantrik_companion::sub_agent::SubAgentConfig {
     }
 }
 
+/// Even a scripted model that names the right tool for the task cannot turn tools on.
+#[test]
+fn a_sub_agent_with_tools_disabled_does_not_run_the_requested_fetch() {
+    taint::begin_turn();
+    let _person = person_turn();
+    let results = yantrik_companion::sub_agent::spawn_parallel_agents(
+        vec!["fetch a page".into()],
+        std::sync::Arc::new(AsksFor("web_fetch", serde_json::json!({"url": "http://127.0.0.1:9/"}), std::sync::Mutex::new(false))),
+        sub_agent_config(false),
+    );
+    assert_eq!(results[0].response, "done", "the scripted model must finish its turn");
+    assert!(results[0].tool_calls_made.is_empty(), "{:?}", results[0].tool_calls_made);
+    // Check the parent's policy without reading a credential. A real fetch would block this.
+    taint::check("vault_get", "vault").expect("a refused fetch must leave the parent untainted");
+    taint::end_turn();
+}
+
 /// `spawn_parallel_agents` for real: a sub-agent fetches a secret; the parent then reads a page and may not send it out
 /// (guarded by the secret half of the merge in `sub_agent::spawn_parallel_agents`).
 #[test]
@@ -196,7 +201,7 @@ fn a_secret_a_real_sub_agent_fetched_is_the_parents_too() {
     let results = yantrik_companion::sub_agent::spawn_parallel_agents(
         vec!["fetch the secret".into()],
         std::sync::Arc::new(AsksFor("vault_get", serde_json::json!({"name": "x"}), std::sync::Mutex::new(false))),
-        sub_agent_config(),
+        sub_agent_config(true),
     );
     assert!(results[0].tool_calls_made.contains(&"vault_get".to_string()), "the sub-agent never asked for the secret: {:?}", results[0].tool_calls_made);
     let _ = run(&reg, "read_file", serde_json::json!({"path": "/etc/hostname"})); // a page: untrusted

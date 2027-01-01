@@ -2097,7 +2097,7 @@ impl CompanionService {
         };
 
         // Build native tools array from dynamically selected + skill extra tools
-        let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools {
+        let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools && self.config.tools.enabled {
             let mut defs = self.registry.definitions_for(&selected_tool_names, max_perm);
             // Add skill extra tools by name (String-based lookup)
             if !self.skill_extra_tools.is_empty() {
@@ -2276,7 +2276,10 @@ impl CompanionService {
 
             // Calls a native-tool model wrote as text run as native ones (VM 542, 16 Oct 2026),
             // only when the reply is those calls alone and each is one this turn offered.
-            let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, &self.skill_extra_tools);
+            let gate = tool_markup::Gate::for_request(
+                &self.registry, self.use_native_tools.then_some(native_tools.as_slice()),
+                &selected_tool_names, &injected_tool_names, self.config.tools.enabled,
+            );
             if self.use_native_tools {
                 tool_markup::adopt_text_calls(&mut llm_response, None, &gate);
             }
@@ -2388,7 +2391,7 @@ impl CompanionService {
                 .collect();
             execute_tool_round_tracked(
                 &self.registry, &mut self.guard, &self.db,
-                &tc_pairs, &mut messages, &mut tool_calls_made,
+                &tc_pairs, &gate, &mut messages, &mut tool_calls_made,
                 &mut injected_tool_names, max_perm, &self.task_manager,
                 self.use_native_tools,
                 &llm_response.api_tool_calls,
@@ -3040,7 +3043,7 @@ impl CompanionService {
             ALWAYS_TOOLS.to_vec()
         };
 
-        let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools {
+        let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools && self.config.tools.enabled {
             let mut defs = self.registry.definitions_for(&selected_tool_names, max_perm);
             if !closed && !self.skill_extra_tools.is_empty() {
                 let extra_refs: Vec<&str> = self.skill_extra_tools.iter()
@@ -3179,7 +3182,10 @@ impl CompanionService {
                 self.note_llm_reachable();
                 // Calls a native-tool model wrote as text run as native ones (VM 542, 16 Oct 2026).
                 // Only when the reply is those calls alone and each is one this turn offered.
-                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
+                let gate = tool_markup::Gate::for_request(
+                    &self.registry, self.use_native_tools.then_some(native_tools.as_slice()),
+                    &selected_tool_names, &injected_tool_names, self.config.tools.enabled,
+                );
                 if self.use_native_tools {
                     tool_markup::adopt_text_calls(&mut r, Some(&streamed_text).filter(|t| !t.is_empty()).map(String::as_str), &gate);
                 }
@@ -3273,7 +3279,7 @@ impl CompanionService {
                         messages.push(assistant_turn(full_text, &r, self.use_native_tools));
                         execute_tool_round_tracked(
                             &self.registry, &mut self.guard, &self.db,
-                            &tc_pairs, &mut messages, &mut tool_calls_made,
+                            &tc_pairs, &gate, &mut messages, &mut tool_calls_made,
                             &mut injected_tool_names, max_perm, &self.task_manager,
                             self.use_native_tools,
                             &r.api_tool_calls,
@@ -3309,7 +3315,10 @@ impl CompanionService {
                         match self.llm.chat(&messages, &gen_config, tools_param) {
                             Ok(mut r2) => {
                                 self.note_llm_reachable();
-                                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
+                                let gate = tool_markup::Gate::for_request(
+                                    &self.registry, self.use_native_tools.then_some(native_tools.as_slice()),
+                                    &selected_tool_names, &injected_tool_names, self.config.tools.enabled,
+                                );
                                 if self.use_native_tools {
                                     tool_markup::adopt_text_calls(&mut r2, None, &gate);
                                 }
@@ -3382,7 +3391,7 @@ impl CompanionService {
 
                                 execute_tool_round_tracked(
                                     &self.registry, &mut self.guard, &self.db,
-                                    &tc2_pairs, &mut messages, &mut tool_calls_made,
+                                    &tc2_pairs, &gate, &mut messages, &mut tool_calls_made,
                                     &mut injected_tool_names, max_perm, &self.task_manager,
                                     self.use_native_tools,
                                     &r2.api_tool_calls,
@@ -4379,137 +4388,13 @@ fn compute_recall_confidence(
     (confidence, hint)
 }
 
-/// Execute a round of tool calls with discover_tools schema injection.
-///
-/// When `use_native_tools` is true (API backend), tool results are sent as
-/// `role: "tool"` messages with `tool_call_id`, matching OpenAI format.
-/// When false (candle/llamacpp), results are sent as user messages with `<data:tool_result>` tags.
-fn execute_tool_round(
-    registry: &ToolRegistry,
-    guard: &mut SecurityGuard,
-    db: &YantrikDB,
-    tool_calls: &[(String, serde_json::Value)],
-    messages: &mut Vec<ChatMessage>,
-    tool_calls_made: &mut Vec<String>,
-    injected_tool_names: &mut std::collections::HashSet<String>,
-    max_perm: PermissionLevel,
-    task_manager: &std::sync::Mutex<crate::task_manager::TaskManager>,
-    use_native_tools: bool,
-    api_tool_calls: &[yantrik_ml::ApiToolCall],
-    native_tools: &mut Vec<serde_json::Value>,
-    incognito: bool,
-    model_family: ModelFamily,
-    model_tier: yantrik_ml::ModelTier,
-) {
-    let ctx = ToolContext {
-        db,
-        max_permission: max_perm,
-        registry_metadata: None,
-        task_manager: Some(task_manager),
-        incognito,
-        agent_spawner: None,
-    };
-
-    for (idx, (name, args)) in tool_calls.iter().enumerate() {
-        tool_calls_made.push(name.clone());
-
-        // For discover_tools, build a context with metadata
-        let result = if name == "discover_tools" {
-            let metadata = registry.list_metadata(max_perm);
-            let disc_ctx = ToolContext {
-                db,
-                max_permission: max_perm,
-                registry_metadata: Some(&metadata),
-                task_manager: Some(task_manager),
-                incognito,
-                agent_spawner: None,
-            };
-            registry.execute(&disc_ctx, name, args)
-        } else {
-            registry.execute(&ctx, name, args)
-        };
-
-        // A result that looks like it is trying to instruct the Mind is still given to it, as
-        // information, but under a fixed notice saying so (#882).
-        let flagged = guard.check_tool_result(name, &result, db);
-
-        // Dynamic schema injection for discover_tools
-        if name == "discover_tools" {
-            let discovered = parse_discovered_tool_names(&result, injected_tool_names);
-            if discovered.is_empty() {
-                let override_result = "All relevant tools are already available. Use them now.".to_string();
-                if use_native_tools {
-                    let call_id = api_tool_calls.get(idx)
-                        .map(|tc| tc.id.as_str())
-                        .unwrap_or("call_discover");
-                    let tmpl = template_for_family(model_family);
-                    messages.push(tmpl.format_tool_result(call_id, name, &override_result));
-                } else {
-                    messages.push(ChatMessage::assistant(&format!(
-                        "<tool_call>\n{{\"name\": \"discover_tools\", \"arguments\": {}}}\n</tool_call>",
-                        serde_json::to_string(args).unwrap_or_default()
-                    )));
-                    messages.push(ChatMessage::user(&format!("[tool result: {}] {}", name, override_result)));
-                }
-                continue;
-            }
-            {
-                let refs: Vec<&str> = discovered.iter().map(|s| s.as_str()).collect();
-                let new_defs = registry.definitions_for(&refs, max_perm);
-                if !new_defs.is_empty() {
-                    tracing::info!(
-                        count = discovered.len(),
-                        "Dynamic schema injection after discover_tools"
-                    );
-                    if use_native_tools {
-                        // For API backend: add to native tools array
-                        native_tools.extend(new_defs);
-                    } else {
-                        // For non-API: text-inject into system message
-                        let tmpl = template_for_family(model_family);
-                        let new_text = tmpl.format_tools_compact(&new_defs, model_tier);
-                        if let Some(sys_msg) = messages.first_mut() {
-                            sys_msg.content.push_str(&new_text);
-                        }
-                    }
-                    for n in &discovered {
-                        injected_tool_names.insert(n.clone());
-                    }
-                }
-            }
-        }
-
-        let max_len = sanitize::max_result_len_for_tool(name);
-        let mut safe_result = sanitize::tool_result_for_model(&result, max_len, flagged);
-
-        if use_native_tools {
-            // Family-aware tool result format (e.g. Nemotron uses role:user + <tool_response>)
-            let call_id = api_tool_calls.get(idx)
-                .map(|tc| tc.id.as_str())
-                .unwrap_or_else(|| "call_0");
-            let tmpl = template_for_family(model_family);
-            messages.push(tmpl.format_tool_result(call_id, name, &safe_result));
-        } else {
-            // Legacy format: user message with data tag
-            messages.push(ChatMessage::user(format!(
-                "<data:tool_result name=\"{}\">{}</data:tool_result>",
-                sanitize::escape_for_prompt(name),
-                safe_result,
-            )));
-        }
-    }
-}
-
-/// Execute a round of tool calls with agent loop tracking + error recovery.
-///
-/// Delegates to `execute_tool_round` for actual execution, then records each
-/// step in the `AgentLoop` tracker. On tool failure, optionally injects an
-/// error recovery hint suggesting alternatives.
+/// Execute offered calls and record each step in the agent loop.
 fn execute_tool_round_tracked(
     registry: &ToolRegistry,
     guard: &mut SecurityGuard,
     db: &YantrikDB,
     tool_calls: &[(String, serde_json::Value)],
+    gate: &tool_markup::Gate<'_>,
     messages: &mut Vec<ChatMessage>,
     tool_calls_made: &mut Vec<String>,
     injected_tool_names: &mut std::collections::HashSet<String>,
@@ -4541,6 +4426,15 @@ fn execute_tool_round_tracked(
     };
 
     for (idx, (name, args)) in tool_calls.iter().enumerate() {
+        if !gate.permits_call(name) {
+            let why = "This tool was not offered in this request. It did not run.";
+            if let Some(call) = api_tool_calls.get(idx).filter(|_| use_native_tools) {
+                messages.push(template_for_family(model_family).format_tool_result(&call.id, name, why));
+            } else {
+                messages.push(ChatMessage::user(why));
+            }
+            continue;
+        }
         tool_calls_made.push(name.clone());
 
         // Runaway detection: category-aware limits (browser=25, files=10, shell=15, etc.)
@@ -6742,7 +6636,11 @@ mod native_tool_reply_tests {
     /// chosen, then given the one the first run found on the LAN.
     fn companion(url: String) -> CompanionService {
         let db = YantrikDB::new(":memory:", 384).expect("in-memory database");
-        let mut c = CompanionService::new(db, Arc::new(yantrik_ml::not_set_up::NotSetUpLLM), CompanionConfig::default());
+        let mut config = CompanionConfig::default();
+        config.tools.enabled = true;
+        // The fixture gives a terse arithmetic answer. Do not nudge it into another round.
+        config.agent.nudge_on_empty = false;
+        let mut c = CompanionService::new(db, Arc::new(yantrik_ml::not_set_up::NotSetUpLLM), config);
         c.swap_llm(Arc::new(yantrik_ml::ApiLLM::new(url, None, MODEL).for_provider("llamacpp")));
         assert_eq!(c.capability_profile.tier, yantrik_ml::ModelTier::Medium);
         // Since 16 Oct 2026 the swap gives a Qwen behind an API native tools, as start-up always
@@ -6929,14 +6827,15 @@ mod native_tool_reply_tests {
     }
 
     #[test]
-    fn a_native_call_to_a_tool_the_companion_does_not_have_is_refused_as_before() {
+    fn an_unoffered_call_does_not_disclose_the_registry() {
         let (url, seen) = server(|request| {
             let last = last_user_words(request);
-            if last.contains("Unknown tool") { words("I can't do that.") } else { native_call("format_disk", "{}") }
+            if last.contains("not offered") { words("I can't do that.") } else { native_call("format_disk", "{}") }
         });
         let reply = companion(url).handle_message(ASK);
         assert_eq!(reply.message, "I can't do that.");
         let seen = seen.lock().unwrap();
-        assert!(seen.iter().any(|r| last_user_words(r).contains("Unknown tool: format_disk")));
+        assert!(reply.tool_calls_made.is_empty());
+        assert!(seen.iter().any(|r| last_user_words(r).contains("not offered")));
     }
 }
