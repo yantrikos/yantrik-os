@@ -38,10 +38,46 @@ pub(crate) fn migrate(scope: &mut Scope, harness: &str) {
     scope.voiced = true;
 }
 
+/// Might an answer of this chat be spoken now, by what the chat has read? The same judgement as `aloud_shell` makes of a spoken answer
+/// (`yantrik_aloud::heard::verdict`), for a note that is kept now: what may be said today may be said when it is recalled (#2209).
+pub(crate) fn may_be_said(harness: &str, scope: &Scope) -> bool {
+    let (turn, _) = crate::voice_turns::stamp(harness);
+    !scope.unmarked && heard::verdict(&records(scope), turn, scope.read.len() >= READS_KEPT) == yantrik_aloud::Verdict::Clear
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::taint_scope::{Begun, Scopes};
+
+    #[test]
+    fn a_note_may_be_said_later_exactly_when_an_answer_might_be_said_now() {
+        let mut scopes = Scopes::in_memory(|| "4".repeat(32));
+        let chat = "voice-marks-note";
+        crate::voice_turns::begin(chat);
+        assert!(may_be_said(chat, &scopes.begin_by_person(chat)));
+        for said in ["calendar.list", "notes.read_notes", "shell.files_look", "web_search", "memory_recall"] {
+            assert!(may_be_said(chat, &scopes.mark(chat, said)), "{said}");
+        }
+        // What was read for this answer only: not now, and again once that answer is over.
+        assert!(!may_be_said(chat, &scopes.mark_as(chat, "terminal.run", Some(Kind::ThisAnswer))));
+        crate::voice_turns::begin(chat);
+        crate::voice_turns::begin(chat);
+        assert!(may_be_said(chat, &scopes.current(chat)));
+        for never in ["email.search", "vault.get", "browser.go", "a_tool_nobody_has_named", yantrik_aloud::marks::MEMORY_NOT_PLAIN] {
+            scopes.begin_by_person(chat);
+            scopes.mark(chat, never);
+            crate::voice_turns::begin(chat);
+            crate::voice_turns::begin(chat);
+            assert!(!may_be_said(chat, &scopes.mark(chat, "calendar.list")), "{never}: for the whole chat");
+        }
+        let mut full = scopes.begin_by_person(chat);
+        full.read = (0..READS_KEPT).map(|i| format!("notes.read_{i}")).collect();
+        assert!(!may_be_said(chat, &full), "what came after the last name kept is not known");
+        let mut unmarked = scopes.begin_by_person(chat);
+        unmarked.unmarked = true;
+        assert!(!may_be_said(chat, &unmarked), "a mind that marks nothing answered here");
+    }
 
     fn old_chat(read: &[&str]) -> Scope {
         Scope { id: "0".repeat(32), begun: Begun::Start, read: read.iter().map(|s| s.to_string()).collect(), outside: Vec::new(), unmarked: false, voice: Vec::new(), voiced: false }

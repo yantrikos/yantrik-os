@@ -78,6 +78,9 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         // result out only when the answer shows that the mark is held.
         "voice": crate::voice_marks::records(scope).into_iter().map(|h| h.name).collect::<Vec<_>>(),
         "conversation_allowed": crate::conversation_allow::caller_allowed(),
+        // For the Mind's notes (#2209): might an answer of this chat be spoken now, and is the turn that is answered a spoken one.
+        "may_be_said": crate::voice_marks::may_be_said(harness, scope),
+        "spoken": crate::voice_turns::answers_a_spoken_one(harness),
     })
 }
 

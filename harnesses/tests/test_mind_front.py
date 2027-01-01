@@ -171,6 +171,9 @@ class FakeYos:
         self.log = os.path.join(directory, "yos.log")
         self.mode = os.path.join(directory, "yos.mode")
         self.path = os.path.join(directory, "yos")
+        # What `taint_scope` is answered with (`says`), and a line for each time it was asked: kept apart from the marks.
+        self.scope, self.scope_log = os.path.join(directory, "yos.scope"), os.path.join(directory, "yos.scopes")
+        self.says({"follows": True})
         with open(self.mode, "w") as f:
             f.write(mode)
         with open(self.path, "w") as f:
@@ -178,6 +181,8 @@ class FakeYos:
 import json, os, sys
 stdin = sys.stdin.read()
 mode = open(%r).read().strip()
+if "taint_scope" in sys.argv and mode != "fails":
+    open(%r, "a").write("asked\\n"); print(open(%r).read()); sys.exit(0)
 with open(%r, "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin, "token": os.environ.get("YANTRIK_AGENT_TOKEN")}) + "\\n")
 if mode == "fails":
@@ -197,12 +202,26 @@ elif mode == "forgot":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [], "voice": []}))
 else:
     print("{\\n" + json.dumps(dict({"follows": True, "scope": "a" * 16}, **held))[1:])
-""" % (self.mode, self.log))
+""" % (self.mode, self.scope_log, self.scope, self.log))
         os.chmod(self.path, 0o755)
 
     def set(self, mode):
         with open(self.mode, "w") as f:
             f.write(mode)
+
+    def says(self, scope):
+        with open(self.scope, "w") as f:
+            json.dump(scope, f)
+
+    def scopes(self):
+        """How often the desktop was asked about the chat."""
+        if not os.path.exists(self.scope_log):
+            return 0
+        with open(self.scope_log) as f:
+            return len(f.readlines())
+
+    def forget(self):
+        open(self.log, "w").close()
 
     def asked(self):
         if not os.path.exists(self.log):

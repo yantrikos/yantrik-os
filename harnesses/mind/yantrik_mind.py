@@ -422,7 +422,7 @@ def handler(config: FrontConfig, make_tools: Optional[Any] = None, log: Optional
     token)` builds a turn's memory connection, for the tests."""
 
     def make_door(credential: str, token: str) -> mind_memory.MemoryDoor:
-        return mind_memory.MemoryDoor(credential, mind_memory.desktop_mark(token), log=log)
+        return mind_memory.MemoryDoor(credential, mind_memory.desktop_mark(token), log=log, voice=mind_memory.desktop_voice(token))
 
     def tools_for(token: str) -> Any:
         if make_tools is not None:

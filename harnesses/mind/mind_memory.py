@@ -29,6 +29,7 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import lean
+import sayable
 from yantrik_harness import MOST_READ_NAMES, OTHER_READS
 
 HOST = "127.0.0.1"
@@ -51,9 +52,9 @@ PREFIX = "memory_"
 # What these return can hold what the person said, so they mark the conversation private-read.
 # `remember` returns only that it kept something. `forget` is a read too: it can echo the memory.
 READS = ("recall", "beliefs", "explain", "forget")
-# The second mark that goes with a recall that shows a line that is no plain note of the Mind's own (#2179). The desktop's voice reads aloud what the
-# person asked for and what the Mind noted before anything was read; a line made after reading, or by another mind, may hold mail, and no list of
-# the voice names this mark as said. The taint's own mark (`memory_recall`) is made as before: this one only adds.
+# The second mark that goes with a recall that shows a line that is not for the voice (#2179): one made after reading something that is not
+# said (`sayable`, #2209), or by another mind. It may hold mail, and no list of the voice names this mark as said. The taint's own mark
+# (`memory_recall`) is made as before: this one only adds.
 NOT_PLAIN_MARK = "memory_recall_not_plain"
 # The ones used every day, in few words and with the arguments that count; the rest as the engine describes them.
 IN_FEW_WORDS: Dict[str, Tuple[str, Dict[str, str]]] = {
@@ -116,21 +117,7 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
     """
 
     def mark(read: str) -> bool:
-        if not token:
-            return False
-        program = yos or os.environ.get("YOS_BIN", "/opt/yantrik/bin/yos")
-        env = dict(os.environ)
-        env[AGENT_TOKEN_ENV] = token
-        try:
-            # The argument on stdin, none in argv, as the bridge does it (#1695).
-            done = subprocess.run([program, "act", "shell", "taint_mark", "--args-stdin"],
-                                  input=json.dumps({"read": read}), capture_output=True, text=True,
-                                  env=env, timeout=timeout)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return False
-        if done.returncode != 0:
-            return False
-        answer = _object(done.stdout or "")
+        answer = _asked(token, "taint_mark", {"read": read}, yos, timeout)
         if not isinstance(answer, dict) or answer.get("follows") is not True:
             return False
         reads, voice = answer.get("read"), answer.get("voice")
@@ -139,6 +126,32 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
         return isinstance(reads, list) and read in reads
 
     return mark
+
+
+def desktop_voice(token: str, yos: Optional[str] = None, timeout: float = 20.0) -> Callable[[], Dict[str, Any]]:
+    """What the desktop says of this conversation now (`taint_scope`), for `sayable`; an empty answer where it says nothing."""
+
+    def ask() -> Dict[str, Any]:
+        answer = _asked(token, "taint_scope", {}, yos, timeout)
+        return answer if isinstance(answer, dict) else {}
+
+    return ask
+
+
+def _asked(token: str, action: str, arguments: Dict[str, Any], yos: Optional[str], timeout: float) -> Any:
+    """The desktop's answer to one of its own acts, as this conversation's agent; None without a token, an answer or an exit of zero."""
+    if not token:
+        return None
+    program = yos or os.environ.get("YOS_BIN", "/opt/yantrik/bin/yos")
+    env = dict(os.environ)
+    env[AGENT_TOKEN_ENV] = token
+    try:
+        # The argument on stdin, none in argv, as the bridge does it (#1695).
+        done = subprocess.run([program, "act", "shell", action, "--args-stdin"], input=json.dumps(arguments),
+                              capture_output=True, text=True, env=env, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return _object(done.stdout or "") if done.returncode == 0 else None
 
 
 def bridge_name(name: str, arguments: Any = None) -> str:
@@ -205,20 +218,27 @@ SAVED = {
     "domain": lambda v: isinstance(v, str) and re.match(r"^[a-z]{2,16}\Z", v),
     "memory_type": lambda v: v in KINDS,
 }
-NOTED, AFTER_READING = "mind", "read"       # the `source` of a memory, set here and never by the model
+READ_TOO = "you noted it, in a chat where something had been read too,"
+
+
+def _writer(row: Dict[str, Any]) -> Any:
+    by = row.get("written_by")
+    return by.get("mind") if isinstance(by, dict) and by.get("via") == "mcp" else None
+
+
+def _own_source(row: Dict[str, Any]) -> Optional[str]:
+    """The `source` of a memory, believed only where the server itself says that the Mind wrote it: any mind may send any."""
+    source = row.get("source") if _writer(row) == "mind" else None
+    return source if isinstance(source, str) else None
 
 
 def _noted(row: Dict[str, Any]) -> str:
-    """How a memory came to be, for its line. The `source` is believed only where the server itself
-    says that the Mind wrote it: any mind may send any."""
-    by = row.get("written_by")
-    mind = by.get("mind") if isinstance(by, dict) and by.get("via") == "mcp" else None
+    """How a memory came to be, for its line. Whether the voice may say it is no part of it: that is not for the model."""
+    mind = _writer(row)
     if mind != "mind":
         named = isinstance(mind, str) and re.match(r"^[a-z0-9_-]{1,32}\Z", mind)
         return "noted by %s" % mind if named else "kept"
-    source = row.get("source")
-    return {NOTED: PLAIN, AFTER_READING: "you noted it, in a chat where something had been read too,"}.get(
-        source if isinstance(source, str) else "", "kept")
+    return {sayable.PLAIN: PLAIN, sayable.SAID: READ_TOO, sayable.READ: READ_TOO}.get(_own_source(row) or "", "kept")
 
 
 ROW_CHARS = 400
@@ -234,22 +254,33 @@ def _shown(words: str) -> str:
     return line if len(line) <= ROW_CHARS else line[:ROW_CHARS].rstrip() + " (cut)"
 
 
+def _words(row: Any) -> str:
+    words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
+    return _shown(words) if isinstance(words, str) else ""
+
+
+def best_rows(text: str) -> Optional[List[Dict[str, Any]]]:
+    """The rows of a `recall` answer that are shown: the server's own order is by how well it fits, and it is cut by that. None where the
+    answer is not the server's own shape."""
+    try:
+        rows = json.loads(text)["results"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return None
+    return [row for row in rows if _words(row)][:RECALL_ROWS] if isinstance(rows, list) else None
+
+
 def recalled(text: str, now: Optional[float] = None) -> str:
     """A `recall` answer as lines a model cannot misread: the words, whose they are, when they were kept,
     the best matches only and the newest of them first. Anything that is not the server's own shape is
     given as it came."""
-    try:
-        rows = json.loads(text)["results"]
-    except (ValueError, TypeError, KeyError, RecursionError):
-        return text
-    if not isinstance(rows, list):
-        return text
+    rows = best_rows(text)
+    return text if rows is None else as_lines(rows, now)
+
+
+def as_lines(rows: List[Dict[str, Any]], now: Optional[float] = None) -> str:
     now = time.time() if now is None else now
     found = []
     for row in rows:
-        words = (row.get("text") or row.get("statement")) if isinstance(row, dict) else None
-        if not isinstance(words, str) or not _shown(words):
-            continue
         stamp = row.get("created_at") or row.get("updated_ms")
         try:
             when, order = _said(stamp, now), float(stamp)
@@ -261,9 +292,7 @@ def recalled(text: str, now: Optional[float] = None) -> str:
         # What `forget` asks for: a memory by its rid, a belief by its own words. Without the kind the
         # model asked to forget a memory as a belief and was refused (541, 23 December).
         key = "kind belief" if row.get("kind") == "belief" else "kind memory, target %s" % _shown(str(row.get("rid") or row.get("id") or "?"))
-        found.append((order, when, stamp, "- %s [%s " % (_shown(words), _noted(row)), "%s; %s]" % (unsure, key)))
-        if len(found) == RECALL_ROWS:
-            break       # the server's own order is by how well it fits: cut by that, then sort by date
+        found.append((order, when, stamp, "- %s [%s " % (_words(row), _noted(row)), "%s; %s]" % (unsure, key)))
     found.sort(key=lambda r: -r[0])
     # Two of one minute: the seconds too, or nothing says which of them is the newer.
     minutes = [when for _, when, _, _, _ in found]
@@ -283,7 +312,7 @@ class MemoryDoor:
     def __init__(self, credential: str, mark: Callable[[str], bool], host: str = HOST,
                  port: Optional[int] = None, timeout: float = TIMEOUT, log: Optional[Callable[[str], None]] = None,
                  clock: Callable[[], float] = time.monotonic, remember_timeout: Optional[float] = None,
-                 reads: bool = True, read: bool = False) -> None:
+                 reads: bool = True, read: bool = False, voice: sayable.Desktop = sayable.nobody) -> None:
         self._credential = credential
         self._mark = mark
         self.non_plain_recall = False
@@ -291,9 +320,12 @@ class MemoryDoor:
         self.port = PORT if port is None else port
         self.remember_timeout = REMEMBER_TIMEOUT if remember_timeout is None else remember_timeout
         # Whether this chat can be offered the read tools at all, and whether this turn has read a
-        # page, a mail, a file or what the desktop told it: then a remember is `source: "read"`.
+        # page, a mail, a file or what the desktop told it: then a remember is kept as made after reading.
         self.reads = reads
         self.read = read
+        # What the desktop says of this chat and its voice, and whether notes were held back for it in this turn (`sayable`).
+        self._voice = voice
+        self._held_back = False
         self._log = log or (lambda _m: None)
         self._clock = clock
         self._session = ""
@@ -382,7 +414,7 @@ class MemoryDoor:
             # saving "the person said ..." is still stored as noted after reading.
             # And only what a recall shows again: no second place to write what nobody would see.
             arguments = {k: v for k, v in arguments.items() if k in SAVED and SAVED[k](v)}
-            arguments["source"] = AFTER_READING if self.read else NOTED
+            arguments["source"] = sayable.source(self.read, self._voice)
         wait = self.remember_timeout if tool == "remember" else self.timeout
         try:
             result = self._rpc("tools/call", {"name": tool, "arguments": arguments}, self._clock() + wait)
@@ -400,18 +432,30 @@ class MemoryDoor:
         if tool in READS and not marked and not self._mark(name):
             # Not even a sentence of it: the result was read, and it is not given.
             return (WITHHELD, False)
-        if tool == "recall" and not failed:
-            text = recalled(text)
+        quiet = False
+        if tool == "recall":
+            text, quiet = (text, True) if failed else self._for_the_voice(text)
         # What was recalled may be what was once read. The Mind's plain notes are not: it looks before
         # it saves, and a decision told to it would be filed as read (541, 23 December).
         plain = only_plain_notes(text)
-        if tool == "recall" and (failed or not plain):
+        if quiet:
             if not self._mark(NOT_PLAIN_MARK):
                 return (WITHHELD, False)
             # Keep the strongest classification for the turn, even after another, plain recall.
             self.non_plain_recall = True
         self.read = self.read or (tool in READS and not plain)
         return (text or "(the tool returned nothing)", failed)
+
+    def _for_the_voice(self, text: str) -> Tuple[str, bool]:
+        """A recall as the model is given it, and whether it holds something that is not to be said aloud."""
+        rows, held = best_rows(text), 0
+        if rows is None:
+            return text, True
+        if not self._held_back:
+            rows, held = sayable.parted(rows, _own_source, self._voice)
+            self._held_back = held > 0
+        shown, quiet = as_lines(rows), not all(sayable.may_be_said(_own_source(row)) for row in rows)
+        return ("%s\n%s" % (shown, sayable.more(held)) if held else shown), quiet
 
     def close(self) -> None:
         """End the memory session, if one was opened. Quiet, quick, and once."""
