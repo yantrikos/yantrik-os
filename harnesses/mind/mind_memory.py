@@ -28,6 +28,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import away
 import lean
 import sayable
 from yantrik_harness import MOST_READ_NAMES, OTHER_READS
@@ -113,10 +114,17 @@ def desktop_mark(token: str, yos: Optional[str] = None, timeout: float = 20.0) -
     read. No token, no answer, a refusal, or an answer without it: False. The mark that is only for
     the voice is held in the voice's own list (`voice`), and never in `read`, where the recall itself must be:
     so two answers about two chats never make one yes.
+
+    `own`: for a chat asked from the phone, which the desktop never follows as the Lens and keeps the reads
+    of all the same: it answers with what it holds for that very chat (`inherited`).
     """
 
-    def mark(read: str) -> bool:
+    def mark(read: str, own: bool = False) -> bool:
         answer = _asked(token, "taint_mark", {"read": read}, yos, timeout)
+        if own:
+            held = answer.get("inherited") if isinstance(answer, dict) and answer.get("follows") is False else None
+            kept = held.get("read") if isinstance(held, dict) else None
+            return isinstance(kept, list) and read in kept
         if not isinstance(answer, dict) or answer.get("follows") is not True:
             return False
         reads, voice = answer.get("read"), answer.get("voice")
@@ -390,6 +398,11 @@ class MemoryDoor:
         """The desktop's `taint_mark` for what this conversation read, by the tool's name."""
         return bool(self._mark(name))
 
+    def from_a_phone(self) -> None:
+        """This chat is the phone's: it may recall, and its marks are kept as its own."""
+        mark = self._mark
+        self.reads, self._mark = True, lambda read: mark(read, own=True)
+
     def held(self) -> List[str]:
         """The reads the desktop says it holds for this conversation, or none where it does not say."""
         answer = self._voice()
@@ -625,6 +638,8 @@ class MindTools:
         self._more_reads = False
         self._lean = lean.Lean()
         self._groups_before: Any = frozenset()
+        # This turn was asked from the person's phone: what it read, for the desktop.
+        self._away: Optional[away.Reads] = None
 
     def asks_first(self, name: str, arguments: Dict[str, Any]) -> bool:
         probe = getattr(self.desktop, "asks_first", None)
@@ -663,11 +678,11 @@ class MindTools:
 
     def shown(self, schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The tools as this step sends them: short, and the rare ones once the chat needs them."""
-        return self._lean.shown(schemas)
+        return schemas if self._away is not None else self._lean.shown(schemas)
 
     def refused(self, words: str) -> str:
         """The group to ask for, when a provider refused a tool only because it was not on the list."""
-        return self._lean.refused(words)
+        return "" if self._away is not None else self._lean.refused(words)
 
     def memory_missing(self) -> bool:
         """Whether memory is not there for this turn (no credential, or it did not answer twice): the model is to know."""
@@ -688,6 +703,10 @@ class MindTools:
     def reads_made(self) -> List[str]:
         """The names of what this turn used that reads something private, for the record of the chat (#2128)."""
         return self._reads + ([OTHER_READS] if self._more_reads else [])
+
+    def told(self) -> List[Dict[str, str]]:
+        """All that this turn read, for an answer that goes to the person's phone."""
+        return self._away.told() if self._away is not None else []
 
     def record_given(self) -> None:
         """This turn is given the record of the chat, which may hold what was read: it counts as a turn that has read something."""
@@ -718,11 +737,12 @@ class MindTools:
                 self._more_reads = True
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
-                   read: bool = False) -> None:
+                   read: bool = False, from_phone: bool = False) -> None:
         """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
         so: a page may ask for its words to be saved in a later answer."""
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
+        self._away = away.Reads() if from_phone else None
         self._read = self._read or read
         self._chat.begin()
         self._reads, self._more_reads = [], False
@@ -741,10 +761,16 @@ class MindTools:
         self._door.reads = reads_here(self._conversation)
         self._door.read = self._read
         self._door.chat = self._chat
-        return out + self._door.start()
+        if self._away is None:
+            return out + self._door.start()
+        self._door.from_a_phone()
+        return [tool for tool in out + self._door.start() if (tool.get("function") or {}).get("name") in away.TOOLS]
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
+        refused = away.refusal(name, arguments) if self._away is not None else None
+        if refused:
+            return refused, False
         if name == lean.MORE:
             return self._lean.more(arguments)       # about its own list: nothing is read and nothing asked of the desktop
         self._lean.called(name)
@@ -756,6 +782,9 @@ class MindTools:
             result = self._door.call(name, arguments)
             for mark in self._door.voice_marks:
                 self._noted_read(mark, None)
+            if self._away is not None:
+                for read in [name] + self._door.voice_marks:
+                    self._away.note(read)
             self._read = self._read or self._door.read
             return result
         if name not in self.NOT_READING:
@@ -765,6 +794,8 @@ class MindTools:
             if self._door is not None:
                 self._door.read = True
         text, wrong = self.desktop.call(name, arguments, timeout)
+        if self._away is not None:
+            self._away.after(bridge_name(name, arguments), away.app_of(arguments) if name == "os_describe" else "", text)
         if name in ("run_command", "command_status"):
             self._lean.told(text)
         return text, wrong

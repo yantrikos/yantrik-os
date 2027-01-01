@@ -482,7 +482,7 @@ class Turn:
     def __init__(self, harness: "Harness", session: str, turn_id: int, text: str,
                  context: Optional[str] = None, conversation: str = MAIN,
                  agent_token: str = "", options: Optional[Dict[str, Any]] = None,
-                 memory_credential: str = "", rekeyed: bool = False) -> None:
+                 memory_credential: str = "", rekeyed: bool = False, origin: Optional[Dict[str, Any]] = None) -> None:
         self.harness = harness
         self.session = session
         self.turn_id = turn_id
@@ -496,6 +496,8 @@ class Turn:
         # The token is a new one for the same conversation: this turn was asked in another way than
         # the last (spoken after typed, say), and its tools must act under the new one.
         self.rekeyed = bool(rekeyed)
+        # Where it was asked (protocol.rs `Origin`), when the desktop says.
+        self.origin: Dict[str, Any] = origin if isinstance(origin, dict) else {}
         # The `mem-` credential the desktop issues with a turn to a mind the person granted its
         # memory (#447), for the memory server only. Like the token: never to the model, never
         # in a log, and never to anything but the memory server it is meant for.
@@ -545,6 +547,11 @@ class Turn:
         """`easy`, `medium`, `high` or `xhigh`, or "" when the model does not think or none was picked."""
         effort = str(self.options.get("effort") or "")
         return effort if effort in ("easy", "medium", "high", "xhigh") else ""
+
+    @property
+    def from_phone(self) -> bool:
+        """Asked from the person's phone, not at the desk. `remote` with anything but a plain no counts as yes."""
+        return self.origin.get("remote", False) is not False
 
     @property
     def attachments(self) -> List[Dict[str, Any]]:
@@ -724,6 +731,10 @@ class Turn:
     def status(self, text: str) -> bool:
         """What the agent is doing or waiting on, in a few words: "waiting for your approval"."""
         return self._event({"kind": "status", "text": summary_line(text, 200)})
+
+    def reads(self, reads: List[Dict[str, str]]) -> bool:
+        """All that this turn read, by name, once at its end (`Event::Reads`). Without it an answer to a phone stays on the computer."""
+        return self._event({"kind": "reads", "reads": reads})
 
     def usage(self, model: str = "", input_tokens: Optional[int] = None,
               output_tokens: Optional[int] = None, cost_usd: Optional[float] = None) -> bool:
@@ -1175,7 +1186,8 @@ class Harness:
                                     agent_token=str(reply.get("agent_token") or ""),
                                     options=reply.get("options"),
                                     memory_credential=str(reply.get("memory_credential") or ""),
-                                    rekeyed=reply.get("rekeyed") is True)
+                                    rekeyed=reply.get("rekeyed") is True,
+                                    origin=reply.get("origin"))
                 if self._leases:
                     if "_lease" not in reply:
                         continue

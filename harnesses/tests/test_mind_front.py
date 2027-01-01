@@ -196,6 +196,9 @@ elif mode == "unclear":
     print(json.dumps({"follows": "unclear", "scope": "a" * 16, "read": [read]}))
 elif mode == "other-conversation":
     print(json.dumps({"follows": False}))
+elif mode == "own":
+    # An agent of its own, a phone's chat among them: never followed, and its marks are kept as its own (`seat::inherited`).
+    print(json.dumps({"follows": False, "inherited": {"read": [read], "outside": []}}))
 elif mode == "another-chat":
     print(json.dumps({"follows": True, "scope": "b" * 16, "read": [r for r in held["read"] if r == read], "voice": held["voice"]}))
 elif mode == "forgot":
