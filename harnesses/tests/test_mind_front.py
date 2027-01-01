@@ -171,6 +171,9 @@ class FakeYos:
         self.log = os.path.join(directory, "yos.log")
         self.mode = os.path.join(directory, "yos.mode")
         self.path = os.path.join(directory, "yos")
+        # What `taint_scope` is answered with (`says`), and a line for each time it was asked: kept apart from the marks.
+        self.scope, self.scope_log = os.path.join(directory, "yos.scope"), os.path.join(directory, "yos.scopes")
+        self.says({"follows": True})
         with open(self.mode, "w") as f:
             f.write(mode)
         with open(self.path, "w") as f:
@@ -178,13 +181,15 @@ class FakeYos:
 import json, os, sys
 stdin = sys.stdin.read()
 mode = open(%r).read().strip()
+if "taint_scope" in sys.argv and mode != "fails":
+    open(%r, "a").write("asked\\n"); print(open(%r).read()); sys.exit(0)
 with open(%r, "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin, "token": os.environ.get("YANTRIK_AGENT_TOKEN")}) + "\\n")
 if mode == "fails":
     sys.stderr.write("the desktop refused it\\n"); sys.exit(1)
 read = json.loads(stdin)["read"]
 # As `answer` in control_taint_scope.rs: a mark that is only for the voice is in `voice` and never in `read`.
-held = {"read": ["memory_recall"], "voice": [read]} if read == "memory_recall_not_plain" else {"read": [read], "voice": []}
+held = {"read": ["memory_recall"], "voice": [read]} if read in ("memory_recall_not_plain", "memory_recall_unsure") else {"read": [read], "voice": []}
 if mode == "exit-1-but-says-so":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [read]})); sys.exit(1)
 elif mode == "unclear":
@@ -197,12 +202,26 @@ elif mode == "forgot":
     print(json.dumps({"follows": True, "scope": "a" * 16, "read": [], "voice": []}))
 else:
     print("{\\n" + json.dumps(dict({"follows": True, "scope": "a" * 16}, **held))[1:])
-""" % (self.mode, self.log))
+""" % (self.mode, self.scope_log, self.scope, self.log))
         os.chmod(self.path, 0o755)
 
     def set(self, mode):
         with open(self.mode, "w") as f:
             f.write(mode)
+
+    def says(self, scope):
+        with open(self.scope, "w") as f:
+            json.dump(scope, f)
+
+    def scopes(self):
+        """How often the desktop was asked about the chat."""
+        if not os.path.exists(self.scope_log):
+            return 0
+        with open(self.scope_log) as f:
+            return len(f.readlines())
+
+    def forget(self):
+        open(self.log, "w").close()
 
     def asked(self):
         if not os.path.exists(self.log):
@@ -633,9 +652,9 @@ class PrivateRead(Rig):
             text, _ = door.call("memory_" + name, {"query": "x"})
             self.assertEqual(text, SECRET_MEMORY)
         self.assertEqual([json.loads(a["stdin"])["read"] for a in self.yos.asked()],
-                         ["memory_recall", mind_memory.NOT_PLAIN_MARK, "memory_beliefs", "memory_explain", "memory_forget"])
+                         ["memory_recall", mind_memory.NOT_PLAIN_MARK, "memory_beliefs", "memory_recall_unsure", "memory_explain", "memory_recall_unsure", "memory_forget"])
         door.call("memory_remember", {"text": "x"})
-        self.assertEqual(len(self.yos.asked()), 5)
+        self.assertEqual(len(self.yos.asked()), 7)
 
 
 MIND = {"mind": "mind", "via": "mcp", "at": 1}

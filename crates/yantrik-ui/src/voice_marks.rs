@@ -38,10 +38,54 @@ pub(crate) fn migrate(scope: &mut Scope, harness: &str) {
     scope.voiced = true;
 }
 
+/// Might an answer of this chat be spoken now, by what the chat has read: `said`, `this_answer` (not this one) or `whole_chat`. The same judgement
+/// as `aloud_shell` makes of a spoken answer, for a note that is made now: it goes by this when it is recalled (#2209).
+pub(crate) fn voice_now(harness: &str, scope: &Scope) -> &'static str {
+    let (turn, _) = crate::voice_turns::stamp(harness);
+    match heard::verdict(&records(scope), turn, scope.read.len() >= READS_KEPT) {
+        _ if scope.unmarked => "whole_chat",
+        yantrik_aloud::Verdict::Clear => "said",
+        yantrik_aloud::Verdict::ThisAnswer => "this_answer",
+        yantrik_aloud::Verdict::WholeChat(_) => "whole_chat",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::taint_scope::{Begun, Scopes};
+
+    #[test]
+    fn a_note_goes_by_what_the_voice_might_say_when_it_is_made() {
+        use yantrik_aloud::marks::{MEMORY_NOT_PLAIN, MEMORY_UNSURE};
+        let mut scopes = Scopes::in_memory(|| "4".repeat(32));
+        let chat = "voice-marks-note";
+        crate::voice_turns::begin(chat);
+        assert_eq!(voice_now(chat, &scopes.begin_by_person(chat)), "said");
+        for said in ["calendar.list", "notes.read_notes", "shell.files_look", "web_search", "memory_recall"] {
+            assert_eq!(voice_now(chat, &scopes.mark(chat, said)), "said", "{said}");
+        }
+        // What was read for this answer only: not now, and again once that answer is over.
+        for (this, kind) in [("terminal.run", Some(Kind::ThisAnswer)), (MEMORY_UNSURE, None)] {
+            assert_eq!(voice_now(chat, &scopes.mark_as(chat, this, kind)), "this_answer", "{this}");
+            crate::voice_turns::begin(chat);
+            crate::voice_turns::begin(chat);
+            assert_eq!(voice_now(chat, &scopes.current(chat)), "said", "{this}");
+        }
+        for never in ["email.search", "vault.get", "browser.go", "a_tool_nobody_has_named", MEMORY_NOT_PLAIN] {
+            scopes.begin_by_person(chat);
+            scopes.mark(chat, never);
+            crate::voice_turns::begin(chat);
+            crate::voice_turns::begin(chat);
+            assert_eq!(voice_now(chat, &scopes.mark(chat, "calendar.list")), "whole_chat", "{never}");
+        }
+        let mut full = scopes.begin_by_person(chat);
+        full.read = (0..READS_KEPT).map(|i| format!("notes.read_{i}")).collect();
+        assert_eq!(voice_now(chat, &full), "whole_chat", "what came after the last name kept is not known");
+        let mut unmarked = scopes.begin_by_person(chat);
+        unmarked.unmarked = true;
+        assert_eq!(voice_now(chat, &unmarked), "whole_chat", "a mind that marks nothing answered here");
+    }
 
     fn old_chat(read: &[&str]) -> Scope {
         Scope { id: "0".repeat(32), begun: Begun::Start, read: read.iter().map(|s| s.to_string()).collect(), outside: Vec::new(), unmarked: false, voice: Vec::new(), voiced: false }
@@ -55,6 +99,7 @@ mod tests {
         let before = scopes.mark(chat, "memory_recall");
         let after = scopes.mark(chat, yantrik_aloud::marks::MEMORY_NOT_PLAIN);
         assert_eq!(before.read, after.read);
+        assert_eq!(scopes.mark(chat, yantrik_aloud::marks::MEMORY_UNSURE).read, before.read);
         assert_eq!(records(&after).last().unwrap().kind, Kind::WholeChat);
     }
 
