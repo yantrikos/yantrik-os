@@ -165,9 +165,17 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
     if OFFICE_NAMES.contains(&bare) {
         return Err(CLOSED_TO_AGENTS.to_string());
     }
+    // The dock routes these to external programs even without a catalogue.
+    match bare {
+        "browser" => return Err(not_a_yantrik_app("the browser")),
+        "blender" => return Err(not_a_yantrik_app("Blender")),
+        _ => {}
+    }
     let carries = |e: &&DesktopEntry| {
         let id = canon(&e.app_id);
+        // Both the surface resolver and the dock accept the displayed name.
         id == want
+            || (!e.name.is_empty() && canon(&e.name) == want)
             || id.strip_prefix("yantrik_") == Some(want.as_str())
             || e.surface.as_deref().is_some_and(|s| canon(s) == want)
             || e.aliases.iter().any(|a| canon(a) == want)
@@ -179,7 +187,8 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
         if is_yantrik_app(e) {
             return Err(no_window_for_launch(&e.app_id, installed));
         }
-        if e.exec != "__builtin__" && !program(e).starts_with("yantrik-") {
+        // A program prefix alone does not make an entry a framework app.
+        if e.exec != "__builtin__" {
             return Err(format!(
                 "Agents can launch only Yantrik's own apps; {} isn't one of them. Nothing was launched.",
                 shown(e)
