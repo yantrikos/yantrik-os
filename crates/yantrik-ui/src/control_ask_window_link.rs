@@ -35,7 +35,7 @@ pub(crate) fn open_link_with<T>(
 /// Hand the open to a worker, as the levels' acts do: it starts `xdg-open` and asks the compositor
 /// for windows (`wlrctl`, bounded but slow), which the UI thread must not wait on. With no worker
 /// free that is an error, never a fallback to opening here. The reply is the open's own result.
-fn off_the_ui_thread(address: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn off_the_ui_thread(address: &str) -> Result<serde_json::Value, String> {
     let address = address.to_string();
     yantrik_app_runtime::control::answer_later(move || {
         crate::open_url::open(&address).map(|()| serde_json::json!({ "opened": true }))

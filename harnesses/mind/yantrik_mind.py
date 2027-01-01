@@ -90,7 +90,9 @@ DATE_RULE = ("- A date said without a year is the next one to come, or the last 
 
 # 2 of 3 rounds ended with "I've opened it" and nothing on the screen: `editor` open and `notes` open_note read the thing in
 # their app, and `open_app` is what shows the app.
-OPEN_RULE = ("- When they ask to open or show something, they must see it: after `editor` open or `notes` open_note, `shell` open_app "
+OPEN_RULE = ("- To show or open a web address for the person, use os_act on shell, action show_web_page, with url. "
+             "Use web_go only to browse for yourself. Show a local page with shell files_open and its path. "
+             "When they ask to open or show something, they must see it: after `editor` open or `notes` open_note, `shell` open_app "
              "name=editor or name=notes puts it on their screen. A result that begins NOT ON THE PERSON'S SCREEN is not opened yet.")
 
 DESKTOP_RULES = """- A result whose first word is REFUSED is an answer, not an error. The desktop declined that action: the person said no, the mode forbids it, or this conversation has read private state. Do not retry it or look for another way to the same thing; say what was refused and stop.

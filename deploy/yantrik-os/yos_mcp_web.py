@@ -155,7 +155,8 @@ WEB_TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
         "description": OWN + "open a URL and wait for it to load; answers with what is on the page. "
                        "A local file under the home opens too (~/site/index.html), to test a build just "
-                       "written. To show the person a page, use files_open: no look of your own first. "
+                       "written. To show the person a web address use shell show_web_page with url. "
+                       "For a local page use files_open: no look of your own first. "
                        "new_tab opens it beside the current one.",
         "inputSchema": {"type": "object", "properties": {
             "url": {"type": "string"},

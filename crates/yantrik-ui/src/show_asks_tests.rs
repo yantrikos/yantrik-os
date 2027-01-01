@@ -23,6 +23,23 @@ const PAGES: [&str; 3] = ["~/site/index.html", "~/site/logo.svg", "~/site/old.ht
 const OTHERS: [&str; 6] = ["~/site/photo.png", "~/site/bill.pdf", "~/site/notes.md", "~/site/song.txt", "~/site/feed.xml", "~/site/page.xhtml"];
 
 #[test]
+fn showing_a_web_page_is_outbound_and_asks_after_a_private_read() {
+    let action = crate::control_files::show_page_action();
+    let args = json!({"url": "https://example.org/"});
+    let grade = action.grade_for_call(&args);
+    assert_eq!(grade, "sensitive");
+    let description = action.description_for_call(&args);
+    assert_eq!(yantrik_ipc_transport::gate::fetches_address(&description).as_deref(), Some("url"));
+    for mode in [Mode::Ask, Mode::Auto] {
+        let now = Instant::now();
+        let mut modes = Modes::new(Mode::Ask);
+        modes.person_set_mode(mode, Bypass::Hour, now, 0);
+        let table = modes.decide("", grade, "shell", "show_web_page", Declared::default(), "dangerous", now);
+        assert_eq!(resolve_in(table, false, None, true, "shell", "show_web_page", &description, false), Decision::Ask);
+    }
+}
+
+#[test]
 fn in_ask_a_page_is_a_card_and_the_rest_is_not() {
     for page in PAGES {
         assert_eq!(verdict(Mode::Ask, page, false), Decision::Ask, "{page}");

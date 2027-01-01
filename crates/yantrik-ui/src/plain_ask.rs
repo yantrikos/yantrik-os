@@ -2,8 +2,8 @@
 //!
 //! Only when every argument is understood and shown whole; else `None`, and the card is what it was.
 //! Names and paths are the call's own arguments as the card binds them, drawn through `visible`;
-//! nothing here reads a word of the caller's about its call. A path or an address stands on a line of its own, never inside a
-//! sentence, so that a name cannot finish the sentence it is in.
+//! nothing here reads a word of the caller's about its call. The full destination stands on its own line.
+//! Only a short normalized web address with a restricted alphabet can also appear in a question.
 use crate::approval_wording::{is_quote, visible};
 use yantrik_app_runtime::place::shown_host;
 use yantrik_shell_core::show_file::{is_page, PAGE_CARD_LINE};
@@ -91,10 +91,22 @@ fn name_in(path: &str) -> String {
     quoted_cut(path.rsplit('/').next().unwrap_or(path), NAME_CHARS)
 }
 
-/// `shell.files_open` with one argument, `path`. `in_browser` says whether the person's own choice opens such a name in the browser.
+/// Only accept a whole destination. A bare name depends on the Files cursor.
 pub(super) fn open_file(rows: &[String], in_browser: &dyn Fn(&str) -> bool) -> Option<Plain> {
-    let [row] = rows else { return None };
-    let path = path_of(whole_value(row, "path")?)?;
+    let joined;
+    let path = match rows {
+        [row] => path_of(whole_value(row, "path").or_else(|| whole_value(row, "name"))?)?,
+        [a, b] => {
+            let name = whole_value(a, "name").or_else(|| whole_value(b, "name"))?;
+            let parent = whole_value(a, "parent").or_else(|| whole_value(b, "parent"))?;
+            if name.contains('/') || name.trim() != name || parent.trim() != parent {
+                return None;
+            }
+            joined = format!("{}/{name}", parent.trim_end_matches('/'));
+            path_of(&joined)?
+        }
+        _ => return None,
+    };
     let file = path.rsplit('/').next().unwrap_or(path);
     let name = name_in(path);
     let shown = visible(path);
@@ -105,6 +117,20 @@ pub(super) fn open_file(rows: &[String], in_browser: &dyn Fn(&str) -> bool) -> O
     } else {
         Plain { title: format!("Open “{name}”?"), facts: shown }
     })
+}
+
+/// Keep the exact destination below the question even when a short address fits in it.
+pub(super) fn show_page(rows: &[String]) -> Option<Plain> {
+    let [row] = rows else { return None };
+    let url = whole_value(row, "url")?;
+    let address = crate::open_url::normalized(url).ok()?;
+    let short = address.strip_prefix("https://").unwrap_or(&address);
+    let title = if short.len() <= 72 && short.chars().all(|c| c.is_ascii_alphanumeric() || ".:/_-".contains(c)) {
+        format!("Open {short} in your browser?")
+    } else {
+        "Open this page in your browser?".into()
+    };
+    Some(Plain { title, facts: visible(url) })
 }
 
 /// `browser.go` with one argument, `url` (and `new_tab: false`, which says nothing more).
