@@ -31,6 +31,8 @@ pub enum Command {
     ViewSynced { focus_mode: bool, dialog: i32 },
     /// A call from the surface (`app.act`).
     Surface(Act),
+    /// The original invocation resumes under its own agent identity and deadline.
+    AfterStartup { act: Option<Act>, window: WindowId, deadline: std::time::Instant },
     /// The autosave's debounce ran out.
     Autosave,
     CloseRequested(WindowId),

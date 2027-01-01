@@ -98,14 +98,14 @@ fn add(
 }
 
 pub fn table(table: &mut Intents<Notes>) {
-    // A call while a file operation runs is refused, as it always was: the answer it would give
-    // is about a note that is about to change.
+    // Only the initial library read may hold an incoming call. A reload or save
+    // can change the note the caller meant, so keep the ordinary busy refusal.
     table.state_rule(|m: &Model| match m.busy {
-        Some(_) => Err(Refused::new(
+        None | Some(crate::model::Work::Startup) if m.first_call.is_none() => Ok(()),
+        _ => Err(Refused::new(
             "busy",
             "Notes is in the middle of a file operation; read `describe` again in a moment.",
         )),
-        None => Ok(()),
     });
 
     writing::table(table);

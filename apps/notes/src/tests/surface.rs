@@ -145,15 +145,48 @@ fn a_missing_required_argument_is_refused_by_name() {
 }
 
 #[test]
+fn the_first_note_waits_for_the_initial_read_and_is_saved_once() {
+    let app = TestApp::<Notes>::start();
+    let call = Call::new("new_note", json!({"title":"Paint ideas", "text":"Ochre"})).as_agent("mind");
+    let first = app.act_as(call).expect("wait for the library");
+    assert_eq!(app.settlements_open(), 1);
+    assert!(app.run_one_job(), "read the library");
+    settle(&app);
+    let answer = first.settle().expect("the original call succeeds");
+    assert_eq!(answer["title"], "Paint ideas");
+    assert_eq!(answer["matches_disk"], true);
+    assert_eq!(act(&app, "read_notes", json!({})).unwrap()["matching"], 1);
+    println!("first call saved {} once", answer["title"]);
+}
+
+#[test]
 fn a_call_while_the_store_works_is_refused_and_one_after_it_is_not() {
     let app = TestApp::<Notes>::start();
+    let first = app.act("read_notes", json!({})).unwrap();
+    assert!(app.act("read_notes", json!({})).is_err(), "only one caller can wait");
+    assert!(app.run_one_job());
+    settle(&app);
+    assert_eq!(first.settle().unwrap()["matching"], 0);
+    let reload = app.act("reload", json!({})).unwrap();
     let e = app.act("read_notes", json!({})).unwrap_err();
     assert_eq!(e, "Notes is in the middle of a file operation; read `describe` again in a moment.");
     settle(&app);
+    reload.settle().unwrap();
     assert_eq!(act(&app, "read_notes", json!({})).unwrap()["matching"], 0);
     // An agent reads as the person does: no rule of Notes' own stands between.
     let reply = app.act_as(Call::new("read_notes", json!({})).as_agent("mind")).unwrap().settle();
     assert!(reply.is_ok(), "{reply:?}");
+}
+
+#[test]
+fn an_expired_startup_call_cannot_write_later() {
+    let app = TestApp::<Notes>::start();
+    let first = app.act("new_note", json!({"title":"Do not make this"})).unwrap();
+    app.advance(std::time::Duration::from_millis(2100));
+    assert!(app.run_one_job());
+    settle(&app);
+    assert!(first.settle().unwrap_err().contains("did not open in time"));
+    assert_eq!(act(&app, "read_notes", json!({})).unwrap()["matching"], 0);
 }
 
 #[test]
