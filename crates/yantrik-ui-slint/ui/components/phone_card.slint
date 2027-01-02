@@ -1,13 +1,12 @@
 // Settings → Phone (#2211): the person's own Telegram bot, and the one account that may write to it.
 //
 // What is shown, and every sentence about what just happened, comes from Rust (wire/phone.rs). The
-// card draws and reports presses. Buttons and switches are `pointer-only`: each is a consent, so no other
+// card draws and reports presses. The buttons are `pointer-only`: each is a consent, so no other
 // process in the session may press one through the accessibility default action.
 
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
-import { YSwitch } from "y_switch.slint";
 
 export global PhoneState {
     // "empty", "checking", "code", "ready" or "linked".
@@ -18,18 +17,12 @@ export global PhoneState {
     in-out property <string> person;
     // What just happened, or what to do about it.
     in-out property <string> note;
-    // What the linked account may ask about while the screen is locked.
-    in-out property <bool> calendar-open;
-    in-out property <bool> notes-open;
-    in-out property <bool> weather-open;
-    in-out property <bool> memory-open;
     // What is typed in the field. Cleared as soon as it is handed over.
     in-out property <string> key;
 
     callback connect(string);
     callback new-code();
     callback unlink();
-    callback open-while-locked(string, bool);
 }
 
 component Line inherits Text {
@@ -45,19 +38,6 @@ component Lead inherits Text {
     font-weight: 600;
     wrap: word-wrap;
     min-height: self.preferred-height;
-}
-
-component WhileLocked inherits HorizontalLayout {
-    in property <string> app;
-    in property <string> label;
-    in property <bool> on;
-    alignment: start;
-    YSwitch {
-        label: root.label;
-        on: root.on;
-        pointer-only: true;
-        toggled => { PhoneState.open-while-locked(root.app, !root.on); }
-    }
 }
 
 export component PhoneSettings inherits Rectangle {
@@ -77,15 +57,6 @@ export component PhoneSettings inherits Rectangle {
             HorizontalLayout {
                 alignment: start;
                 YButton { label: "Unlink"; variant: 1; pointer-only: true; clicked => { PhoneState.unlink(); } }
-            }
-            Line { text: "While the screen is locked, my phone may ask about"; color: Theme.text-primary; }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                WhileLocked { app: "calendar"; label: "Calendar"; on: PhoneState.calendar-open; }
-                WhileLocked { app: "notes"; label: "Notes"; on: PhoneState.notes-open; }
-                WhileLocked { app: "weather"; label: "Weather"; on: PhoneState.weather-open; }
-                WhileLocked { app: "memory"; label: "What you told me"; on: PhoneState.memory-open; }
             }
             Line { text: "After a restart it answers again once you have signed in."; }
         }

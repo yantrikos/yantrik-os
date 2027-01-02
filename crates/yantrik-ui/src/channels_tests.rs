@@ -12,6 +12,7 @@ use yantrik_harness::protocol;
 
 use super::*;
 use crate::agents::AgentId;
+use crate::phone::lock;
 
 const PERSON: &str = "42";
 
@@ -49,8 +50,8 @@ impl Outbound for Sent {
     }
 }
 
-/// A desktop that is open, not private, and has nothing to start.
-const AT_EASE: Desktop = Desktop { private: || false, locked: || false, ready: |_, _| {}, notify: |_| {} };
+/// A desktop that is not private and has nothing to start.
+const AT_EASE: Desktop = Desktop { private: || false, ready: || {}, notify: |_| {} };
 
 /// The desk with one mind, and a phone. `who` names the channel, so that no test meets another's chats.
 struct Desk {
@@ -259,8 +260,7 @@ fn the_apps_are_ready_before_the_mind_is_asked_and_for_nobody_else() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     static READY: AtomicUsize = AtomicUsize::new(0);
     let desktop = Desktop {
-        ready: |who, locked| {
-            assert!(who.1 == PERSON && !locked);
+        ready: || {
             std::thread::sleep(Duration::from_millis(50));
             READY.fetch_add(1, SeqCst);
         },
@@ -589,109 +589,67 @@ fn whoever_is_linked_again_is_not_answered_what_was_asked_before() {
     assert!(desk.heard(0).is_empty());
 }
 
-const LOCKED_DESK: Desktop = Desktop { locked: || true, ..AT_EASE };
-
+/// What passes the lock is one short list, for the turn of a linked account that runs now and its own token. Each thing that ends it ends
+/// it for the very next call.
 #[test]
-fn under_the_lock_the_mind_is_told_what_is_shut_and_a_door_answers_only_for_what_is_open() {
+fn under_the_lock_a_linked_account_has_its_looks_and_nobody_else_anything() {
+    use yantrik_harness::host::Bearer;
     use yantrik_ipc_transport::reach;
-    let desk = Desk::with("t-locked", "mind", vec![vec![Wait, Say("ok")], vec![Wait, Say("ok")]], LOCKED_DESK);
+    let desk = Desk::new("t-locked", "mind", vec![vec![Wait, Say("ok")]]);
     let who = ("t-locked".to_string(), PERSON.to_string());
-    // What the shell answers a door about the turn's token, while the screen is locked.
-    let asks = |turn: &Value| {
-        let digest = reach::token_digest(turn["agent_token"].as_str().unwrap());
-        crate::control::reach_answer_locked(desk.host.bearer_by_digest(&digest, reach::token_digest))
-    };
     desk.write("what is on tomorrow?");
     let turn = desk.turn();
-    let shut = &turn["origin"]["locked"]["shut"];
-    assert_eq!((shut.as_object().unwrap().len(), &shut["memory"]), (6, &json!(lock::sentence("memory"))));
-    assert_eq!(asks(&turn).unwrap_err(), crate::control::LOCKED_REFUSAL, "nothing is open, so no door answers");
-    desk.go_on.send(()).unwrap();
-    desk.heard(1);
-
-    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
-    desk.write("and now?");
-    let turn = desk.turn();
-    assert_eq!(turn["origin"]["locked"]["open"], json!(["calendar", "clock"]));
-    let held = reach::held_in_reply(&json!({ "result": asks(&turn).unwrap() })).unwrap();
-    assert_eq!(held.origin, Some(yantrik_talk::Origin::Phone), "and it only reads");
-    let may = |app: &str, action: &str, grade: &str| reach::within(held.reach.as_ref().unwrap(), app, action, grade, &json!({})).is_ok();
-    assert!(may("calendar", "events_between", "safe"));
-    for (app, action) in [("notes", "read_notes"), ("shell", "files_look"), ("email", "open_message"), ("weather", "anything"), ("shell", "start_app")] {
-        assert!(!may(app, action, "safe"), "{app}.{action}");
-    }
-    // In the middle of the turn: a switch turned off and an Unlink count for the very next call.
-    lock::set(&who, lock::WhileLocked::default());
-    assert!(asks(&turn).is_err(), "turned off");
-    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
-    assert!(asks(&turn).is_ok());
-    lock::forget(&who);
-    assert!(asks(&turn).is_err(), "unlinked");
-    lock::set(&who, lock::WhileLocked::default().with("calendar", true).unwrap());
-    desk.go_on.send(()).unwrap();
-    desk.heard(2);
-    // The hold is let go before the answer is sent.
-    assert!(asks(&turn).is_err(), "the turn has ended, and with it what it opened");
-
-    // No other token gets past the lock, the same mind's at the desk neither.
-    let agent = desk.host.start_agent("mind").unwrap();
-    let digest = desk.host.with_agent_token(&agent, reach::token_digest).unwrap();
-    let bearer = desk.host.bearer_by_digest(&digest, reach::token_digest);
-    assert!(bearer.is_some());
-    assert!(crate::control::reach_answer_locked(bearer).is_err() && crate::control::reach_answer_locked(None).is_err());
-    lock::forget(&who);
-}
-
-#[test]
-fn an_answer_about_what_is_shut_is_the_one_sentence_though_it_was_read() {
-    for (n, (done, said)) in [(read("notes.read_notes"), lock::sentence("notes")), (read("calendar.events_between"), lock::sentence("calendar"))].into_iter().enumerate() {
-        let provider: &'static str = Box::leak(format!("t-shut-{n}").into_boxed_str());
-        let script = || vec![vec![done.clone(), Say("It is on Tuesday.")], vec![Say("Good morning.")]];
-        let desk = Desk::with(provider, "mind", script(), LOCKED_DESK);
-        desk.write("when is it?");
-        desk.turn();
-        assert_eq!(desk.last(1), said);
-        desk.write("good morning");
-        desk.turn();
-        assert_eq!(desk.last(2), "Good morning.", "what reads nothing is answered under the lock too");
-    }
-}
-
-/// Two of the shell's own actions pass the lock for the turn of a linked account, and only for it.
-#[test]
-fn under_the_lock_a_recall_can_be_marked_and_the_clock_asked_and_nothing_else_of_the_shell() {
-    use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
-    use yantrik_app_runtime::control::{AgentTokenScope, Caller, CallerScope};
-    let _held = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let desk = Desk::with("t-lets", "mind", vec![vec![Wait, Say("ok")]], LOCKED_DESK);
-    install_resolver(Arc::new(yantrik_agent_terminal::HostTokens::new(desk.host.clone())));
-    let _who = CallerScope::enter(Some(Caller { pid: std::process::id() as i32, uid: crate::control_approvals::own_uid(), gid: 0, the_mind: false }));
-    let who = ("t-lets".to_string(), PERSON.to_string());
-    desk.write("who has the spare key?");
-    let turn = desk.turn();
     let agent = conversation(&turn);
-    let token = AgentTokenScope::enter(turn["agent_token"].as_str().map(str::to_string));
-    let passes = || ["time_in", "taint_mark", "taint_scope", "files_find", "files_look", "start_app", "open_app", "show_agent"].into_iter().filter(|a| lock::lets(a)).collect::<Vec<_>>();
-    assert!(passes().is_empty(), "nobody is linked");
-    lock::set(&who, lock::WhileLocked::default());
-    assert_eq!(passes(), ["time_in"]);
-    assert!(!lock::recall_is_open(&agent, true) && lock::recall_is_open(&agent, false));
-    lock::set(&who, lock::WhileLocked::default().with("memory", true).unwrap());
-    assert_eq!(passes(), ["time_in", "taint_mark"]);
-    assert!(lock::recall_is_open(&agent, true));
-    // The mark is kept for this very chat, and the Mind is answered so: then it may give the recall out.
-    let kept = crate::control_taint_scope::mark_read(Some("memory_recall"), None).unwrap();
-    assert_eq!((&kept["follows"], &kept["inherited"]["read"]), (&json!(false), &json!(["memory_recall"])));
-    assert!(crate::seat::may_leave(&agent));
-    drop(token);
-    assert!(passes().is_empty(), "a call with no token");
+    let bearer = |token: &str| desk.host.bearer_by_digest(&reach::token_digest(token), reach::token_digest);
+    let token = turn["agent_token"].as_str().unwrap();
+    // At the doors of the apps: what the shell answers about the token while the screen is locked.
+    let door = |bearer: Option<Bearer>, private: bool| crate::control::reach_answer_locked(bearer, private);
+    // At the shell's own: what passes of everything that it can do.
+    let all = crate::control::locked_state_tests::published_actions();
+    let passes = |bearer: Option<Bearer>, private: bool| all.iter().filter(|a| lock::lets(a, bearer.clone(), private)).map(String::as_str).collect::<Vec<_>>();
+    let shut = |bearer: Option<Bearer>, private: bool, why: &str| {
+        assert_eq!(door(bearer.clone(), private).unwrap_err(), crate::control::LOCKED_REFUSAL, "{why}");
+        assert!(passes(bearer, private).is_empty(), "{why}");
+    };
+    shut(bearer(token), false, "a channel of the config file is not linked");
+
+    lock::link(&who);
+    let mut open = passes(bearer(token), false);
+    open.sort();
+    assert_eq!(open, ["files_find", "files_list", "files_look", "taint_mark", "taint_scope", "time_in"], "another one is a decision for a reader");
+    let held = reach::held_in_reply(&json!({ "result": door(bearer(token), false).unwrap() })).unwrap();
+    assert_eq!((held.origin, held.agent.as_deref()), (Some(yantrik_talk::Origin::Phone), Some(agent.0.as_str())), "so the gate holds it to reading");
+    for (app, action, may) in [
+        ("calendar", "events_between", true),
+        ("notes", "read_notes", true),
+        ("weather", "a_read", true),
+        ("email", "open_message", false),
+        ("browser", "text", false),
+        ("shell", "start_app", false),
+    ] {
+        assert_eq!(reach::within(held.reach.as_ref().unwrap(), app, action, "safe", &json!({})).is_ok(), may, "{app}.{action}");
+    }
+
+    // In the middle of the turn.
+    shut(bearer(token), true, "Private mode");
+    lock::unlink(&who);
+    shut(bearer(token), false, "Unlink");
+    lock::link(&who);
+    assert!(door(bearer(token), false).is_ok());
+    shut(None, false, "no token, or one that names nobody");
+    shut(bearer(token).map(|b| Bearer { retired: true, ..b }), false, "a retired one");
     let main = desk.host.start_agent("mind").unwrap();
-    let other = desk.host.with_agent_token(&main, str::to_string);
-    let _other = AgentTokenScope::enter(other);
-    assert!(passes().is_empty(), "the same mind, not asked from the phone");
+    let other = desk.host.with_agent_token(&main, str::to_string).unwrap();
+    assert!(bearer(&other).is_some());
+    shut(bearer(&other), false, "another agent of the same mind");
+    shut(bearer(token).map(|b| Bearer { agent: main.clone(), ..b }), false, "a helper, though it says the phone");
+
+    // The hold is let go before the answer is sent.
     desk.go_on.send(()).unwrap();
     desk.heard(1);
-    lock::forget(&who);
+    shut(bearer(token), false, "the turn has ended");
+    assert!(!lock::opens(&agent, false), "and the memory server hears the same");
+    lock::unlink(&who);
 }
 
 #[test]
@@ -732,12 +690,6 @@ fn an_answer_that_waits_here_is_said_at_the_desktop_with_the_question_and_never_
         let row = history.iter().find(|row| row.key.starts_with(&agent.0)).unwrap();
         assert_eq!(row.task, "From your phone \u{b7} what does the mail say?");
     });
-    // What the lock shuts is not to be found here, so nothing is said.
-    let notify: fn(Notification) = |_| panic!("there is nothing to find");
-    let locked = Desk::with("t-waits-not", "mind", vec![vec![read("notes.read_notes"), Say("Tuesday.")]], Desktop { notify, ..LOCKED_DESK });
-    locked.write("when?");
-    locked.turn();
-    assert_eq!(locked.last(1), lock::sentence("notes"));
 }
 
 #[test]

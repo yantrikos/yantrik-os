@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::lock::WhileLocked;
-
 /// How long a code is good.
 pub const LIFE: Duration = Duration::from_secs(10 * 60);
 /// Wrong codes, from whoever sent them, that end a code: six digits cannot be walked.
@@ -69,9 +67,6 @@ pub struct Link {
     pub chat: String,
     /// The first name its person has on Telegram.
     pub person: String,
-    /// What may be asked about while the screen is locked.
-    #[serde(default)]
-    pub while_locked: WhileLocked,
 }
 
 // By hand, so that neither a name nor an id reaches a log through `{:?}`.
@@ -154,7 +149,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("phone.json");
         assert!(read(&file).is_none());
-        let link = Link { bot: "a_bot".into(), chat: "42".into(), person: "Ada".into(), while_locked: WhileLocked { calendar: true, ..Default::default() } };
+        let link = Link { bot: "a_bot".into(), chat: "42".into(), person: "Ada".into() };
         keep(&file, Some(&link)).unwrap();
         assert!(read(&file) == Some(link.clone()));
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
@@ -162,6 +157,9 @@ mod tests {
         keep(&file, None).unwrap();
         keep(&file, None).unwrap();
         assert!(read(&file).is_none());
+        // One that an earlier build kept, with more in it.
+        std::fs::write(&file, r#"{"bot":"a_bot","chat":"42","person":"Ada","while_locked":{"calendar":true}}"#).unwrap();
+        assert!(read(&file) == Some(link));
         std::fs::write(&file, "{").unwrap();
         assert!(read(&file).is_none(), "what cannot be read links nobody");
     }

@@ -109,7 +109,7 @@ index! {
         100 "minds.names" "Mind names" ["mind names","mind identity","who each mind's name belongs to"] "review who each mind’s name belongs to." "forget";
     }
     9 => "Phone" {
-        110 "phone.link" "Link your Telegram account" ["link your telegram account","link your phone","what my phone may ask while the screen is locked","phone while locked","link my phone","link a phone","unlink my phone","phone link","telegram","telegram bot","ask from my phone","bot key"] "paste your Telegram bot's key and send the bot the code that is shown." "connect new-code unlink open-while-locked";
+        110 "phone.link" "Link your Telegram account" ["link your telegram account","link your phone","link my phone","link a phone","unlink my phone","phone link","telegram","telegram bot","ask from my phone","bot key"] "paste your Telegram bot's key and send the bot the code that is shown." "connect new-code unlink";
     }
 }
 

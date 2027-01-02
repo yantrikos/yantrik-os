@@ -2,22 +2,21 @@
 //!
 //! At the desk a mind's first call starts such an app (`start_app`). From a phone its token refuses
 //! that as everything that is no read, so "what is on tomorrow?" would fail until Calendar had been
-//! opened by hand. So the desktop starts them itself, and the Mind still starts nothing. While the
-//! screen is locked these are only the ones the person opened to the phone (`lock`).
+//! opened by hand. So the desktop starts them itself, with the screen locked too (`lock`), and the
+//! Mind still starts nothing.
 
 use std::time::{Duration, Instant};
 
-use super::chat::Who;
 use super::lock;
 use crate::wire::app_service;
 
 /// As long as an app that is asked for is waited for anywhere else (`START_BOUND` in `yos`).
 const WAIT: Duration = Duration::from_secs(15);
 
-/// Have the apps that `who` may ask about now answer.
-pub fn ready(who: &Who, locked: bool) {
+/// Have the apps answer that a phone asks about.
+pub fn ready() {
     let installed = crate::apps::Catalogue::shared().get();
-    wait_for(&lock::open_apps(who, locked), WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
+    wait_for(&lock::APPS, WAIT, |app| app_service::start(app, &installed)["state"] == "starting");
 }
 
 /// Ask `starting` for each app until none is, or `most` has passed. They all start at once.
@@ -49,7 +48,6 @@ mod tests {
         let began = Instant::now();
         wait_for(&["hangs"], Duration::from_millis(250), |_| true);
         assert!(began.elapsed() < Duration::from_secs(3));
-        wait_for(&[], WAIT, |app| panic!("{app} is shut, and was started"));
     }
 
     /// The Mind is told of these apps, and each of them does start on demand.

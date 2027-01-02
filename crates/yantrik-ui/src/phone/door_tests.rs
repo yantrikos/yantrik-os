@@ -271,7 +271,7 @@ fn the_first_private_chat_that_sends_the_code_is_linked_and_is_the_only_one_hear
     rig.write(KEY, "42", &code);
     rig.write(KEY, "99", &code);
     let page = rig.until("linked", |p| matches!(p, Page::Linked { .. }));
-    assert!(page == Page::Linked { bot: "first_bot".into(), person: "Ada".into(), while_locked: WhileLocked::default() });
+    assert!(page == Page::Linked { bot: "first_bot".into(), person: "Ada".into() });
     rig.write(KEY, "99", "what is on today?");
     rig.write(KEY, "42", "what is on today?");
     assert_eq!(rig.asked(1), ["42: what is on today?"], "and the code itself is no question");
@@ -382,40 +382,19 @@ fn a_shut_vault_links_nothing() {
 }
 
 #[test]
-fn what_is_open_while_locked_is_off_at_first_kept_with_the_link_and_ends_with_it() {
+fn the_account_is_known_to_the_lock_for_as_long_as_it_is_linked() {
     let rig = Rig::new();
     let who = (TELEGRAM.to_string(), "77".to_string());
-    let chosen = |rig: &Rig| match rig.page() {
-        Page::Linked { while_locked, .. } => while_locked,
-        _ => panic!("nobody is linked"),
-    };
-    rig.door.open_while_locked("calendar", true);
-    assert!(rig.page() == Page::Empty, "with nobody linked there is nothing to open");
     rig.link_as(KEY, "77");
-    assert!(chosen(&rig) == WhileLocked::default() && lock::open_apps(&who, true).is_empty());
-    rig.door.open_while_locked("calendar", true);
-    rig.door.open_while_locked("email", true);
-    assert!(chosen(&rig) == WhileLocked { calendar: true, ..Default::default() });
-    assert_eq!(lock::open_apps(&who, true), ["calendar"]);
+    assert!(lock::is_linked(&who));
     // The next start of the desktop.
     drop(rig.door.channels.lock().unwrap().take());
+    lock::unlink(&who);
     let again = Rig::again(rig.dir.clone(), rig.cloud.clone(), rig.safe.clone());
     again.door.resume();
-    assert!(chosen(&again).calendar);
-    // One that cannot be kept is not opened; one that is shut is shut all the same.
-    std::fs::remove_file(rig.dir.path().join("phone.json")).unwrap();
-    std::fs::create_dir(rig.dir.path().join("phone.json")).unwrap();
-    again.door.open_while_locked("notes", true);
-    assert!(!chosen(&again).notes && again.door.shown().1 == NOT_KEPT_CHOICE);
-    again.door.open_while_locked("calendar", false);
-    assert!(!chosen(&again).calendar && lock::open_apps(&who, true).is_empty());
-    std::fs::remove_dir(rig.dir.path().join("phone.json")).unwrap();
-    again.door.open_while_locked("weather", true);
+    assert!(lock::is_linked(&who));
     again.door.unlink();
-    assert!(lock::open_apps(&who, true).is_empty());
-    again.link_as(KEY, "77");
-    assert!(chosen(&again) == WhileLocked::default(), "off again for the next link");
-    again.door.unlink();
+    assert!(!lock::is_linked(&who));
 }
 
 /// The key goes in by the field and is in the vault after it, and nowhere a mind, a log or a person beside the screen could find it. What

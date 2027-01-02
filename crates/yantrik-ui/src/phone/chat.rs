@@ -7,9 +7,9 @@
 //!
 //! **What goes out.** The channel's operator can read it. So an answer is sent only when the Mind
 //! told at the turn's end all that it read ([`Said::reads`]), when everything this chat has read is
-//! of what may be said (`seat::may_leave`), when no code, password or card number is found in the
-//! text, and when none of it is of an app that the lock shuts (`lock`). [`Answer::stays`] says so, and
-//! is asked again before each message. The rest stays in this chat's pane, in the workroom.
+//! of what may be said (`seat::may_leave`), and when no code, password or card number is found in the
+//! text. [`Answer::stays`] says so, and is asked again before each message. The rest stays in this
+//! chat's pane, in the workroom.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ use yantrik_harness::event::Read;
 use yantrik_harness::{Host, Turn};
 
 use crate::agents::{launch, reaches, AgentId};
-use super::lock;
 use crate::channels::{gather, FAILED, PRIVATE};
 use crate::seat;
 
@@ -92,32 +91,12 @@ pub fn is_one(meta: &crate::agents::model::AgentMeta) -> bool {
     meta.title == TITLE && meta.id.harness() == MIND
 }
 
-/// Why an answer may not go out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stays {
-    /// It can be read at the desktop.
-    Here,
-    /// It is of something that the lock shuts. The sentence says what.
-    Shut(&'static str),
-}
-
-impl Stays {
-    /// What the phone is told.
-    pub fn sentence(self) -> &'static str {
-        match self {
-            Stays::Here => STAYS,
-            Stays::Shut(sentence) => sentence,
-        }
-    }
-}
-
 /// An answer of the Mind that ended well.
 pub struct Answer {
     who: Who,
     agent: AgentId,
     question: String,
     pub text: String,
-    reads: Vec<Read>,
     /// Whether the Mind told what it read. Nothing told is not "nothing read".
     told: bool,
 }
@@ -128,13 +107,9 @@ impl Answer {
         who_of(&self.agent).is_some()
     }
 
-    /// Why this answer may not be sent where others can read it, as it stands now.
-    pub fn stays(&self, locked: bool) -> Option<Stays> {
-        if let Some(sentence) = lock::shut_read(&self.who, locked, &self.reads) {
-            return Some(Stays::Shut(sentence));
-        }
-        let may = self.told && seat::may_leave(&self.agent) && !yantrik_aloud::codes::hidden(&self.question, &self.text, &self.text);
-        (!may).then_some(Stays::Here)
+    /// Whether this answer may not be sent where others can read it, as it stands now.
+    pub fn stays(&self) -> bool {
+        !self.told || !seat::may_leave(&self.agent) || yantrik_aloud::codes::hidden(&self.question, &self.text, &self.text)
     }
 
     /// For the person at the desktop: that it is here, and what they asked. Nothing of the answer.
@@ -165,8 +140,8 @@ pub fn ask(host: &Host, who: &Who, text: &str, turn: Turn) -> Result<Answer, Opt
     if let Some(failed) = said.failed {
         return Err(Some(failed));
     }
-    let answer = Answer { who: who.clone(), agent, question: text.to_string(), text: said.text, reads: said.reads, told: said.told };
-    for Read { name, app } in &answer.reads {
+    let answer = Answer { who: who.clone(), agent, question: text.to_string(), text: said.text, told: said.told };
+    for Read { name, app } in &said.reads {
         let app = Some(app.as_str()).filter(|a| !a.is_empty());
         seat::note_own(&answer.agent, Some(name), None, crate::voice_kind::of_an_agent(name, app));
     }

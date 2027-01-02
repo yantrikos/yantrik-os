@@ -292,23 +292,12 @@ pub struct Origin {
     /// `provider-readable` (the channel's operator can read it, as Telegram can a bot's chats).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trust: String,
-    /// The screen is locked, and what of it is open to this turn (#2211). Absent while it is not locked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locked: Option<Locked>,
-}
-
-/// What a turn from a phone may ask about while the screen is locked. The desktop's doors hold it to that too.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Locked {
-    pub open: Vec<String>,
-    /// Each with the sentence that is the whole answer to a question about it.
-    pub shut: std::collections::BTreeMap<String, String>,
 }
 
 impl Origin {
     /// The Lens, at the desk.
     pub fn desk() -> Origin {
-        Origin { channel: "lens".into(), remote: false, person: String::new(), carries: vec!["text".into()], trust: "local".into(), locked: None }
+        Origin { channel: "lens".into(), remote: false, person: String::new(), carries: vec!["text".into()], trust: "local".into() }
     }
 }
 
@@ -531,7 +520,6 @@ mod tests {
             person: "Pranab".into(),
             carries: vec!["text".into(), "voice".into()],
             trust: "e2e".into(),
-            locked: None,
         });
         let wire = serde_json::to_value(&turn).unwrap();
         assert_eq!(wire["origin"]["channel"], "signal");

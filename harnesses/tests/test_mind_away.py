@@ -95,48 +95,6 @@ class FromAPhone(ChatRig):
                     for argument in arguments:
                         self.assertRegex(declared, r'(Param::text|arg)\(\s*"%s"' % argument)
 
-    def test_each_turn_says_how_it_is_now_through_a_lock_an_opened_switch_and_an_unlock(self):
-        say = {thing: "Your computer is locked, and %s." % thing for thing in ("calendar", "notes", "memory", "files")}
-        def locked(*opened):
-            return dict(PHONE, locked={"open": ["clock", *opened], "shut": {t: s for t, s in say.items() if t not in opened}})
-        def sent(origin, script=("ok",)):
-            return self.say("what is on today?", origin=origin, script=script)[0]["messages"][-1]["content"]
-        shut = sent(locked(), (say["calendar"],))
-        self.assertTrue(shut.startswith(away.FIRST), shut[:80])
-        self.assertIn("Open to you, look there as always: time_in. Shut, do not try: `calendar`, files_find, files_list, files_look, memory_recall, `notes`.", shut)
-        self.assertIn("- `calendar`: " + say["calendar"], shut)
-        # The same chat, with the switch on: open is said, and nothing of it being shut.
-        opened = sent(locked("calendar"))
-        self.assertTrue(opened.startswith(away.AGAIN) and "look there as always: time_in, `calendar`. Shut, do not try: files_find" in opened, opened)
-        self.assertNotIn(say["calendar"], opened)
-        # And unlocked: said as well, not left out.
-        free = sent(PHONE)
-        self.assertEqual(free.split("\n\n")[0], away.AGAIN + "\n" + away.UNLOCKED + " " + away.NOW)
-        for text in (shut, opened, free):
-            self.assertEqual(text.count(away.NOW), 1)
-        self.assertTrue(text.endswith("what is on today?"))
-
-    def test_what_is_shut_is_refused_with_its_own_sentence_and_what_is_open_is_looked_at(self):
-        say = {thing: "The sentence about %s." % thing for thing in ("notes", "memory", "files", "weather")}
-        origin = dict(PHONE, locked={"open": ["calendar", "clock"], "shut": say})
-        for name, arguments, thing in (("os_act", {"app": "App-Notes", "action": "read_notes"}, "notes"), ("memory_recall", {"query": "key"}, "memory"),
-                                       ("os_act", {"app": "shell", "action": "files_find"}, "files"), ("os_act", {"app": "Shell", "action": "files_look"}, "files"),
-                                       ("os_describe", {"app": "weather"}, "weather")):
-            with self.subTest(name=name, arguments=arguments):
-                bodies = self.say("look", origin=origin, script=((name, arguments), say[thing]))
-                self.assertEqual(self.results(bodies[1])[-1], away.SHUT % say[thing])
-                self.assertEqual(self.told(), [[]], "it was not tried, and is no read")
-        self.assertEqual((self.called, self.memory.calls), ([], []))
-        self.say("look", origin=origin, script=(("os_act", {"app": "calendar", "action": "events_between"}), ("os_act", {"app": "shell", "action": "time_in"}), "ok"))
-        self.assertEqual(self.told(), [[{"name": "calendar.events_between"}, {"name": "shell.time_in"}]])
-
-    def test_a_lock_that_cannot_be_read_opens_nothing_and_says_so(self):
-        for odd in ("yes", [], {"open": "calendar", "shut": None}, {"open": [1], "shut": {"notes": 1}}):
-            with self.subTest(odd=odd):
-                self.assertEqual(away.locked_of({"locked": odd}), {"open": [], "shut": {}})
-        self.assertIn("look there as always: nothing.", away.now({"open": [], "shut": {}}))
-        self.assertIsNone(away.locked_of({}))
-
     def test_an_answer_that_broke_off_or_was_stopped_is_none(self):
         def breaks(piece):
             if piece:

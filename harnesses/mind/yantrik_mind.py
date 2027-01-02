@@ -350,7 +350,7 @@ class MindFront(PlainLoop):
     def user_content(self, turn: Turn, later: bool = False) -> str:
         text = now_before(turn, later)
         if turn.from_phone:
-            text = away.before(text, not self.messages, away.locked_of(turn.origin))
+            text = away.before(text, not self.messages)
         if self._left_out:
             return chat_again.told(text)
         return chat_again.before(turn, text) if self._with_record else text
@@ -405,7 +405,7 @@ class MindFront(PlainLoop):
         self.config.reload()
         begin = getattr(self.tools, "begin_turn", None)
         if begin is not None:
-            begin(turn.memory_credential, turn.agent_token, turn.conversation, read=not theirs_alone(turn), **({"from_phone": True, "locked": away.locked_of(turn.origin)} if turn.from_phone else {}))
+            begin(turn.memory_credential, turn.agent_token, turn.conversation, read=not theirs_alone(turn), **({"from_phone": True} if turn.from_phone else {}))
         heard = getattr(self.tools, "heard", None)
         if heard is not None:
             heard(turn.text, by_them(turn))

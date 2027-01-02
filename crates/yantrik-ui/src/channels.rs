@@ -22,7 +22,7 @@ use yantrik_harness::protocol::Origin;
 use yantrik_harness::{Chunk, Event, Host, Turn};
 
 use crate::agents::feed::{Piece, TrailLines};
-use crate::phone::{chat, lock};
+use crate::phone::chat;
 
 pub const PRIVATE: &str = "Private mode is on, so nothing was sent.";
 const PRIVATE_NOW: &str = "Private mode is on, so the rest was not sent.";
@@ -64,14 +64,13 @@ struct Message {
 #[derive(Clone, Copy)]
 struct Desktop {
     private: fn() -> bool,
-    locked: fn() -> bool,
     /// Have the apps answer that the Mind is to look in.
-    ready: fn(&chat::Who, bool),
+    ready: fn(),
     /// Tell the person at the desktop.
     notify: fn(Notification),
 }
 
-const DESKTOP: Desktop = Desktop { private: crate::private_mode::is_on, locked: crate::picker::choose::locked, ready: crate::phone::apps::ready, notify: notify::send };
+const DESKTOP: Desktop = Desktop { private: crate::private_mode::is_on, ready: crate::phone::apps::ready, notify: notify::send };
 
 fn busy() -> MutexGuard<'static, Vec<Busy>> {
     static BUSY: Mutex<Vec<Busy>> = Mutex::new(Vec::new());
@@ -121,7 +120,7 @@ fn from_phone_on(host: &Host, desktop: Desktop, text: &str, max_reply: Option<us
         let mut next = Some(message);
         while let Some(message) = next {
             if host.active_id() == chat::MIND {
-                (desktop.ready)(&chat_of(&message.asker), (desktop.locked)());
+                (desktop.ready)();
             }
             // Not for a phone that was unlinked while it waited.
             if linked(&message.asker, &outbox) {
@@ -202,7 +201,7 @@ enum Stop {
     Gone,
     Say(&'static str),
     /// It stays here.
-    Held(chat::Stays),
+    Held,
 }
 
 /// Whether the next message of `answer` may go: the link, Private mode and the answer itself, as they
@@ -214,7 +213,7 @@ fn stopped(desktop: Desktop, answer: &chat::Answer, asker: &Asker, outbox: &Outb
     if (desktop.private)() {
         return Some(Stop::Say(if begun { PRIVATE_NOW } else { PRIVATE }));
     }
-    answer.stays((desktop.locked)()).map(Stop::Held)
+    answer.stays().then_some(Stop::Held)
 }
 
 fn deliver(host: &Host, desktop: Desktop, said: Result<chat::Answer, Option<String>>, max_reply: Option<usize>, asker: &Asker, outbox: &Outbox) {
@@ -235,12 +234,10 @@ fn deliver(host: &Host, desktop: Desktop, said: Result<chat::Answer, Option<Stri
     could_not(sent.map(|_| ()), asker);
     match stop {
         Some(Stop::Say(sentence)) => send(sentence, asker, outbox),
-        Some(Stop::Held(stays)) => {
+        Some(Stop::Held) => {
             answer.held_back(host);
-            if let chat::Stays::Here = stays {
-                (desktop.notify)(answer.waits_here());
-            }
-            send(stays.sentence(), asker, outbox);
+            (desktop.notify)(answer.waits_here());
+            send(chat::STAYS, asker, outbox);
         }
         Some(Stop::Gone) | None => {}
     }
@@ -300,7 +297,6 @@ fn answer(host: &Host, desktop: Desktop, message: &Message) -> Result<chat::Answ
         person: asker.sender_name.clone(),
         carries: vec!["text".into()],
         trust: trust_of(&asker.provider).to_string(),
-        locked: lock::told(&who, (desktop.locked)()),
     };
     let context = crate::now_line::from_a_phone(crate::wire::chat::desktop_context(&crate::wire::settings::place()));
     let turn = Turn::new(message.text.clone()).with_origin(origin).with_context(context);

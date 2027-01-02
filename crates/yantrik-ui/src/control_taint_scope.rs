@@ -61,7 +61,6 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::text("command").optional().describe("For a command's output: `plain` when it was a plain command, anything else for every other kind. Only the voice reads it")),
             move |args| {
                 let text = |key: &str| args.get(key).and_then(|v| v.as_str());
-                crate::phone::lock::only_of_memory(crate::picker::choose::locked(), text("read").unwrap_or_default())?;
                 mark_read_of(args["read"].as_str(), text("outside"), text("app"), text("command"))
             },
         )

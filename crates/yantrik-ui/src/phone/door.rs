@@ -19,7 +19,7 @@ use yantrik_chat::providers::telegram::{looks_like_a_key, TelegramProvider};
 use yantrik_companion::chat_bridge::ChatHandle;
 
 use super::link::{self, Code, Heard, Link};
-use super::lock::{self, WhileLocked};
+use super::lock;
 use crate::provider_vault::{KeyVault, VaultError};
 
 /// The channel's id, and where its key is in the vault.
@@ -33,7 +33,6 @@ const VAULT_SHUT: &str = "Unlock the credential vault, then try again.";
 const VAULT_SILENT: &str = "The key could not be kept in the credential vault. Try again.";
 const KEY_GONE: &str = "The key is no longer in the credential vault. Paste it again.";
 const NOT_KEPT: &str = "This could not be saved, so the account was not linked. Try again.";
-const NOT_KEPT_CHOICE: &str = "This could not be saved. Try again.";
 const EXPIRED: &str = "The code was good for ten minutes. Get a new one.";
 const BURNED: &str = "Five wrong codes were sent to the bot, so that code is no longer good. Get a new one.";
 const LINKED: &str = "This Telegram account is linked. Ask me anything you would look up at your desk. Send /help to see what I can do from here.";
@@ -50,7 +49,7 @@ pub enum Page {
     Code { bot: String, digits: String },
     /// The bot is known and nobody is linked.
     Ready { bot: String },
-    Linked { bot: String, person: String, while_locked: WhileLocked },
+    Linked { bot: String, person: String },
 }
 
 /// Telegram, or a stand-in for it in the tests.
@@ -89,8 +88,8 @@ pub struct Door {
     file: PathBuf,
     /// What the page shows, and a sentence about what just happened.
     shown: Mutex<(Page, String)>,
-    /// Who is linked, as it is kept in `file`.
-    linked: Mutex<Option<Link>>,
+    /// Who is linked.
+    linked: Mutex<Option<super::chat::Who>>,
     /// Counts the presses: see the module's words.
     turn: AtomicU64,
     /// Held while a phone is linked or cut off, so that neither happens in the middle of the other.
@@ -113,14 +112,6 @@ pub fn door() -> Option<Arc<Door>> {
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn who_of(link: &Link) -> super::chat::Who {
-    (TELEGRAM.to_string(), link.chat.clone())
-}
-
-fn page_of(link: &Link) -> Page {
-    Page::Linked { bot: link.bot.clone(), person: link.person.clone(), while_locked: link.while_locked }
 }
 
 /// What the page says of a key that did not do. Never Telegram's words, nor curl's.
@@ -269,30 +260,12 @@ impl Door {
         Ok(ears)
     }
 
-    /// The person opens `app` to the linked account while the screen is locked, or shuts it. Only at the
-    /// unlocked desktop.
-    pub fn open_while_locked(&self, app: &str, on: bool) {
-        let _moving = locked(&self.moving);
-        if crate::picker::choose::locked() {
-            return;
-        }
-        let Some(mut link) = locked(&self.linked).clone() else { return };
-        let Some(choice) = link.while_locked.with(app, on) else { return };
-        link.while_locked = choice;
-        let kept = link::keep(&self.file, Some(&link));
-        // What is shut is shut at once, kept or not.
-        if kept.is_ok() || !on {
-            self.remember(&link);
-        }
-        let Some(link) = locked(&self.linked).clone() else { return };
-        self.show(page_of(&link), if kept.is_ok() { "" } else { NOT_KEPT_CHOICE });
-    }
-
-    /// `link` is the one that holds, and what it opens under the lock with it.
+    /// `link` is the one that holds.
     fn remember(&self, link: &Link) -> Page {
-        lock::set(&who_of(link), link.while_locked);
-        *locked(&self.linked) = Some(link.clone());
-        page_of(link)
+        let who = (TELEGRAM.to_string(), link.chat.clone());
+        lock::link(&who);
+        *locked(&self.linked) = Some(who);
+        Page::Linked { bot: link.bot.clone(), person: link.person.clone() }
     }
 
     /// Nobody is linked from now on, and the key is forgotten. Also what ends a code that is shown.
@@ -321,8 +294,8 @@ impl Door {
             channels.end(TELEGRAM);
         }
         crate::channels::forget(TELEGRAM);
-        if let Some(link) = locked(&self.linked).take() {
-            lock::forget(&who_of(&link));
+        if let Some(who) = locked(&self.linked).take() {
+            lock::unlink(&who);
         }
         if let Err(why) = link::keep(&self.file, None) {
             tracing::error!(kind = yantrik_ipc_transport::service_kind(&why), "the record of the linked phone could not be removed");
@@ -390,7 +363,7 @@ impl Door {
         let Ok(Some(key)) = key else { return self.show(Page::Ready { bot }, VAULT_SHUT) };
         // The first name alone: it is what the page says.
         let person = message.sender.display_name.split_whitespace().next().unwrap_or("yours").chars().filter(|c| !c.is_control()).take(40).collect();
-        let link = Link { bot, chat: message.sender.id.clone(), person, while_locked: WhileLocked::default() };
+        let link = Link { bot, chat: message.sender.id.clone(), person };
         if let Err(why) = link::keep(&self.file, Some(&link)) {
             tracing::error!(kind = yantrik_ipc_transport::service_kind(&why), "the linked phone could not be kept");
             return self.show(Page::Ready { bot: link.bot }, NOT_KEPT);

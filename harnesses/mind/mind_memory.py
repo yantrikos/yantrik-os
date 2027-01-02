@@ -737,12 +737,12 @@ class MindTools:
                 self._more_reads = True
 
     def begin_turn(self, credential: str, token: str, conversation: str = MAIN_CHAT,
-                   read: bool = False, from_phone: bool = False, locked: Optional[Dict[str, Any]] = None) -> None:
+                   read: bool = False, from_phone: bool = False) -> None:
         """A turn starts. `read`: something in front of the model already is someone else's words. Once a chat has read something it stays
         so: a page may ask for its words to be saved in a later answer."""
         self._credential, self._token = credential or "", token or ""
         self._conversation = conversation
-        self._away = away.Reads(locked) if from_phone else None
+        self._away = away.Reads() if from_phone else None
         self._read = self._read or read
         self._chat.begin()
         self._reads, self._more_reads = [], False
@@ -768,7 +768,7 @@ class MindTools:
 
     def call(self, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: Optional[float] = None) -> Tuple[str, bool]:
-        refused = away.refusal(name, arguments, self._away.locked) if self._away is not None else None
+        refused = away.refusal(name, arguments) if self._away is not None else None
         if refused:
             return refused, False
         if name == lean.MORE:

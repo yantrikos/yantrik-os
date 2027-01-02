@@ -43,11 +43,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let Some(ui) = weak.upgrade() else { return };
         press(&ui, |door| door.unlink());
     });
-    let weak = ui.as_weak();
-    g.on_open_while_locked(move |app, on| {
-        let Some(ui) = weak.upgrade() else { return };
-        press(&ui, move |door| door.open_while_locked(&app, on));
-    });
     show(ui);
     run(|door| door.resume());
 }
@@ -72,22 +67,18 @@ fn show(ui: &App) {
     let Some(door) = door() else { return };
     let (page, note) = door.shown();
     let none = String::new;
-    let (name, bot, digits, person, open) = match page {
-        Page::Empty => ("empty", none(), none(), none(), Default::default()),
-        Page::Checking => ("checking", none(), none(), none(), Default::default()),
-        Page::Code { bot, digits } => ("code", bot, digits, none(), Default::default()),
-        Page::Ready { bot } => ("ready", bot, none(), none(), Default::default()),
-        Page::Linked { bot, person, while_locked } => ("linked", bot, none(), person, while_locked),
+    let (name, bot, digits, person) = match page {
+        Page::Empty => ("empty", none(), none(), none()),
+        Page::Checking => ("checking", none(), none(), none()),
+        Page::Code { bot, digits } => ("code", bot, digits, none()),
+        Page::Ready { bot } => ("ready", bot, none(), none()),
+        Page::Linked { bot, person } => ("linked", bot, none(), person),
     };
     let g = ui.global::<PhoneState>();
     g.set_page(name.into());
     g.set_bot(bot.into());
     g.set_digits(digits.into());
     g.set_person(person.into());
-    g.set_calendar_open(open.calendar);
-    g.set_notes_open(open.notes);
-    g.set_weather_open(open.weather);
-    g.set_memory_open(open.memory);
     g.set_note(note.into());
 }
 
@@ -98,8 +89,7 @@ mod tests {
     fn no_mind_can_press_a_button_of_the_card() {
         let src = include_str!("../../../yantrik-ui-slint/ui/components/phone_card.slint");
         assert_eq!(src.matches("YButton {").count(), 5);
-        assert_eq!(src.matches("YSwitch {").count(), 1, "the one that the three are made of");
-        assert_eq!(src.matches("pointer-only: true;").count(), 6);
+        assert_eq!(src.matches("pointer-only: true;").count(), 5);
         for banned in ["accessible-action", "forward-focus", ".focus()", "accepted("] {
             assert!(!src.contains(banned), "the card must not use `{banned}`");
         }

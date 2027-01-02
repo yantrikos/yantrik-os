@@ -526,12 +526,10 @@ pub(crate) fn reach_answer(digest: &str, bearer: Option<yantrik_harness::host::B
 }
 
 /// [`reach_answer`] while the screen is locked. Without this answer no door runs a call that carries a
-/// token, and the lock rests on that. So it is given for one thing: the turn of a linked phone, about the
-/// apps the person opened to it (`phone::lock`).
-pub(crate) fn reach_answer_locked(bearer: Option<yantrik_harness::host::Bearer>) -> Result<serde_json::Value, String> {
-    let agent = bearer.filter(|b| b.origin == yantrik_talk::Origin::Phone && !b.retired).map(|b| b.agent);
-    let reach = agent.as_ref().and_then(crate::phone::lock::reach).ok_or(LOCKED_REFUSAL)?;
-    Ok(serde_json::json!({ "reach": reach, "known": true, "origin": yantrik_talk::Origin::Phone.as_str(), "agent": agent.map(|a| a.to_string()) }))
+/// token, and the lock rests on that. So it is given for one thing: the turn of a linked account (`phone::lock`).
+pub(crate) fn reach_answer_locked(bearer: Option<yantrik_harness::host::Bearer>, private: bool) -> Result<serde_json::Value, String> {
+    let reach = crate::phone::lock::reach(bearer, private).ok_or(LOCKED_REFUSAL)?;
+    Ok(serde_json::json!({ "agent": reach.agent, "reach": reach, "known": true, "origin": yantrik_talk::Origin::Phone.as_str() }))
 }
 
 /// Publish the desktop on the service bus. Call from the UI thread before `run()`.
@@ -1224,8 +1222,8 @@ pub fn publish(
             // Fail closed: a rule that cannot read the screen cannot know the desktop is open.
             let ui = rule_ui()?;
             match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up()), action) {
-                // For the turn of a linked phone, and two actions: see `phone::lock`.
-                Some(_) if crate::phone::lock::lets(action) => Ok(()),
+                // For the turn of a linked account, and a short list of looks: see `phone::lock`.
+                Some(_) if crate::phone::lock::lets(action, crate::control_agent_terminal::bearer().and_then(Result::ok), crate::private_mode::is_on()) => Ok(()),
                 Some(refusal) => Err(refusal),
                 None => Ok(()),
             }
@@ -1812,7 +1810,7 @@ pub fn publish(
                 let ui = reach_ui()?;
                 let screen = crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up());
                 if locked_screen(screen) || crate::picker::choose::locked() {
-                    return reach_answer_locked(bearer);
+                    return reach_answer_locked(bearer, crate::private_mode::is_on());
                 }
                 Ok(reach_answer(digest, bearer))
             },
