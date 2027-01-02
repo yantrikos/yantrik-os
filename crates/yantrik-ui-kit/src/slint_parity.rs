@@ -717,3 +717,24 @@ export component Probe inherits Window {
         }
     }
 }
+
+#[test]
+fn the_presented_slide_ends_above_the_speakers_notes() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { PresentationScreen } from "../../yantrik-ui-slint/ui/presentation.slint";
+export component Probe inherits Window {
+    width: 960px; height: 540px;
+    in property <length> w: 960px;
+    in property <length> h: 540px;
+    screen := PresentationScreen { width: root.w; height: root.h; is-presenting: true; }
+    out property <length> gap: screen.present-gap;
+}"#,
+        "Probe",
+    );
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (996.0, 572.0), (640.0, 900.0)] {
+        t.set_property("w", Value::Number(w)).unwrap();
+        t.set_property("h", Value::Number(h)).unwrap();
+        assert!(num(&t, "gap") >= 0.0, "the notes cover the slide in a window of {w} by {h}");
+    }
+}

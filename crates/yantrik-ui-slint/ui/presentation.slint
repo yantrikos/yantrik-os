@@ -164,19 +164,23 @@ export component PresentationScreen inherits Rectangle {
     // ══════════════════════════════════════════
     // Presenter mode: full-screen slide view
     // ══════════════════════════════════════════
+    /// Room between the presented slide and the notes under it. Below zero, they overlap.
+    out property <length> present-gap: panel.y - (stage.y + shown.y + shown.height);
     Rectangle {
         visible: root.is-presenting;
         width: 100%;
         height: 100%;
         background: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
 
-        // Main slide area (top 70%)
-        Rectangle {
+        // Main slide area (top 70%). Without its `y` it is centred in the window, and the panel
+        // covers the end of the slide.
+        stage := Rectangle {
+            y: 0px;
             width: 100%;
             height: parent.height * 0.70;
 
             // 16:9 slide centered
-            SlidePage {
+            shown := SlidePage {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: max(0px, min(parent.width - 40px, (parent.height - 20px) * 16 / 9));
@@ -203,7 +207,7 @@ export component PresentationScreen inherits Rectangle {
         }
 
         // Presenter bottom panel (30% — notes + next slide + controls)
-        Rectangle {
+        panel := Rectangle {
             y: parent.height * 0.70;
             width: 100%;
             height: parent.height * 0.30;
