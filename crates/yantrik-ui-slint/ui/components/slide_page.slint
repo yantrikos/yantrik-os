@@ -1,22 +1,74 @@
-// The same 960 by 540 page is drawn at each destination. Measure in page
-// coordinates so changing the viewport never changes the fitting decision.
-// Scale lengths explicitly because the software renderer ignores transforms.
+// A slide, drawn: one page of 960 by 540, the same in the list, on the canvas, in the presenter
+// view and as the next one, at any size.
+//
+// Every length here is the page's own, times `zoom`. What fits is measured at the page's size, so
+// the size it is shown at never changes the decision; the lengths are scaled one by one because
+// the software renderer ignores transforms.
+//
+// What the slide says comes in twice: as the plain text the person types, and as the lines the
+// app made of it (`points`), with their heads. The canvas shows the lines until the person is in
+// the text; then it is the text itself, in place.
+//
+// A theme's colours are its own, never the desktop's.
+
+/// One line of a slide: `Head: text`, or text alone.
+export struct SlidePoint {
+    head: string,
+    text: string,
+}
+
+/// A theme as the page is given it (`deck/looks.rs` holds the five).
+export struct PresentTheme {
+    name: string,
+    bg-color: brush,
+    text-color: brush,
+    accent-color: brush,
+    is-active: bool,
+    second-color: brush,
+    head-color: brush,
+    card-color: brush,
+    /// The line under a title; transparent for none.
+    line-color: brush,
+    cover-bg: brush,
+    cover-text: brush,
+    cover-second: brush,
+    cover-accent: brush,
+    // 0 a bar down the left edge, 1 a short bar over the title, 2 a thin line along the foot,
+    // 3 a block at the top edge, 4 a heavy rule across the top.
+    mark: int,
+    centred: bool,
+    /// The wallpaper is the ground of the title and statement slides.
+    picture: bool,
+}
+
+// A text that starts at part of a pixel loses the edge of its first letter, which in a small page
+// is most of the letter.
+global Whole {
+    pure public function pixels(at: length) -> length { return round(at / 1px) * 1px; }
+}
+
+// A text that is made smaller until it fits its space: three sizes, each measured only when the
+// one above it did not fit. At the smallest, what still does not fit ends at the last whole line.
 component FitText inherits Rectangle {
     in-out property <string> content;
+    in property <string> hint;
     in property <brush> ink;
+    in property <brush> hint-ink;
     in property <bool> editable;
     in property <bool> heading;
     in property <bool> centered;
+    // The space's foot is where the text stands: a title over its line.
+    in property <bool> standing;
+    in property <bool> middle-of: false;
     in property <float> zoom;
     in property <length> measure-width;
     in property <length> measure-height;
     in property <length> ideal;
+    in property <length> floor-size: root.heading ? 26px : 18px;
     callback changed(string);
-    property <int> weight: root.heading ? 700 : 400;
-    property <length> floor-size: root.heading ? 26px : 18px;
+    property <int> weight: root.heading ? 600 : 400;
+    property <float> tight: root.heading ? -0.03 : 0;
     property <length> middle: round((root.ideal + root.floor-size) / 2px) * 1px;
-    // Fixed widths let Slint measure actual line breaks and font metrics.
-    // Only measure the smaller sizes when the larger one did not fit.
     full := Text {
         visible: false;
         width: root.measure-width;
@@ -24,6 +76,7 @@ component FitText inherits Rectangle {
         wrap: word-wrap;
         font-weight: root.weight;
         font-size: root.ideal;
+        letter-spacing: root.ideal * root.tight;
     }
     medium := Text {
         visible: false;
@@ -32,6 +85,7 @@ component FitText inherits Rectangle {
         wrap: word-wrap;
         font-weight: root.weight;
         font-size: root.middle;
+        letter-spacing: root.middle * root.tight;
     }
     smallest := Text {
         visible: false;
@@ -40,110 +94,437 @@ component FitText inherits Rectangle {
         wrap: word-wrap;
         font-weight: root.weight;
         font-size: root.floor-size;
+        letter-spacing: root.floor-size * root.tight;
     }
     out property <length> fitted: full.preferred-height <= root.measure-height ? root.ideal
         : medium.preferred-height <= root.measure-height ? root.middle : root.floor-size;
     out property <bool> too-full: root.fitted == root.floor-size && smallest.preferred-height > root.measure-height;
+    /// How tall the text is, in the page's lengths.
+    out property <length> tall: min(root.measure-height, root.fitted == root.ideal ? full.preferred-height
+        : root.fitted == root.middle ? medium.preferred-height : smallest.preferred-height);
+    out property <bool> typing: false;
 
     width: root.measure-width * root.zoom;
     height: root.measure-height * root.zoom;
     clip: true;
-    // Leave the input in place for pointer and keyboard access to the entire
-    // text. Outside editing, end an overfull page on the last complete line.
-    property <bool> truncate: root.too-full && !(root.editable && input.has-focus);
-    if root.truncate : Text {
+    property <bool> truncate: root.too-full && !root.typing;
+    if !root.editable || root.truncate : Text {
         width: 100%;
         height: 100%;
         text: root.content;
         color: root.ink;
         font-size: root.fitted * root.zoom;
+        letter-spacing: root.fitted * root.tight * root.zoom;
         font-weight: root.weight;
         horizontal-alignment: root.centered ? center : left;
-        vertical-alignment: top;
+        vertical-alignment: root.truncate ? top : root.standing ? bottom : root.middle-of ? center : top;
         wrap: word-wrap;
-        overflow: elide;
+        overflow: root.truncate ? elide : clip;
     }
-    input := TextInput {
+    if root.editable : TextInput {
         opacity: root.truncate ? 0 : 1;
         width: 100%;
         height: 100%;
-        enabled: root.editable;
-        read-only: !root.editable;
         text <=> root.content;
         color: root.ink;
         font-size: root.fitted * root.zoom;
+        letter-spacing: root.fitted * root.tight * root.zoom;
         font-weight: root.weight;
         horizontal-alignment: root.centered ? center : left;
-        vertical-alignment: root.heading ? center : top;
+        vertical-alignment: root.standing ? bottom : root.middle-of ? center : top;
         single-line: false;
         wrap: word-wrap;
+        accessible-label: root.hint;
         edited => { root.changed(self.text); }
+        changed has-focus => { root.typing = self.has-focus; }
+    }
+    if root.editable && root.content == "" && !root.typing : Text {
+        width: 100%;
+        height: 100%;
+        text: root.hint;
+        color: root.hint-ink;
+        font-size: root.ideal * root.zoom;
+        letter-spacing: root.ideal * root.tight * root.zoom;
+        font-weight: root.weight;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: root.standing ? bottom : root.middle-of ? center : top;
+    }
+}
+
+// The lines of a slide at one size, as tall as they are with no air between them: for measuring.
+component LinesTall inherits VerticalLayout {
+    in property <[SlidePoint]> lines;
+    in property <length> size;
+    in property <length> room;
+    in property <length> head-room;
+    in property <bool> stacked;
+    // The lines of the left column (1), of the right one (2), or all (0).
+    in property <int> side;
+    in property <int> split;
+    alignment: start;
+    spacing: 0px;
+    for p[i] in root.lines : Text {
+        width: p.head == "" || root.stacked ? root.room : root.room - root.head-room;
+        height: root.side == 0 || (root.side == 1) == (i < root.split) ? self.preferred-height : 0px;
+        text: p.head != "" && root.stacked ? p.head + "\n" + p.text : p.text;
+        font-size: root.size;
+        wrap: word-wrap;
+    }
+}
+
+// The lines of a slide, drawn: each with its head in the accent, and air between them.
+component Lines inherits Rectangle {
+    in property <[SlidePoint]> lines;
+    in property <float> zoom;
+    in property <length> size;
+    in property <length> room;
+    in property <length> tallest;
+    in property <length> air;
+    in property <length> head-room;
+    in property <bool> stacked;
+    in property <int> side;
+    in property <int> split;
+    in property <brush> ink;
+    in property <brush> head-ink;
+    width: root.room * root.zoom;
+    height: root.tallest * root.zoom;
+    VerticalLayout {
+        alignment: start;
+        spacing: 0px;
+        for p[i] in root.lines : row := Rectangle {
+            property <bool> mine: root.side == 0 || (root.side == 1) == (i < root.split);
+            property <length> in: p.head != "" && !root.stacked ? root.head-room : 0px;
+            property <length> over: p.head != "" && root.stacked ? head-tall.preferred-height : 0px;
+            property <length> own: tall.preferred-height + self.over;
+            height: self.mine ? (self.own + root.air) * root.zoom : 0px;
+            // The last whole line ends the page; half a line is never drawn.
+            visible: self.mine && self.y + self.own * root.zoom <= root.height + 1px;
+            tall := Text {
+                visible: false;
+                width: root.room - row.in;
+                text: p.text;
+                font-size: root.size;
+                wrap: word-wrap;
+            }
+            head-tall := Text {
+                visible: false;
+                width: root.room;
+                text: p.head;
+                font-size: root.size;
+                font-weight: 600;
+            }
+            Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                text: p.head;
+                color: root.head-ink;
+                font-size: root.size * root.zoom;
+                font-weight: 600;
+            }
+            Text {
+                x: Whole.pixels(row.in * root.zoom);
+                y: row.over * root.zoom;
+                // A pixel of slack: letters are rounded to the screen's pixels, and a line that
+                // fits the page must not break because of it.
+                width: (root.room - row.in) * root.zoom + 1px;
+                height: tall.preferred-height * root.zoom + 1px;
+                text: p.text;
+                color: root.ink;
+                font-size: root.size * root.zoom;
+                wrap: word-wrap;
+            }
+        }
     }
 }
 
 export component SlidePage inherits Rectangle {
     in-out property <string> title;
     in-out property <string> body;
+    // 0 title, 1 title and points, 2 two columns, 3 statement, 4 cards, 5 picture beside text.
     in property <int> kind;
     in property <bool> editable;
-    in property <brush> paper;
-    in property <brush> ink;
-    in property <brush> accent;
+    in property <PresentTheme> light;
+    /// The body's lines; with none the body is drawn as it is.
+    in property <[SlidePoint]> points;
+    /// How many of them are in the left column.
+    in property <int> split;
+    /// The wallpaper, dark enough for words.
+    in property <image> ground;
+    /// The picture beside the text.
+    in property <image> picture;
     callback title-edited(string);
     callback body-edited(string);
 
-    property <bool> centered: root.kind == 0 || root.kind == 3;
     property <float> zoom: root.width / 960px;
-    out property <bool> too-full: root.kind != 4 && (headline.too-full || copy.too-full);
-    out property <length> title-size: headline.fitted * root.zoom;
-    out property <length> body-size: copy.fitted * root.zoom;
     height: root.width * 9 / 16;
     clip: true;
-    background: root.paper;
 
+    // ── What kind of page it is ──
+    property <bool> cover: root.kind == 0;
+    property <bool> statement: root.kind == 3;
+    property <bool> lined: root.kind == 1 || root.kind == 2 || root.kind == 5;
+    property <bool> on-picture: root.light.picture && (root.cover || root.statement);
+    property <bool> on-cover: root.cover || root.on-picture;
+    property <bool> centred: root.cover && root.light.centred;
+    property <brush> ink: root.on-cover ? root.light.cover-text : root.light.text-color;
+    property <brush> second: root.on-cover ? root.light.cover-second : root.light.second-color;
+    property <brush> accent: root.on-cover ? root.light.cover-accent : root.light.accent-color;
+
+    // ── Where the words stand ──
+    property <length> left: 68px;
+    property <length> room: root.kind == 5 ? 392px : 836px;
+    // A short slide has a larger title and more air over it; one with more to say moves up.
+    property <bool> airy: root.lined && (root.has-lines || root.body == "") && big.preferred-height + (root.count - 1) * 14px <= 260px && title-big.preferred-height <= 140px;
+    property <length> line-y: root.airy ? 212px : 138px;
+    property <length> body-y: root.airy ? 240px : 156px;
+    property <length> body-tall: root.airy ? 264px : 356px;
+
+    // ── The lines' size, from the page's own measure ──
+    property <int> count: root.kind == 2 ? max(root.split, root.points.length - root.split) : root.points.length;
+    property <length> column: root.kind == 2 ? 394px : root.room;
+    property <bool> has-lines: root.lined && root.points.length > 0;
+    // The heads stand in a column of their own, as wide as the widest; where that would leave too
+    // little for the text, each head stands over its line.
+    heads := VerticalLayout {
+        visible: false;
+        x: 0px;
+        y: 0px;
+        for p in root.has-lines ? root.points : [] : Text { text: p.head; font-size: 30px; font-weight: 600; }
+    }
+    property <float> heads-wide: heads.preferred-width / 30px;
+    property <bool> stacked: root.heads-wide * 24px > root.column * 0.4;
+    pure function head-room(size: length) -> length { return root.heads-wide > 0 ? root.heads-wide * size + 0.75 * size : 0px; }
+    property <length> large: root.kind == 5 ? 44px : 58px;
+    title-big := Text {
+        visible: false;
+        width: root.room;
+        text: root.title;
+        font-size: root.large;
+        font-weight: 600;
+        letter-spacing: root.large * -0.03;
+        wrap: word-wrap;
+    }
+    big := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines ? root.points : []; size: 30px; room: root.column; head-room: root.head-room(30px); stacked: root.stacked; side: root.kind == 2 ? 1 : 0; split: root.split; }
+    big-right := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines && root.kind == 2 ? root.points : []; size: 30px; room: root.column; head-room: root.head-room(30px); stacked: root.stacked; side: 2; split: root.split; }
+    mid := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines ? root.points : []; size: 24px; room: root.column; head-room: root.head-room(24px); stacked: root.stacked; side: root.kind == 2 ? 1 : 0; split: root.split; }
+    mid-right := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines && root.kind == 2 ? root.points : []; size: 24px; room: root.column; head-room: root.head-room(24px); stacked: root.stacked; side: 2; split: root.split; }
+    small := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines ? root.points : []; size: 18px; room: root.column; head-room: root.head-room(18px); stacked: root.stacked; side: root.kind == 2 ? 1 : 0; split: root.split; }
+    small-right := LinesTall { visible: false; x: 0px; y: 0px; lines: root.has-lines && root.kind == 2 ? root.points : []; size: 18px; room: root.column; head-room: root.head-room(18px); stacked: root.stacked; side: 2; split: root.split; }
+    property <length> big-tall: max(big.preferred-height, big-right.preferred-height);
+    property <length> mid-tall: max(mid.preferred-height, mid-right.preferred-height);
+    property <length> small-tall: max(small.preferred-height, small-right.preferred-height);
+    property <length> line-size: root.big-tall + (root.count - 1) * 14px <= root.body-tall ? 30px
+        : root.mid-tall + (root.count - 1) * 8px <= root.body-tall ? 24px : 18px;
+    property <length> lines-tall: root.line-size == 30px ? root.big-tall : root.line-size == 24px ? root.mid-tall : root.small-tall;
+    property <length> air: root.count < 2 ? 0px
+        : max(0px, min(root.line-size * 0.75, (root.body-tall - root.lines-tall) / (root.count - 1)));
+
+    // ── Cards ──
+    property <int> cards: root.kind == 4 ? min(4, root.points.length) : 0;
+    property <int> across: root.cards == 4 ? 2 : max(1, root.cards);
+    property <length> card-w: (root.room - (root.across - 1) * 20px) / root.across;
+    property <length> card-h: root.cards == 4 ? 150px : 250px;
+    property <length> card-in: root.card-w - 48px;
+    cards-big := HorizontalLayout {
+        visible: false;
+        x: 0px;
+        y: 0px;
+        for p[i] in root.cards > 0 ? root.points : [] : VerticalLayout {
+            alignment: start;
+            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: 27px; font-weight: 600; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: 22px; wrap: word-wrap; }
+        }
+    }
+    cards-small := HorizontalLayout {
+        visible: false;
+        x: 0px;
+        y: 0px;
+        for p[i] in root.cards > 0 ? root.points : [] : VerticalLayout {
+            alignment: start;
+            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: 20px; font-weight: 600; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: 18px; wrap: word-wrap; }
+        }
+    }
+    property <length> card-room: root.card-h - 62px;
+    property <bool> cards-large: cards-big.preferred-height <= root.card-room;
+
+    // ── What the page says of itself ──
+    out property <bool> too-full: headline.too-full || (!root.drawn && copy.too-full)
+        || (root.has-lines && root.line-size == 18px && root.small-tall > root.body-tall)
+        || (root.kind == 4 && (root.points.length > 4 || (!root.cards-large && cards-small.preferred-height > root.card-room)));
+    out property <length> title-size: headline.fitted * root.zoom;
+    out property <length> body-size: (root.has-lines ? root.line-size : root.cards > 0 ? (root.cards-large ? 22px : 18px) : copy.fitted) * root.zoom;
+    /// The person is in the slide's text.
+    out property <bool> typing: headline.typing || copy.typing;
+    property <bool> editing: root.editable && copy.typing;
+
+    // ── The ground ──
+    background: root.on-cover ? root.light.cover-bg : root.light.bg-color;
+    if root.on-picture && root.ground.width > 0 : Image {
+        width: 100%;
+        height: 100%;
+        source: root.ground;
+        image-fit: ImageFit.cover;
+    }
+    if root.kind == 5 : Rectangle {
+        x: 500px * root.zoom;
+        width: root.width - self.x;
+        height: root.height;
+        background: root.light.card-color;
+        clip: true;
+        if root.picture.width > 0 : Image {
+            width: 100%;
+            height: 100%;
+            source: root.picture;
+            image-fit: ImageFit.cover;
+        }
+    }
+
+    // ── The theme's mark ──
+    property <length> title-top: headline.y / root.zoom + (headline.measure-height - headline.tall) / (root.statement ? 2 : 1);
+    Rectangle {
+        x: (root.light.mark == 0 ? (root.cover ? 432px : 0px)
+            : root.light.mark == 3 && root.cover ? 768px
+            : root.left) * root.zoom;
+        y: (root.light.mark == 0 ? (root.cover ? max(24px, root.title-top - 54px) : 0px)
+            : root.light.mark == 1 ? max(18px, root.title-top - 26px)
+            : root.light.mark == 2 ? (root.cover ? 452px : 514px)
+            : root.light.mark == 3 ? 0px
+            : root.cover ? 56px : 16px) * root.zoom;
+        width: (root.light.mark == 0 ? (root.cover ? 96px : 14px)
+            : root.light.mark == 1 ? 64px
+            : root.light.mark == 2 ? (root.cover ? 120px : root.room)
+            : root.light.mark == 3 ? (root.cover ? 192px : 64px)
+            : root.room) * root.zoom;
+        height: max(1px, (root.light.mark == 0 ? (root.cover ? 12px : 540px)
+            : root.light.mark == 1 ? 6px
+            : root.light.mark == 2 ? (root.cover ? 5px : 2px)
+            : root.light.mark == 3 ? (root.cover ? 540px : 14px)
+            : root.cover ? 12px : 7px) * root.zoom);
+        background: root.accent;
+    }
+    if root.lined || root.kind == 4 : Rectangle {
+        x: Whole.pixels(root.left * root.zoom);
+        y: root.line-y * root.zoom;
+        width: root.room * root.zoom;
+        height: max(1px, 2px * root.zoom);
+        background: root.light.line-color;
+    }
+
+    // ── The words ──
     headline := FitText {
-        visible: root.kind != 4;
-        x: 56px * root.zoom;
-        y: (root.centered ? 104px : 24px) * root.zoom;
-        measure-width: 848px;
-        measure-height: root.centered ? 140px : 108px;
-        ideal: root.centered ? 56px : 42px;
+        x: Whole.pixels((root.centred ? 96px : root.left) * root.zoom);
+        y: (root.cover ? (root.centred ? 76px : 96px) : root.statement ? 84px : root.airy ? 56px : 30px) * root.zoom;
+        measure-width: root.centred ? 768px : root.cover && root.light.mark == 3 ? 652px : root.room;
+        measure-height: root.cover ? (root.centred ? 204px : 230px) : root.statement ? 290px : root.airy ? 140px : 98px;
+        ideal: root.cover ? 76px : root.statement ? 66px : root.airy ? root.large : 42px;
+        floor-size: root.cover || root.statement ? 34px : 26px;
         zoom: root.zoom;
         ink: root.ink;
-        centered: root.centered;
+        hint: "Add a title";
+        hint-ink: root.second;
+        centered: root.centred;
+        standing: !root.statement;
+        middle-of: root.statement;
         heading: true;
         editable: root.editable;
         content <=> root.title;
         changed(t) => { root.title-edited(t); }
     }
-    if root.centered : Rectangle {
-        x: 300px * root.zoom;
-        y: 260px * root.zoom;
-        width: 360px * root.zoom;
-        height: 4px * root.zoom;
-        background: root.accent;
-    }
+    // The body as it is typed: always for a title or a statement, and for the others while the
+    // person is in it.
     copy := FitText {
-        visible: root.kind != 4;
-        x: (root.centered ? 96px : 56px) * root.zoom;
-        y: (root.centered ? 292px : 148px) * root.zoom;
-        measure-width: root.centered ? 768px : root.kind == 2 ? 404px : root.kind == 5 ? 460px : 848px;
-        measure-height: root.centered ? 196px : 352px;
-        ideal: root.centered ? 32px : 28px;
+        visible: root.editable || !root.drawn;
+        opacity: root.drawn && !root.editing ? 0 : 1;
+        x: Whole.pixels((root.centred ? 96px : root.left) * root.zoom);
+        y: (root.cover ? (root.centred ? 300px : 346px) : root.statement ? 108px + (290px + headline.tall) / 2 : root.body-y) * root.zoom;
+        measure-width: root.centred ? 768px : root.cover && root.light.mark == 3 ? 652px : root.room;
+        measure-height: root.cover ? (root.centred ? 190px : 96px) : root.statement ? 100px : root.body-tall;
+        ideal: root.cover || root.statement ? 30px : 28px;
         zoom: root.zoom;
-        ink: root.ink;
-        centered: root.centered;
+        ink: root.cover || root.statement ? root.second : root.ink;
+        hint: root.cover ? "Add a line under it" : root.statement ? "Add who said it" : "Add the text";
+        hint-ink: root.second;
+        centered: root.centred;
         editable: root.editable;
         content <=> root.body;
         changed(t) => { root.body-edited(t); }
     }
-    // Reserve the second pane on the existing two-column and picture layouts.
-    if root.kind == 2 || root.kind == 5 : Rectangle {
-        x: (root.kind == 2 ? 500px : 556px) * root.zoom;
-        y: 148px * root.zoom;
-        width: (root.kind == 2 ? 404px : 348px) * root.zoom;
-        height: 352px * root.zoom;
-        border-color: root.accent;
-        border-width: 2px * root.zoom;
+    property <bool> drawn: root.has-lines || root.cards > 0;
+
+    if root.has-lines && !root.editing : Lines {
+        x: Whole.pixels(root.left * root.zoom);
+        y: root.body-y * root.zoom;
+        lines: root.points;
+        zoom: root.zoom;
+        size: root.line-size;
+        room: root.column;
+        tallest: root.body-tall;
+        air: root.air;
+        head-room: root.head-room(root.line-size);
+        stacked: root.stacked;
+        side: root.kind == 2 ? 1 : 0;
+        split: root.split;
+        ink: root.ink;
+        head-ink: root.light.head-color;
+    }
+    if root.has-lines && root.kind == 2 && !root.editing : Lines {
+        x: Whole.pixels((root.left + root.column + 48px) * root.zoom);
+        y: root.body-y * root.zoom;
+        lines: root.points;
+        zoom: root.zoom;
+        size: root.line-size;
+        room: root.column;
+        tallest: root.body-tall;
+        air: root.air;
+        head-room: root.head-room(root.line-size);
+        stacked: root.stacked;
+        side: 2;
+        split: root.split;
+        ink: root.ink;
+        head-ink: root.light.head-color;
+    }
+    for p[i] in root.cards > 0 && !root.editing ? root.points : [] : Rectangle {
+        visible: i < 4;
+        x: Whole.pixels((root.left + mod(i, root.across) * (root.card-w + 20px)) * root.zoom);
+        y: (170px + floor(i / root.across) * (root.card-h + 20px)) * root.zoom;
+        width: root.card-w * root.zoom;
+        height: root.card-h * root.zoom;
+        border-radius: 6px * root.zoom;
+        background: root.light.card-color;
+        clip: true;
+        Rectangle {
+            x: Whole.pixels(24px * root.zoom);
+            y: 20px * root.zoom;
+            width: 32px * root.zoom;
+            height: max(1px, 4px * root.zoom);
+            background: root.light.accent-color;
+        }
+        property <length> head-size: root.cards-large ? 27px : 20px;
+        property <length> text-size: root.cards-large ? 22px : 18px;
+        head-tall := Text { visible: false; width: root.card-in; text: p.head; font-size: parent.head-size; font-weight: 600; wrap: word-wrap; }
+        property <length> text-y: 38px + (p.head == "" ? 0px : head-tall.preferred-height + 6px);
+        Text {
+            x: Whole.pixels(24px * root.zoom);
+            y: 38px * root.zoom;
+            width: root.card-in * root.zoom + 1px;
+            text: p.head;
+            color: root.light.head-color;
+            font-size: parent.head-size * root.zoom;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            x: Whole.pixels(24px * root.zoom);
+            y: parent.text-y * root.zoom;
+            width: root.card-in * root.zoom + 1px;
+            height: max(0px, (root.card-h - 12px - parent.text-y) * root.zoom);
+            text: p.text;
+            color: root.light.text-color;
+            font-size: parent.text-size * root.zoom;
+            wrap: word-wrap;
+            overflow: elide;
+        }
     }
 }

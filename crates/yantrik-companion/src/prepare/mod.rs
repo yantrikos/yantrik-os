@@ -487,7 +487,9 @@ pub fn run(
             }
         }
         Kind::Deck => {
-            let ask = format!("Outline a first deck for '{}': 5 to 8 slides. Each slide is a line starting with '# ' then up to 4 lines starting with '- '.", item.title);
+            let ask = format!("Outline a first deck for '{}': 5 to 8 slides. Each slide is a line starting with '# ' then up to 4 lines starting with '- '. \
+                 One or two slides hold a single sentence to remember, after the '# ', and no '- ' lines. \
+                 Where a slide lists two to four things, write each as '- Name: what it is'.", item.title);
             match write(&mut door, &ask, 900, &mut meter) {
                 Some(t) => {
                     let slides = render::slides(&t);

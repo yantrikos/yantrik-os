@@ -24,6 +24,10 @@ slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# A slide's pictures: read, cut and darkened in a job (src/files/pictures.rs).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The desktop's file picker, for Save as and a slide's picture.
+yantrik-file-picker = { workspace = true }
 # O_NOFOLLOW on the read side, for the old build's recovery file; the same guard the editors use.
 libc = { workspace = true }
 

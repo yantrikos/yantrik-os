@@ -210,30 +210,29 @@ fn the_save_status_says_where_the_deck_stands() {
 }
 
 #[test]
-fn the_chosen_theme_is_the_one_the_screen_draws_and_the_gallery_marks_it() {
+fn the_chosen_theme_is_the_one_the_screen_draws_and_the_menu_marks_it() {
     let app = three();
     click(&app, |ui| ui.invoke_set_theme(2));
     let (name, current_theme, marks) = app.ui(|ui| {
         let swatches: Vec<(String, bool)> = ui.get_theme_swatches().iter().map(|t| (t.name.to_string(), t.is_active)).collect();
         (ui.get_themes().row_data(0).unwrap().name.to_string(), ui.get_current_theme(), swatches)
     });
-    assert_eq!((name.as_str(), current_theme), ("Ink", 2));
-    assert_eq!(marks.iter().filter(|(_, on)| *on).map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["Ink"]);
+    assert_eq!((name.as_str(), current_theme), ("Dawn", 2));
+    assert_eq!(marks.iter().filter(|(_, on)| *on).map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["Dawn"]);
     assert_eq!(marks.len(), crate::deck::THEMES.len());
+    assert_eq!(state(&app)["theme"], "Dawn");
+    click(&app, |ui| ui.invoke_set_theme(4));
     assert_eq!(state(&app)["theme"], "Ink");
-    click(&app, |ui| ui.invoke_pres_select_template(4));
-    assert_eq!(state(&app)["theme"], "Plum");
     assert!(modified(&app), "the theme is part of the deck");
 }
 
 #[test]
-fn the_gallery_opens_and_escape_puts_the_overlays_away() {
+fn escape_puts_the_menus_and_the_search_away() {
     let app = three();
-    click(&app, |ui| ui.invoke_pres_open_template_gallery());
-    assert!(app.ui(|ui| ui.get_pres_template_gallery_open()));
+    app.ui(|ui| ui.set_open_menu(2));
     app.ui(|ui| ui.set_show_search(true));
     click(&app, |ui| ui.invoke_key_pressed("escape".into()));
-    assert_eq!(app.ui(|ui| (ui.get_pres_template_gallery_open(), ui.get_show_search())), (false, false));
+    assert_eq!(app.ui(|ui| (ui.get_open_menu(), ui.get_show_search())), (0, false));
 }
 
 #[test]

@@ -285,6 +285,39 @@ fn a_theme_number_from_a_build_with_more_themes_still_draws_something() {
 }
 
 #[test]
+fn the_file_names_its_theme_and_still_gives_an_older_build_a_number_it_knows() {
+    for (at, theme) in THEMES.iter().enumerate() {
+        let mut deck = Deck::blank("t");
+        deck.set_theme(at);
+        let v: serde_json::Value = serde_json::from_str(&encode(deck.content())).unwrap();
+        assert_eq!((v["version"].as_u64(), v["look"].as_str()), (Some(1), Some(theme.name.to_lowercase().as_str())));
+        assert_eq!(v["theme"].as_u64(), Some(theme.old as u64));
+        assert!(theme.old < 5, "one of the five it had");
+        assert_eq!(parse(&v.to_string()).unwrap().theme, at);
+    }
+}
+
+#[test]
+fn a_file_from_before_the_themes_had_names_opens_as_the_nearest_with_its_layouts() {
+    let old = |theme: usize| {
+        let slides = "[{\"title\":\"a\",\"body\":\"b\",\"notes\":\"n\",\"layout\":4}]";
+        parse(&format!("{{\"version\":1,\"title\":\"t\",\"theme\":{theme},\"slides\":{slides}}}")).unwrap()
+    };
+    let names: Vec<&str> = (0..5).map(|t| theme_spec(old(t).theme).name).collect();
+    assert_eq!(names, ["Night", "Paper", "Night", "Paper", "Night"]);
+    assert_eq!((old(1).slides[0].layout, old(1).slides[0].picture.clone()), (4, None));
+}
+
+#[test]
+fn a_slides_picture_is_kept_and_a_slide_without_one_says_nothing_of_it() {
+    let mut deck = three();
+    assert!(!encode(deck.content()).contains("picture"), "an older build reads the file it always did");
+    deck.set_picture(1, Some("/home/p/lake.jpg".into()));
+    assert!(deck.dirty() && deck.can_undo());
+    assert_eq!(parse(&encode(deck.content())).unwrap(), *deck.content());
+}
+
+#[test]
 fn an_empty_content_is_not_a_deck() {
     let text = encode(&Content::default());
     assert_eq!(parse(&text), Err(LoadError::NoSlides));

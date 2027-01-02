@@ -135,10 +135,10 @@ pub fn put_in_front(m: &mut Model, fx: &mut Effects<YPresent>, next: Next, then:
     // went is read by an agent through `describe`.
     let was_hidden = m.doc.hidden;
     match next {
-        Next::Blank(title) => {
+        Next::Blank(title, theme) => {
             close_current(m, fx);
             let draft = m.next_draft();
-            m.doc = model::blank(&mut m.documents, draft, Deck::blank(title));
+            m.doc = model::blank(&mut m.documents, draft, Deck::blank_in(title, theme));
             arrived(m);
             if let Cause::Surface(_) = &then {
                 let answer = json!({

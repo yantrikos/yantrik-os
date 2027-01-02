@@ -1,0 +1,142 @@
+// The presenter view: the slide, and under it the speaker's notes, the next slide and the clock.
+// Nothing lies over the slide.
+import { Theme } from "theme.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YGroup } from "y_group.slint";
+import { SlidePage, PresentTheme } from "slide_page.slint";
+import { SlideData } from "slide_list.slint";
+
+export component SlidePresenter inherits Rectangle {
+    in property <SlideData> slide;
+    in property <SlideData> following;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    in property <string> title;
+    in property <string> body;
+    in property <int> kind;
+    in property <string> notes;
+    in property <string> next-title;
+    in property <string> next-body;
+    in property <bool> has-next: true;
+    in property <string> progress;
+    in property <string> clock;
+    in property <bool> clock-runs;
+    callback go-on();
+    callback go-back();
+    callback start-or-stop();
+    callback reset();
+    callback leave();
+
+    // What is left between the slide's foot and the notes: never less than nothing.
+    out property <length> present-gap: foot.y - (stage.y + page.y + page.height);
+
+    background: Theme.look-window;
+
+    stage := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: max(0px, parent.height - foot.height);
+
+        page := SlidePage {
+            x: round((parent.width - self.width) / 2px) * 1px;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            width: max(0px, min(parent.width - 40px, (parent.height - 24px) * 16 / 9));
+            light: root.light;
+            ground: root.ground;
+            kind: root.kind;
+            title: root.title;
+            body: root.body;
+            points: root.slide.points;
+            split: root.slide.split;
+            picture: root.slide.picture;
+        }
+        TouchArea {
+            x: 0px;
+            width: parent.width / 2;
+            clicked => { root.go-back(); }
+        }
+        TouchArea {
+            x: parent.width / 2;
+            width: parent.width / 2;
+            clicked => { root.go-on(); }
+        }
+    }
+
+    foot := Rectangle {
+        y: root.height - self.height;
+        width: parent.width;
+        height: clamp(root.height * 0.27, 176px, 264px);
+        background: Theme.look-side;
+
+        HorizontalLayout {
+            padding: Theme.sp-3;
+            spacing: Theme.sp-4;
+
+            YGroup {
+                height: foot.height - 2 * Theme.sp-3;
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: Theme.sp-3;
+                    spacing: Theme.sp-2;
+                    Text { text: "Speaker notes"; color: Theme.look-second-text; font-size: Theme.fs-caption; font-weight: 600; }
+                    Flickable {
+                        vertical-stretch: 1;
+                        viewport-width: self.width;
+                        viewport-height: max(self.height, said.preferred-height);
+                        said := Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            text: root.notes != "" ? root.notes : "No notes for this slide";
+                            color: root.notes != "" ? Theme.look-text : Theme.look-second-text;
+                            font-size: Theme.fs-title-2;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 0;
+                width: (foot.height - 24px - 20px - Theme.sp-2) * 16 / 9;
+                spacing: Theme.sp-2;
+                Text { height: 20px; text: root.next-title == "" ? "Next slide" : "Next: " + root.next-title; color: Theme.look-second-text; font-size: Theme.fs-caption; font-weight: 600; overflow: elide; }
+                Rectangle {
+                    if root.has-next : SlidePage {
+                        x: 0px;
+                        y: 0px;
+                        width: min(parent.width, parent.height * 16 / 9);
+                        light: root.light;
+                        ground: root.ground;
+                        kind: root.following.layout;
+                        title: root.next-title;
+                        body: root.next-body;
+                        points: root.following.points;
+                        split: root.following.split;
+                        picture: root.following.picture;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Text { text: root.clock; color: Theme.look-text; font-size: Theme.fs-page; font-weight: 600; vertical-alignment: center; min-width: 84px; }
+                    VerticalLayout { alignment: center; YButton { variant: 1; icon-only: true; icon-path: root.clock-runs ? Icons.pause : Icons.play; label: root.clock-runs ? "Stop the clock" : "Start the clock"; clicked => { root.start-or-stop(); } } }
+                    VerticalLayout { alignment: center; YButton { variant: 1; icon-only: true; icon-path: Icons.rotate-ccw; label: "Set the clock to zero"; clicked => { root.reset(); } } }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-1;
+                    YButton { variant: 1; icon-only: true; icon-path: Icons.chevron-left; label: "Previous slide"; clicked => { root.go-back(); } }
+                    Text { text: root.progress; color: Theme.look-text; font-size: Theme.fs-body; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+                    YButton { variant: 1; icon-only: true; icon-path: Icons.chevron-right; label: "Next slide"; clicked => { root.go-on(); } }
+                }
+                YButton { variant: 1; label: "End (Esc)"; clicked => { root.leave(); } }
+            }
+        }
+    }
+}

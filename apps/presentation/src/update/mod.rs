@@ -21,6 +21,8 @@ mod drafts;
 mod notes;
 mod opening;
 mod outside;
+mod picking;
+pub mod pictures;
 pub mod saving;
 mod search;
 mod slides;
@@ -61,6 +63,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<YPresent>) -> Re
     opening::next(m, fx);
     keep_in_step(m);
     drafts::sync(m, fx);
+    pictures::sync(m, fx);
     fx.changed(CHROME);
     if m.reload {
         fx.changed(CANVAS);
@@ -89,6 +92,12 @@ fn dispatch(m: &mut Model, fx: &mut Effects<YPresent>, command: Command) {
         Command::Located { from, found } => outside::located(m, fx, from, found),
         Command::LegacyArchived(result) => drafts::legacy_archived(m, result),
         Command::NotesWritten { ask, result } => notes::written(m, ask, result),
+        Command::PictureRead(read) => pictures::read(m, read),
+        Command::Picked { wanted, choice } => picking::picked(m, fx, wanted, choice),
+        #[cfg(test)]
+        Command::UseAsk(ask) => m.ask = ask,
+        #[cfg(test)]
+        Command::UseWallpaper(name) => m.wallpaper = Some(name),
         #[cfg(test)]
         Command::UseDisk(disk) => m.disk = disk,
         #[cfg(test)]

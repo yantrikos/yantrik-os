@@ -9,7 +9,7 @@ use yantrik_app::control::View;
 
 use crate::agent_rule::HIDDEN;
 use crate::caller::Caller;
-use crate::deck::theme_spec;
+use crate::deck::{theme_spec, LAYOUTS};
 use crate::model::{Model, OUTLINE_CAP};
 use crate::update::clock;
 
@@ -51,6 +51,7 @@ pub fn view(m: &Model) -> View {
             "body": deck.current_slide().body,
             "notes": deck.current_slide().notes,
             "layout": deck.current_slide().layout,
+            "layout_name": LAYOUTS[deck.current_slide().layout as usize % LAYOUTS.len()].name,
         }),
     )
     // Capped, and the cap is said out loud: an outline that silently stops at a hundred titles

@@ -1,0 +1,163 @@
+// The slides of a deck, one under the other: each one's number, and the slide itself. The selected
+// one has the accent's ring and its number filled. A slide is moved by dragging it, or with
+// Alt and the arrows (the window's keys).
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { Icon, Icons } from "icon.slint";
+import { SlidePage, SlidePoint, PresentTheme } from "slide_page.slint";
+
+// A slide as the list and the canvas read it. Its number is its place in the list.
+export struct SlideData {
+    title: string,
+    body: string,
+    notes: string,
+    layout: int,
+    points: [SlidePoint],
+    split: int,
+    picture: image,
+    // Which picture that is, so a row is told from the one it replaces without looking at pixels.
+    picture-key: string,
+}
+
+export component SlideList inherits Rectangle {
+    in property <[SlideData]> slides;
+    in property <int> selected;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    callback chosen(int);
+    callback moved(int, int);
+
+    background: Theme.look-side;
+    clip: true;
+
+    property <length> number-w: 30px;
+    property <length> page-w: round(max(60px, root.width - root.number-w - Theme.sp-2 - Theme.sp-3) / 1px) * 1px;
+    property <length> row-h: round((root.page-w * 9 / 16 + Theme.sp-4) / 1px) * 1px;
+
+    // ── Dragging ──
+    property <int> held: -1;
+    property <bool> carrying: false;
+    property <length> held-y;
+    // The gap the slide would land in: 0 above the first, n under the last.
+    property <int> gap: max(0, min(root.slides.length, round(root.held-y / root.row-h)));
+
+    // The selected slide is brought into view, and no further than it has to be.
+    function bring-into-view() {
+        if ((root.selected + 1) * root.row-h + list.viewport-y > list.height) {
+            list.viewport-y = list.height - (root.selected + 1) * root.row-h;
+        }
+        if (root.selected * root.row-h + list.viewport-y < 0px) {
+            list.viewport-y = -root.selected * root.row-h;
+        }
+    }
+    changed selected => { root.bring-into-view(); }
+    changed height => { root.bring-into-view(); }
+
+    list := ListView {
+        x: 0px;
+        y: Theme.sp-3;
+        width: parent.width;
+        // Never less than nothing: a list of a negative height makes its first row again and again.
+        height: max(0px, parent.height - Theme.sp-3);
+        for slide[idx] in root.slides : row := Rectangle {
+            property <bool> on: idx == root.selected;
+            width: root.width;
+            height: root.row-h;
+            opacity: root.held == idx && root.carrying ? 0.45 : 1.0;
+            accessible-role: list-item;
+            accessible-label: "Slide " + (idx + 1) + ", " + slide.title + (mini.too-full ? ", too full" : "");
+            accessible-item-selected: self.on;
+            accessible-action-default => { root.chosen(idx); }
+
+            Rectangle {
+                x: Theme.sp-1;
+                y: 2px;
+                width: root.number-w - Theme.sp-1;
+                height: 20px;
+                border-radius: Theme.r-xs;
+                background: row.on ? Theme.look-accent : transparent;
+                Text {
+                    text: idx + 1;
+                    color: row.on ? Theme.look-on-accent : Theme.look-second-text;
+                    font-size: Theme.fs-micro;
+                    font-weight: row.on ? 700 : 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            if mini.too-full : Icon {
+                x: Theme.sp-1 + (root.number-w - Theme.sp-1 - self.width) / 2;
+                y: 28px;
+                commands: Icons.warning;
+                size: 14px;
+                tint: Theme.amber;
+            }
+            mini := SlidePage {
+                x: root.number-w + Theme.sp-2;
+                y: 3px;
+                width: root.page-w;
+                light: root.light;
+                ground: root.ground;
+                kind: slide.layout;
+                title: slide.title;
+                body: slide.body;
+                points: slide.points;
+                split: slide.split;
+                picture: slide.picture;
+            }
+            Rectangle {
+                x: mini.x - 3px;
+                y: mini.y - 3px;
+                width: mini.width + 6px;
+                height: mini.height + 6px;
+                border-radius: Theme.r-xs;
+                border-width: row.on ? 2px : drag.has-hover ? 1px : 0px;
+                border-color: row.on ? Theme.look-accent : Theme.look-second-text;
+            }
+            drag := TouchArea {
+                pointer-event(e) => {
+                    if (e.button != PointerEventButton.left) { return; }
+                    if (e.kind == PointerEventKind.down) {
+                        root.carrying = false;
+                        root.held = idx;
+                    } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        if (root.carrying && e.kind == PointerEventKind.up && root.gap != idx && root.gap != idx + 1) {
+                            root.moved(idx, root.gap > idx ? root.gap - 1 : root.gap);
+                        }
+                        root.carrying = false;
+                        root.held = -1;
+                    }
+                }
+                moved => {
+                    if (abs(self.mouse-y - self.pressed-y) > 8px) { root.carrying = true; }
+                    if (root.carrying) {
+                        root.held-y = idx * root.row-h + self.mouse-y;
+                        // Near an edge the list follows the slide it is carrying.
+                        if (root.held-y + list.viewport-y > list.height - 24px) {
+                            list.viewport-y = max(min(0px, list.height - root.slides.length * root.row-h), list.viewport-y - 12px);
+                        } else if (root.held-y + list.viewport-y < 24px) {
+                            list.viewport-y = min(0px, list.viewport-y + 12px);
+                        }
+                    }
+                }
+                // Not at the end of a drag: that was a move.
+                clicked => { if (abs(self.mouse-y - self.pressed-y) <= 8px) { root.chosen(idx); } }
+            }
+            // Where the carried slide would land.
+            if root.carrying && root.gap == idx && root.held != idx && root.held != idx - 1 : Rectangle {
+                x: mini.x;
+                y: 0px;
+                width: mini.width;
+                height: 2px;
+                background: Theme.look-accent;
+            }
+            if root.carrying && idx == root.slides.length - 1 && root.gap == root.slides.length && root.held != idx : Rectangle {
+                x: mini.x;
+                y: parent.height - 2px;
+                width: mini.width;
+                height: 2px;
+                background: Theme.look-accent;
+            }
+        }
+    }
+}

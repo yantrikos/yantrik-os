@@ -19,12 +19,12 @@ use crate::command::{Command, WindowAction};
 /// before it touches the deck or the model:
 /// - typing, the slide buttons (add, delete, duplicate, move), the layout and theme, undo and redo
 ///   would change the deck, or put the masked sentence over it;
-/// - Save, Open and the exports would read or write a file as the person;
+/// - Save, Save as, Open, the exports and a slide's picture would read or write a file as the
+///   person;
 /// - speaker notes would carry the slide's text out to the Mind;
 /// - a launch's file would be read as the person, past the agent rule.
 ///
-/// What is left is looking: moving between slides, the presenter view, the gallery, the clock and
-/// search (which finds nothing). The intents offer their own changes and reach them as
+/// What is left is looking: moving between slides, the presenter view, the clock and search (which finds nothing). The intents offer their own changes and reach them as
 /// `Command::Surface`, which this does not match.
 pub fn refuses(command: &Command) -> bool {
     match command {
@@ -36,9 +36,14 @@ pub fn refuses(command: &Command) -> bool {
                 | WindowAction::DuplicateSlide
                 | WindowAction::MoveUp
                 | WindowAction::MoveDown
+                | WindowAction::Move { .. }
                 | WindowAction::SetLayout(_)
                 | WindowAction::SetTheme(_)
+                | WindowAction::ChoosePicture
+                | WindowAction::UseWallpaper
                 | WindowAction::Save
+                | WindowAction::SaveAs
+                | WindowAction::PathEntered(_)
                 | WindowAction::OpenRecent
                 | WindowAction::ExportMarkdown
                 | WindowAction::ExportOutline
