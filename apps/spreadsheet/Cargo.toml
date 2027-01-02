@@ -24,10 +24,8 @@ slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# The desktop's file picker, over the FileChooser portal (src/files/picker.rs).
-zbus = { workspace = true }
-# `next` on the portal's answer stream; already in the lock file through zbus.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The desktop's file picker, asked in this app's words (src/files/picker.rs).
+yantrik-file-picker = { workspace = true }
 
 [dev-dependencies]
 # TestApp, with the window manager's word on activation.

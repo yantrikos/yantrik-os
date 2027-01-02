@@ -88,6 +88,19 @@ pub fn toggle_maximize(window: &slint::Window) -> bool {
     })
 }
 
+/// Fill the whole screen, or go back to the size and place the window had before. The compositor
+/// keeps that size, so nothing here remembers it, and its own keys (the launcher, Alt+Tab) go on
+/// working. Straight to winit, for the reason [`minimize`] gives.
+pub fn fill_screen(window: &slint::Window, fill: bool) {
+    use slint::winit_030::winit::window::Fullscreen;
+    let asked = window.with_winit_window(|w| {
+        w.set_fullscreen(fill.then_some(Fullscreen::Borderless(None)));
+    });
+    if asked.is_none() {
+        window.set_fullscreen(fill);
+    }
+}
+
 /// Ask the window to close, through the app's own close request.
 pub fn close(window: &slint::Window) {
     let _ = window.dispatch_event(slint::platform::WindowEvent::CloseRequested);

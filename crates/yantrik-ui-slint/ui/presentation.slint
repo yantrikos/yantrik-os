@@ -1,148 +1,103 @@
-// Presentation App (yPresent) — screen 31
-// Slide deck editor with layouts, themes, speaker notes, a presenter mode with a timer,
-// save and load over a versioned .ydeck file, slide search, keyboard navigation, and export
-// to Markdown and to an outline.
-// Wrapped in WindowFrame by app.slint.
+// yPresent's screen: a deck of slides, edited and presented. app.slint puts it in its window.
 //
-// What came off this screen on 20 September 2026, and why. Every one of these drew a control
-// with nothing under it; a button that does nothing is worse than an absent one, because a
-// person plans around it.
+// One row of tools, the list of slides, the slide as large as the window allows, its notes, and
+// where in the deck it is (the drawing of 2 January 2027, #2192). What is used once in a while is
+// in the title bar's More menu, with its keys.
 //
-//   * Export PDF. Nothing in this dependency set writes a PDF, and a "PDF" that was really
-//     text would be a lie about a file someone is about to send. It comes back when a PDF
-//     writer is a dependency.
-//   * The INSERT tab — text box, image, shape, chart, table, icon. SlideData holds a title,
-//     a body, notes and a layout; there is nowhere for an object to live. It comes back with
-//     a slide model that has objects in it.
-//   * Bold, italic, font size and text colour. The body is one TextInput drawn in one colour
-//     at one size from the theme; there are no runs to mark up. It comes back with a styled
-//     text model.
-//   * Transitions. Nothing here animates between slides, so the dropdown named an effect that
-//     could not happen. It comes back when the presenter view animates.
-//   * The five quick "templates" (Blank, Status, Proposal, Team, Quarterly). Nothing backed
-//     them: five named deck outlines would have been text this app invented. It comes back
-//     with a template directory a person can put their own decks in. The Gallery beside it
-//     stays, because it really does the one thing it claims — it picks a theme.
-//   * The speaker-notes ribbon toggle and pres-save-speaker-note. The toggle gated nothing at
-//     all, and the callback was invoked by no element in this file; the notes editor is
-//     always on screen below the canvas and its text is two-way bound to current-notes.
-//   * The whole AI Assist panel and its thirteen callbacks. It is built around a proposal
-//     architecture — AiProposalState, a per-field apply, a deck-wide preview — that nothing
-//     produced, and wiring thirteen buttons to one companion call would have been thirteen
-//     ways to overwrite a deck with model text and no way to review it. The one place a
-//     generated answer has somewhere to land is the speaker-note field, and that button
-//     (AI Generate, in the notes header) is real.
+// Everything here works. There is no PDF export (nothing in the build writes one), no free objects
+// on a slide and no styled runs (the deck has neither), and no transition.
 
 import { Theme } from "theme.slint";
-import { SlidePage } from "components/slide_page.slint";
-import { ListView, ScrollView, LineEdit } from "std-widgets.slint";
-import { RibbonToolButton, RibbonToolButtonWide, RibbonSeparator, RibbonTabButton,
-         RibbonGroupLabel, RibbonDropdown } from "components/app_ribbon.slint";
 import { Icon, Icons } from "components/icon.slint";
-import { AppHeader } from "components/app_header.slint";
-import { AppColor, AppIdentity } from "components/app_color.slint";
+import { AppHeader, AppAction } from "components/app_header.slint";
+import { RibbonSeparator } from "components/app_ribbon.slint";
+import { YButton } from "components/y_button.slint";
+import { YInput } from "components/y_input.slint";
+import { YListItem } from "components/y_list_item.slint";
+import { YPopover } from "components/y_popover.slint";
+import { YNoticeBar } from "components/notice_bar.slint";
+import { YGroup } from "y_group.slint";
+import { SlidePage, SlidePoint, PresentTheme } from "components/slide_page.slint";
+import { SlideList, SlideData } from "components/slide_list.slint";
+import { SlidePresenter } from "components/slide_presenter.slint";
 
-// A slide as the sidebar and the canvas read it.
-//
-// `slide-number` used to be here and was kept in step by a `renumber()` pass after every
-// reorder and removal — a second source of truth for a thing that is already a position in a
-// list. The sidebar numbers its own rows from the index; there is nothing to fall out of step.
-export struct SlideData {
-    title: string,
-    body: string,
-    notes: string,
-    layout: int,
-}
-
-export struct PresentTheme {
-    name: string,
-    bg-color: brush,
-    text-color: brush,
-    accent-color: brush,
-    is-active: bool,
-}
+export { SlideData, SlidePoint, PresentTheme }
 
 export component PresentationScreen inherits Rectangle {
-    // The app's window-bar (#256): this screen's header is its window's one title bar when
-    // the screen fills an app window; the shell's copy leaves it off.
+    // The app's window-bar (#256): this screen's header is its window's one title bar.
     in property <bool> window-bar: false;
-    background: transparent;
+    background: Theme.look-window;
 
-    // Slide data
+    // ── The deck ──
     in property <[SlideData]> slides: [];
     in-out property <int> current-slide-index: 0;
     in property <int> slide-count: 1;
     in-out property <int> current-layout: 0;
-    // The chosen theme, as a one-element list.
-    //
-    // This screen reads `themes[0]` and only `themes[0]` — canvas, presenter view and
-    // thumbnails all do — so the app hands it the theme that is selected rather than a list to
-    // choose from. Nothing ever set it, which is why every slide in the app was drawn in the
-    // shell's fallback colours and the Design tab's Theme dropdown was decorative.
+    /// The chosen theme, as a list of one: what every slide on this screen is drawn in.
     in property <[PresentTheme]> themes: [];
-    /// Which theme that is, so the dropdown can count upwards. Rust wraps.
     in property <int> current-theme: 0;
+    /// Every theme, in its own colours, for the menu.
+    in property <[PresentTheme]> theme-swatches: [];
+    in property <[string]> layout-names: [];
+    /// The wallpaper as a slide's ground.
+    in property <image> ground;
     in-out property <bool> is-presenting: false;
     in-out property <string> current-title: "Title Slide";
     in-out property <string> current-body: "Click to add subtitle";
     in-out property <string> current-notes: "";
+    in property <string> notes-words: "";
+    in property <bool> notes-asked: false;
 
-    // New properties
+    // ── Where it stands ──
     in property <string> timer-text: "00:00";
+    in property <bool> timer-runs: false;
     in property <string> next-title: "";
     in property <string> next-body: "";
     in property <string> presentation-title: "";
     in property <string> slide-progress: "Slide 1 of 1";
     in property <string> file-path: "";
     in property <bool> is-modified: false;
+    /// There is something to save: a change, or a deck that has no file yet.
+    in property <bool> to-save: false;
     in property <string> save-status: "";
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
     in property <int> search-count: 0;
     in-out property <string> search-query: "";
     in-out property <bool> show-search: false;
-
-    /// What the window could not do, in the person's words.
-    ///
-    /// Empty when nothing has gone wrong, which is also the default — the same string is in
-    /// `describe.notice`, so a failure is said twice: once to whoever is looking at the
-    /// window and once to whoever is driving it. A save that could not be written, a file
-    /// that is a version this build does not read, a companion that did not answer.
+    /// What the window could not do, in the person's words; also `describe.notice`.
     in property <string> notice: "";
+    /// A path is asked for here because the desktop's file picker could not be: why, in a
+    /// sentence. Empty for no question.
+    in property <string> path-question: "";
+    in-out property <string> path-answer: "";
 
-    // Theme gallery. Every theme Rust holds, each drawn in its own colours, with `is-active`
-    // on the one the deck is using — rather than a list of names beside a hardcoded palette.
-    in-out property <bool> pres-template-gallery-open: false;
-    in property <[PresentTheme]> theme-swatches: [];
-
-    // Layout names for display
-    property <[string]> layout-names: ["Title Slide", "Title + Content", "Two Column", "Section Header", "Blank", "Image + Text"];
-
-    // Callbacks — existing
+    // ── What is asked of the app ──
     callback add-slide();
     callback delete-slide();
     callback duplicate-slide();
     callback move-slide-up();
     callback move-slide-down();
+    callback move-slide(int, int);
     callback select-slide(int);
     callback set-layout(int);
     callback set-theme(int);
+    callback choose-picture();
+    callback use-wallpaper();
     callback toggle-present();
     callback title-edited(string);
     callback body-edited(string);
     callback notes-edited(string);
     callback next-slide();
     callback prev-slide();
-
-    // Callbacks — new
     callback save-presentation();
+    callback save-as();
     callback load-presentation();
+    callback path-entered(string);
+    callback path-cancelled();
     callback toggle-timer();
     callback reset-timer();
-    /// One key press, named rather than spelled.
-    ///
-    /// Slint puts the arrows and the page keys in the private-use area, and a Rust `match` on
-    /// "\u{f702}" is unreadable and ungreppable. The translation happens once, in the focus
-    /// scope at the bottom of this file, and the app handles "next", "previous", "first",
-    /// "last" and "escape" — each of which ends in the same `go_to` the buttons use.
+    /// One key press, named rather than spelled: "next", "previous", "first", "last", "escape".
     callback key-pressed(string);
     callback export-markdown();
     callback export-outline();
@@ -150,771 +105,324 @@ export component PresentationScreen inherits Rectangle {
     callback search-next();
     callback undo();
     callback redo();
-    /// Ask the companion for speaker notes for the slide on screen.
     callback generate-notes();
+    callback notice-dismissed();
 
-    // Theme gallery callbacks
-    callback pres-open-template-gallery();
-    callback pres-select-template(int);
+    /// Which menu hangs open: 0 none, 1 the layouts, 2 the themes.
+    in-out property <int> open-menu: 0;
+    /// The slide alone, as large as it goes.
+    in-out property <bool> fitted: false;
+    in-out property <bool> show-notes: true;
+    out property <length> present-gap: presenter.present-gap;
 
-    property <brush> slide-bg: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
-    property <brush> slide-text: themes.length > 0 ? themes[0].text-color : Theme.text-primary;
-    property <brush> slide-accent: themes.length > 0 ? themes[0].accent-color : Theme.accent;
+    property <PresentTheme> light: root.themes.length > 0 ? root.themes[0] : { name: "" };
+    property <SlideData> here: root.current-slide-index < root.slides.length ? root.slides[root.current-slide-index] : { title: "" };
+    property <SlideData> following: root.current-slide-index + 1 < root.slides.length ? root.slides[root.current-slide-index + 1] : { title: "" };
+    // The person is in a text, so a plain key is theirs.
+    property <bool> typing: canvas.typing || notes-input.has-focus;
+    property <[AppAction]> save-button: [{ id: "save", icon: Icons.save, label: "Save", emphasis: 1 }];
+    property <[AppAction]> no-button: [];
+    property <bool> narrow: root.width < 820px;
 
-    // ══════════════════════════════════════════
-    // Presenter mode: full-screen slide view
-    // ══════════════════════════════════════════
-    /// Room between the presented slide and the notes under it. Below zero, they overlap.
-    out property <length> present-gap: panel.y - (stage.y + shown.y + shown.height);
-    Rectangle {
-        visible: root.is-presenting;
-        width: 100%;
-        height: 100%;
-        background: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
-
-        // Main slide area (top 70%). Without its `y` it is centred in the window, and the panel
-        // covers the end of the slide.
-        stage := Rectangle {
-            y: 0px;
-            width: 100%;
-            height: parent.height * 0.70;
-
-            // 16:9 slide centered
-            shown := SlidePage {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: max(0px, min(parent.width - 40px, (parent.height - 20px) * 16 / 9));
-                paper: root.slide-bg;
-                ink: root.slide-text;
-                accent: root.slide-accent;
-                kind: root.current-layout;
-                title: root.current-title;
-                body: root.current-body;
-            }
-
-            // Left/right click navigation
-            TouchArea {
-                width: parent.width / 2;
-                height: parent.height;
-                clicked => { root.prev-slide(); }
-            }
-            TouchArea {
-                x: parent.width / 2;
-                width: parent.width / 2;
-                height: parent.height;
-                clicked => { root.next-slide(); }
-            }
-        }
-
-        // Presenter bottom panel (30% — notes + next slide + controls)
-        panel := Rectangle {
-            y: parent.height * 0.70;
-            width: 100%;
-            height: parent.height * 0.30;
-            background: Theme.bg-surface;
-
-            // Top border
-            Rectangle { height: 1px; background: Theme.border-subtle; }
-
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 12px;
-
-                // Speaker notes
-                Rectangle {
-                    background: Theme.bg-card;
-                    border-radius: 6px;
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 4px;
-
-                        Text {
-                            text: "Speaker Notes";
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-micro;
-                            font-weight: 700;
-                            letter-spacing: 0.5px;
-                        }
-
-                        ScrollView {
-                            Text {
-                                text: root.current-notes != "" ? root.current-notes : "(No notes for this slide)";
-                                color: root.current-notes != "" ? Theme.text-primary : Theme.text-dim;
-                                font-size: Theme.fs-body;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-                }
-
-                // Next slide preview + controls
-                Rectangle {
-                    width: 280px;
-
-                    VerticalLayout {
-                        spacing: 8px;
-
-                        Text {
-                            text: "Next Slide";
-                            color: Theme.text-dim;
-                            font-size: Theme.fs-micro;
-                            font-weight: 700;
-                            letter-spacing: 0.5px;
-                        }
-
-                        // Mini next slide preview
-                        Rectangle {
-                            height: 80px;
-                            clip: true;
-                            SlidePage {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: min(parent.width, parent.height * 16 / 9);
-                                paper: root.slide-bg;
-                                ink: root.slide-text;
-                                accent: root.slide-accent;
-                                kind: root.current-slide-index + 1 < root.slides.length ? root.slides[root.current-slide-index + 1].layout : 0;
-                                title: root.next-title;
-                                body: root.next-body;
-                            }
-                        }
-
-                        // Timer
-                        Rectangle {
-                            height: 36px;
-                            background: Theme.bg-card;
-                            border-radius: 6px;
-
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 8px;
-
-                                Text {
-                                    text: root.timer-text;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-display;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-
-                                Rectangle {}
-
-                                // Play/Pause timer
-                                Rectangle {
-                                    width: 28px;
-                                    height: 28px;
-                                    border-radius: 4px;
-                                    background: timer-ta.has-hover ? Theme.hover-fill : transparent;
-
-                                    timer-ta := TouchArea { clicked => { root.toggle-timer(); } }
-                                    Icon { commands: Icons.play; tint: Theme.text-secondary; size: 12px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-                                }
-
-                                // Reset timer
-                                Rectangle {
-                                    width: 28px;
-                                    height: 28px;
-                                    border-radius: 4px;
-                                    background: reset-ta.has-hover ? Theme.hover-fill : transparent;
-
-                                    reset-ta := TouchArea { clicked => { root.reset-timer(); } }
-                                    Icon { commands: Icons.rotate-ccw; tint: Theme.text-secondary; size: 14px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
-                                }
-                            }
-                        }
-
-                        // Slide counter
-                        Text {
-                            text: root.slide-progress;
-                            color: Theme.text-secondary;
-                            font-size: Theme.fs-body;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Exit button (top-right)
-        Rectangle {
-            x: parent.width - 120px;
-            y: 10px;
-            width: 100px;
-            height: 36px;
-            background: Theme.overlay-backdrop;
-            border-radius: Theme.r-sm;
-
-            Text {
-                text: "Exit (Esc)";
-                color: Theme.text-primary;
-                font-size: Theme.fs-body;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            TouchArea { clicked => { root.toggle-present(); } }
-        }
+    function command(id: string) {
+        if (id == "save") { root.save-presentation(); }
+        else if (id == "save-as") { root.save-as(); }
+        else if (id == "open") { root.load-presentation(); }
+        else if (id == "find") { root.show-search = !root.show-search; }
+        else if (id == "up") { root.move-slide-up(); }
+        else if (id == "down") { root.move-slide-down(); }
+        else if (id == "delete") { root.delete-slide(); }
+        else if (id == "markdown") { root.export-markdown(); }
+        else if (id == "outline") { root.export-outline(); }
     }
 
-    // ══════════════════════════════════════════
-    // Normal edit mode
-    // ══════════════════════════════════════════
-    Rectangle {
-        visible: !root.is-presenting;
+    changed is-presenting => { keys.focus(); }
+    init => { keys.focus(); }
+
+    keys := FocusScope {
         width: 100%;
         height: 100%;
 
-        // Ribbon tab state: 0=Slides, 1=Design, 2=Insert, 3=Export
-        property <int> ribbon-tab: 0;
+        // On the way down, before the text that has the keyboard sees them.
+        capture-key-pressed(event) => {
+            if (root.is-presenting || !event.modifiers.control) { return reject; }
+            if (event.text == "s") { root.save-presentation(); return accept; }
+            if (event.text == "S") { root.save-as(); return accept; }
+            if (event.text == "f") { root.command("find"); return accept; }
+            if (event.text == "d") { root.duplicate-slide(); return accept; }
+            reject
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.key-pressed("escape");
+                self.focus();
+                return accept;
+            }
+            if (root.is-presenting) {
+                if (event.text == Key.RightArrow || event.text == Key.DownArrow || event.text == " " || event.text == Key.PageDown) { root.key-pressed("next"); return accept; }
+                if (event.text == Key.LeftArrow || event.text == Key.UpArrow || event.text == Key.PageUp) { root.key-pressed("previous"); return accept; }
+                if (event.text == Key.Home) { root.key-pressed("first"); return accept; }
+                if (event.text == Key.End) { root.key-pressed("last"); return accept; }
+                return reject;
+            }
+            if (event.text == Key.F5) { root.toggle-present(); return accept; }
+            if (event.modifiers.control && event.text == "z") { root.undo(); return accept; }
+            if (event.modifiers.control && (event.text == "Z" || event.text == "y")) { root.redo(); return accept; }
+            if (root.typing || root.show-search || root.path-question != "") { return reject; }
+            if (event.modifiers.alt && event.text == Key.UpArrow) { root.move-slide-up(); return accept; }
+            if (event.modifiers.alt && event.text == Key.DownArrow) { root.move-slide-down(); return accept; }
+            if (event.text == Key.UpArrow || event.text == Key.PageUp || event.text == Key.LeftArrow) { root.key-pressed("previous"); return accept; }
+            if (event.text == Key.DownArrow || event.text == Key.PageDown || event.text == Key.RightArrow) { root.key-pressed("next"); return accept; }
+            if (event.text == Key.Home) { root.key-pressed("first"); return accept; }
+            if (event.text == Key.End) { root.key-pressed("last"); return accept; }
+            if (event.text == Key.Delete) { root.delete-slide(); return accept; }
+            reject
+        }
+
+        presenter := SlidePresenter {
+            visible: root.is-presenting;
+            width: 100%;
+            height: 100%;
+            slide: root.here;
+            following: root.following;
+            has-next: root.current-slide-index + 1 < root.slides.length;
+            light: root.light;
+            ground: root.ground;
+            title: root.current-title;
+            body: root.current-body;
+            kind: root.current-layout;
+            notes: root.current-notes;
+            next-title: root.next-title;
+            next-body: root.next-body;
+            progress: root.slide-progress;
+            clock: root.timer-text;
+            clock-runs: root.timer-runs;
+            go-on => { root.next-slide(); }
+            go-back => { root.prev-slide(); }
+            start-or-stop => { root.toggle-timer(); }
+            reset => { root.reset-timer(); }
+            leave => { root.toggle-present(); }
+        }
 
         VerticalLayout {
-            // -- Header --
-            //
-            // Above the ribbon, not instead of it: Slides/Design/Insert/Export are a ribbon and
-            // belong in one. The deck's name, whether it is saved, and the verbs that apply to
-            // the whole file belong in the frame every app wears.
-            AppHeader {
+            visible: !root.is-presenting;
+            width: 100%;
+            height: 100%;
+
+            header := AppHeader {
                 window-bar: root.window-bar;
                 app-id: "presentation";
                 icon: Icons.present;
                 title: root.presentation-title != "" ? root.presentation-title : "yPresent";
-                subtitle: root.slide-progress;
-                modified: root.is-modified;
-                status: root.save-status;
-                leading-actions: [
-                    { id: "save", icon: Icons.save, label: "Save", emphasis: 1 },
-                    { id: "undo", icon: Icons.rotate-ccw },
-                    { id: "redo", icon: Icons.rotate-cw },
-                ];
+                status: root.to-save ? "" : root.save-status;
+                leading-actions: root.to-save ? root.save-button : root.no-button;
+                toolbar-count: 0;
+                menu-max-height: max(200px, root.height - 80px);
                 actions: [
-                    { id: "find",    icon: Icons.search, label: "Find", active: root.show-search },
-                    { id: "present", icon: Icons.play,   label: "Present", emphasis: 2 },
+                    { id: "open", icon: Icons.folder, label: "Open the last deck" },
+                    { id: "save-as", icon: Icons.save, label: "Save as", shortcut: "Ctrl+Shift+S" },
+                    { separator: true },
+                    { id: "find", icon: Icons.search, label: "Find", shortcut: "Ctrl+F", active: root.show-search },
+                    { id: "up", icon: Icons.arrow-up, label: "Move slide up", shortcut: "Alt+Up", disabled: root.current-slide-index == 0 },
+                    { id: "down", icon: Icons.arrow-down, label: "Move slide down", shortcut: "Alt+Down", disabled: root.current-slide-index + 1 >= root.slide-count },
+                    { id: "delete", icon: Icons.trash, label: "Delete slide", shortcut: "Delete", disabled: root.slide-count < 2 },
+                    { separator: true },
+                    { id: "markdown", icon: Icons.export, label: "Export as Markdown" },
+                    { id: "outline", icon: Icons.list, label: "Export the outline" },
                 ];
-                action(id) => {
-                    if (id == "save") { root.save-presentation(); }
-                    else if (id == "undo") { root.undo(); }
-                    else if (id == "redo") { root.redo(); }
-                    else if (id == "find") { root.show-search = !root.show-search; }
-                    else if (id == "present") { root.toggle-present(); }
-                }
+                action(id) => { root.command(id); }
             }
 
-            // ── Notice ──
-            //
-            // Under the header and above everything else, because it is always about why what
-            // is below it is not what was asked for: a save that could not be written, a deck
-            // this build will not open, a companion that did not answer.
-            if root.notice != "" : Rectangle {
-                height: notice-text.preferred-height + Theme.sp-4;
-                background: Theme.color-danger-dim;
-
-                Rectangle {
-                    x: 0;
-                    width: 2px;
-                    height: 100%;
-                    background: Theme.color-danger;
-                }
-
-                notice-text := Text {
-                    x: Theme.sp-4;
-                    width: parent.width - Theme.sp-4 * 2;
-                    y: Theme.sp-2;
-                    text: root.notice;
-                    color: Theme.text-primary;
-                    font-size: Theme.fs-caption;
-                    wrap: word-wrap;
-                }
-            }
-            // ═══ Row 1: Tab strip + Quick Actions (36px) ═══
-            Rectangle {
-                height: 36px;
-                background: Theme.bg-surface;
-
+            // ── The tools ──
+            tools := Rectangle {
+                height: Theme.h-regular + Theme.sp-4;
+                background: Theme.look-window;
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    spacing: 0px;
-
-                    // The ribbon's tab strip, and nothing else.
-                    //
-                    // It used to open with Save / Undo / Redo and close with Find and AI -- all five of which
-                    // are already in the AppHeader one row above, doing the same thing to the same document.
-                    // Converting this app to the SDK header gave it the commands and left the old row intact,
-                    // so the window opened with two command bars stacked, the top one and the bottom one
-                    // offering the same five buttons eighteen pixels apart. The tabs are the part that was
-                    // never anywhere else.
-
-                    Rectangle { width: 12px; }
-
-                    // Tab strip
-                    RibbonTabButton { label: "Slides"; is-active: ribbon-tab == 0; clicked => { ribbon-tab = 0; } }
-                    RibbonTabButton { label: "Design"; is-active: ribbon-tab == 1; clicked => { ribbon-tab = 1; } }
-                    RibbonTabButton { label: "Export"; is-active: ribbon-tab == 2; clicked => { ribbon-tab = 2; } }
-
-                    Rectangle {}
+                    padding-left: Theme.sp-3;
+                    padding-right: Theme.sp-3;
+                    padding-top: Theme.sp-2;
+                    padding-bottom: Theme.sp-2;
+                    spacing: root.narrow ? Theme.sp-1 : Theme.sp-2;
+                    YButton { variant: 1; icon-path: Icons.plus; label: "Slide"; clicked => { root.add-slide(); } }
+                    YButton { variant: 1; flat: true; icon-only: root.narrow; icon-path: Icons.copy; label: "Duplicate"; clicked => { root.duplicate-slide(); } }
+                    Rectangle { width: Theme.sp-2; RibbonSeparator {} }
+                    layout-button := YButton {
+                        variant: 1; flat: true; menu: true; icon-path: root.narrow ? "" : Icons.sidebar; label: "Layout";
+                        clicked => { root.open-menu = root.open-menu == 1 ? 0 : 1; }
+                    }
+                    theme-button := YButton {
+                        variant: 1; flat: true; menu: true; icon-path: root.narrow ? "" : Icons.contrast; label: "Theme";
+                        clicked => { root.open-menu = root.open-menu == 2 ? 0 : 2; }
+                    }
+                    Rectangle { width: Theme.sp-2; RibbonSeparator {} }
+                    YButton { variant: 1; icon-only: true; icon-path: Icons.rotate-ccw; label: "Undo"; disabled: !root.can-undo; clicked => { root.undo(); } }
+                    YButton { variant: 1; icon-only: true; icon-path: Icons.rotate-cw; label: "Redo"; disabled: !root.can-redo; clicked => { root.redo(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    YButton { variant: 0; icon-path: Icons.play; label: "Present"; clicked => { root.toggle-present(); } }
                 }
-
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.separator; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.look-line; }
             }
 
-            // ═══ Row 2: Grouped command band (44px) ═══
-            Rectangle {
-                height: 44px;
-                background: Theme.bg-card;
-
-                // ── SLIDES tab: Slide management ──
-                if ribbon-tab == 0 : HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 3px;
-                    alignment: start;
-
-                    RibbonGroupLabel { label: "SLIDE"; }
-                    RibbonToolButtonWide { label: "Slide"; icon-path: Icons.plus; tooltip-text: "Add slide"; clicked => { root.add-slide(); } }
-                    RibbonToolButton { icon-path: Icons.copy; tooltip-text: "Duplicate"; clicked => { root.duplicate-slide(); } }
-                    RibbonToolButton { icon-path: Icons.trash; tooltip-text: "Delete"; clicked => { root.delete-slide(); } }
-                    RibbonToolButton { icon-path: Icons.arrow-up; tooltip-text: "Move up"; clicked => { root.move-slide-up(); } }
-                    RibbonToolButton { icon-path: Icons.arrow-down; tooltip-text: "Move down"; clicked => { root.move-slide-down(); } }
-                }
-
-                // ── DESIGN tab: Layout + Theme ──
-                if ribbon-tab == 1 : HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 3px;
-                    alignment: start;
-
-                    RibbonGroupLabel { label: "LAYOUT"; }
-                    RibbonDropdown {
-                        label: "";
-                        value: root.current-layout == 0 ? "Title"
-                            : root.current-layout == 1 ? "Content"
-                            : root.current-layout == 2 ? "Two Col"
-                            : root.current-layout == 3 ? "Section"
-                            : root.current-layout == 4 ? "Blank"
-                            : "Img+Text";
-                        tooltip-text: "Slide layout";
-                        clicked => { root.set-layout(mod(root.current-layout + 1, 6)); }
-                    }
-
-                    RibbonSeparator {}
-
-                    // The dropdown says which theme is on and steps to the next one; Rust owns
-                    // the list and the wrap, so this file never has to know how many there are.
-                    RibbonGroupLabel { label: "THEME"; }
-                    RibbonDropdown {
-                        label: "";
-                        value: root.themes.length > 0 ? root.themes[0].name : "Theme";
-                        tooltip-text: "Slide theme";
-                        clicked => { root.set-theme(root.current-theme + 1); }
-                    }
-
-                    RibbonSeparator {}
-
-                    RibbonGroupLabel { label: "THEMES"; }
-                    RibbonToolButtonWide {
-                        label: "Gallery";
-                        is-active: root.pres-template-gallery-open;
-                        tooltip-text: "Pick a theme";
-                        clicked => { root.pres-open-template-gallery(); }
-                    }
-                }
-
-                // ── EXPORT tab: File + Export ──
-                if ribbon-tab == 2 : HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 3px;
-                    alignment: start;
-
-                    RibbonGroupLabel { label: "FILE"; }
-                    RibbonToolButtonWide { label: "Open"; tooltip-text: "Open the most recent deck"; clicked => { root.load-presentation(); } }
-
-                    RibbonSeparator {}
-
-                    RibbonGroupLabel { label: "EXPORT"; }
-                    RibbonToolButtonWide { label: "MD"; tooltip-text: "Export Markdown"; clicked => { root.export-markdown(); } }
-                    RibbonToolButtonWide { label: "Outline"; tooltip-text: "Export outline"; clicked => { root.export-outline(); } }
-                }
-
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.separator; }
+            if root.notice != "" : YNoticeBar {
+                tone: 0;
+                text: root.notice;
+                dismissed => { root.notice-dismissed(); }
             }
 
-            // ── Search bar ──
-            Rectangle {
-                height: root.show-search ? 34px : 0px;
-                visible: root.show-search;
-                background: Theme.bg-card;
-
+            // ── Find, and a path that has to be typed ──
+            if root.show-search : Rectangle {
+                height: Theme.h-regular + Theme.sp-4;
+                background: Theme.look-side;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
+                    padding: Theme.sp-2;
+                    padding-left: Theme.sp-3;
+                    spacing: Theme.sp-2;
                     alignment: start;
-
-                    Text { text: "Search:"; color: Theme.text-primary; font-size: Theme.fs-caption; font-weight: 500; vertical-alignment: center; }
-
-                    search-input := LineEdit {
-                        width: 200px;
-                        text <=> root.search-query;
-                        placeholder-text: "Search slides...";
-                        accepted => { root.search-slides(root.search-query); }
+                    YInput {
+                        width: min(320px, root.width - 260px);
+                        mode: 1;
+                        placeholder: "Find in the slides";
+                        value <=> root.search-query;
+                        accepted(text) => { root.search-slides(text); }
+                        init => { self.focus(); }
                     }
-
-                    RibbonToolButton { label: "↓"; tooltip-text: "Next result"; clicked => { root.search-next(); } }
-
-                    Text {
-                        text: root.search-count > 0 ? root.search-count + " found" : "";
-                        color: Theme.text-dim;
-                        font-size: Theme.fs-caption;
-                        vertical-alignment: center;
+                    YButton { variant: 1; label: "Next"; clicked => { root.search-next(); } }
+                    Text { text: root.search-count > 0 ? root.search-count + " found" : ""; color: Theme.look-second-text; font-size: Theme.fs-caption; vertical-alignment: center; }
+                    YButton { variant: 1; icon-only: true; icon-path: Icons.close; label: "Close"; clicked => { root.show-search = false; keys.focus(); } }
+                }
+            }
+            if root.path-question != "" : Rectangle {
+                height: ask.preferred-height;
+                background: Theme.look-side;
+                ask := VerticalLayout {
+                    padding: Theme.sp-3;
+                    spacing: Theme.sp-2;
+                    Text { text: root.path-question; color: Theme.look-text; font-size: Theme.fs-caption; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        YInput {
+                            horizontal-stretch: 1;
+                            value <=> root.path-answer;
+                            accepted(text) => { root.path-entered(text); }
+                            init => { self.focus(); }
+                        }
+                        YButton { variant: 1; label: "Cancel"; clicked => { root.path-cancelled(); } }
+                        YButton { variant: 1; label: "OK"; clicked => { root.path-entered(root.path-answer); } }
                     }
                 }
-
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.separator; }
             }
 
-            // ── Main area: sidebar + editor + notes ──
-            HorizontalLayout {
-                // ── Slide sidebar ──
-                Rectangle {
-                    width: 200px;
-                    background: Theme.bg-deep;
-                    border-width: 0px;
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 0px;
-
-                        // Header row
-                        HorizontalLayout {
-                            height: 28px;
-                            spacing: 6px;
-
-                            Text {
-                                text: "SLIDES";
-                                color: Theme.text-secondary;
-                                font-size: Theme.fs-micro;
-                                font-weight: 700;
-                                letter-spacing: 1px;
-                                vertical-alignment: center;
-                            }
-
-                            Rectangle {}
-
-                            Text {
-                                text: root.slide-count + "";
-                                color: Theme.text-dim;
-                                font-size: Theme.fs-micro;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        ListView {
-                            for slide[idx] in root.slides : Rectangle {
-                                height: 124px;
-                                clip: true;
-                                background: transparent;
-
-                                VerticalLayout {
-                                    padding-top: 5px;
-                                    padding-bottom: 5px;
-                                    padding-left: 6px;
-                                    padding-right: 6px;
-                                    spacing: 3px;
-
-                                    // Slide number badge
-                                    HorizontalLayout {
-                                        height: 16px;
-                                        spacing: 4px;
-
-                                        Rectangle {
-                                            width: 22px;
-                                            height: 16px;
-                                            border-radius: 4px;
-                                            background: idx == root.current-slide-index ? AppIdentity.accent.transparentize(0.7) : transparent;
-
-                                            Text {
-                                                text: "" + (idx + 1);
-                                                color: idx == root.current-slide-index ? AppIdentity.accent : Theme.text-dim;
-                                                font-size: Theme.fs-micro;
-                                                font-weight: idx == root.current-slide-index ? 700 : 400;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        Text {
-                                            text: mini.too-full ? "Slide too full" : slide.title;
-                                            color: Theme.text-secondary;
-                                            font-size: Theme.fs-micro;
-                                            overflow: elide;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    // Thumbnail card
-                                    Rectangle {
-                                        height: 94px;
-                                        clip: true;
-                                        mini := SlidePage {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            width: min(max(0px, parent.width - 8px), 152px);
-                                            paper: root.slide-bg;
-                                            ink: root.slide-text;
-                                            accent: root.slide-accent;
-                                            kind: slide.layout;
-                                            title: slide.title;
-                                            body: slide.body;
-                                        }
-                                        Rectangle {
-                                            x: mini.x - 2px;
-                                            y: mini.y - 2px;
-                                            width: mini.width + 4px;
-                                            height: mini.height + 4px;
-                                            border-width: idx == root.current-slide-index ? 2px : 1px;
-                                            border-color: idx == root.current-slide-index ? Theme.accent : Theme.border-subtle;
-                                        }
-                                        TouchArea { clicked => { root.select-slide(idx); } }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Inline add-slide button at bottom of rail
-                        Rectangle {
-                            height: 36px;
-
-                            Rectangle {
-                                x: 6px;
-                                y: 4px;
-                                width: parent.width - 12px;
-                                height: 28px;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                border-color: add-rail-ta.has-hover ? AppIdentity.accent.transparentize(0.5) : Theme.border-subtle;
-                                background: add-rail-ta.has-hover ? AppIdentity.accent.transparentize(0.9) : transparent;
-
-                                HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 4px;
-
-                                    Text {
-                                        text: "+";
-                                        color: add-rail-ta.has-hover ? AppIdentity.accent : Theme.text-dim;
-                                        font-size: Theme.fs-body;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        text: "Add Slide";
-                                        color: add-rail-ta.has-hover ? Theme.text-primary : Theme.text-dim;
-                                        font-size: Theme.fs-micro;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                add-rail-ta := TouchArea { clicked => { root.add-slide(); } }
-                            }
-                        }
-                    }
+            // ── The list, the slide, its notes ──
+            work := HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+                if !root.fitted : SlideList {
+                    width: clamp(min(root.width * 0.17, root.height * 0.235), 148px, 236px);
+                    slides: root.slides;
+                    selected: root.current-slide-index;
+                    light: root.light;
+                    ground: root.ground;
+                    chosen(index) => { keys.focus(); root.select-slide(index); }
+                    moved(from, to) => { root.move-slide(from, to); }
                 }
+                if !root.fitted : Rectangle { width: 1px; background: Theme.look-line; }
 
-                // Separator
-                Rectangle { width: 1px; background: Theme.separator; }
+                stage := Rectangle {
+                    horizontal-stretch: 1;
+                    property <length> side: root.fitted ? Theme.sp-3 : Theme.sp-5;
+                    // A press beside the slide leaves the text.
+                    TouchArea { clicked => { keys.focus(); } }
 
-                // ── Center: slide editor + notes ──
-                VerticalLayout {
-                    spacing: 0px;
-
-                    // Slide editor area
-                    Rectangle {
-                        background: Theme.bg-deep;
-
-                        Rectangle {
-                            x: 24px;
-                            y: 16px;
-                            width: parent.width - 48px;
-                            height: parent.height - 32px;
-
-                            property <length> avail-w: self.width;
-                            property <length> avail-h: self.height;
-                            property <length> fit-w: min(avail-w, avail-h * 16 / 9);
-                            property <length> fit-h: fit-w * 9 / 16;
-
-                            // The actual slide
-                            canvas := SlidePage {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: max(0px, parent.fit-w);
-                                paper: root.slide-bg;
-                                ink: root.slide-text;
-                                accent: root.slide-accent;
-                                kind: root.current-layout;
-                                editable: !root.is-presenting;
-                                title <=> root.current-title;
-                                body <=> root.current-body;
-                                title-edited(t) => { root.title-edited(t); }
-                                body-edited(t) => { root.body-edited(t); }
-                            }
-                        }
+                    canvas := SlidePage {
+                        property <length> top: Theme.sp-4;
+                        property <length> room-w: parent.width - 2 * stage.side;
+                        property <length> room-h: (notes.visible ? notes.y - Theme.sp-3 : foot.y) - 2 * self.top + Theme.sp-3;
+                        x: round((parent.width - self.width) / 2px) * 1px;
+                        y: self.top + round(max(0px, (self.room-h - self.height) / 2) / 1px) * 1px;
+                        width: round(max(0px, min(self.room-w, self.room-h * 16 / 9)) / 1px) * 1px;
+                        light: root.light;
+                        ground: root.ground;
+                        kind: root.current-layout;
+                        points: root.here.points;
+                        split: root.here.split;
+                        picture: root.here.picture;
+                        editable: !root.is-presenting;
+                        title <=> root.current-title;
+                        body <=> root.current-body;
+                        title-edited(t) => { root.title-edited(t); }
+                        body-edited(t) => { root.body-edited(t); }
                     }
 
-                    // Separator
-                    Rectangle { height: 1px; background: Theme.separator; }
-
-                    // ── Speaker notes + slide info ──
-                    Rectangle {
-                        height: 130px;
-                        background: Theme.bg-surface;
-
-                        // Top separator with accent hint
-                        Rectangle {
-                            height: 1px;
-                            background: Theme.separator;
-                        }
-
+                    notes := YGroup {
+                        visible: root.show-notes && !root.fitted;
+                        x: stage.side;
+                        y: foot.y - self.height;
+                        width: parent.width - 2 * stage.side;
+                        height: clamp(root.height * 0.185, 96px, 190px);
                         VerticalLayout {
-                            padding: 0px;
-                            spacing: 0px;
-
-                            // Notes header bar
-                            Rectangle {
-                                height: 30px;
-                                background: Theme.bg-card;
-
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    spacing: 8px;
-
-                                    Text {
-                                        text: "Speaker Notes";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.fs-micro;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Rectangle {}
-
-                                    // Auto-generate notes button
-                                    Rectangle {
-                                        width: 76px;
-                                        height: 22px;
-                                        border-radius: 4px;
-                                        background: gen-ta.has-hover ? AppIdentity.accent.transparentize(0.8) : transparent;
-                                        border-width: 1px;
-                                        border-color: Theme.accent.transparentize(0.6);
-
-                                        gen-ta := TouchArea { clicked => { root.generate-notes(); } }
-
-                                        Text {
-                                            text: "AI Generate";
-                                            font-size: Theme.fs-micro;
-                                            color: Theme.accent-ink;
-                                            font-weight: 500;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    // Slide info inline
-                                    RibbonSeparator {}
-
-                                    Text {
-                                        text: root.slide-progress;
-                                        color: Theme.text-secondary;
-                                        font-size: Theme.fs-micro;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Text {
-                                        text: canvas.too-full ? "Slide too full" : root.layout-names[root.current-layout];
-                                        color: canvas.too-full ? Theme.text-primary : Theme.text-dim;
-                                        font-weight: canvas.too-full ? 700 : 400;
-                                        font-size: Theme.fs-micro;
-                                        vertical-alignment: center;
-                                    }
-
-                                    // Modified indicator
-                                    Rectangle {
-                                        visible: root.is-modified;
-                                        width: 64px;
-                                        height: 18px;
-                                        border-radius: 4px;
-                                        background: Theme.amber-dim;
-
-                                        Text {
-                                            text: "Modified";
-                                            color: Theme.amber;
-                                            font-size: Theme.fs-micro;
-                                            font-weight: 500;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    Text {
-                                        visible: root.save-status != "";
-                                        text: root.save-status;
-                                        color: Theme.text-dim;
-                                        font-size: Theme.fs-micro;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-
-                                    // Where this deck lives.
-                                    //
-                                    // file-path was declared here and drawn by nothing, so a
-                                    // deck saved into ~/Documents/Presentations was saved
-                                    // somewhere the person had no way to find. Save always
-                                    // picks a destination; this is how they learn which one.
-                                    Text {
-                                        visible: root.file-path != "";
-                                        text: root.file-path;
-                                        color: Theme.text-dim;
-                                        font-size: Theme.fs-micro;
-                                        vertical-alignment: center;
-                                        horizontal-alignment: right;
-                                        overflow: elide;
-                                    }
-                                }
+                            padding: Theme.sp-3;
+                            padding-top: Theme.sp-2;
+                            spacing: Theme.sp-1;
+                            HorizontalLayout {
+                                height: Theme.h-compact;
+                                spacing: Theme.sp-2;
+                                Icon { commands: Icons.notes; size: 16px; tint: Theme.look-text; y: (parent.height - self.height) / 2; }
+                                Text { text: "Speaker notes"; color: Theme.look-text; font-size: Theme.fs-body; font-weight: 600; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: root.notes-words; color: Theme.look-second-text; font-size: Theme.fs-caption; vertical-alignment: center; }
+                                YButton { variant: 1; size: 0; label: "Write notes"; loading: root.notes-asked; clicked => { root.generate-notes(); } }
                             }
-
-                            // Notes input area
-                            Rectangle {
-                                background: Theme.bg-deep; clip: true;
-                                border-width: 0px;
-
+                            notes-view := Flickable {
+                                vertical-stretch: 1;
+                                viewport-width: self.width;
+                                viewport-height: max(self.height, notes-input.preferred-height);
                                 notes-input := TextInput {
-                                    x: 12px;
-                                    y: 6px;
-                                    width: parent.width - 24px;
-                                    height: parent.height - 12px;
+                                    width: parent.width;
+                                    height: parent.viewport-height;
                                     text <=> root.current-notes;
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-caption;
+                                    color: Theme.look-text;
+                                    font-size: Theme.fs-body;
                                     single-line: false;
                                     wrap: word-wrap;
                                     vertical-alignment: top;
+                                    accessible-label: "Speaker notes";
                                     edited => { root.notes-edited(self.text); }
+                                    // As on the slide: the first press in a text selects nothing.
+                                    changed has-focus => { if (self.has-focus) { self.clear-selection(); } }
+                                    // The line being written stays in view.
+                                    cursor-position-changed(at) => {
+                                        if (at.y + notes-view.viewport-y < 0px) { notes-view.viewport-y = -at.y; }
+                                        if (at.y + 22px + notes-view.viewport-y > notes-view.height) { notes-view.viewport-y = notes-view.height - at.y - 22px; }
+                                    }
                                 }
-
-                                // Placeholder when empty
-                                Text {
-                                    visible: root.current-notes == "";
-                                    x: 12px;
-                                    y: 6px;
-                                    text: "Add speaker notes for this slide...";
-                                    color: Theme.text-dim;
-                                    font-size: Theme.fs-caption;
+                                if root.current-notes == "" : Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    text: "Add notes for this slide";
+                                    color: Theme.look-second-text;
+                                    font-size: Theme.fs-body;
                                 }
                             }
+                        }
+                    }
+
+                    foot := Rectangle {
+                        y: parent.height - self.height;
+                        width: parent.width;
+                        height: Theme.h-compact + Theme.sp-3;
+                        HorizontalLayout {
+                            padding-left: stage.side;
+                            padding-right: stage.side;
+                            spacing: Theme.sp-1;
+                            padding-top: Theme.sp-1h;
+                            padding-bottom: Theme.sp-1h;
+                            YButton { variant: 1; size: 0; icon-only: true; icon-path: Icons.chevron-left; label: "Previous slide"; disabled: root.current-slide-index == 0; clicked => { root.prev-slide(); } }
+                            Text { text: root.slide-progress; color: Theme.look-second-text; font-size: Theme.fs-caption; vertical-alignment: center; }
+                            YButton { variant: 1; size: 0; icon-only: true; icon-path: Icons.chevron-right; label: "Next slide"; disabled: root.current-slide-index + 1 >= root.slide-count; clicked => { root.next-slide(); } }
+                            if canvas.too-full : Text { text: "Too much for one slide"; color: Theme.look-text; font-size: Theme.fs-caption; font-weight: 600; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            if !root.fitted : YButton { variant: 1; flat: true; size: 0; icon-path: Icons.notes; label: "Notes"; clicked => { root.show-notes = !root.show-notes; } }
+                            YButton { variant: 1; flat: true; size: 0; icon-path: Icons.maximize; label: root.fitted ? "Restore" : "Fit"; clicked => { root.fitted = !root.fitted; } }
                         }
                     }
                 }
@@ -922,189 +430,46 @@ export component PresentationScreen inherits Rectangle {
         }
     }
 
-    // ── Template gallery overlay ──
-    Rectangle {
-        visible: root.pres-template-gallery-open;
-        width: 100%;
-        height: 100%;
-        background: Theme.overlay-backdrop;
-
-        // Backdrop click to close
-        TouchArea {
-            clicked => { root.pres-template-gallery-open = false; }
+    // ── The two menus ──
+    YPopover {
+        open: root.open-menu == 1 && !root.is-presenting;
+        anchor-x: layout-button.anchor-x - root.absolute-position.x - layout-button.width / 2 + self.panel-width / 2;
+        anchor-y: header.height + tools.height - Theme.sp-2;
+        panel-width: 260px;
+        label: "Layout";
+        content-spacing: 2px;
+        close-requested => { root.open-menu = 0; }
+        for name[i] in root.layout-names : YListItem {
+            two-line: false;
+            title: name;
+            selected: i == root.current-layout;
+            clicked => { root.open-menu = 0; root.set-layout(i); }
         }
-
-        // Gallery card
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 420px;
-            height: 300px;
-            background: Theme.bg-elevated;
-            border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
-
-            // Prevent backdrop click from passing through
-            TouchArea {}
-
-            VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
-
-                Text {
-                    text: "Themes";
-                    color: Theme.accent-ink;
-                    font-size: Theme.fs-title-2;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "Pick a theme. It is kept with the deck.";
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-micro;
-                    horizontal-alignment: center;
-                }
-
-                // Template grid
-                Rectangle {
-                    HorizontalLayout {
-                        padding: 8px;
-                        spacing: 10px;
-                        alignment: center;
-
-                        // The swatch is the theme.
-                        //
-                        // It used to be five hardcoded colours picked by position out of the
-                        // shell's own palette, so a card labelled "Creative" previewed a
-                        // colour the deck would never be drawn in. A swatch that is not the
-                        // thing it selects is the same lie as a reading nobody measured, in a
-                        // smaller place.
-                        for swatch[idx] in root.theme-swatches: Rectangle {
-                            width: 70px;
-                            height: 90px;
-                            border-radius: 8px;
-                            background: tpl-ta.has-hover ? AppIdentity.accent.transparentize(0.7) : Theme.hover-fill;
-                            border-width: swatch.is-active ? 2px : 1px;
-                            border-color: swatch.is-active ? AppIdentity.accent
-                                : tpl-ta.has-hover ? AppIdentity.accent.transparentize(0.4)
-                                : Theme.border-subtle;
-
-                            tpl-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.pres-select-template(idx);
-                                    root.pres-template-gallery-open = false;
-                                }
-                            }
-
-                            VerticalLayout {
-                                padding: 8px;
-                                spacing: 6px;
-                                alignment: center;
-
-                                Rectangle {
-                                    width: 40px;
-                                    height: 28px;
-                                    border-radius: 4px;
-                                    background: swatch.bg-color;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
-
-                                    Rectangle {
-                                        x: 4px;
-                                        y: parent.height - 6px;
-                                        width: 14px;
-                                        height: 2px;
-                                        background: swatch.accent-color;
-                                    }
-
-                                    Text {
-                                        text: "Aa";
-                                        color: swatch.text-color;
-                                        font-size: Theme.fs-caption;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Text {
-                                    text: swatch.name;
-                                    color: swatch.is-active ? AppIdentity.accent
-                                        : tpl-ta.has-hover ? AppIdentity.accent : Theme.text-primary;
-                                    font-size: Theme.fs-micro;
-                                    font-weight: swatch.is-active ? 700 : 500;
-                                    horizontal-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Close button
-                Rectangle {
-                    height: 32px;
-
-                    Rectangle {
-                        width: 80px;
-                        height: 28px;
-                        x: (parent.width - self.width) / 2;
-                        border-radius: 6px;
-                        background: close-ta.has-hover ? Theme.hover-fill-strong : Theme.hover-fill;
-
-                        close-ta := TouchArea { clicked => { root.pres-template-gallery-open = false; } }
-                        Text { text: "Close"; color: Theme.text-secondary; font-size: Theme.fs-micro; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
-                    }
-                }
-            }
+        if root.current-layout == 5 : Rectangle { height: 1px; background: Theme.look-line; }
+        if root.current-layout == 5 : YListItem {
+            two-line: false;
+            title: "Choose the picture";
+            clicked => { root.open-menu = 0; root.choose-picture(); }
+        }
+        if root.current-layout == 5 : YListItem {
+            two-line: false;
+            title: "Use my wallpaper";
+            clicked => { root.open-menu = 0; root.use-wallpaper(); }
         }
     }
-
-    // ── Keyboard ──
-    //
-    // This scope existed, was 0x0, and nothing ever focused it, so Present mode — the whole
-    // point of the app — could only be driven with the mouse. It is focused on start and again
-    // every time Present turns on, by the zero-sized `if` below: an `if` element is built when
-    // its condition becomes true, so its `init` runs on every entry into Present and not only
-    // once at startup.
-    //
-    // The navigation keys are gated on presenting, because in edit mode Space and the arrows
-    // belong to whichever TextInput the person is typing into. Escape is not gated: it is how
-    // you get out.
-    //
-    // Nothing is decided here. Each key is named and handed to the app, which routes all five
-    // through the same `go_to` the buttons use — this scope used to call next-slide and
-    // prev-slide itself, which made it a second navigation path to forget to fix.
-    key-handler := FocusScope {
-        width: 0px;
-        height: 0px;
-
-        key-pressed(event) => {
-            if event.text == "\u{001b}" {
-                root.key-pressed("escape");
-                accept
-            } else if root.is-presenting {
-                if event.text == Key.RightArrow || event.text == Key.DownArrow || event.text == " " || event.text == Key.PageDown {
-                    root.key-pressed("next");
-                    accept
-                } else if event.text == Key.LeftArrow || event.text == Key.UpArrow || event.text == Key.PageUp {
-                    root.key-pressed("previous");
-                    accept
-                } else if event.text == Key.Home { root.key-pressed("first"); accept }
-                else if event.text == Key.End { root.key-pressed("last"); accept }
-                else { reject }
-            } else { reject }
+    YPopover {
+        open: root.open-menu == 2 && !root.is-presenting;
+        anchor-x: theme-button.anchor-x - root.absolute-position.x - theme-button.width / 2 + self.panel-width / 2;
+        anchor-y: header.height + tools.height - Theme.sp-2;
+        panel-width: 220px;
+        label: "Theme";
+        content-spacing: 2px;
+        close-requested => { root.open-menu = 0; }
+        for swatch[i] in root.theme-swatches : YListItem {
+            two-line: false;
+            title: swatch.name;
+            selected: swatch.is-active;
+            clicked => { root.open-menu = 0; root.set-theme(i); }
         }
     }
-
-    // Focus follows Present. Zero-sized and drawn nowhere; it exists for its `init`.
-    if root.is-presenting : Rectangle {
-        width: 0px;
-        height: 0px;
-        init => { key-handler.focus(); }
-    }
-
-    init => { key-handler.focus(); }
 }

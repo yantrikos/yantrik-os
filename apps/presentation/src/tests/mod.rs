@@ -16,6 +16,7 @@ use crate::YPresent;
 mod agents;
 mod answers;
 mod closing;
+mod cost;
 mod files;
 mod launch;
 mod lingering;
@@ -28,6 +29,7 @@ mod recovery;
 mod rescue;
 mod saving;
 mod shots;
+mod tools;
 mod untrusted;
 mod window;
 
@@ -35,6 +37,8 @@ mod window;
 pub fn started() -> TestApp<YPresent> {
     let app = TestApp::<YPresent>::start();
     deck_folder(&app);
+    // Never the settings of whoever runs the tests.
+    app.run(Command::UseWallpaper("first-light".into()));
     settle(&app);
     app
 }

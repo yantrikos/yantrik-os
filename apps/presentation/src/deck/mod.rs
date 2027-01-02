@@ -14,13 +14,19 @@
 
 mod content;
 mod export;
+mod looks;
+mod points;
 #[cfg(test)]
 mod tests;
 
 pub use content::{
-    encode, parse, theme_spec, Content, Edits, LoadError, Slide, EXTENSION, LAYOUT_COUNT, MAX_FILE_BYTES,
-    MAX_SLIDES, THEMES,
+    encode, parse, Content, Edits, LoadError, Slide, EXTENSION, MAX_FILE_BYTES, MAX_SLIDES,
 };
+pub use looks::{
+    layout_named, layouts_said, theme_named, theme_spec, Rgb, CARDS, COLUMNS, LAYOUTS, LAYOUT_COUNT, PICTURE,
+    POINTS, THEMES, TITLE,
+};
+pub use points::{columns, points, words, MOST_CARDS};
 pub(crate) use content::{bounded, check_version};
 pub use export::slug;
 
@@ -59,10 +65,15 @@ impl Deck {
     /// opens, and leaves a draft for a deck nobody has typed in, teaches a person to ignore the
     /// word.
     pub fn blank(title: impl Into<String>) -> Self {
+        Self::blank_in(title, 0)
+    }
+
+    /// The same, in one of the themes.
+    pub fn blank_in(title: impl Into<String>, theme: usize) -> Self {
         let content = Content {
             title: title.into(),
-            theme: 0,
-            slides: vec![Slide::new("Title Slide", "Click to add subtitle", 0)],
+            theme,
+            slides: vec![Slide::new("Title Slide", "Click to add subtitle", TITLE)],
         };
         Self::opened(content)
     }
@@ -285,7 +296,16 @@ impl Deck {
         });
     }
 
-    /// Choose a theme, wrapping, so the Design tab's dropdown can simply count upwards.
+    /// The picture beside one slide's text: a file, or `None` for the person's wallpaper.
+    pub fn set_picture(&mut self, index: usize, picture: Option<String>) {
+        self.mutate(|c| {
+            if let Some(s) = c.slides.get_mut(index) {
+                s.picture = picture;
+            }
+        });
+    }
+
+    /// Choose a theme. A number past the last one wraps rather than leaving a deck with no colours.
     pub fn set_theme(&mut self, index: usize) -> usize {
         let index = index % THEMES.len();
         self.mutate(|c| c.theme = index);

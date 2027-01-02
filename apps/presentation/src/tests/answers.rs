@@ -31,8 +31,39 @@ fn set_slide_answers_the_slide_as_it_now_is() {
     );
     assert_eq!(app.ui(|ui| ui.get_current_title().to_string()), "Opening", "and the canvas shows it");
     let err = act(&app, "set_slide", json!({ "index": 0 })).unwrap_err();
-    assert_eq!(err, "give at least one of `title`, `body` or `notes`");
+    assert_eq!(err, "give at least one of `title`, `body`, `notes` or `layout`");
     assert_eq!(notice(&app), err, "said to the window as well");
+}
+
+#[test]
+fn a_layout_is_given_by_name_or_by_its_old_number_and_points_is_the_one_not_named() {
+    let app = started();
+    for (said, layout) in [(json!("cards"), 4), (json!("Statement"), 3), (json!(2), 2), (json!("5"), 5)] {
+        act(&app, "add_slide", json!({ "title": "x", "layout": said })).unwrap();
+        assert_eq!(app.model(|m| m.deck().current_slide().layout), layout, "{said}");
+    }
+    act(&app, "add_slide", json!({ "title": "plain" })).unwrap();
+    assert_eq!(state(&app)["current"]["layout_name"], "points");
+    act(&app, "set_slide", json!({ "index": 1, "layout": "title" })).unwrap();
+    assert_eq!(app.model(|m| m.deck().slides()[1].layout), 0);
+    let before = outline(&app).len();
+    let err = act(&app, "add_slide", json!({ "title": "x", "layout": "collage" })).unwrap_err();
+    assert!(err.contains("statement") && err.contains("cards"), "{err}");
+    assert_eq!(outline(&app).len(), before, "a refused slide is not added");
+    let full = act(&app, "add_slide", json!({ "title": "x", "layout": "cards", "body": "a\nb\nc\nd\ne" })).unwrap();
+    assert!(full["note"].as_str().unwrap().contains("first 4"), "{full}");
+}
+
+#[test]
+fn a_new_deck_is_on_paper_or_on_the_theme_it_names() {
+    let app = started();
+    act(&app, "new_deck", json!({ "title": "A" })).unwrap();
+    assert_eq!(state(&app)["theme"], "Paper");
+    act(&app, "new_deck", json!({ "title": "B", "theme": "night" })).unwrap();
+    assert_eq!((state(&app)["theme"].clone(), state(&app)["dirty"].clone()), (json!("Night"), json!(false)));
+    let err = act(&app, "new_deck", json!({ "title": "C", "theme": "slate" })).unwrap_err();
+    assert!(err.contains("paper") && err.contains("ink"), "{err}");
+    assert_eq!(state(&app)["deck_title"], "B", "and the deck in front stays");
 }
 
 #[test]

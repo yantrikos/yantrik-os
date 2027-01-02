@@ -141,7 +141,6 @@ fn looking_at_the_deck_slide_by_slide_never_writes_the_mask_over_a_slide() {
         WindowAction::First,
         WindowAction::TogglePresent,
         WindowAction::TogglePresent,
-        WindowAction::OpenGallery,
         WindowAction::Escape,
     ] {
         press_masked(&app, action);

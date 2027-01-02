@@ -265,6 +265,8 @@ export component AppHeader inherits Rectangle {
     property <bool> glyphs: root.l < 920px || (root.mind-live && root.l < 1000px);
     property <bool> name-shown: root.l >= (root.mind-live ? 672px : 570px);
     property <bool> search-to-more: root.tiny || (root.mind-live && root.l < 640px);
+    // Off the bar contract it is the most actions the bar shows, the rest in More: an app with a
+    // row of tools of its own keeps 0 on the bar.
     // Ordered toolbars have a single list: the first N icon commands fit from
     // the right, the remainder appear in More in declaration order. Keep the
     // primary glyph beside More even at compact widths.
@@ -372,7 +374,7 @@ export component AppHeader inherits Rectangle {
     out property <length> m-action-cost: root.action-cost;
     // The fewest the bar shows: the first (the primary, by convention) while any room is left.
     property <int> inline-fit: max(0, floor((root.width - root.fixed-width - root.title-want - root.more-cost) / root.action-cost));
-    property <int> inline-count: root.inline-fit >= root.actions.length ? root.actions.length : min(root.inline-fit, root.actions.length);
+    property <int> inline-count: min(root.toolbar-count >= 0 ? root.toolbar-count : root.actions.length, root.inline-fit, root.actions.length);
     // The line under a short title may be wider than it ("Make Yantrik yours" under "Settings"): it takes free room only, never an
     // action's place. Beside segments, whose width is not counted here, less, and none in a narrow window.
     property <length> subtitle-want: root.subtitle == "" || (root.segments.length > 0 && root.width < 900px) ? 0px

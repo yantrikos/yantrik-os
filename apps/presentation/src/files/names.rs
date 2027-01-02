@@ -18,11 +18,8 @@ pub fn expanded(value: &str) -> PathBuf {
 
 /// Where a deck that was never given a name is put.
 ///
-/// The screen has no file dialog, and adding a modal to a 1900-line shared screen so that one
-/// button can ask a question is a larger change than the button is worth. So Save always has a
-/// destination, the destination is chosen here, and the path it chose is on screen in the notes
-/// bar and in `describe`: a file a person cannot find is the same as no file. `save_as` on the
-/// control surface is there for anyone who wants to choose.
+/// Save never asks: it always has a destination, chosen here, and the window says where it went.
+/// Save as is there for anyone who wants to choose.
 pub fn default_deck_dir() -> PathBuf {
     home().join("Documents/Presentations")
 }

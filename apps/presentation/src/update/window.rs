@@ -2,14 +2,15 @@
 
 use yantrik_app::effects::Effects;
 
-use super::{canvas_for, clock, notes, opening, say, saving, search, slides};
+use super::{canvas_for, clock, notes, opening, picking, say, saving, search, slides};
 use crate::command::WindowAction;
 use crate::deck::Edits;
+use crate::files::picker::Wanted;
 use crate::model::{Cue, Model};
 use crate::YPresent;
 
 /// Said when a file button is pressed while another file is being read or written.
-const FILE_BUSY: &str = "Finish the current file operation first.";
+pub const FILE_BUSY: &str = "Finish the current file operation first.";
 
 /// Says what a change could not do, or clears the notice when it did: a notice on screen is
 /// always about the last thing that happened rather than about something three actions ago.
@@ -52,6 +53,11 @@ pub fn act(m: &mut Model, fx: &mut Effects<YPresent>, action: WindowAction, held
             m.reload = true;
             settle(m, outcome);
         }
+        WindowAction::Move { from, to } => {
+            let place = |n: i64| usize::try_from(n).map_err(|_| "there is no such slide".to_string());
+            let outcome = place(from).and_then(|f| Ok((f, place(to)?))).and_then(|(f, t)| slides::move_slide(m, &canvas, f, t));
+            settle(m, outcome);
+        }
         WindowAction::Select(index) => {
             slides::go_to(m, &canvas, index);
         }
@@ -66,6 +72,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<YPresent>, action: WindowAction, held
         }
         WindowAction::Escape => {
             m.cues.push(Cue::CloseOverlays);
+            m.path_wanted = None;
             if m.presenting {
                 m.presenting = false;
                 m.reload = true;
@@ -77,9 +84,15 @@ pub fn act(m: &mut Model, fx: &mut Effects<YPresent>, action: WindowAction, held
             m.reload = true;
         }
         WindowAction::SetTheme(index) => {
+            m.deck_mut().commit(&canvas);
             m.deck_mut().set_theme(index.max(0) as usize);
         }
-        WindowAction::OpenGallery => m.cues.push(Cue::OpenGallery),
+        WindowAction::ChoosePicture => picking::ask(m, fx, &canvas, Wanted::Picture),
+        WindowAction::UseWallpaper => {
+            let at = m.deck().current();
+            m.deck_mut().commit(&canvas);
+            m.deck_mut().set_picture(at, None);
+        }
         WindowAction::TogglePresent => {
             // Through the same commit as everything else, so entering and leaving both save what
             // is on the canvas: the presenter view reads the model, not the editor's properties.
@@ -88,6 +101,13 @@ pub fn act(m: &mut Model, fx: &mut Effects<YPresent>, action: WindowAction, held
             m.presenting = !m.presenting;
         }
         WindowAction::Save => file_button(m, |m| saving::window_save(m, fx, &canvas)),
+        WindowAction::SaveAs => {
+            let suggested = m.saves_to();
+            file_button(m, |m| picking::ask(m, fx, &canvas, Wanted::SaveAs(suggested)));
+        }
+        WindowAction::PathEntered(text) => picking::entered(m, fx, &text),
+        WindowAction::PathCancelled => m.path_wanted = None,
+        WindowAction::DismissNotice => m.notice.clear(),
         WindowAction::OpenRecent => file_button(m, |m| opening::recent(m, fx)),
         WindowAction::ExportMarkdown => file_button(m, |m| saving::export_window(m, fx, "md", &canvas)),
         WindowAction::ExportOutline => file_button(m, |m| saving::export_window(m, fx, "outline.md", &canvas)),

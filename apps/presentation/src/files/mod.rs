@@ -6,6 +6,8 @@ pub mod export;
 pub mod legacy;
 pub mod names;
 pub mod open;
+pub mod picker;
+pub mod pictures;
 pub mod read;
 pub mod rules;
 pub mod save;

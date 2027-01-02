@@ -789,21 +789,33 @@ export component Probe inherits Window { width: 800px; height: 900px; Initiative
     assert!(errors.is_empty(), "does not compile:\n  {}", errors.join("\n  "));
 }
 
+/// A slide at any size is the page at 960 by 540, made larger or smaller: what fits is decided on the
+/// page, and no text on it is under 18 of its pixels.
 #[test]
 fn slide_page_scales_the_same_fitted_text_in_every_view() {
     slint::platform::set_platform(Box::new(Platform)).ok();
     let t = instance(
-        r#"import { SlidePage } from "../../yantrik-ui-slint/ui/components/slide_page.slint";
+        r#"import { SlidePage, SlidePoint } from "../../yantrik-ui-slint/ui/components/slide_page.slint";
 export component Probe inherits Window {
     width: 960px; height: 540px;
     in property <length> page-width: 960px;
     in property <string> content: "A short line";
+    in property <string> line: root.content;
+    in property <int> lines: 1;
     in property <int> kind: 1;
+    property <[SlidePoint]> none: [];
+    property <[SlidePoint]> one: [{ head: "Head", text: root.line }];
+    property <[SlidePoint]> many: [
+        { text: root.line }, { text: root.line }, { text: root.line }, { head: "Head", text: root.line }, { text: root.line },
+        { text: root.line }, { text: root.line }, { text: root.line }, { text: root.line }, { text: root.line },
+    ];
     page := SlidePage {
         width: root.page-width;
         kind: root.kind;
         title: "The title";
         body: root.content;
+        points: root.lines == 0 ? root.none : root.lines == 1 ? root.one : root.many;
+        split: root.lines / 2;
     }
     out property <length> h: page.height;
     out property <length> title-size: page.title-size;
@@ -812,19 +824,28 @@ export component Probe inherits Window {
 }"#,
         "Probe",
     );
-    assert_eq!(num(&t, "body-size"), 28.0);
-    assert_eq!(num(&t, "title-size"), 42.0);
+    assert_eq!((num(&t, "body-size"), num(&t, "title-size")), (30.0, 58.0));
     assert!(!flag(&t, "too-full"));
-    t.set_property("content", Value::String("A long slide with text that wraps. ".repeat(26).into())).unwrap();
-    assert!(num(&t, "body-size") < 28.0);
-    t.set_property("content", Value::String("More text and more lines.\\n".repeat(60).into())).unwrap();
-    for layout in 0..6 {
-        t.set_property("kind", Value::Number(layout as f64)).unwrap();
-        for w in [960.0, 152.0, 1440.0] {
-            t.set_property("page-width", Value::Number(w)).unwrap();
-            assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);
-            assert_eq!(flag(&t, "too-full"), layout != 4);
-            assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01);
+    // The lines are a list, and a window makes its lists when something happens to it.
+    let made = || t.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(1.0, 1.0) });
+    // More to say: the lines are made smaller and the title moves up, and it fits.
+    t.set_property("lines", Value::Number(10.0)).unwrap();
+    made();
+    assert!(num(&t, "body-size") < 30.0 && num(&t, "title-size") < 58.0);
+    assert!(!flag(&t, "too-full"));
+    // Far too much: every layout says so, at every size, and stops at 18.
+    t.set_property("content", Value::String("More text than any slide can hold. ".repeat(60).into())).unwrap();
+    for lines in [0.0, 10.0] {
+        t.set_property("lines", Value::Number(lines)).unwrap();
+        for layout in 0..6 {
+            t.set_property("kind", Value::Number(layout as f64)).unwrap();
+            made();
+            for w in [960.0, 152.0, 1440.0] {
+                t.set_property("page-width", Value::Number(w)).unwrap();
+                assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);
+                assert!(flag(&t, "too-full"), "layout {layout} at {w}");
+                assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01, "layout {layout} at {w}: {}", num(&t, "body-size"));
+            }
         }
     }
 }

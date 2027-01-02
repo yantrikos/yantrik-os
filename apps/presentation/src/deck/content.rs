@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::looks::{theme_named, theme_of_old, theme_spec, LAYOUT_COUNT};
+
 /// The shape this build writes and the highest it will read.
 ///
 /// It is the first field of the file for the same reason Download Manager's is: a reader that
@@ -21,41 +23,6 @@ pub const MAX_SLIDES: usize = 500;
 /// Bytes. A deck of 500 short slides is well under a megabyte; four is room for long notes.
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The layouts `presentation.slint` draws, by index. Anything outside this is clamped on load
-/// rather than drawn as a blank slide nobody chose.
-pub const LAYOUT_COUNT: i32 = 6;
-
-// ── Themes ───────────────────────────────────────────────────────────
-
-/// A slide theme as plain numbers, so the table can live beside the deck rather than inside the
-/// window. The view turns one of these into the screen's `PresentTheme`.
-#[derive(Clone, Copy, Debug)]
-pub struct ThemeSpec {
-    pub name: &'static str,
-    pub bg: (u8, u8, u8),
-    pub text: (u8, u8, u8),
-    pub accent: (u8, u8, u8),
-}
-
-/// The themes the screen can draw.
-///
-/// The screen reads `themes[0]` and only `themes[0]` for the canvas, the presenter view and the
-/// thumbnails, so the app hands it the one that is chosen rather than a list to pick from. The
-/// chosen theme is part of the deck and is saved with it.
-pub const THEMES: [ThemeSpec; 5] = [
-    ThemeSpec { name: "Slate", bg: (0x1B, 0x1E, 0x24), text: (0xE8, 0xEA, 0xED), accent: (0x4E, 0x79, 0xA7) },
-    ThemeSpec { name: "Paper", bg: (0xFA, 0xF8, 0xF3), text: (0x22, 0x24, 0x28), accent: (0xC2, 0x5E, 0x1E) },
-    ThemeSpec { name: "Ink", bg: (0x0E, 0x0F, 0x12), text: (0xF2, 0xF3, 0xF5), accent: (0x76, 0xB7, 0xB2) },
-    ThemeSpec { name: "Sand", bg: (0xEC, 0xE3, 0xD2), text: (0x33, 0x2C, 0x22), accent: (0x59, 0x6E, 0x3A) },
-    ThemeSpec { name: "Plum", bg: (0x24, 0x1B, 0x2A), text: (0xEE, 0xE6, 0xF2), accent: (0xE1, 0x57, 0x59) },
-];
-
-/// The chosen theme, whatever number was stored. A file written by a build with more themes
-/// than this one has must not leave the window with no colours at all.
-pub fn theme_spec(index: usize) -> &'static ThemeSpec {
-    &THEMES[index % THEMES.len()]
-}
-
 // ── The content ──────────────────────────────────────────────────────
 
 /// One slide, as it is stored.
@@ -70,11 +37,15 @@ pub struct Slide {
     /// Index into the screen's layout list, 0..LAYOUT_COUNT.
     #[serde(default)]
     pub layout: i32,
+    /// The picture beside the text, where the layout has one: a file on this computer. Without
+    /// one the person's wallpaper is drawn. A build before this field ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 impl Slide {
     pub fn new(title: impl Into<String>, body: impl Into<String>, layout: i32) -> Self {
-        Self { title: title.into(), body: body.into(), notes: String::new(), layout: layout.clamp(0, LAYOUT_COUNT - 1) }
+        Self { title: title.into(), body: body.into(), layout: layout.clamp(0, LAYOUT_COUNT - 1), ..Self::default() }
     }
 
     /// Does any of this slide's text contain `needle`, case-insensitively?
@@ -92,21 +63,46 @@ impl Slide {
 /// that reports unsaved changes because someone looked at slide three would train a person to
 /// ignore the word.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Stored", into = "Stored")]
 pub struct Content {
     pub title: String,
-    #[serde(default)]
+    /// Index into `THEMES`.
     pub theme: usize,
     pub slides: Vec<Slide>,
+}
+
+/// A deck as a file and a draft hold it. `theme` is the number the builds before the themes had
+/// names read, so they open the nearest of theirs; `look` is the theme's name, and wins.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    title: String,
+    #[serde(default)]
+    theme: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<String>,
+    slides: Vec<Slide>,
+}
+
+impl From<Stored> for Content {
+    fn from(s: Stored) -> Self {
+        let named = s.look.as_deref().and_then(theme_named);
+        Self { title: s.title, theme: named.or(s.theme.map(theme_of_old)).unwrap_or_default(), slides: s.slides }
+    }
+}
+
+impl From<Content> for Stored {
+    fn from(c: Content) -> Self {
+        let theme = theme_spec(c.theme);
+        Self { title: c.title, theme: Some(theme.old), look: Some(theme.name.to_lowercase()), slides: c.slides }
+    }
 }
 
 /// The file, with its version in front of its content.
 #[derive(Serialize, Deserialize)]
 struct DeckFile {
     version: u32,
-    title: String,
-    #[serde(default)]
-    theme: usize,
-    slides: Vec<Slide>,
+    #[serde(flatten)]
+    deck: Content,
 }
 
 /// What is on the canvas right now.
@@ -183,19 +179,12 @@ pub fn parse(text: &str) -> Result<Content, LoadError> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|e| LoadError::NotJson(e.to_string()))?;
     check_version(&value)?;
     let file: DeckFile = serde_json::from_value(value).map_err(|e| LoadError::Malformed(e.to_string()))?;
-    bounded(file.slides.len())?;
-    Ok(Content {
-        title: file.title,
-        theme: file.theme % THEMES.len(),
-        slides: file
-            .slides
-            .into_iter()
-            .map(|mut s| {
-                s.layout = s.layout.clamp(0, LAYOUT_COUNT - 1);
-                s
-            })
-            .collect(),
-    })
+    let mut deck = file.deck;
+    bounded(deck.slides.len())?;
+    for slide in &mut deck.slides {
+        slide.layout = slide.layout.clamp(0, LAYOUT_COUNT - 1);
+    }
+    Ok(deck)
 }
 
 /// The version of a parsed file: present, and not newer than this build reads.
@@ -219,12 +208,7 @@ pub(crate) fn bounded(slides: usize) -> Result<(), LoadError> {
 /// The text a `.ydeck` file holds. Pretty-printed: a deck is small, and a file a person can read
 /// in an editor and a `diff` can show line by line is worth the extra bytes.
 pub fn encode(content: &Content) -> String {
-    let file = DeckFile {
-        version: FORMAT_VERSION,
-        title: content.title.clone(),
-        theme: content.theme,
-        slides: content.slides.clone(),
-    };
+    let file = DeckFile { version: FORMAT_VERSION, deck: content.clone() };
     // The shape is fixed and every field is serialisable, so this cannot fail; the fallback
     // exists so a serialiser change can never take the window down with it.
     serde_json::to_string_pretty(&file)

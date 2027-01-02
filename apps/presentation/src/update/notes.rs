@@ -2,9 +2,7 @@
 //!
 //! The one AI control that survives, and the reason it does: the answer has somewhere to land
 //! that is not the deck itself, and it lands there unsaved so it is read before it is kept, the
-//! same rule Notes and Document Editor follow. The other thirteen offered to rewrite or replace
-//! slides through a proposal panel nothing produced; they are off the screen, with the reason at
-//! the top of presentation.slint.
+//! same rule Notes and Document Editor follow.
 //!
 //! The Mind may take a minute, and the person goes on working. The answer is for the slide it was
 //! asked about: if that slide is no longer there, or no longer says what it said, the answer is

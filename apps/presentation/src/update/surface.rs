@@ -16,8 +16,8 @@ use super::saving::Target;
 use super::{opening, saving, slides};
 use crate::agent_rule::{HIDDEN, HIDDEN_REFUSAL};
 use crate::caller::Caller;
-use crate::command::{Act, AfterSave, Cause, Index, Next};
-use crate::deck::{Edits, Slide};
+use crate::command::{Act, AfterSave, Cause, Index, Next, Said};
+use crate::deck::{layout_named, points, theme_named, Edits, Slide, CARDS, MOST_CARDS, POINTS, THEMES};
 use crate::files::names::{expanded, export_path};
 use crate::model::Model;
 use crate::YPresent;
@@ -30,9 +30,9 @@ pub fn act(m: &mut Model, fx: &mut Effects<YPresent>, act: Act, caller: Caller) 
         Act::Show => show(m, caller),
         Act::Save => save(m, fx, caller),
         Act::SaveAs { path, overwrite } => save_as(m, fx, &path, overwrite, caller),
-        Act::NewDeck { title } => new_deck(m, fx, title, caller),
-        Act::AddSlide { title, body, notes, after } => add_slide(m, caller, title, body, notes, after),
-        Act::SetSlide { index, title, body, notes } => set_slide(m, caller, index, title, body, notes),
+        Act::NewDeck { title, theme } => new_deck(m, fx, title, theme, caller),
+        Act::AddSlide { said, after } => add_slide(m, caller, said, after),
+        Act::SetSlide { index, said } => set_slide(m, caller, index, said),
         Act::DeleteSlide { index } => delete_slide(m, caller, index),
         Act::MoveSlide { from, to } => move_slide(m, caller, from, to),
         Act::GoTo { index } => go_to(m, caller, index),
@@ -161,50 +161,64 @@ fn save_as(m: &mut Model, fx: &mut Effects<YPresent>, path: &str, overwrite: boo
 
 /// `new_deck`: an empty deck. Whatever was open is written to a file of its own first, so it
 /// never silently ends a deck someone was in the middle of.
-fn new_deck(m: &mut Model, fx: &mut Effects<YPresent>, title: Option<String>, caller: Caller) -> Done {
+fn new_deck(m: &mut Model, fx: &mut Effects<YPresent>, title: Option<String>, theme: Option<String>, caller: Caller) -> Done {
+    let theme = match theme.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(name) => theme_named(name).ok_or_else(|| {
+            let names: Vec<String> = THEMES.iter().map(|t| t.name.to_lowercase()).collect();
+            format!("`theme` must be one of {}", names.join(", "))
+        })?,
+        None => 0,
+    };
     let asked = title.as_deref().unwrap_or("Untitled").trim().to_string();
     let title = if asked.is_empty() { "Untitled".to_string() } else { asked };
-    opening::replace(m, fx, Next::Blank(title), Cause::Surface(caller));
+    opening::replace(m, fx, Next::Blank(title, theme), Cause::Surface(caller));
     Ok(None)
 }
 
-fn add_slide(
-    m: &mut Model,
-    caller: Caller,
-    title: Option<String>,
-    body: Option<String>,
-    notes: Option<String>,
-    after: Option<Index>,
-) -> Done {
-    not_hidden(m, caller)?;
-    let after = after.as_ref().map(index).transpose()?;
-    let title = title.unwrap_or_else(|| format!("Slide {}", m.deck().len() + 1));
-    let mut slide = Slide::new(title, body.unwrap_or_default(), 1);
-    slide.notes = notes.unwrap_or_default();
-    let canvas = own_canvas(m);
-    let at = slides::add(m, &canvas, after, slide)?;
-    Ok(Some(with(position(m), "added_at", json!(at))))
+/// What a caller should know of the slide it made: cards past the fourth are not drawn.
+fn cards_left_out(layout: i32, body: &str) -> Option<String> {
+    let lines = points(body).len();
+    (layout == CARDS && lines > MOST_CARDS)
+        .then(|| format!("a cards slide shows its first {MOST_CARDS} lines and this one has {lines}; put the rest on another slide"))
 }
 
-fn set_slide(
-    m: &mut Model,
-    caller: Caller,
-    at: Index,
-    title: Option<String>,
-    body: Option<String>,
-    notes: Option<String>,
-) -> Done {
+fn add_slide(m: &mut Model, caller: Caller, said: Said, after: Option<Index>) -> Done {
+    not_hidden(m, caller)?;
+    let after = after.as_ref().map(index).transpose()?;
+    let layout = said.layout.as_deref().map(layout_named).transpose()?.unwrap_or(POINTS);
+    let title = said.title.unwrap_or_else(|| format!("Slide {}", m.deck().len() + 1));
+    let mut slide = Slide::new(title, said.body.unwrap_or_default(), layout);
+    slide.notes = said.notes.unwrap_or_default();
+    let left_out = cards_left_out(layout, &slide.body);
+    let canvas = own_canvas(m);
+    let at = slides::add(m, &canvas, after, slide)?;
+    let answer = with(position(m), "added_at", json!(at));
+    Ok(Some(match left_out {
+        Some(note) => with(answer, "note", json!(note)),
+        None => answer,
+    }))
+}
+
+fn set_slide(m: &mut Model, caller: Caller, at: Index, said: Said) -> Done {
     not_hidden(m, caller)?;
     let at = index(&at)?;
-    if title.is_none() && body.is_none() && notes.is_none() {
-        return Err("give at least one of `title`, `body` or `notes`".into());
+    if said.title.is_none() && said.body.is_none() && said.notes.is_none() && said.layout.is_none() {
+        return Err("give at least one of `title`, `body`, `notes` or `layout`".into());
     }
+    let layout = said.layout.as_deref().map(layout_named).transpose()?;
     let canvas = own_canvas(m);
-    slides::set_slide(m, &canvas, at, title.as_deref(), body.as_deref(), notes.as_deref())?;
+    slides::set_slide(m, &canvas, at, said.title.as_deref(), said.body.as_deref(), said.notes.as_deref())?;
+    if let Some(layout) = layout {
+        m.deck_mut().set_layout(at, layout);
+    }
     let slide = m.deck().slide(at).ok_or("the slide went away")?;
-    Ok(Some(json!({
+    let answer = json!({
         "index": at, "title": slide.title, "body": slide.body, "notes": slide.notes, "dirty": m.modified(),
-    })))
+    });
+    Ok(Some(match cards_left_out(slide.layout, &slide.body) {
+        Some(note) => with(answer, "note", json!(note)),
+        None => answer,
+    }))
 }
 
 /// Graded sensitive because it destroys writing; see the intent.

@@ -35,7 +35,7 @@ fn a_saved_deck_comes_back_with_every_field() {
     let again = started();
     act(&again, "open", ask(&path)).unwrap();
     assert_eq!(outline(&again), vec!["First", "Second"]);
-    assert_eq!(state(&again)["theme"], "Sand");
+    assert_eq!(state(&again)["theme"], "Clean");
     assert!(!modified(&again));
 }
 

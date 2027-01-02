@@ -23,9 +23,15 @@ struct Golden {
     params: &'static [(&'static str, &'static str, bool, &'static str)],
 }
 
-/// The one parameter added since: `save_as`'s optional `overwrite`, worded as Document Editor's.
-/// The framework's save refuses a file already there, so without it an agent could not replace one.
-const ADDED: &str = "overwrite";
+/// The parameters added since, each optional, so a call written before them still means what it did:
+/// `save_as`'s `overwrite`, worded as Document Editor's (the framework's save refuses a file already
+/// there, so without it an agent could not replace one), and the layouts and themes by name (#2229).
+const ADDED: &[(&str, &str)] =
+    &[("save_as", "overwrite"), ("new_deck", "theme"), ("add_slide", "layout"), ("set_slide", "layout")];
+
+fn added(action: &str, param: &str) -> bool {
+    ADDED.contains(&(action, param))
+}
 
 /// The old names the framework does not allow an app to keep, and what they are now.
 const RENAMED: &[(&str, &str)] = &[("present", "presenter_view")];
@@ -75,10 +81,11 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "add_slide",
         risk: "standard",
-        description: r#"Add a slide and select it"#,
+        description: "Add a slide and select it. A deck uses more than one layout: a new deck's first slide is its title \
+                      slide; then a statement or cards where they fit, and points where they are needed",
         params: &[
             ("title", "string", false, r#""#),
-            ("body", "string", false, r#""#),
+            ("body", "string", false, r#"One point to a line"#),
             ("notes", "string", false, r#""#),
             ("after", "number", false, r#"Insert after this slide index"#),
         ],
@@ -86,7 +93,7 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "set_slide",
         risk: "standard",
-        description: r#"Change the text of one slide"#,
+        description: r#"Change the text of one slide, or its layout"#,
         params: &[
             ("index", "number", true, r#""#),
             ("title", "string", false, r#""#),
@@ -165,10 +172,11 @@ fn the_action_table_is_the_one_ypresent_always_published() {
         let params: Vec<(&str, &str, bool, &str)> = spec
             .params
             .iter()
-            .filter(|p| !(old.name == "save_as" && p.name == ADDED))
+            .filter(|p| !added(old.name, &p.name))
             .map(|p| (p.name.as_str(), p.kind, p.required, p.description.as_str()))
             .collect();
         assert_eq!(params, old.params.to_vec(), "`{}`'s arguments", old.name);
+        assert!(spec.params.iter().all(|p| !added(old.name, &p.name) || !p.required), "what was added is optional");
         for p in &spec.params {
             assert!(p.default.is_none() && p.values.is_empty() && p.items.is_none());
         }
@@ -180,11 +188,23 @@ fn save_as_has_the_one_added_parameter_worded_as_document_editors() {
     let mut table = Intents::<YPresent>::new();
     YPresent::intents(&mut table);
     let spec = table.specs().into_iter().find(|s| s.name == "save_as").unwrap();
-    let added: Vec<_> = spec.params.iter().filter(|p| p.name == ADDED).collect();
+    let added: Vec<_> = spec.params.iter().filter(|p| added("save_as", &p.name)).collect();
     assert_eq!(added.len(), 1);
     let p = added[0];
     assert_eq!((p.kind, p.required, p.description.as_str()), ("boolean", false, "Replace a file that is already at that path"));
     assert_eq!(spec.permission, "standard", "and the grade is as it was");
+}
+
+/// A Mind that has read the actions knows each layout by name and when to use it.
+#[test]
+fn add_slide_names_every_layout_with_when_to_use_it() {
+    let mut table = Intents::<YPresent>::new();
+    YPresent::intents(&mut table);
+    let specs = table.specs();
+    let layout = specs.iter().find(|s| s.name == "add_slide").and_then(|s| s.params.iter().find(|p| p.name == "layout")).unwrap();
+    for l in &crate::deck::LAYOUTS {
+        assert!(layout.description.contains(&format!("\n{}: {}", l.name, l.when)), "{}", l.name);
+    }
 }
 
 #[test]
@@ -222,9 +242,9 @@ fn describe_has_the_same_keys_and_values() {
         json!({
             "file": null, "content_hidden": null, "dirty": false, "recovered": false, "slides": 1, "index": 0,
             "deck_title": "Untitled",
-            "current": { "title": "Title Slide", "body": "Click to add subtitle", "notes": "", "layout": 0 },
+            "current": { "title": "Title Slide", "body": "Click to add subtitle", "notes": "", "layout": 0, "layout_name": "title" },
             "outline": ["Title Slide"], "outline_shown": 1, "outline_total": 1, "presenting": false,
-            "theme": "Slate", "timer": "00:00", "timer_running": false, "search_matches": 0,
+            "theme": "Paper", "timer": "00:00", "timer_running": false, "search_matches": 0,
             "saves_to": saves_to, "recovery": recovery, "notice": "",
         })
     );
@@ -239,7 +259,7 @@ fn describe_reports_the_slide_the_outline_the_matches_and_whether_it_is_saved() 
     super::press(&app, crate::command::WindowAction::Search("two".into()));
     let s = state(&app);
     assert_eq!((s["slides"].clone(), s["index"].clone()), (json!(2), json!(1)));
-    assert_eq!(s["current"], json!({ "title": "Second", "body": "two words", "notes": "", "layout": 1 }));
+    assert_eq!(s["current"], json!({ "title": "Second", "body": "two words", "notes": "", "layout": 1, "layout_name": "points" }));
     assert_eq!(s["outline"], json!(["Title Slide", "Second"]));
     assert_eq!((s["search_matches"].clone(), s["dirty"].clone()), (json!(1), json!(true)));
     assert_eq!(summary(&app), "yPresent \u{2014} Untitled \u{b7} slide 2 of 2 \u{b7} unsaved");

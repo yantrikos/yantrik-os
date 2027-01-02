@@ -9,7 +9,7 @@
 // single-character `icon` still works for call sites that have not moved yet, but a letter in
 // a box is exactly the look this kit exists to retire — prefer the path.
 import { Theme, Motion } from "theme.slint";
-import { Icon } from "icon.slint";
+import { Icon, Icons } from "icon.slint";
 
 export component YButton inherits Rectangle {
     in property <int> variant: 0;
@@ -21,9 +21,15 @@ export component YButton inherits Rectangle {
     // opens a menu, where the chevron is a promise about what happens next rather than a
     // picture of the thing.
     in property <bool> icon-trailing: false;
+    // It opens a menu: a chevron after the label, beside whatever icon it leads with.
+    in property <bool> menu: false;
     in property <bool> disabled: false;
     in property <bool> loading: false;
     in property <bool> icon-only: false;
+    // No plate until the pointer is on it: for a command in a row of tools, where the row is the
+    // plate. An icon-only button is always drawn so.
+    in property <bool> flat: false;
+    property <bool> bare: root.icon-only || root.flat;
     // Pointer-only: never takes keyboard focus, so Tab cannot land on it and Enter or Space can
     // never press it, and the accessibility default action (AT-SPI DoDefaultAction, which a
     // screen reader or any same-session process can send with no pointer at all) does nothing
@@ -75,12 +81,12 @@ export component YButton inherits Rectangle {
     background:
         root.variant == 3 ? (root.pressed ? Theme.destructive-pressed : root.hovered ? Theme.destructive-hover : Theme.destructive)
       : root.variant == 4 ? (root.pressed ? Theme.destructive-pressed : root.hovered ? Theme.destructive : transparent)
-      : !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)
+      : !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.bare ? transparent : Theme.control-fill)
       :                     (root.pressed ? Theme.primary-fill-pressed : root.hovered ? Theme.primary-fill-hover : Theme.primary-fill);
 
     // The plate's edge is quiet and does not change with the pointer: the fill says hover and
     // press. A bare toolbar button has no edge at rest. The red-at-rest kind keeps its outline.
-    border-width: keyboard.has-focus && !root.filled ? Theme.focus-ring-width : root.filled || (root.icon-only && root.variant != 4 && !root.hovered && !root.pressed) ? 0 : 1px;
+    border-width: keyboard.has-focus && !root.filled ? Theme.focus-ring-width : root.filled || (root.bare && root.variant != 4 && !root.hovered && !root.pressed) ? 0 : 1px;
     border-color: keyboard.has-focus ? Theme.focus-ring : root.variant == 4 ? Theme.outline-border : Theme.control-edge;
 
     // A filled button's focus: a ring in its own ink, inside the edge.
@@ -96,7 +102,7 @@ export component YButton inherits Rectangle {
 
     // A plate's lit top edge: one pixel inside the border, clear of the corners. It is what
     // makes the plate a raised thing and not a tinted patch.
-    if root.variant != 0 && !root.filled && !(root.icon-only && !root.hovered) && !root.pressed && !keyboard.has-focus : Rectangle {
+    if root.variant != 0 && !root.filled && !(root.bare && !root.hovered) && !root.pressed && !keyboard.has-focus : Rectangle {
         x: Theme.r-md;
         y: 1px;
         width: parent.width - 2 * Theme.r-md;
@@ -172,6 +178,14 @@ export component YButton inherits Rectangle {
             vertical-alignment: center;
             y: root.nudge;
             horizontal-alignment: center;
+        }
+
+        if root.menu : Icon {
+            commands: Icons.chevron-down;
+            size: root.glyph;
+            tint: root.fg;
+            thickness: 1.7px;
+            y: (parent.height - self.height) / 2 + root.nudge;
         }
 
         if root.icon-path != "" && root.icon-trailing && !root.loading : Icon {

@@ -19,6 +19,7 @@ use yantrik_app::Refused;
 mod agent_rule;
 mod caller;
 mod command;
+mod contrast;
 mod deck;
 mod describe;
 mod files;

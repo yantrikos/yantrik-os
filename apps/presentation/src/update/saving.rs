@@ -96,7 +96,7 @@ pub fn start(m: &mut Model, fx: &mut Effects<YPresent>, target: Target, overwrit
     });
 }
 
-/// The window's Save. The window has no Save As, so a deck whose file is gone or was changed by
+/// The window's Save. It asks nothing, so a deck whose file is gone or was changed by
 /// another program is kept in a file of its own beside it, never written over theirs and never
 /// left unsaved; the notice says where.
 pub fn window_save(m: &mut Model, fx: &mut Effects<YPresent>, canvas: &Edits) {

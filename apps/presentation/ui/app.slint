@@ -5,9 +5,9 @@ import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppWindow } from "app_window.slint";
 export { WindowChrome, Reveal } from "app_window.slint";
 import { AppIdentity } from "app_color.slint";
-import { PresentationScreen, SlideData, PresentTheme } from "presentation.slint";
+import { PresentationScreen, SlideData, SlidePoint, PresentTheme } from "presentation.slint";
 
-export { SlideData, PresentTheme, ThemeMode, AccentPreset }
+export { SlideData, SlidePoint, PresentTheme, ThemeMode, AccentPreset }
 
 export component PresentationApp inherits AppWindow {
     // The screen's own header is this window's title bar (#256).
@@ -36,20 +36,32 @@ export component PresentationApp inherits AppWindow {
     in-out property <int> current-layout <=> pres.current-layout;
     in property <[PresentTheme]> themes <=> pres.themes;
     in property <int> current-theme <=> pres.current-theme;
+    in property <[PresentTheme]> theme-swatches <=> pres.theme-swatches;
+    in property <[string]> layout-names <=> pres.layout-names;
+    in property <image> slide-ground <=> pres.ground;
+    // How many pictures had arrived when this window was last given them.
+    in-out property <int> pictures-given: -1;
     in-out property <bool> is-presenting <=> pres.is-presenting;
     in-out property <string> current-title <=> pres.current-title;
     in-out property <string> current-body <=> pres.current-body;
     in-out property <string> current-notes <=> pres.current-notes;
 
+    in property <string> notes-words <=> pres.notes-words;
+    in property <bool> notes-asked <=> pres.notes-asked;
+
     // ── Presentation state ──
     in property <string> timer-text <=> pres.timer-text;
+    in property <bool> timer-runs <=> pres.timer-runs;
     in property <string> next-title <=> pres.next-title;
     in property <string> next-body <=> pres.next-body;
     in property <string> presentation-title <=> pres.presentation-title;
     in property <string> slide-progress <=> pres.slide-progress;
     in property <string> file-path <=> pres.file-path;
     in property <bool> is-modified <=> pres.is-modified;
+    in property <bool> to-save <=> pres.to-save;
     in property <string> save-status <=> pres.save-status;
+    in property <bool> can-undo <=> pres.can-undo;
+    in property <bool> can-redo <=> pres.can-redo;
     in property <int> search-count <=> pres.search-count;
     in-out property <string> search-query <=> pres.search-query;
     in-out property <bool> show-search <=> pres.show-search;
@@ -57,9 +69,15 @@ export component PresentationApp inherits AppWindow {
     // What the window could not do, on screen and in `describe.notice`.
     in property <string> notice <=> pres.notice;
 
-    // ── Themes ──
-    in-out property <bool> pres-template-gallery-open <=> pres.pres-template-gallery-open;
-    in property <[PresentTheme]> theme-swatches <=> pres.theme-swatches;
+    // A path asked for in the window, when the desktop's file picker could not be.
+    in property <string> path-question <=> pres.path-question;
+    in-out property <string> path-answer <=> pres.path-answer;
+
+    // ── What the window alone holds ──
+    in-out property <int> open-menu <=> pres.open-menu;
+    in-out property <bool> fitted <=> pres.fitted;
+    in-out property <bool> show-notes <=> pres.show-notes;
+    out property <length> present-gap <=> pres.present-gap;
 
     // ── Callbacks ──
     callback add-slide <=> pres.add-slide;
@@ -67,9 +85,12 @@ export component PresentationApp inherits AppWindow {
     callback duplicate-slide <=> pres.duplicate-slide;
     callback move-slide-up <=> pres.move-slide-up;
     callback move-slide-down <=> pres.move-slide-down;
+    callback move-slide <=> pres.move-slide;
     callback select-slide <=> pres.select-slide;
     callback set-layout <=> pres.set-layout;
     callback set-theme <=> pres.set-theme;
+    callback choose-picture <=> pres.choose-picture;
+    callback use-wallpaper <=> pres.use-wallpaper;
     callback toggle-present <=> pres.toggle-present;
     callback title-edited <=> pres.title-edited;
     callback body-edited <=> pres.body-edited;
@@ -77,7 +98,10 @@ export component PresentationApp inherits AppWindow {
     callback next-slide <=> pres.next-slide;
     callback prev-slide <=> pres.prev-slide;
     callback save-presentation <=> pres.save-presentation;
+    callback save-as <=> pres.save-as;
     callback load-presentation <=> pres.load-presentation;
+    callback path-entered <=> pres.path-entered;
+    callback path-cancelled <=> pres.path-cancelled;
     callback toggle-timer <=> pres.toggle-timer;
     callback reset-timer <=> pres.reset-timer;
     callback key-pressed <=> pres.key-pressed;
@@ -88,10 +112,7 @@ export component PresentationApp inherits AppWindow {
     callback undo <=> pres.undo;
     callback redo <=> pres.redo;
     callback generate-notes <=> pres.generate-notes;
-
-    // ── Theme gallery callbacks ──
-    callback pres-open-template-gallery <=> pres.pres-open-template-gallery;
-    callback pres-select-template <=> pres.pres-select-template;
+    callback notice-dismissed <=> pres.notice-dismissed;
 
     pres := PresentationScreen {
         window-bar: true;

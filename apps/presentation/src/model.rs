@@ -42,10 +42,8 @@ pub struct Clock {
 /// Something the window does once, in the render of the command that asked for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cue {
-    /// The search bar and the theme gallery are put away.
+    /// The search bar and the menus are put away.
     CloseOverlays,
-    /// The theme gallery opens.
-    OpenGallery,
     /// The search field is given the model's query.
     Query,
 }
@@ -144,9 +142,19 @@ pub struct Model {
     /// The slide's text is put back on the canvas in this render.
     pub reload: bool,
     pub cues: Vec<Cue>,
+    /// The pictures the deck's slides are drawn with.
+    pub pictures: crate::update::pictures::Pictures,
+    /// Which wallpaper is the person's, when it is not for the settings file to say.
+    pub wallpaper: Option<String>,
+    /// Who is asked for a file, and whether they are being asked now.
+    pub ask: crate::files::picker::Ask,
+    pub picking: bool,
+    /// What a path is asked for in the window, when the desktop's file picker could not be: what
+    /// for, and the sentence.
+    pub path_wanted: Option<(crate::files::picker::Wanted, String)>,
     /// The disk saves write through.
     pub disk: Arc<dyn Disk>,
-    /// The folder a deck with no name is saved in, and the Open button looks in.
+    /// The folder a deck with no name is saved in, and Open looks in.
     pub deck_dir: PathBuf,
     next_draft: u64,
 }
@@ -179,6 +187,11 @@ impl Model {
             answer: Value::Null,
             reload: false,
             cues: Vec::new(),
+            pictures: Default::default(),
+            wallpaper: None,
+            ask: crate::files::picker::desktop(),
+            picking: false,
+            path_wanted: None,
             disk: Arc::new(RealDisk),
             deck_dir: crate::files::names::default_deck_dir(),
             next_draft: 2,

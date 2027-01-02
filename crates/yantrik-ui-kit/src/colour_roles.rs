@@ -692,9 +692,10 @@ fn the_approval_card_has_its_own_ground() {
     );
     let button = read("crates/yantrik-ui-kit/slint/y_button.slint");
     // The ordinary button is a plate of the ground's own white (dark) or a near-white card (light),
-    // so it reads on the approval card as on any other ground; bare only as a toolbar's icon.
-    assert!(button.contains(": !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)"),
-        "the ordinary kind is a plate at rest, and bare as an icon-only button");
+    // so it reads on the approval card as on any other ground; bare only as a toolbar's icon, or in a row of tools that asks for it.
+    assert!(button.contains(": !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.bare ? transparent : Theme.control-fill)")
+        && button.contains("property <bool> bare: root.icon-only || root.flat;") && button.contains("in property <bool> flat: false;"),
+        "the ordinary kind is a plate at rest, and bare as an icon-only or a flat button");
     assert_eq!(
         hexes(token(theme, "control-fill")),
         ["#ffffff1c", "#ffffffd9"],

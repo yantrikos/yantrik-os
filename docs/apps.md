@@ -35,23 +35,20 @@ was removed rather than kept as a drawing.
 
 ### yPresent (Presentations)
 
-A presentation editor with AI deck generation, templates, and slideshow mode.
+Decks of slides, made by a person or a mind, and presented.
 
 **Features:**
-- Slide editor with title, body text, and speaker notes
-- Slide thumbnails sidebar with drag reordering
-- Template gallery (Title Slide, Content, Two Column, Image, Quote, Section Header, Blank)
-- AI panel:
-  - **Generate deck** — Create an entire presentation from a topic description
-  - **Improve slide** — Rewrite current slide content
-  - **Add speaker notes** — Generate notes for the current slide
-- Presentation mode (fullscreen slideshow with keyboard navigation)
-- Slide transitions
-- Find & replace across slides
-- Export support
-
-**AI Generate example:**
-Type "Company quarterly review for Q1 2026" and click Generate. The companion creates a multi-slide deck with title slide, agenda, highlights, metrics, challenges, and next steps.
+- Six layouts: title, title and points, two columns, statement, cards, picture beside text. A line
+  written `Head: text` shows its head in colour; on a cards slide each such line is a card.
+- Five themes: Paper (a new deck's), Night, Dawn (your wallpaper under the title and statement
+  slides, darkened as far as the words need), Clean, Ink. A deck keeps its own, whatever the
+  desktop's look is.
+- The text of a slide is made smaller until it fits; a slide with too much on it says so.
+- Slides are moved by dragging them in the list, or with Alt and the arrows.
+- Speaker notes, with *Write notes* asking your mind for a first version.
+- Presenting fills the screen: the slide, your notes, the next slide and a clock. Esc ends it.
+- Save, Save as, and exports to Markdown and to an outline.
+- A control surface, `presentation` (alias `slides`); see [`app-control.md`](app-control.md).
 
 ### yDocs (Document Editor)
 
