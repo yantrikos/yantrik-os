@@ -143,7 +143,12 @@ fn the_presenter_view_takes_the_words_a_model_guesses() {
 #[test]
 fn new_deck_starts_empty_and_names_itself() {
     let app = started();
-    let answer = act(&app, "new_deck", json!({ "title": "Quarterly" })).unwrap();
+    let mut answer = act(&app, "new_deck", json!({ "title": "Quarterly" })).unwrap();
+    // The one place a mind reads which layouts there are: every one of them by name.
+    let how = answer.as_object_mut().unwrap().remove("how").unwrap();
+    for l in crate::deck::LAYOUTS {
+        assert!(how.as_str().unwrap().contains(&format!("\n{}: ", l.name)), "{}", l.name);
+    }
     assert_eq!(
         answer,
         json!({ "deck_title": "Quarterly", "slides": 1, "index": 0, "previous_deck_saved_to": null })
