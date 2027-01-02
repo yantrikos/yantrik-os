@@ -34,6 +34,7 @@
 //     (AI Generate, in the notes header) is real.
 
 import { Theme } from "theme.slint";
+import { SlidePage } from "components/slide_page.slint";
 import { ListView, ScrollView, LineEdit } from "std-widgets.slint";
 import { RibbonToolButton, RibbonToolButtonWide, RibbonSeparator, RibbonTabButton,
          RibbonGroupLabel, RibbonDropdown } from "components/app_ribbon.slint";
@@ -156,62 +157,39 @@ export component PresentationScreen inherits Rectangle {
     callback pres-open-template-gallery();
     callback pres-select-template(int);
 
+    property <brush> slide-bg: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
+    property <brush> slide-text: themes.length > 0 ? themes[0].text-color : Theme.text-primary;
+    property <brush> slide-accent: themes.length > 0 ? themes[0].accent-color : Theme.accent;
+
     // ══════════════════════════════════════════
     // Presenter mode: full-screen slide view
     // ══════════════════════════════════════════
+    /// Room between the presented slide and the notes under it. Below zero, they overlap.
+    out property <length> present-gap: panel.y - (stage.y + shown.y + shown.height);
     Rectangle {
         visible: root.is-presenting;
         width: 100%;
         height: 100%;
         background: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
 
-        property <brush> slide-bg: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
-        property <brush> slide-text: themes.length > 0 ? themes[0].text-color : Theme.text-primary;
-        property <brush> slide-accent: themes.length > 0 ? themes[0].accent-color : Theme.accent;
-
-        // Main slide area (top 70%)
-        Rectangle {
+        // Main slide area (top 70%). Without its `y` it is centred in the window, and the panel
+        // covers the end of the slide.
+        stage := Rectangle {
+            y: 0px;
             width: 100%;
             height: parent.height * 0.70;
 
             // 16:9 slide centered
-            Rectangle {
+            shown := SlidePage {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: min(parent.width - 40px, (parent.height - 20px) * 16 / 9);
-                height: self.width * 9 / 16;
-                background: slide-bg;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: Theme.border-subtle;
-
-                // Title
-                Text {
-                    x: 40px;
-                    y: current-layout == 0 || current-layout == 3 ? parent.height * 0.35 : 30px;
-                    width: parent.width - 80px;
-                    text: current-title;
-                    color: slide-text;
-                    font-size: current-layout == 0 || current-layout == 3 ? 36px : 28px;
-                    font-weight: 700;
-                    horizontal-alignment: current-layout == 0 || current-layout == 3 ? center : left;
-                    overflow: elide;
-                }
-
-                // Body
-                Text {
-                    x: 40px;
-                    y: current-layout == 0 || current-layout == 3 ? parent.height * 0.55 : 80px;
-                    width: current-layout == 2 ? parent.width / 2 - 60px : parent.width - 80px;
-                    height: parent.height - (current-layout == 0 || current-layout == 3 ? parent.height * 0.55 : 80px) - 20px;
-                    text: current-body;
-                    color: slide-text;
-                    font-size: current-layout == 0 ? 18px : 16px;
-                    horizontal-alignment: current-layout == 0 || current-layout == 3 ? center : left;
-                    vertical-alignment: top;
-                    wrap: word-wrap;
-                    overflow: elide;
-                }
+                width: max(0px, min(parent.width - 40px, (parent.height - 20px) * 16 / 9));
+                paper: root.slide-bg;
+                ink: root.slide-text;
+                accent: root.slide-accent;
+                kind: root.current-layout;
+                title: root.current-title;
+                body: root.current-body;
             }
 
             // Left/right click navigation
@@ -229,7 +207,7 @@ export component PresentationScreen inherits Rectangle {
         }
 
         // Presenter bottom panel (30% — notes + next slide + controls)
-        Rectangle {
+        panel := Rectangle {
             y: parent.height * 0.70;
             width: 100%;
             height: parent.height * 0.30;
@@ -288,31 +266,17 @@ export component PresentationScreen inherits Rectangle {
                         // Mini next slide preview
                         Rectangle {
                             height: 80px;
-                            background: slide-bg;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: Theme.border-subtle;
-
-                            VerticalLayout {
-                                padding: 8px;
-                                spacing: 2px;
-
-                                Text {
-                                    text: root.next-title;
-                                    color: slide-text;
-                                    font-size: Theme.fs-micro;
-                                    font-weight: 600;
-                                    overflow: elide;
-                                }
-
-                                Text {
-                                    text: root.next-body;
-                                    color: slide-text;
-                                    font-size: Theme.fs-micro;
-                                    overflow: elide;
-                                    wrap: word-wrap;
-                                    opacity: 0.7;
-                                }
+                            clip: true;
+                            SlidePage {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: min(parent.width, parent.height * 16 / 9);
+                                paper: root.slide-bg;
+                                ink: root.slide-text;
+                                accent: root.slide-accent;
+                                kind: root.current-slide-index + 1 < root.slides.length ? root.slides[root.current-slide-index + 1].layout : 0;
+                                title: root.next-title;
+                                body: root.next-body;
                             }
                         }
 
@@ -651,7 +615,8 @@ export component PresentationScreen inherits Rectangle {
 
                         ListView {
                             for slide[idx] in root.slides : Rectangle {
-                                height: 116px;
+                                height: 124px;
+                                clip: true;
                                 background: transparent;
 
                                 VerticalLayout {
@@ -682,51 +647,39 @@ export component PresentationScreen inherits Rectangle {
                                             }
                                         }
 
-                                        Rectangle {}
+                                        Text {
+                                            text: mini.too-full ? "Slide too full" : slide.title;
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.fs-micro;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
                                     }
 
                                     // Thumbnail card
                                     Rectangle {
-                                        height: 88px;
-                                        background: idx == root.current-slide-index ? Theme.bg-elevated : Theme.bg-surface;
-                                        border-radius: 6px;
-                                        border-width: idx == root.current-slide-index ? 2px : 1px;
-                                        border-color: idx == root.current-slide-index ? AppIdentity.accent : Theme.border-subtle;
-                                        opacity: idx == root.current-slide-index ? 1.0 : 0.75;
-
-                                        // Active slide glow
+                                        height: 94px;
+                                        clip: true;
+                                        mini := SlidePage {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: min(max(0px, parent.width - 8px), 152px);
+                                            paper: root.slide-bg;
+                                            ink: root.slide-text;
+                                            accent: root.slide-accent;
+                                            kind: slide.layout;
+                                            title: slide.title;
+                                            body: slide.body;
+                                        }
                                         Rectangle {
-                                            visible: idx == root.current-slide-index;
-                                            width: 100%;
-                                            height: 100%;
-                                            border-radius: 6px;
-                                            background: Theme.accent.transparentize(0.92);
+                                            x: mini.x - 2px;
+                                            y: mini.y - 2px;
+                                            width: mini.width + 4px;
+                                            height: mini.height + 4px;
+                                            border-width: idx == root.current-slide-index ? 2px : 1px;
+                                            border-color: idx == root.current-slide-index ? Theme.accent : Theme.border-subtle;
                                         }
-
-                                        VerticalLayout {
-                                            padding: 8px;
-                                            spacing: 3px;
-
-                                            Text {
-                                                text: slide.title;
-                                                color: idx == root.current-slide-index ? Theme.text-primary : Theme.text-secondary;
-                                                font-size: Theme.fs-micro;
-                                                font-weight: 600;
-                                                overflow: elide;
-                                            }
-
-                                            Text {
-                                                text: slide.body;
-                                                color: Theme.text-dim;
-                                                font-size: Theme.fs-micro;
-                                                overflow: elide;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-
-                                        TouchArea {
-                                            clicked => { root.select-slide(idx); }
-                                        }
+                                        TouchArea { clicked => { root.select-slide(idx); } }
                                     }
                                 }
                             }
@@ -794,148 +747,19 @@ export component PresentationScreen inherits Rectangle {
                             property <length> fit-h: fit-w * 9 / 16;
 
                             // The actual slide
-                            Rectangle {
+                            canvas := SlidePage {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
-                                width: parent.fit-w;
-                                height: parent.fit-h;
-                                background: themes.length > 0 ? themes[0].bg-color : Theme.bg-card;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                border-color: Theme.border-subtle;
-
-                                property <brush> t-text: themes.length > 0 ? themes[0].text-color : Theme.text-primary;
-                                property <brush> t-accent: themes.length > 0 ? themes[0].accent-color : Theme.accent;
-
-                                // Accent bar for Title Slide and Section Header
-                                Rectangle {
-                                    visible: current-layout == 0 || current-layout == 3;
-                                    x: parent.width * 0.3;
-                                    y: current-layout == 0 ? parent.height * 0.48 : parent.height * 0.45;
-                                    width: parent.width * 0.4;
-                                    height: 3px;
-                                    background: t-accent;
-                                    border-radius: 1px;
-                                }
-
-                                // Title input
-                                Rectangle {
-                                    visible: current-layout != 4;
-                                    x: current-layout == 0 || current-layout == 3 ? parent.width * 0.1 : 30px;
-                                    y: current-layout == 0 || current-layout == 3 ? parent.height * 0.25 : 20px;
-                                    width: current-layout == 0 || current-layout == 3 ? parent.width * 0.8 : parent.width - 60px;
-                                    height: current-layout == 0 ? parent.height * 0.2 : 40px;
-                                    clip: true;
-
-                                    title-input := TextInput {
-                                        width: 100%;
-                                        height: 100%;
-                                        text <=> root.current-title;
-                                        color: t-text;
-                                        font-size: current-layout == 0 || current-layout == 3 ? 24px : 20px;
-                                        font-weight: 700;
-                                        horizontal-alignment: current-layout == 0 || current-layout == 3 ? center : left;
-                                        vertical-alignment: center;
-                                        single-line: true;
-                                        accepted => { root.title-edited(self.text); }
-                                        edited => { root.title-edited(self.text); }
-                                    }
-                                }
-
-                                // Body input
-                                Rectangle {
-                                    visible: current-layout != 4;
-                                    x: current-layout == 0 || current-layout == 3 ? parent.width * 0.15 : 30px;
-                                    y: current-layout == 0 ? parent.height * 0.55 : current-layout == 3 ? parent.height * 0.52 : 70px;
-                                    width: current-layout == 2 ? parent.width * 0.45 - 30px
-                                         : current-layout == 5 ? parent.width * 0.55 - 30px
-                                         : current-layout == 0 || current-layout == 3 ? parent.width * 0.7 : parent.width - 60px;
-                                    height: current-layout == 0 || current-layout == 3 ? parent.height * 0.2 : parent.height - 90px;
-                                    clip: true;
-
-                                    body-input := TextInput {
-                                        width: 100%;
-                                        height: 100%;
-                                        text <=> root.current-body;
-                                        color: t-text;
-                                        font-size: current-layout == 0 ? 14px : 13px;
-                                        horizontal-alignment: current-layout == 0 || current-layout == 3 ? center : left;
-                                        vertical-alignment: top;
-                                        single-line: false;
-                                        wrap: word-wrap;
-                                        edited => { root.body-edited(self.text); }
-                                    }
-                                }
-
-                                // Two Column: right column placeholder
-                                Rectangle {
-                                    visible: current-layout == 2;
-                                    x: parent.width * 0.52;
-                                    y: 70px;
-                                    width: parent.width * 0.45 - 30px;
-                                    height: parent.height - 90px;
-                                    background: Theme.hover-fill;
-                                    border-radius: 4px;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
-
-                                    Text {
-                                        text: "Column 2\n(use body text)";
-                                        color: t-text;
-                                        font-size: Theme.fs-micro;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        opacity: 0.4;
-                                    }
-                                }
-
-                                // Image + Text: image placeholder
-                                Rectangle {
-                                    visible: current-layout == 5;
-                                    x: parent.width * 0.58;
-                                    y: 70px;
-                                    width: parent.width * 0.38;
-                                    height: parent.height - 90px;
-                                    background: Theme.hover-fill;
-                                    border-radius: 4px;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 4px;
-
-                                        Icon {
-                                            commands: Icons.image;
-                                            tint: Theme.text-dim;
-                                            size: 28px;
-                                            opacity: 0.5;
-                                        }
-                                        Text {
-                                            text: "Image placeholder";
-                                            color: t-text;
-                                            font-size: Theme.fs-micro;
-                                            horizontal-alignment: center;
-                                            opacity: 0.3;
-                                        }
-                                    }
-                                }
-
-                                // Blank layout watermark
-                                Rectangle {
-                                    visible: current-layout == 4;
-                                    width: 100%;
-                                    height: 100%;
-
-                                    Text {
-                                        text: "Blank Slide";
-                                        color: t-text;
-                                        font-size: Theme.fs-body;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        opacity: 0.15;
-                                    }
-                                }
+                                width: max(0px, parent.fit-w);
+                                paper: root.slide-bg;
+                                ink: root.slide-text;
+                                accent: root.slide-accent;
+                                kind: root.current-layout;
+                                editable: !root.is-presenting;
+                                title <=> root.current-title;
+                                body <=> root.current-body;
+                                title-edited(t) => { root.title-edited(t); }
+                                body-edited(t) => { root.body-edited(t); }
                             }
                         }
                     }
@@ -1010,13 +834,9 @@ export component PresentationScreen inherits Rectangle {
                                     }
 
                                     Text {
-                                        text: current-layout == 0 ? "Title Slide"
-                                            : current-layout == 1 ? "Title + Content"
-                                            : current-layout == 2 ? "Two Column"
-                                            : current-layout == 3 ? "Section Header"
-                                            : current-layout == 4 ? "Blank"
-                                            : "Image + Text";
-                                        color: Theme.text-dim;
+                                        text: canvas.too-full ? "Slide too full" : root.layout-names[root.current-layout];
+                                        color: canvas.too-full ? Theme.text-primary : Theme.text-dim;
+                                        font-weight: canvas.too-full ? 700 : 400;
                                         font-size: Theme.fs-micro;
                                         vertical-alignment: center;
                                     }

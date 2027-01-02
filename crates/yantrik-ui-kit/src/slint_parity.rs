@@ -677,3 +677,64 @@ export component Probe inherits Window { width: 800px; height: 900px; Initiative
     let errors: Vec<String> = result.diagnostics().filter(|d| d.level() == slint_interpreter::DiagnosticLevel::Error).map(|d| d.to_string()).collect();
     assert!(errors.is_empty(), "does not compile:\n  {}", errors.join("\n  "));
 }
+
+#[test]
+fn slide_page_scales_the_same_fitted_text_in_every_view() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { SlidePage } from "../../yantrik-ui-slint/ui/components/slide_page.slint";
+export component Probe inherits Window {
+    width: 960px; height: 540px;
+    in property <length> page-width: 960px;
+    in property <string> content: "A short line";
+    in property <int> kind: 1;
+    page := SlidePage {
+        width: root.page-width;
+        kind: root.kind;
+        title: "The title";
+        body: root.content;
+    }
+    out property <length> h: page.height;
+    out property <length> title-size: page.title-size;
+    out property <length> body-size: page.body-size;
+    out property <bool> too-full: page.too-full;
+}"#,
+        "Probe",
+    );
+    assert_eq!(num(&t, "body-size"), 28.0);
+    assert_eq!(num(&t, "title-size"), 42.0);
+    assert!(!flag(&t, "too-full"));
+    t.set_property("content", Value::String("A long slide with text that wraps. ".repeat(26).into())).unwrap();
+    assert!(num(&t, "body-size") < 28.0);
+    t.set_property("content", Value::String("More text and more lines.\\n".repeat(60).into())).unwrap();
+    for layout in 0..6 {
+        t.set_property("kind", Value::Number(layout as f64)).unwrap();
+        for w in [960.0, 152.0, 1440.0] {
+            t.set_property("page-width", Value::Number(w)).unwrap();
+            assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);
+            assert_eq!(flag(&t, "too-full"), layout != 4);
+            assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn the_presented_slide_ends_above_the_speakers_notes() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { PresentationScreen } from "../../yantrik-ui-slint/ui/presentation.slint";
+export component Probe inherits Window {
+    width: 960px; height: 540px;
+    in property <length> w: 960px;
+    in property <length> h: 540px;
+    screen := PresentationScreen { width: root.w; height: root.h; is-presenting: true; }
+    out property <length> gap: screen.present-gap;
+}"#,
+        "Probe",
+    );
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (996.0, 572.0), (640.0, 900.0)] {
+        t.set_property("w", Value::Number(w)).unwrap();
+        t.set_property("h", Value::Number(h)).unwrap();
+        assert!(num(&t, "gap") >= 0.0, "the notes cover the slide in a window of {w} by {h}");
+    }
+}
