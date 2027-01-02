@@ -12,52 +12,36 @@ import { AppColor, AppIdentity } from "@yantrik-kit/app_color.slint";
 import { YEmptyState } from "@yantrik-kit/y_empty_state.slint";
 import { YTooltip } from "@yantrik-kit/y_tooltip.slint";
 
-component ToolbarButton inherits Rectangle {
+import { YButton } from "@yantrik-kit/y_button.slint";
+
+// The tooltip sits outside the button clip. The kit owns the control and its
+// keyboard, disabled, selected and pointer states.
+component ViewerTool inherits Rectangle {
     in property <string> label;
     in property <string> icon-path;
     in property <bool> icon-only;
-    in property <bool> active: false;
-    // Off: dim, no hover, never drawn pressed, and the press goes nowhere.
+    in property <bool> active;
     in property <bool> enabled: true;
-    // Said on hover while the button is off: why it is off.
-    in property <string> off-reason: "";
+    in property <string> off-reason;
     callback clicked();
-    width: Math.max(32px, txt.preferred-width + 16px);
-    height: 28px;
-
-    property <bool> on: root.enabled && root.active;
-
-    Rectangle {
-        border-radius: 6px;
-        background: root.on ? Theme.hover-fill-strong
-                   : root.enabled && ta.has-hover ? Theme.hover-fill : transparent;
-        border-width: root.on ? 1px : 0px;
-        border-color: root.on ? Theme.accent-dim : transparent;
-
-        if root.icon-path != "" : Icon {
-            commands: root.icon-path;
-            size: 14px;
-            tint: !root.enabled ? Theme.text-dim : root.on ? AppIdentity.accent : Theme.text-secondary;
-            y: (parent.height - self.height) / 2;
-        }
-        txt := Text {
-            text: root.label;
-            color: !root.enabled ? Theme.text-dim : root.on ? Theme.accent-light : Theme.text-secondary;
-            font-size: Theme.fs-caption;
-            font-weight: root.on ? 600 : 400;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    width: root.icon-only ? 32px : 48px;
+    height: Theme.h-compact;
+    button := YButton {
+        variant: 1;
+        min-width: 0px;
+        width: parent.width;
+        size: 0;
+        chosen: root.active && root.enabled;
+        label: root.label;
+        icon-path: root.icon-path;
+        icon-only: root.icon-only;
+        disabled: !root.enabled;
+        tooltip: root.enabled ? "" : root.off-reason;
+        clicked => { root.clicked(); }
     }
-
-    ta := TouchArea {
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if (root.enabled) { root.clicked(); } }
-    }
-
     YTooltip {
         text: root.enabled ? "" : root.off-reason;
-        hovered: ta.has-hover;
+        hovered: button.pointer-over;
         x: (root.width - self.width) / 2;
         y: root.height + Theme.sp-1;
     }
@@ -324,9 +308,9 @@ export component ImageViewer inherits Rectangle {
                     padding-top: 4px;
                     padding-bottom: 4px;
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.minus;
+                        label: "Zoom out"; icon-only: true; icon-path: Icons.minus;
                         clicked => {
                             root.zoom-level = root.clamp-zoom(root.zoom-level / 1.25);
                             root.is-custom-zoom = true;
@@ -345,23 +329,23 @@ export component ImageViewer inherits Rectangle {
                         }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.plus;
+                        label: "Zoom in"; icon-only: true; icon-path: Icons.plus;
                         clicked => {
                             root.zoom-level = root.clamp-zoom(root.zoom-level * 1.25);
                             root.is-custom-zoom = true;
                         }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
                         label: "Fit";
                         active: !root.is-custom-zoom;
                         clicked => { root.reset-zoom(); }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
                         label: "1:1";
                         clicked => {
@@ -373,35 +357,35 @@ export component ImageViewer inherits Rectangle {
                         }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.rotate-ccw;
+                        label: "Rotate left"; icon-only: true; icon-path: Icons.rotate-ccw;
                         clicked => { root.viewer-rotate-left(); }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.rotate-cw;
+                        label: "Rotate right"; icon-only: true; icon-path: Icons.rotate-cw;
                         clicked => { root.viewer-rotate-right(); }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.flip-h;
+                        label: "Flip horizontally"; icon-only: true; icon-path: Icons.flip-h;
                         active: root.viewer-flip-h;
                         clicked => { root.viewer-flip-horizontal(); }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true; icon-path: Icons.sort;
+                        label: "Flip vertically"; icon-only: true; icon-path: Icons.sort;
                         active: root.viewer-flip-v;
                         clicked => { root.viewer-flip-vertical(); }
                     }
 
-                    ToolbarButton {
+                    ViewerTool {
                         enabled: root.has-picture; off-reason: root.no-picture;
-                        label: ""; icon-only: true;
+                        label: "Change fit mode"; icon-only: true;
                         icon-path: root.fit-contain ? Icons.maximize : Icons.minimize;
                         clicked => {
                             root.toggle-fit-mode();

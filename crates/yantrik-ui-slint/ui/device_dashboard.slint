@@ -1,5 +1,6 @@
 // Device Dashboard — hardware device overview. Screen 27.
 
+import { YButton } from "components/y_button.slint";
 import { Theme } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { Icon, Icons } from "components/icon.slint";
@@ -49,52 +50,7 @@ export struct DisplayDeviceData {
 
 // ── Tab button component ──
 
-component DevTabButton inherits TouchArea {
-    in property <string> label;
-    in property <bool> active;
-    in property <string> icon;
-    in property <string> icon-path;
-    height: 44px;
 
-    Rectangle {
-        background: active ? Theme.bg-elevated : (parent.has-hover ? Theme.hover-fill : transparent);
-
-        HorizontalLayout {
-            spacing: Theme.sp-2;
-            padding-left: Theme.sp-4;
-            padding-right: Theme.sp-4;
-            alignment: center;
-
-            if root.icon-path != "" : Icon {
-                commands: root.icon-path;
-                size: 14px;
-                tint: root.active ? AppIdentity.accent : Theme.text-secondary;
-                y: (parent.height - self.height) / 2;
-            }
-            if root.icon-path == "" : Text {
-                text: icon;
-                color: active ? AppIdentity.accent : Theme.text-secondary;
-                font-size: Theme.fs-title-2;
-                vertical-alignment: center;
-            }
-            Text {
-                text: label;
-                color: active ? AppIdentity.accent : Theme.text-secondary;
-                font-size: Theme.fs-body;
-                font-weight: active ? 600 : 400;
-                vertical-alignment: center;
-            }
-        }
-
-        // Bottom accent line
-        if active : Rectangle {
-            y: parent.height - 2px;
-            width: 100%;
-            height: 2px;
-            background: Theme.accent;
-        }
-    }
-}
 
 // ── Device type badge ──
 
@@ -890,38 +846,43 @@ export component DeviceDashboardScreen inherits Rectangle {
             HorizontalLayout {
                 spacing: 0px;
 
-                DevTabButton {
+                YButton {
+                    variant: 1;
                     label: "USB";
                     icon-path: Icons.plug;
-                    active: active-tab == 0;
+                    chosen: active-tab == 0;
                     width: 120px;
                     clicked => { root.active-tab = 0; root.dev-tab(0); }
                 }
-                DevTabButton {
+                YButton {
+                    variant: 1;
                     label: "PCI";
                     icon-path: Icons.packages;
-                    active: active-tab == 1;
+                    chosen: active-tab == 1;
                     width: 120px;
                     clicked => { root.active-tab = 1; root.dev-tab(1); }
                 }
-                DevTabButton {
+                YButton {
+                    variant: 1;
                     label: "Input";
                     icon-path: Icons.keyboard;
-                    active: active-tab == 2;
+                    chosen: active-tab == 2;
                     width: 120px;
                     clicked => { root.active-tab = 2; root.dev-tab(2); }
                 }
-                DevTabButton {
+                YButton {
+                    variant: 1;
                     label: "Storage";
                     icon-path: Icons.disk;
-                    active: active-tab == 3;
+                    chosen: active-tab == 3;
                     width: 120px;
                     clicked => { root.active-tab = 3; root.dev-tab(3); }
                 }
-                DevTabButton {
+                YButton {
+                    variant: 1;
                     label: "Display";
                     icon-path: Icons.monitor;
-                    active: active-tab == 4;
+                    chosen: active-tab == 4;
                     width: 120px;
                     clicked => { root.active-tab = 4; root.dev-tab(4); }
                 }

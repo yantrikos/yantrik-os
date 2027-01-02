@@ -299,8 +299,8 @@ pub fn run_themes(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u
         .iter().enumerate().map(|(i, s)| SettingsCategoryItem { id: i as i32, label: (*s).into(), icon: "".into() }).collect();
     ui.set_categories(ModelRc::new(VecModel::from(all)));
     ui.set_themes(ModelRc::new(VecModel::from(vec![
-        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/lake.toml"), "lake", "lake"),
-        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/nightfall.toml"), "nightfall", "nightfall"),
+        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/midnight.toml"), "midnight", "first-light"),
+        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/dusk.toml"), "dusk", "nightfall"),
     ])));
     ui.set_category(0);
     ui.set_dark(true);
@@ -313,10 +313,10 @@ pub fn run_themes(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u
     // Lake is chosen; pressing Nightfall's card chooses it (and only reports: wiring is Rust's).
     let cy = 270.;
     click(w, 460., cy);
-    assert_eq!(ui.get_action(), "theme:lake", "a click on the first card chooses it");
+    assert_eq!(ui.get_action(), "theme:midnight", "a click on the first card chooses it");
     click(w, 840., cy);
-    assert_eq!(ui.get_action(), "theme:nightfall", "a click on the second card chooses it");
-    ui.set_theme("nightfall".into());
+    assert_eq!(ui.get_action(), "theme:dusk", "a click on the second card chooses it");
+    ui.set_theme("dusk".into());
     save(&draw(), &output.replace(".png", "-nightfall.png"), width, height)?;
     println!("PASS: theme cards at {width}x{height}: both places drawn from their files, a click chooses one");
     Ok(())

@@ -75,9 +75,9 @@ export component YSwitch inherits Rectangle {
             height: 18px;
             y: (parent.height - self.height) / 2;
             border-radius: self.height / 2;
-            background: root.on ? Theme.accent : transparent;
+            background: root.on ? Theme.look-accent : Theme.look-control;
             border-width: root.on ? 0px : 1px;
-            border-color: Theme.outline-border;
+            border-color: root.on ? Theme.look-on-accent : Theme.outline-border;
             animate background { duration: Motion.pop; }
 
             Rectangle {

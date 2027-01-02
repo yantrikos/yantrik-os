@@ -250,8 +250,8 @@ pub fn for_describe(current: &str, dark_on: bool) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    fn lake() -> &'static Theme {
-        find("lake").expect("Lake ships")
+    fn midnight() -> &'static Theme {
+        find(DEFAULT).expect("Midnight ships")
     }
 
     #[test]
@@ -259,8 +259,8 @@ mod tests {
         // Teal means a mind and amber means it needs you, on every theme (colour system): a theme
         // may change the grounds and the accent, never what those two say.
         for t in all() {
-            assert_eq!(t.palette.cyan.to_lowercase(), lake().palette.cyan.to_lowercase(), "{} recolours the minds' teal", t.id);
-            assert_eq!(t.palette.amber.to_lowercase(), lake().palette.amber.to_lowercase(), "{} recolours needs-you amber", t.id);
+            assert_eq!(t.palette.cyan.to_lowercase(), midnight().palette.cyan.to_lowercase(), "{} recolours the minds' teal", t.id);
+            assert_eq!(t.palette.amber.to_lowercase(), midnight().palette.amber.to_lowercase(), "{} recolours needs-you amber", t.id);
         }
     }
 
@@ -293,7 +293,7 @@ accent = "#000000"
         assert_eq!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"lake\"")).unwrap().desk, "lake");
         assert!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"orbit\"")).is_err(), "a third desk is refused");
         assert_eq!(find("bridge").map(|t| t.desk.as_str()), Some("bridge"));
-        assert_eq!(lake().desk, "lake");
+        assert_eq!(midnight().desk, "lake");
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -305,7 +305,7 @@ accent = "#000000"
     #[test]
     fn every_shipped_theme_parses_and_names_things_that_exist() {
         assert_eq!(FILES.len(), all().len(), "a theme file that does not parse is left out at run time; here it fails");
-        assert!(all().len() >= 4, "Lake, Nightfall, Bridge and First light");
+        assert_eq!(all().len(), 8);
         assert_eq!(all()[0].id, DEFAULT, "the default theme leads the cards");
         for t in all() {
             assert!(crate::wire::settings::WALLPAPER_PRESETS.contains(&t.wallpaper.as_str()), "{} names wallpaper {}", t.id, t.wallpaper);
@@ -318,29 +318,19 @@ accent = "#000000"
         assert_eq!(ids.len(), ids.iter().collect::<std::collections::HashSet<_>>().len(), "ids are unique");
     }
 
-    /// Lake turns the overrides off and says its palette is the tokens' own. If theme.slint's
-    /// stock colours move and this file does not, the Settings card, the window frames and the
-    /// terminal would show a colour the desktop no longer has.
     #[test]
-    fn lake_is_the_stock_palette_of_the_tokens() {
-        let slint = include_str!("../../../yantrik-design-tokens/slint/theme.slint");
-        let block = &slint[slint.find("export global ThemeOverrides").unwrap()..];
-        let block = &block[..block.find('}').unwrap()];
-        let default_of = |name: &str| {
-            let line = block.lines().find(|l| l.contains(&format!("{name}-override"))).unwrap_or_else(|| panic!("no {name}-override"));
-            line.split(':').nth(1).unwrap().trim().trim_end_matches(';').trim().to_string()
-        };
-        let p = &lake().palette;
-        for (name, value) in [
-            ("bg-deep", &p.bg_deep), ("bg-surface", &p.bg_surface), ("bg-card", &p.bg_card), ("bg-elevated", &p.bg_elevated),
-            ("amber", &p.amber), ("cyan", &p.cyan), ("text-primary", &p.text_primary), ("text-secondary", &p.text_secondary),
-            ("text-dim", &p.text_dim), ("accent", &p.accent),
-        ] {
-            assert_eq!(&default_of(name), value, "Lake's {name}");
+    fn settings_and_the_window_resolve_the_same_palette() {
+        for theme in all() {
+            let look = looks::Look::resolve(&theme.id, theme.dark, "", "");
+            let p = &theme.palette;
+            for (key, value) in [
+                (&p.bg_deep, look.window), (&p.bg_surface, look.side), (&p.bg_card, look.group),
+                (&p.bg_elevated, look.control), (&p.line, look.line), (&p.text_primary, look.text),
+                (&p.text_secondary, look.second_text), (&p.accent, look.accent), (&p.on_accent, look.on_accent),
+            ] {
+                assert_eq!(rgb(key), Some(value), "{}: {key}", theme.id);
+            }
         }
-        assert!(!lake().overrides, "stock colours are not overrides");
-        assert!(lake().dark && lake().accent == "cyan", "navy and soft blue");
-        assert!(find("nightfall").is_some_and(|t| t.overrides), "a theme with its own palette overrides");
     }
 
     #[test]
@@ -407,7 +397,7 @@ accent = "#000000"
     /// its frame must be the one the shell writes, so the file and the derivation cannot drift apart.
     #[test]
     fn the_shipped_themerc_frames_a_window_as_lake_does() {
-        let colours: std::collections::HashMap<_, _> = frame_colours(lake()).into_iter().collect();
+        let colours: std::collections::HashMap<_, _> = frame_colours(midnight()).into_iter().collect();
         for key in FRAME.iter().map(|(k, _)| *k) {
             let line = format!("{key}: {}", colours[key]);
             assert!(BASE_THEMERC.lines().any(|l| l == line), "config/labwc/themerc should say `{line}`");
@@ -462,7 +452,7 @@ accent = "#000000"
             assert!(rc.lines().any(|l| l == format!("osd.bg.color: {}", t.palette.bg_surface)), "{}", t.id);
             assert!(rc.lines().any(|l| l == "window.active.title.bg.color: #1c344f"), "{}", t.id);
         }
-        assert_ne!(themerc(lake()), themerc(find("nightfall").unwrap()));
+        assert_ne!(themerc(midnight()), themerc(find("nightfall").unwrap()));
     }
 
     #[test]
@@ -475,8 +465,8 @@ accent = "#000000"
 
     #[test]
     fn foot_keeps_the_persons_settings_and_swaps_only_the_colours() {
-        let block = foot_block(lake());
-        assert!(block.contains("background=0b121c") && block.contains("foreground=b0bdce"));
+        let block = foot_block(midnight());
+        assert!(block.contains("background=101D3C") && block.contains("foreground=C2D2F0"));
 
         // The ISO's file: fonts, scrollback and a [colors] section in the middle.
         let iso = "[main]\nfont=DejaVu Sans Mono:size=11\n\n[colors]\nbackground=0c0b10\nforeground=c8c8d0\nregular0=1a1a2e\n\n[cursor]\nstyle=beam\n";
@@ -489,7 +479,7 @@ accent = "#000000"
         let night = foot_block(find("nightfall").unwrap());
         let again = merge_foot(&merged, &night);
         assert_eq!(again.matches(FOOT_BEGIN).count(), 1, "one block, not two");
-        assert!(again.contains("background=0a0d17") && !again.contains("background=0b121c"));
+        assert!(again.contains("background=241B48") && !again.contains("background=101D3C"));
         assert!(again.contains("font=DejaVu Sans Mono:size=11") && again.contains("[cursor]\nstyle=beam"));
         assert_eq!(merge_foot(&again, &night), again, "the same choice twice is the same file");
 
@@ -501,8 +491,8 @@ accent = "#000000"
 
     #[test]
     fn the_gtk_scheme_follows_the_dark_flag_and_the_ini_keeps_its_other_keys() {
-        assert_eq!(gtk_scheme(lake()), "prefer-dark");
-        let mut light = lake().clone();
+        assert_eq!(gtk_scheme(midnight()), "prefer-dark");
+        let mut light = midnight().clone();
         light.dark = false;
         assert_eq!(gtk_scheme(&light), "default");
 
@@ -534,7 +524,7 @@ accent = "#000000"
         let rc = std::fs::read_to_string(dirs.themerc()).unwrap();
         assert!(rc.contains("osd.bg.color: #111627"));
         let foot = std::fs::read_to_string(dirs.config.join("foot/foot.ini")).unwrap();
-        assert!(foot.contains("font=monospace") && foot.contains("background=0a0d17"));
+        assert!(foot.contains("font=monospace") && foot.contains("background=241B48"));
         for gtk in ["gtk-3.0", "gtk-4.0"] {
             let ini = std::fs::read_to_string(dirs.config.join(gtk).join("settings.ini")).unwrap();
             assert!(ini.contains("gtk-application-prefer-dark-theme=1"), "{gtk}");
@@ -543,7 +533,7 @@ accent = "#000000"
         let second = write_files(find("nightfall").unwrap(), &dirs).expect("written");
         assert!(!second.themerc_changed, "the same theme again: no reconfigure, no flicker");
 
-        let back = write_files(lake(), &dirs).unwrap();
+        let back = write_files(midnight(), &dirs).unwrap();
         assert_eq!(
             std::fs::read_to_string(dirs.config.join("foot/foot.ini.before-yantrik-theme")).unwrap(),
             "[main]\nfont=monospace\n",
@@ -561,7 +551,7 @@ accent = "#000000"
         // foot's folder is a FILE: foot.ini cannot be created under it.
         std::fs::create_dir_all(&dirs.config).unwrap();
         std::fs::write(dirs.config.join("foot"), "in the way").unwrap();
-        let result = write_files(lake(), &dirs);
+        let result = write_files(midnight(), &dirs);
         assert!(result.is_err(), "the failure is reported");
         assert!(dirs.themerc().exists(), "but the window frames were written");
         assert!(dirs.config.join("gtk-3.0/settings.ini").exists(), "and GTK's file");
@@ -574,7 +564,7 @@ accent = "#000000"
         assert_eq!(find_or_default("no-such-place").map(|t| t.id.as_str()), Some(DEFAULT), "an old settings file lands on the default");
         let say = for_describe("lake", true);
         assert_eq!(say["current"], "lake");
-        assert_eq!(say["themes"][0]["id"], "lake");
+        assert_eq!(say["themes"][0]["id"], DEFAULT);
         assert_eq!(say["themes"].as_array().unwrap().len(), all().len());
     }
 

@@ -203,7 +203,18 @@ impl Look {
                 l.second_text = l.text
             }
         }
-        if let Some(a) = rgb(accent) {
+        // The existing Settings swatches are mode-dependent until Appearance
+        // replaces them. An explicit hex choice stays the same across modes.
+        let custom = match (accent, dark) {
+            ("cyan", true) => rgb("#74aaf5"),
+            ("cyan", false) => rgb("#2b64a8"),
+            ("purple", true) => rgb("#b98aef"),
+            ("purple", false) => rgb("#7338b4"),
+            ("pink", true) => rgb("#f27aa0"),
+            ("pink", false) => rgb("#bd3563"),
+            _ => rgb(accent),
+        };
+        if let Some(a) = custom {
             l.accent = a;
             l.on_accent = ink(a);
         }
@@ -228,7 +239,7 @@ macro_rules! apply_look {
     ($mode:expr, $look:expr) => {{
         let m = $mode;
         let look = $look;
-        let c = |[r, g, b]| $crate::slint::Color::from_rgb_u8(r, g, b);
+        let c = |[r, g, b]: [u8; 3]| $crate::slint::Color::from_rgb_u8(r, g, b);
         m.set_look_window(c(look.window));
         m.set_look_side(c(look.side));
         m.set_look_group(c(look.group));
@@ -260,6 +271,24 @@ mod tests {
             assert_eq!(find(old).unwrap().id, new);
         }
         assert!(find("unknown").is_none());
+    }
+
+    #[test]
+    fn explicit_swatches_follow_mode_and_custom_colours_stay_put() {
+        for dark in [true, false] {
+            let violet = Look::resolve("midnight", dark, "", "purple");
+            assert_eq!(
+                violet.accent,
+                if dark {
+                    [185, 138, 239]
+                } else {
+                    [115, 56, 180]
+                }
+            );
+            assert!(contrast(violet.on_accent, violet.accent) >= 4.5);
+            let own = Look::resolve("midnight", dark, "", "#aa7711");
+            assert_eq!(own.accent, [170, 119, 17]);
+        }
     }
 
     #[test]

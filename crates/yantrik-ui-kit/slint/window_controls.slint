@@ -71,13 +71,13 @@ component ControlButton inherits Rectangle {
         height: min(parent.height, Theme.bar-target);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: Theme.r-xs;
-        background: !root.lit ? transparent
+        border-radius: min(self.width, self.height) / 2;
+        background: !root.lit ? Theme.look-control
             : root.danger ? (root.pushed ? Theme.color-close-hover.darker(12%) : Theme.color-close-hover)
-            : Theme.text-primary.transparentize(root.pushed ? 0.80 : 0.88);
+            : root.pushed ? Theme.look-group : Theme.look-second-text;
         animate background { duration: Motion.press; }
         border-width: fs.has-focus ? Theme.focus-ring-width : 0px;
-        border-color: Theme.focus-ring;
+        border-color: root.danger ? Theme.text-on-close : root.pushed ? Theme.focus-ring : Theme.look-window;
     }
 
     Icon {
@@ -86,7 +86,8 @@ component ControlButton inherits Rectangle {
         thickness: Theme.icon-stroke;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        tint: !root.lit ? Theme.text-secondary : root.danger ? Theme.text-on-close : Theme.text-primary;
+        tint: !root.lit ? Theme.text-secondary : root.danger ? Theme.text-on-close
+             : root.pushed ? Theme.look-text : Theme.look-window;
     }
 }
 

@@ -1,0 +1,66 @@
+// A quiet surface shared by settings and inspectors. Rows own the space for
+// wrapped text. Set divided on subsequent rows for a hairline inside the group.
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+export component YGroup inherits Rectangle {
+    background: Theme.look-group;
+    border-radius: Theme.r-md;
+    height: rows.preferred-height;
+    rows := VerticalLayout {
+        spacing: 0px;
+        @children
+    }
+}
+
+export component YGroupRow inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <string> value;
+    in property <bool> interactive: true;
+    in property <bool> divided: false;
+    callback activated();
+    height: max(Theme.h-nav-row + Theme.sp-2, contents.preferred-height);
+    if root.divided : Rectangle {
+        x: Theme.sp-3;
+        width: max(0px, parent.width - Theme.sp-3 * 2);
+        height: 1px;
+        background: Theme.look-line;
+    }
+    contents := HorizontalLayout {
+        padding: Theme.sp-3;
+        spacing: Theme.sp-3;
+        VerticalLayout {
+            spacing: Theme.sp-1;
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.label;
+                color: Theme.look-text;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                color: Theme.look-second-text;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+        }
+        if root.interactive && root.value != "" : YButton {
+            label: root.value;
+            variant: 1;
+            size: 0;
+            clicked => { root.activated(); }
+        }
+        if !root.interactive && root.value != "" : Text {
+            text: root.value;
+            color: Theme.look-second-text;
+            font-size: Theme.fs-caption;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: min(220px, root.width * 0.4);
+        }
+    }
+}

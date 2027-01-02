@@ -736,7 +736,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         ui.global::<AccentPreset>().set_index(next_idx);
         if let Ok(mut st) = s.lock() {
             st.accent_color = next_name.to_string();
+            st.accent_override = next_name.to_string();
         }
+        crate::wire::theme::dark_mode_changed(&ui);
         persist(&s);
         tracing::info!("Accent color changed");
     });
@@ -1003,7 +1005,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             .set_index(accent_name_to_index(name.as_str()));
         if let Ok(mut saved) = accent_settings.lock() {
             saved.accent_color = name.to_string();
+            saved.accent_override = name.to_string();
         }
+        crate::wire::theme::dark_mode_changed(&ui);
         let _ = persist(&accent_settings);
     });
 
@@ -1739,8 +1743,18 @@ mod tests {
         }
         // One with no wallpaper in it (never chosen: a new install) gets the lake; no theme gets Lake.
         let fresh: UserSettings = serde_yaml::from_str("dark_mode: true\n").expect("parses");
-        assert_eq!((fresh.wallpaper.as_str(), fresh.theme.as_str()), ("lake", "lake"));
+        assert_eq!((fresh.wallpaper.as_str(), fresh.theme.as_str()), ("lake", "midnight"));
         assert!(!fresh.theme_chosen, "nothing was chosen, so the machine's files are left alone at start");
+    }
+
+    #[test]
+    fn upgrading_a_look_does_not_choose_a_wallpaper() {
+        for (old, mapped) in [("first-light", "midnight"), ("lake", "midnight"), ("nightfall", "dusk"), ("bridge", "graphite")] {
+            let saved: UserSettings = serde_yaml::from_str(&format!("theme: {old}\nwallpaper: /home/user/Pictures/mine.png\n")).unwrap();
+            let loaded = offered_choices(saved);
+            assert_eq!(loaded.theme, mapped);
+            assert_eq!(loaded.wallpaper, "/home/user/Pictures/mine.png");
+        }
     }
 
     /// Choosing a theme brings its dark flag, accent and wallpaper and saves with them.
@@ -1753,7 +1767,7 @@ mod tests {
         settings.accent_color = night.accent.clone();
         settings.wallpaper = night.wallpaper.clone();
         let back: UserSettings = serde_yaml::from_str(&serde_yaml::to_string(&settings).unwrap()).unwrap();
-        assert_eq!((back.theme.as_str(), back.accent_color.as_str(), back.wallpaper.as_str()), ("nightfall", "purple", "nightfall"));
+        assert_eq!((back.theme.as_str(), back.accent_color.as_str(), back.wallpaper.as_str()), ("dusk", "cyan", "nightfall"));
     }
 
     use std::path::{Path, PathBuf};
