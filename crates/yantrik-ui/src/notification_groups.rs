@@ -21,6 +21,11 @@ use yantrik_ipc_contracts::notifications::Notification;
 /// The action a turn notice opens its agent with (`wire::agents::Notice`).
 const OPEN_AGENT: &str = "show_agent";
 
+/// The agent that the button `action_id` of a notice shows, when the desktop filed the notice itself. Anyone can file one with such a button.
+pub fn agent_to_show<'a>(action_id: &str, args: Option<&'a serde_json::Value>, from_desktop: bool) -> Option<&'a str> {
+    args?.get("agent")?.as_str().filter(|agent| from_desktop && action_id == OPEN_AGENT && !agent.is_empty())
+}
+
 /// How a run of turn notices must be to fold: two is already a repeat.
 const FOLD_AT: usize = 2;
 
@@ -240,6 +245,18 @@ pub fn fold<'a>(notes: &[&'a Notification]) -> Vec<Entry<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_on_the_desktops_own_notice_shows_its_agent_and_on_no_other() {
+        let args = serde_json::json!({ "agent": "mind:c-7" });
+        assert_eq!(agent_to_show("show_agent", Some(&args), true), Some("mind:c-7"));
+        assert_eq!(agent_to_show("show_agent", Some(&args), false), None, "anyone can file a notice with such a button");
+        assert_eq!(agent_to_show("open", Some(&args), true), None);
+        for none in [serde_json::json!({}), serde_json::json!({ "agent": "" }), serde_json::json!({ "agent": 7 })] {
+            assert_eq!(agent_to_show("show_agent", Some(&none), true), None);
+        }
+        assert_eq!(agent_to_show("show_agent", None, true), None);
+    }
     use yantrik_ipc_contracts::notifications::{NotificationAction, Sender, Source, Urgency};
 
     fn desktop() -> Sender {

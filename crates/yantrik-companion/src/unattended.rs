@@ -299,10 +299,9 @@ mod tests {
     }
 
     #[test]
-    fn the_shells_system_sent_turns_get_the_standard_ceiling_and_a_phone_stays_safe() {
+    fn the_shells_system_sent_turns_get_the_standard_ceiling() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../yantrik-ui/src/bridge.rs")).expect("read bridge.rs");
         let arm = src.lines().find(|l| l.contains("companion.set_turn_ceiling(")).expect("the SendMessage arm sets the ceiling");
-        assert!(arm.contains("remote.then_some(yantrik_companion::tools::PermissionLevel::Safe)"), "a phone's turn stays Safe: {arm}");
         assert!(arm.contains("(!outside && !person).then_some(yantrik_companion::tools::PermissionLevel::Standard)"), "a turn that is neither the person's nor from outside is Standard: {arm}");
     }
 

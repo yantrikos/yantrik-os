@@ -35,6 +35,7 @@ const SETTINGS_SECTIONS: &[(&str, i32)] = &[
     ("system", 6),
     ("skills", 7),
     ("harnesses", 8),
+    ("phone", 9),
 ];
 
 /// Refuse, with a reason a caller can act on, to open or pin an app that will not open.
@@ -344,7 +345,7 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// anything not named here is refused, which means an action added tomorrow is refused by
 /// default and its author has to come here — past a reader — to change that.
 ///
-/// It names three actions (`record_gate_decision`: see `control_gate_audit`; `record_made`: see `control_receipts`, an app telling the shell what a helper made, which goes on while the person is away). Neither locked screen needs anything from this surface: both are driven
+/// It names four actions (`record_gate_decision`: see `control_gate_audit`; `record_made`: see `control_receipts`, an app telling the shell what a helper made, which goes on while the person is away). Neither locked screen needs anything from this surface: both are driven
 /// by Slint callbacks (`wire/login.rs` and `on_try_unlock` in `wire/callbacks.rs`), and
 /// `describe` is not an action. `lock` is refused too — at the login screen it would trade the
 /// password gate for the weaker PIN one.
@@ -353,7 +354,9 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// desktop and is answered to the person's memory server alone (#447). The lock guards the seat,
 /// not the person's memory; refusing it would take every mind's memory away whenever the screen
 /// locked, a scheduled job's included, and give the person at the seat nothing.
-pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate", "record_gate_decision", "record_made"];
+///
+/// `reach_of` passes this rule and then answers for one thing alone: see [`reach_answer_locked`].
+pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate", "record_gate_decision", "record_made", "reach_of"];
 
 pub(crate) fn allowed_while_locked(action: &str) -> bool {
     ALLOWED_WHILE_LOCKED.contains(&action)
@@ -520,6 +523,13 @@ pub(crate) fn reach_answer(digest: &str, bearer: Option<yantrik_harness::host::B
         "origin": bearer.as_ref().map(|b| b.origin.as_str()),
         "agent": bearer.map(|b| b.agent.to_string()),
     })
+}
+
+/// [`reach_answer`] while the screen is locked. Without this answer no door runs a call that carries a
+/// token, and the lock rests on that. So it is given for one thing: the turn of a linked account (`phone::lock`).
+pub(crate) fn reach_answer_locked(bearer: Option<yantrik_harness::host::Bearer>, private: bool) -> Result<serde_json::Value, String> {
+    let reach = crate::phone::lock::reach(bearer, private).ok_or(LOCKED_REFUSAL)?;
+    Ok(serde_json::json!({ "agent": reach.agent, "reach": reach, "known": true, "origin": yantrik_talk::Origin::Phone.as_str() }))
 }
 
 /// Publish the desktop on the service bus. Call from the UI thread before `run()`.
@@ -1190,6 +1200,7 @@ pub fn publish(
     let panel_ui = ui_for.clone();
     let desk_ui = ui_for.clone();
     let rule_ui = ui_for.clone();
+    let reach_ui = ui_for.clone();
     let auto_lock_ui = ui_for.clone();
     let lock_ui = ui_for;
 
@@ -1211,6 +1222,8 @@ pub fn publish(
             // Fail closed: a rule that cannot read the screen cannot know the desktop is open.
             let ui = rule_ui()?;
             match locked_refusal(crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up()), action) {
+                // For the turn of a linked account, and a short list of looks: see `phone::lock`.
+                Some(_) if crate::phone::lock::lets(action, crate::control_agent_terminal::bearer().and_then(Result::ok), crate::private_mode::is_on()) => Ok(()),
                 Some(refusal) => Err(refusal),
                 None => Ok(()),
             }
@@ -1794,6 +1807,11 @@ pub fn publish(
                 // session rule by it (#1687), and a token with no role has no reach to say it. And how
                 // the request this very token was given for was asked, whatever turn is open now.
                 let bearer = crate::wire::harness::host().and_then(|h| h.bearer_by_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest));
+                let ui = reach_ui()?;
+                let screen = crate::at_rest::screen_seen(ui.get_current_screen(), crate::session_lock::lock_asked_or_up());
+                if locked_screen(screen) || crate::picker::choose::locked() {
+                    return reach_answer_locked(bearer, crate::private_mode::is_on());
+                }
                 Ok(reach_answer(digest, bearer))
             },
         )
@@ -2004,7 +2022,7 @@ pub fn publish(
                 .arg(
                     Param::text("section")
                         .optional()
-                        .describe("For `settings`: appearance, ai, desktop, network, accounts, privacy, system, skills, harnesses"),
+                        .describe("For `settings`: appearance, ai, desktop, network, accounts, privacy, system, skills, harnesses, phone"),
                 ),
             move |args| {
                 let ui = screen_ui()?;
@@ -3685,7 +3703,7 @@ pub(crate) mod locked_state_tests {
             }
         }
         // What the allow-list names, and nothing else: an addition is a decision for a reader.
-        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision", "record_made"]);
+        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision", "record_made", "reach_of"]);
         for screen in LOCKED_SCREENS {
             assert_eq!(locked_refusal(*screen, "memory_validate"), None, "the memory server is answered");
         }

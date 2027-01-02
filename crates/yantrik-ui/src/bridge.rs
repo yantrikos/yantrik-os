@@ -117,10 +117,6 @@ pub enum CompanionCommand {
         /// Only [`CompanionHandle::ask`] passes one. The chat UI shows the offline notice from
         /// its own wiring, and a submitted job's subscriber is the board.
         model: Option<Sender<Served>>,
-        /// Asked from away from the machine (a channel): the turn's tools are held to `Safe` —
-        /// it reads, it changes nothing — and so is what the worker runs after it, until the
-        /// person next speaks at the desk.
-        remote: bool,
         /// Asked by a program on the companion's socket, not by the person: the turn's words
         /// count as untrusted, so a tool that would hand back a credential is refused.
         outside: bool,
@@ -479,7 +475,6 @@ impl CompanionHandle {
                 token_tx,
                 job: None,
                 model: Some(model_tx),
-                remote: false,
                 outside: true,
                 person: false,
                 closed,
@@ -628,7 +623,6 @@ impl CompanionHandle {
                 token_tx,
                 job: Some(receipt.ticket.clone()),
                 model: None,
-                remote: false,
                 outside: true,
                 person: false,
                 closed: false,
@@ -850,40 +844,38 @@ impl CompanionBridge {
 
     /// Send a message and get a channel to receive streaming tokens.
     pub fn send_message(&self, text: String) -> Receiver<String> {
-        self.send_with(text, false, None, false, None)
+        self.send_with(text, None, false, None)
     }
 
     /// `send_message` for the person's own words (typed, spoken, or sent from their channel):
     /// the turn is theirs, so it may use what only a person's turn may (`web_search`).
     pub fn send_person_message(&self, text: String) -> Receiver<String> {
-        self.send_with(text, false, None, crate::turn_source::typed(), None)
+        self.send_with(text, None, crate::turn_source::typed(), None)
     }
 
-    /// `send_message_from`, also saying who served the turn ([`Served`]), sent just before
+    /// `send_message`, also saying who served the turn ([`Served`]), sent just before
     /// `__DONE__`. Nothing arrives on it when the turn panicked. The first run's first success
     /// reads it (wire/onboarding.rs).
-    pub fn send_message_reporting(&self, text: String, remote: bool, person: bool, settings_note: Option<String>) -> (Receiver<String>, Receiver<Served>) {
+    pub fn send_message_reporting(&self, text: String, person: bool, settings_note: Option<String>) -> (Receiver<String>, Receiver<Served>) {
         let (model_tx, model_rx) = crossbeam_channel::bounded(1);
-        (self.send_with(text, remote, Some(model_tx), person, settings_note), model_rx)
+        (self.send_with(text, Some(model_tx), person, settings_note), model_rx)
     }
 
-    /// `send_message`, saying whether the person asked it from away from the machine: a remote
-    /// turn's tools are held to `Safe`.
-    pub fn send_message_from(&self, text: String, remote: bool) -> Receiver<String> {
-        self.send_with(text, remote, None, true, None)
+    /// `send_message` for a turn that the harness host gives the companion, which is the person's.
+    pub fn send_turn(&self, text: String) -> Receiver<String> {
+        self.send_with(text, None, true, None)
     }
 
-    fn send_with(&self, text: String, remote: bool, model: Option<Sender<Served>>, person: bool, settings_note: Option<String>) -> Receiver<String> {
+    fn send_with(&self, text: String, model: Option<Sender<Served>>, person: bool, settings_note: Option<String>) -> Receiver<String> {
         let (token_tx, token_rx) = crossbeam_channel::unbounded();
         if self
             .cmd_tx
             .send(CompanionCommand::SendMessage {
                 text,
-                settings_note: settings_note.filter(|_| person && !remote),
+                settings_note: settings_note.filter(|_| person),
                 token_tx: token_tx.clone(),
                 job: None,
                 model,
-                remote,
                 outside: false,
                 person,
                 closed: false,
@@ -1463,9 +1455,8 @@ fn worker_loop(
                 crate::recipes::record(&recipe_id, outcome.map(|a| a.message));
                 recipes_dirty = true;
             }
-            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, remote, outside, person, closed, settings_note }) => {
-                // From a phone, the turn reads and changes nothing (channels, P1).
-                companion.set_turn_ceiling(remote.then_some(yantrik_companion::tools::PermissionLevel::Safe).or_else(|| (!outside && !person).then_some(yantrik_companion::tools::PermissionLevel::Standard)));
+            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, outside, person, closed, settings_note }) => {
+                companion.set_turn_ceiling((!outside && !person).then_some(yantrik_companion::tools::PermissionLevel::Standard));
                 companion.set_turn_outside(outside);
                 companion.set_turn_closed(closed);
                 // A turn can create, run or change a recipe through its tools.
@@ -1488,7 +1479,7 @@ fn worker_loop(
                 // started may search through the browser (`web_search`): the sender states `person`.
                 let is_system_generated = outside || !person;
                 tracing::trace!(is_system_generated, "companion SendMessage");
-                let _person_turn = ((!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins(remote))), crate::unasked::brief_mark(&text, outside, person));
+                let _person_turn = ((!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins())), crate::unasked::brief_mark(&text, outside, person));
                 if !outside {
                     // Update ambient sentiment from user message
                     ambient.update_from_message(&text);
@@ -3640,7 +3631,6 @@ impl CompanionBridge {
             token_tx,
             job: None,
             model: None,
-            remote: false,
             outside: false,
             person: true,
             closed: false,
@@ -3895,11 +3885,11 @@ mod person_tests {
             crate::turn_source::from_the_socket(|| bridge.send_person_message("program".into()));
             assert!(!person_of(&rx));
         });
-        bridge.send_message_from("hello from my phone".into(), true);
+        bridge.send_turn("from the host".into());
         assert!(person_of(&rx));
-        let _ = bridge.send_message_reporting("typed at the Lens".into(), false, true, None);
+        let _ = bridge.send_message_reporting("typed at the Lens".into(), true, None);
         assert!(person_of(&rx));
-        let _ = bridge.send_message_reporting("shell send_message".into(), false, false, None);
+        let _ = bridge.send_message_reporting("shell send_message".into(), false, None);
         assert!(!person_of(&rx), "a turn a program on the socket drove");
         for text in ["Search the web for the latest Rust news", "You just started up.", "EXECUTE look it up", "Reflect naturally"] {
             bridge.send_message(text.into());
@@ -3930,7 +3920,7 @@ mod person_tests {
     #[test]
     fn the_lens_is_typed_and_the_shells_send_message_is_not() {
         let chat = include_str!("wire/chat.rs");
-        assert!(chat.contains("send_message_reporting(sent, false, typed, note)")
+        assert!(chat.contains("send_message_reporting(sent, typed, note)")
             && chat.contains("dispatch(ui_weak, bridge, text, streams, false, crate::turn_source::typed())")
             && chat.contains("lens_queue::due(&ui)"));
         let control = include_str!("control.rs");

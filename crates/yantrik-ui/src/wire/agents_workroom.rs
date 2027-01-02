@@ -346,11 +346,12 @@ fn finished(a: &Agent, t: &Turn) -> Option<Finished> {
     } else {
         ("done", "Finished")
     };
+    let task = progress::brief(&t.prompt, TASK_CHARS);
     Some(Finished {
         key: RowKey::run(&a.meta.id, t.n).id(),
         mind_id: a.meta.id.harness().to_string(),
         mind: a.meta.mind.clone(),
-        task: progress::brief(&t.prompt, TASK_CHARS),
+        task: if crate::phone::chat::is_one(&a.meta) { format!("{} \u{b7} {task}", crate::phone::chat::TITLE) } else { task },
         outcome,
         label,
         when: clock(t.ended.unwrap_or(t.started)),

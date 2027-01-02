@@ -53,7 +53,6 @@ size crates/yantrik-ui-slint/ui/notes_editor.slint 1574
 size crates/yantrik-ui-slint/ui/onboarding.slint 1426
 size crates/yantrik-ui-slint/ui/onboarding_first_run.slint 1220
 size crates/yantrik-ui-slint/ui/permission_dashboard.slint 1781
-size crates/yantrik-ui-slint/ui/presentation.slint 1290
 size crates/yantrik-ui-slint/ui/settings.slint 3955
 size crates/yantrik-ui/src/agents/model.rs 1322
 size crates/yantrik-ui/src/agents/store.rs 2785

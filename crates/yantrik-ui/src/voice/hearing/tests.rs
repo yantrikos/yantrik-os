@@ -168,7 +168,7 @@ fn overflow_during_speech_or_tail_asks_again() {
 }
 
 #[test]
-fn telegram_and_cli_with_no_folder_use_only_the_installed_model() {
+fn the_cli_with_no_folder_uses_only_the_installed_model() {
     let mut config = VoiceConfig {
         whisper_model_dir: None,
         ..Default::default()
@@ -179,13 +179,9 @@ fn telegram_and_cli_with_no_folder_use_only_the_installed_model() {
     );
     config.whisper_model_dir = Some("/dev/null/missing".into());
     assert_eq!(config.whisper_dir(), Path::new("/dev/null/missing"));
-    for src in [
-        include_str!("../../telegram.rs"),
-        include_str!("../../../../yantrik/src/main.rs"),
-    ] {
-        assert!(src.contains("WhisperEngine::from_dir(voice_config.whisper_dir())"));
-        assert!(!src.contains("WhisperEngine::from_hub"));
-    }
+    let src = include_str!("../../../../yantrik/src/main.rs");
+    assert!(src.contains("WhisperEngine::from_dir(voice_config.whisper_dir())"));
+    assert!(!src.contains("WhisperEngine::from_hub"));
 }
 
 #[test]

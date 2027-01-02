@@ -120,12 +120,13 @@ static REMOTE: Mutex<Vec<(String, usize, Option<Live>)>> = Mutex::new(Vec::new()
 pub const REMOTE_ASKS_ABOVE: &str = "safe";
 pub const REMOTE_CEILING: &str = "sensitive";
 
-/// A turn from a phone, holding its agent to [`REMOTE_CEILING`] on every door until dropped.
+/// A turn from a phone, holding its agent on every door until dropped.
 pub struct RemoteHold {
     agent: AgentId,
     token_sha256: String,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl RemoteHold {
     /// Whether `token` is the one this hold was made for.
     pub fn holds(&self, token: &str) -> bool {
@@ -139,11 +140,23 @@ impl Drop for RemoteHold {
     }
 }
 
-/// Hold `agent` to [`REMOTE_CEILING`] while it answers a turn asked from a phone: a role's reach
-/// keeps its surfaces at the lower ceiling; an agent with no role gets every app at that ceiling.
-/// Counted, so two turns from the phone at once end together. An `Err` means it could not be
-/// held, and the turn must not be sent.
+/// Hold `agent` to [`REMOTE_CEILING`] while it answers a turn asked from a phone, where a card can
+/// be answered: the second step of #2211, which calls it again. Until then only tests do.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn hold_remote(host: &Host, agent: &AgentId) -> Result<RemoteHold, String> {
+    hold_to(host, agent, REMOTE_CEILING, REMOTE_ASKS_ABOVE)
+}
+
+/// Hold `agent` while it answers a turn asked from a phone that may only read (#2211): its token lets it
+/// do nothing but what an app declares a read, in every mode, and here nothing above `standard` besides.
+pub fn hold_reading(host: &Host, agent: &AgentId) -> Result<RemoteHold, String> {
+    hold_to(host, agent, "standard", "standard")
+}
+
+/// A role's reach keeps its surfaces at the lower ceiling; an agent with no role gets every app at
+/// that ceiling. Counted, so two turns from the phone at once end together. An `Err` means it could
+/// not be held, and the turn must not be sent.
+fn hold_to(host: &Host, agent: &AgentId, ceiling: &str, asks_above: &str) -> Result<RemoteHold, String> {
     let digest = host
         .with_agent_token(agent, reach::token_digest)
         .ok_or_else(|| format!("`{agent}` is not live, so there is no token to hold for a turn from a phone"))?;
@@ -161,17 +174,17 @@ pub fn hold_remote(host: &Host, agent: &AgentId) -> Result<RemoteHold, String> {
             role: "remote".into(),
             name: "turn asked from a phone".into(),
             surfaces: vec!["*".into()],
-            ceiling: REMOTE_CEILING.into(),
+            ceiling: ceiling.into(),
             asks_above: None,
         },
     });
     if !held.carried_by(&digest) {
         held.tokens.push(digest.clone());
     }
-    held.reach.asks_above = Some(REMOTE_ASKS_ABOVE.into());
+    held.reach.asks_above = Some(asks_above.into());
     let lower = |c: &str| yantrik_ipc_transport::gate::grade(c).unwrap_or(usize::MAX);
-    if lower(&held.reach.ceiling) > lower(REMOTE_CEILING) {
-        held.reach.ceiling = REMOTE_CEILING.into();
+    if lower(&held.reach.ceiling) > lower(ceiling) {
+        held.reach.ceiling = ceiling.into();
     }
     entries.retain(|e| e.reach.agent != agent.0);
     entries.push(held);

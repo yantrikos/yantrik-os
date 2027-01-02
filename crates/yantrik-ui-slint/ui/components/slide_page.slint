@@ -1,0 +1,149 @@
+// The same 960 by 540 page is drawn at each destination. Measure in page
+// coordinates so changing the viewport never changes the fitting decision.
+// Scale lengths explicitly because the software renderer ignores transforms.
+component FitText inherits Rectangle {
+    in-out property <string> content;
+    in property <brush> ink;
+    in property <bool> editable;
+    in property <bool> heading;
+    in property <bool> centered;
+    in property <float> zoom;
+    in property <length> measure-width;
+    in property <length> measure-height;
+    in property <length> ideal;
+    callback changed(string);
+    property <int> weight: root.heading ? 700 : 400;
+    property <length> floor-size: root.heading ? 26px : 18px;
+    property <length> middle: round((root.ideal + root.floor-size) / 2px) * 1px;
+    // Fixed widths let Slint measure actual line breaks and font metrics.
+    // Only measure the smaller sizes when the larger one did not fit.
+    full := Text {
+        visible: false;
+        width: root.measure-width;
+        text: root.content;
+        wrap: word-wrap;
+        font-weight: root.weight;
+        font-size: root.ideal;
+    }
+    medium := Text {
+        visible: false;
+        width: root.measure-width;
+        text: root.content;
+        wrap: word-wrap;
+        font-weight: root.weight;
+        font-size: root.middle;
+    }
+    smallest := Text {
+        visible: false;
+        width: root.measure-width;
+        text: root.content;
+        wrap: word-wrap;
+        font-weight: root.weight;
+        font-size: root.floor-size;
+    }
+    out property <length> fitted: full.preferred-height <= root.measure-height ? root.ideal
+        : medium.preferred-height <= root.measure-height ? root.middle : root.floor-size;
+    out property <bool> too-full: root.fitted == root.floor-size && smallest.preferred-height > root.measure-height;
+
+    width: root.measure-width * root.zoom;
+    height: root.measure-height * root.zoom;
+    clip: true;
+    // Leave the input in place for pointer and keyboard access to the entire
+    // text. Outside editing, end an overfull page on the last complete line.
+    property <bool> truncate: root.too-full && !(root.editable && input.has-focus);
+    if root.truncate : Text {
+        width: 100%;
+        height: 100%;
+        text: root.content;
+        color: root.ink;
+        font-size: root.fitted * root.zoom;
+        font-weight: root.weight;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: top;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    input := TextInput {
+        opacity: root.truncate ? 0 : 1;
+        width: 100%;
+        height: 100%;
+        enabled: root.editable;
+        read-only: !root.editable;
+        text <=> root.content;
+        color: root.ink;
+        font-size: root.fitted * root.zoom;
+        font-weight: root.weight;
+        horizontal-alignment: root.centered ? center : left;
+        vertical-alignment: root.heading ? center : top;
+        single-line: false;
+        wrap: word-wrap;
+        edited => { root.changed(self.text); }
+    }
+}
+
+export component SlidePage inherits Rectangle {
+    in-out property <string> title;
+    in-out property <string> body;
+    in property <int> kind;
+    in property <bool> editable;
+    in property <brush> paper;
+    in property <brush> ink;
+    in property <brush> accent;
+    callback title-edited(string);
+    callback body-edited(string);
+
+    property <bool> centered: root.kind == 0 || root.kind == 3;
+    property <float> zoom: root.width / 960px;
+    out property <bool> too-full: root.kind != 4 && (headline.too-full || copy.too-full);
+    out property <length> title-size: headline.fitted * root.zoom;
+    out property <length> body-size: copy.fitted * root.zoom;
+    height: root.width * 9 / 16;
+    clip: true;
+    background: root.paper;
+
+    headline := FitText {
+        visible: root.kind != 4;
+        x: 56px * root.zoom;
+        y: (root.centered ? 104px : 24px) * root.zoom;
+        measure-width: 848px;
+        measure-height: root.centered ? 140px : 108px;
+        ideal: root.centered ? 56px : 42px;
+        zoom: root.zoom;
+        ink: root.ink;
+        centered: root.centered;
+        heading: true;
+        editable: root.editable;
+        content <=> root.title;
+        changed(t) => { root.title-edited(t); }
+    }
+    if root.centered : Rectangle {
+        x: 300px * root.zoom;
+        y: 260px * root.zoom;
+        width: 360px * root.zoom;
+        height: 4px * root.zoom;
+        background: root.accent;
+    }
+    copy := FitText {
+        visible: root.kind != 4;
+        x: (root.centered ? 96px : 56px) * root.zoom;
+        y: (root.centered ? 292px : 148px) * root.zoom;
+        measure-width: root.centered ? 768px : root.kind == 2 ? 404px : root.kind == 5 ? 460px : 848px;
+        measure-height: root.centered ? 196px : 352px;
+        ideal: root.centered ? 32px : 28px;
+        zoom: root.zoom;
+        ink: root.ink;
+        centered: root.centered;
+        editable: root.editable;
+        content <=> root.body;
+        changed(t) => { root.body-edited(t); }
+    }
+    // Reserve the second pane on the existing two-column and picture layouts.
+    if root.kind == 2 || root.kind == 5 : Rectangle {
+        x: (root.kind == 2 ? 500px : 556px) * root.zoom;
+        y: 148px * root.zoom;
+        width: (root.kind == 2 ? 404px : 348px) * root.zoom;
+        height: 352px * root.zoom;
+        border-color: root.accent;
+        border-width: 2px * root.zoom;
+    }
+}

@@ -412,6 +412,11 @@ fn invoke_action(weak: &slint::Weak<App>, id: &str, action_id: &str) {
                 }
             } else if crate::capture::notice::handles(action_id) {
                 crate::capture::notice::press(&ui, action_id, args.as_ref(), from_desktop);
+            } else if let Some(agent) = crate::notification_groups::agent_to_show(action_id, args.as_ref(), from_desktop) {
+                // The person's press, carried out here. On the surface the shell itself counts as a mind, and no mind takes the screen.
+                ui.set_today_open(false);
+                ui.global::<crate::AgentsState>().invoke_show_agent(agent.into());
+                let _ = crate::windows::raise_shell();
             } else {
                 forward_to_app(&ui, &app, action_id, args);
             }
@@ -1614,7 +1619,7 @@ mod tests {
     /// added here because its words are the desktop's.
     #[test]
     fn model_text_reaches_a_notification_only_through_post_companion() {
-        const DESKTOPS_OWN_WORDS: [(&str, &str); 24] = [
+        const DESKTOPS_OWN_WORDS: [(&str, &str); 25] = [
             // Capture: fixed sentences, a file name this desktop chose, the requester's mind name.
             ("capture/notice.rs", "screenshot_saved"),
             ("capture/notice.rs", "screenshot_copied"),
@@ -1637,6 +1642,7 @@ mod tests {
             ("wire/notifications.rs", "bypass_ended"),     // "Bypass ended"
             ("wire/notifications.rs", "private_mode_notice"),
             ("wire/notifications.rs", "post_companion"),   // the one door for model text
+            ("phone/chat.rs", "waits_here"),                // "An answer to your phone waits here", "You asked: …"; never the answer
             ("session_notice.rs", "post_once"),              // the notice yantrik-update leaves, a root-written file (#548), never model text
             ("wire/wifi_reconnect.rs", "observe"),          // "Wi-Fi disconnected", DropWatch's words
             ("workshop_move.rs", "once"),                   // the move's notice: fixed words, names vetted by plain_name

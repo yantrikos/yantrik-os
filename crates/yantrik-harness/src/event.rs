@@ -73,6 +73,15 @@ pub enum Stream {
     Terminal,
 }
 
+/// One read of a turn, by the name the bridge marks it with: `calendar.events_between`, `os_describe`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Read {
+    pub name: String,
+    /// For a describe: the app that was described.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+}
+
 /// One thing an agent did or is doing, during one turn.
 ///
 /// `call` ties the three tool events of one call together; it is the harness's own id for the
@@ -143,6 +152,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recommended: Option<usize>,
     },
+    /// Everything this turn read, told once at its end by a harness that was asked from a phone
+    /// (#2211). The desktop gives an answer out only when it was told this, and only when all of it
+    /// may leave the machine: a mark that got lost on its way is made good here. Names, never words
+    /// that were read.
+    Reads { reads: Vec<Read> },
     /// Something the harness says to the person with no turn behind it: a background job
     /// finished, a watch fired, a download completed (#396). It is not part of a turn's stream,
     /// so it is accepted even when no turn is in flight.
@@ -163,7 +177,7 @@ impl Event {
     /// Every `kind` this build reads. Anything else is a newer harness talking to an older
     /// desktop, and is ignored; one of these that does not parse is malformed, and is counted.
     pub const KINDS: &'static [&'static str] =
-        &["tool_start", "tool_output", "tool_end", "thinking", "status", "usage", "request", "redact", "notice"];
+        &["tool_start", "tool_output", "tool_end", "thinking", "status", "usage", "request", "redact", "notice", "reads"];
 
     /// Read one event from the wire. `None` for a kind this build does not know, or one that is
     /// malformed: the caller logs it and carries on, and the turn is not failed over it.
@@ -183,6 +197,7 @@ impl Event {
             Event::Request { .. } => "request",
             Event::Redact { .. } => "redact",
             Event::Notice { .. } => "notice",
+            Event::Reads { .. } => "reads",
         }
     }
 
@@ -255,6 +270,7 @@ mod tests {
             Event::Request { request_id: "r".into(), prompt: "p".into(), options: vec![], recommended: None },
             Event::Redact { request_id: "r".into(), needles: vec![Needle::of("p")] },
             Event::Notice { text: "done".into() },
+            Event::Reads { reads: vec![Read { name: "os_describe".into(), app: "weather".into() }] },
         ];
         assert_eq!(every.len(), Event::KINDS.len());
         for event in every {

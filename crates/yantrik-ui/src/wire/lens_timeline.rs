@@ -171,6 +171,11 @@ fn with_result(step: Step, card: &Card) -> Step {
         let text = crate::assistant_words::refused_step(&shown.summary, &shown.name, &shown.target);
         return Step { text, ..step };
     }
+    // The bridge's acknowledgement belongs in the call details. Keep an app's
+    // own words and all error explanations on the step.
+    if card.state == CallState::Ok && shown.summary.trim() == "accepted: True, settled: True" {
+        return step;
+    }
     let result = progress::brief(shown.summary.trim(), RESULT_CHARS);
     if result.is_empty() || card.running() || crate::assistant_words::is_unasked_note(&shown.summary) {
         return step;
@@ -450,6 +455,37 @@ mod tests {
             closed: closed.into(),
             asked: 103,
         })
+    }
+
+    #[test]
+    fn desktop_steps_say_what_happened_and_keep_the_receipt_in_details() {
+        use serde_json::json;
+        let receipt = "accepted: True, settled: True";
+        let mut items = vec![
+            card("1", "os_act", json!({"app":"shell","action":"time_in","args":{"city":"Tokyo"}}), CallState::Ok, receipt),
+            card("2", "os_act", json!({"app":"notes","action":"new_note","args":{"title":"Private"}}), CallState::Ok, receipt),
+            card("3", "os_act", json!({"app":"shell","action":"open_app","args":{"name":"calendar"}}), CallState::Ok, receipt),
+            card("4", "os_act", json!({"app":"shell","action":"show_web_page","args":{"url":"https://example.org"}}), CallState::Ok, receipt),
+            card("5", "shell.time_in", json!({}), CallState::Ok, "12:30"),
+            card("6", "notes.new_note", json!({}), CallState::Failed, "disk full"),
+        ];
+        let Item::Card(first) = &mut items[0] else { unreachable!() };
+        first.push_output(crate::agents::model::Stream::Stdout, receipt.as_bytes());
+        let a = agent(items, Some(140));
+        let mut tracker = Tracker::default();
+        tracker.observe(&a, &a.turns[0], 140);
+        let entries = of(&tracker, &a, &a.turns[0], None);
+        let said = lines(&entries);
+        println!("{said:?}");
+        assert_eq!(said.iter().map(|s| s.1.as_str()).take(5).collect::<Vec<_>>(), [
+            "Looked up the time in Tokyo", "Wrote a note", "Opened Calendar",
+            "Opened a web page in your browser", "Looked up the time — 12:30",
+        ]);
+        assert!(said[5].1.ends_with("disk full"));
+        assert_eq!(said[5].2, "failed");
+        let Entry::Step { detail: Some(detail), .. } = &entries[0] else { panic!("missing detail") };
+        assert!(detail.output.contains(receipt), "{}", detail.output);
+        assert!(detail.arguments.contains("Tokyo"));
     }
 
     #[test]

@@ -91,12 +91,8 @@ impl Seat {
                 more.read.iter().for_each(|r| drop(conversation_allow::turn_mark(key, r)));
                 more.outside.iter().for_each(|o| drop(conversation_allow::turn_mark_outside(key, o)));
             }
-            Seat::Agent(id) => {
-                held().with(id, |m| m.add_all(more));
-            }
-            Seat::Run(id) => {
-                held().with(&run_key(id), |m| m.add_all(more));
-            }
+            Seat::Agent(id) => held().add(id, more),
+            Seat::Run(id) => held().add(&run_key(id), more),
             Seat::Nowhere => {}
         }
     }
@@ -187,14 +183,21 @@ pub fn between_minds(from: &str, to: &str) {
 }
 
 /// An agent of its own marked something (its bridge told the shell): the shell keeps it, for what is carried from it and back.
-pub fn note_own(agent: &AgentId, read: Option<&str>, outside: Option<&str>) {
-    if read.is_none() && outside.is_none() {
-        return;
+/// `kind`: what that read was, decided where it was read.
+pub fn note_own(agent: &AgentId, read: Option<&str>, outside: Option<&str>, kind: yantrik_aloud::Kind) {
+    if read.is_some() || outside.is_some() {
+        held().note(&agent.0, read, outside, kind);
     }
-    held().with(&agent.0, |m| {
-        read.into_iter().for_each(|r| m.add_read(r));
-        outside.into_iter().for_each(|o| m.add_outside(o));
-    });
+}
+
+/// The chat of `agent` begins, with nothing read: from here on [`may_leave`] can say yes.
+pub fn begin_own(agent: &AgentId) {
+    held().begin(&agent.0);
+}
+
+/// Whether all that `agent` has read may go where others can read it: the person's phone (#2211).
+pub fn may_leave(agent: &AgentId) -> bool {
+    held().may_leave(&agent.0)
 }
 
 /// What the shell tells the bridge of an agent of its own: the marks a hand-over gave it, and what it has marked itself.
@@ -206,6 +209,7 @@ pub fn inherited(agent: &AgentId) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yantrik_aloud::Kind::{Said, WholeChat};
 
     fn agent(id: &str) -> AgentId {
         AgentId(id.to_string())
@@ -220,7 +224,7 @@ mod tests {
         assert!(receiver.marks().is_empty(), "it starts with nothing of its own");
         carry(&sender, &receiver);
         assert_eq!(receiver.marks(), sender.marks(), "both lists, before its first word");
-        note_own(&agent("seat-test:c-receiver"), Some("email.search"), Some("email.search"));
+        note_own(&agent("seat-test:c-receiver"), Some("email.search"), Some("email.search"), WholeChat);
         carry(&receiver, &sender);
         let back = sender.marks();
         assert!(back.read.contains(&"email.search".to_string()) && back.outside.contains(&"email.search".to_string()), "{back:?}");
@@ -229,8 +233,8 @@ mod tests {
 
     #[test]
     fn what_the_bridge_is_told_is_both_lists() {
-        note_own(&agent("seat-test:c-told"), Some("os_describe"), None);
-        note_own(&agent("seat-test:c-told"), None, Some("web_fetch"));
+        note_own(&agent("seat-test:c-told"), Some("os_describe"), None, WholeChat);
+        note_own(&agent("seat-test:c-told"), None, Some("web_fetch"), Said);
         assert_eq!(inherited(&agent("seat-test:c-told")), serde_json::json!({ "read": ["os_describe"], "outside": ["web_fetch"] }));
         assert_eq!(inherited(&agent("seat-test:c-none")), serde_json::json!({ "read": [], "outside": [] }));
     }
@@ -243,7 +247,7 @@ mod tests {
         let (first, second) = (Seat::receiver(&agent("seat-test:c-run-a")), Seat::receiver(&agent("seat-test:c-run-b")));
         carry(&run, &first);
         assert!(first.marks().is_empty(), "the first agent starts with nothing: nobody read anything");
-        note_own(&agent("seat-test:c-run-a"), Some("email.search"), Some("email.search"));
+        note_own(&agent("seat-test:c-run-a"), Some("email.search"), Some("email.search"), WholeChat);
         carry(&first, &run);
         carry(&run, &second);
         let got = second.marks();

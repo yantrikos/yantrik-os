@@ -143,3 +143,28 @@ fn hermes_under_the_mind_uid_carries_no_memory() {
     assert!(mind.get("memory_credential").is_some(), "{mind}");
     assert!(mind.get("memory_url").is_some(), "{mind}");
 }
+
+/// A chat asked from the person's phone recalls what is ordinary, and keeps, changes and forgets nothing (#2211).
+#[test]
+fn a_chat_asked_from_a_phone_only_recalls_what_is_ordinary() {
+    let file = tempfile::tempdir().unwrap();
+    let kept = crate::asked_kept::Kept::at(file.path().join("asked.json"), is_mind);
+    let host = Host::new(vec![]).with_witness(std::sync::Arc::new(kept));
+    let as_mind = |method: &str, params: Value| host.handle_from(method, &params, Some(std::process::id()), Some(MIND_UID)).unwrap();
+    let hello = json!({ "id": FIRST_PARTY_MIND, "name": "Mind", "conversations": true, "no_shell_of_its_own": true });
+    let session = as_mind(protocol::ATTACH, hello)["session"].clone();
+    let agent = host.start_agent(FIRST_PARTY_MIND).unwrap();
+    let digest = yantrik_ipc_transport::reach::token_digest(&host.memory_credential(&agent, yantrik_ipc_transport::reach::token_digest).unwrap().unwrap());
+    let mut all = Store::default();
+    all.minds.insert(FIRST_PARTY_MIND.into(), Grants { recall_health: true, recall_finance: true, ..Grants::ordinary() });
+    let grants = |store: Store| ask(caller(MIND_UID), &digest, Some(&host), Some(store)).unwrap()["grants"].clone();
+    for (asked, given) in [
+        (yantrik_talk::Origin::Pressed, json!(["recall_ordinary", "remember", "believe", "recall_health", "recall_finance"])),
+        (yantrik_talk::Origin::Phone, json!(["recall_ordinary"])),
+    ] {
+        let _answer = host.send_to(&agent, yantrik_harness::Turn::new("x").asked(asked)).unwrap();
+        let turn = as_mind(protocol::POLL, json!({ "session": session }));
+        assert_eq!(grants(all.clone()), given, "{asked:?}");
+        as_mind(protocol::COMPLETE, json!({ "session": session, "turn_id": turn["turn_id"] }));
+    }
+}

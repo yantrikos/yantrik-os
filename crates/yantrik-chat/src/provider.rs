@@ -93,6 +93,11 @@ impl ProviderCapabilities {
 /// that come later, and cards on the phone all go through this.
 pub trait Outbound: Send + Sync {
     fn send(&self, target: &ConversationRef, msg: &OutboundMessage) -> Result<SendReceipt, ChatError>;
+
+    /// `text` as the messages it goes out in, each of them one [`Outbound::send`].
+    fn pieces(&self, text: &str) -> Vec<String> {
+        vec![text.to_string()]
+    }
 }
 
 /// A provider whose `send` needs no state from its poller (a stateless HTTP call), used as an
@@ -102,6 +107,10 @@ pub struct Locked<P: ChatProvider>(pub std::sync::Mutex<P>);
 impl<P: ChatProvider> Outbound for Locked<P> {
     fn send(&self, target: &ConversationRef, msg: &OutboundMessage) -> Result<SendReceipt, ChatError> {
         self.0.lock().map_err(|_| ChatError::Provider("the sender's lock was poisoned".into()))?.send(target, msg)
+    }
+
+    fn pieces(&self, text: &str) -> Vec<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pieces(text)
     }
 }
 
@@ -154,6 +163,11 @@ pub trait ChatProvider: Send {
     }
 
     // ── Outbound ────────────────────────────────────────────────────
+
+    /// See [`Outbound::pieces`].
+    fn pieces(&self, text: &str) -> Vec<String> {
+        vec![text.to_string()]
+    }
 
     /// Send a message to a conversation.
     fn send(
