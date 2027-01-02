@@ -15,8 +15,8 @@
 // glyph's bitmap on whole pixels (the same label at y and at y + 0.5 draws the same pixels, seen
 // on VM 542, 12 Nov 2026). Whether the GPU renderer does is not yet measured.
 //
-// On the wallpaper, with no card behind it, the name is white over a copy of itself 1px lower in
-// 35% black (Theme.label-on-wallpaper, Theme.label-shadow).
+// On the wallpaper, with no card behind it, the name is in the look's ink, and in the dark over a copy
+// of itself 1px lower in 35% black (Theme.label-on-wallpaper, Theme.label-shadow).
 import { Theme } from "theme.slint";
 
 export component AppLabel inherits Rectangle {
@@ -25,6 +25,8 @@ export component AppLabel inherits Rectangle {
     /// "Chromium We…".
     in property <int> lines: 1;
     in property <bool> on-wallpaper: false;
+    /// Its ink; a label on a plate of another colour says its own.
+    in property <color> tint: root.on-wallpaper ? Theme.label-on-wallpaper : Theme.text-primary;
     in property <TextHorizontalAlignment> align: center;
 
     height: root.lines * Theme.lh-label;
@@ -48,7 +50,7 @@ export component AppLabel inherits Rectangle {
         width: root.width;
         height: root.height;
         text: root.text;
-        color: root.on-wallpaper ? Theme.label-on-wallpaper : Theme.text-primary;
+        color: root.tint;
         font-size: Theme.fs-label;
         font-weight: Theme.fw-label;
         horizontal-alignment: root.align;

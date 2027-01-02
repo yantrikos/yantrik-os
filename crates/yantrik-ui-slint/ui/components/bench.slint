@@ -148,13 +148,20 @@ export component Bench inherits Rectangle {
         border-color: Theme.accent;
     }
 
-    if BenchState.problem != "" : Text {
+    if BenchState.problem != "" : Rectangle {
         x: BenchState.pad-x;
         y: BenchState.pad-y;
-        width: parent.width - 2 * BenchState.pad-x;
-        text: BenchState.problem;
-        color: Theme.label-on-wallpaper;
-        font-size: Theme.fs-caption;
-        wrap: word-wrap;
+        width: min(parent.width - 2 * BenchState.pad-x, problem.preferred-width + 2 * Theme.sp-3);
+        height: problem.preferred-height + Theme.sp-3;
+        border-radius: Theme.r-md;
+        background: Theme.label-plate;
+        problem := Text {
+            x: Theme.sp-3;
+            width: parent.width - 2 * Theme.sp-3;
+            text: BenchState.problem;
+            color: Theme.label-on-wallpaper;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+        }
     }
 }

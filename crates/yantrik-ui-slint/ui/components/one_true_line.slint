@@ -7,10 +7,10 @@
 //   line   38/46 px Barlow 600 white, 48 px under the clock; two clauses, one per row, when both
 //          fit 640 px (measured at render); else one block that wraps
 //   tick   2 px wide, 24 px left of the sentence, the sentence's height, `Theme.presence` = "Y's words"
-//   did    16 px Inter at 85% white
+//   did    16 px Inter
 //   buttons 16 px below
-// No drop-shadow (a test VM draws none, and Slint has no text-shadow): a scrim behind the block
-// holds the contrast. The words are made by plain code (crates/yantrik-ui/src/one_line.rs).
+// No drop-shadow (a test VM draws none, and Slint has no text-shadow): the look's tint over the
+// wallpaper (wallpaper_layer.slint) holds the contrast. The words are made by plain code (crates/yantrik-ui/src/one_line.rs).
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { OneLineTokens } from "../../../yantrik-design-tokens/slint/one_line_tokens.slint";
@@ -60,12 +60,6 @@ export component DeskEdge inherits Rectangle {
 export component OneTrueLine inherits Rectangle {
     in property <string> clock;
     in property <string> date;
-    // Height of what the desk puts straight under this block (the next rows): the one scrim covers
-    // it too, so those rows read as well as the sentence does. 0 when there are none.
-    in property <length> below: 0px;
-    // The dark fade behind the words, for a photograph. A desk with a dark sky of its own (the
-    // Bridge) turns it off: over that sky it only dims what stands behind the sentence.
-    in property <bool> scrim: true;
     // The desk's own clock and date above the sentence. Off where the bar shows them (the Bridge):
     // the sentence then starts at the top of the block.
     in property <bool> show-clock: true;
@@ -83,17 +77,6 @@ export component OneTrueLine inherits Rectangle {
     property <length> sentence-h: root.two-rows ? 2 * root.leading : wrapped.preferred-height;
 
     height: root.block-height;
-
-    // The scrim: about 55% of the wallpaper's darkest tone behind the words, fading to nothing in
-    // every direction. A round fade centred on the block, clear well before the square's sides, so
-    // no edge of it is ever drawn (a rectangle's linear fade left a hard bottom and right edge).
-    if root.scrim : Rectangle {
-        width: 1400px;
-        height: 1400px;
-        x: root.sentence-x + 220px - self.width / 2;
-        y: (root.block-height + root.below) / 2 - self.height / 2;
-        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 40%, OneLineTokens.scrim-end 70%);
-    }
 
     clock-text := Text {
         x: 0;
@@ -159,7 +142,7 @@ export component OneTrueLine inherits Rectangle {
         wrap: word-wrap;
         font-family: Theme.font-ui;
         font-size: OneLineTokens.fs-line-sub;
-        color: Theme.label-on-wallpaper.with-alpha(0.85);
+        color: Theme.label-on-wallpaper;
     }
 
     buttons := HorizontalLayout {

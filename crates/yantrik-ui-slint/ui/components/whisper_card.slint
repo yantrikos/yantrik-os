@@ -28,15 +28,16 @@ component WhisperCard inherits Rectangle {
     property <bool> hovered: hover-area.has-hover;
 
     width: 300px;
-    height: hovered ? 100px : 64px;
+    height: hovered ? 100px : 80px;
     x: card.shown ? 0px : self.width + 20px;
-    opacity: card.shown ? card.target-opacity : 0;
+    // A whisper is told by its quiet edge, not by being half there: its words lie on a picture.
+    opacity: card.shown ? 1.0 : 0;
     border-radius: 16px;
     // Glassmorphic background. Slint's software renderer (GPU-less machines, VM 520) paints a gradient
     // fill as a square inside the rounded border (#172), so a rounded panel's fill is solid.
-    background: Theme.bg-deep.transparentize(19%);
+    background: Theme.bg-card;
     border-width: 1px;
-    border-color: hovered ? Theme.border-strong : Theme.border-default;
+    border-color: hovered || card.target-opacity >= 1.0 ? Theme.border-strong : Theme.border-default;
     clip: true;
     drop-shadow-blur: 20px;
     drop-shadow-color: Theme.overlay-backdrop;
@@ -96,7 +97,7 @@ component WhisperCard inherits Rectangle {
                 height: 16px;
                 width: max(24px, source-text.preferred-width + 10px);
                 border-radius: 8px;
-                background: Theme.separator;
+                background: Theme.track-bg;
 
                 source-text := Text {
                     text: card.source;
@@ -117,12 +118,11 @@ component WhisperCard inherits Rectangle {
                 width: max(48px, action-text.preferred-width + 16px);
                 height: 22px;
                 border-radius: 11px;
-                background: Colors.rgb(card.accent-r, card.accent-g, card.accent-b);
-                opacity: 0.8;
+                background: Theme.accent;
 
                 action-text := Text {
                     text: card.action-label;
-                    color: Theme.bg-deep;
+                    color: Theme.text-on-accent;
                     font-size: Theme.fs-micro;
                     font-weight: 700;
                     horizontal-alignment: center;

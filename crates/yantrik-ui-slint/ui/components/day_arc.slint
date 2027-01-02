@@ -48,7 +48,7 @@ export component DayArc inherits Rectangle {
     }
     for hour[i] in ["00:00", "06:00", "12:00", "18:00", "24:00"] : Rectangle {
         width: 48px; height: 18px;
-        background: Theme.label-plate.with-alpha(0.58);
+        background: Theme.label-plate;
         border-radius: Theme.r-md;
         visible: abs(root.tx(i * 360) - now.x) > 64px;
         x: root.tx(i * 360) - self.width / 2;

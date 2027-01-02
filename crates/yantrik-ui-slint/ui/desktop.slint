@@ -302,15 +302,14 @@ export component DesktopScreen inherits Rectangle {
     // ── Layer 0: the wallpaper, the whole screen ──
     //
     // Under the bar as well as under the desktop. It was inside the content area below, which
-    // starts under the bar: the bar was an opaque strip then, so nothing showed there. On the
-    // bare desktop the bar has no plate now (status_bar.slint, `airy`), and what shows through
-    // it is the top of the photograph.
+    // starts under the bar; the bar lets a little of the photograph through.
     if !root.bridge : WallpaperLayer {
         width: 100%;
         height: 100%;
         wallpaper-path: root.wallpaper-path;
         wallpaper-image: root.wallpaper-image;
-        light-wash: #f3f5f8b0;
+        // Agent mode has words across the whole desk.
+        words: root.agent-mode ? 0.76 : 0.58;
     }
 
     // The Bridge's backdrop stands where the photograph does: the whole screen, under the bar.
@@ -546,7 +545,7 @@ export component DesktopScreen inherits Rectangle {
                 VerticalLayout {
                     horizontal-stretch: 1;
                     Text { text: "PENDING"; color: Theme.text-dim; font-size: Theme.fs-micro; font-weight: Theme.fw-micro; letter-spacing: 1px; }
-                    Text { text: root.pending-count; color: root.pending-count > 0 ? Theme.accent : Theme.text-primary; font-size: Theme.fs-title-2; font-weight: 500; }
+                    Text { text: root.pending-count; color: root.pending-count > 0 ? Theme.accent-ink : Theme.text-primary; font-size: Theme.fs-title-2; font-weight: 500; }
                 }
             }
         }
@@ -564,7 +563,6 @@ export component DesktopScreen inherits Rectangle {
                 font-weight: 200;
                 letter-spacing: 4px;
                 horizontal-alignment: center;
-                opacity: 0.85;
             }
 
             // Label
@@ -574,7 +572,6 @@ export component DesktopScreen inherits Rectangle {
                 font-size: Theme.fs-body;
                 letter-spacing: 3px;
                 horizontal-alignment: center;
-                opacity: 0.5;
             }
 
             // Spacer

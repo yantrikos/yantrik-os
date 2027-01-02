@@ -32,6 +32,25 @@ export global ThemeMode {
     in-out property <color> look-accent;
     in-out property <color> look-on-accent;
     in-out property <color> look-accent-ink;
+    // What means something keeps its hue under every look, as light or as dark as the look's own
+    // surfaces need (`Look::signals`): Y's gold, a person's answer, a mind, and how a thing went.
+    in-out property <color> ink-y;
+    in-out property <color> ink-needs-you;
+    in-out property <color> ink-mind;
+    in-out property <color> ink-success;
+    in-out property <color> ink-danger;
+    in-out property <color> ink-warning;
+    in-out property <color> ink-grade;
+    in-out property <color> ink-amber;
+    in-out property <color> ink-cyan;
+    in-out property <color> ink-purple;
+    // How solid the bar, the dock and the plates on the wallpaper are. The shell sets it.
+    in-out property <float> plate: 0.95;
+    // How much of the look's tint lies under the words on the home screen: what the wallpaper there
+    // needs for 4.5:1. Without a look, or unmeasured, as much as a white picture would need.
+    in-out property <float> desk-veil: 0.8;
+    // The same over the lock's picture, for the worst picture there can be.
+    in-out property <float> lock-veil: 0.8;
     // App icons: 0 in their own colours, 1 in one tone, 2 in the accent.
     in-out property <int> icon-style: 0;
 }
@@ -300,15 +319,10 @@ export global Theme {
     out property <length> shadow-float-dy: 6px;
     out property <length> shadow-interrupt-blur: 32px;
     out property <length> shadow-interrupt-dy: 10px;
-    // The photograph under the bar and under the dock, darkened towards the screen's edge so the
-    // bar's words and the dock's plate have a ground without a lid over the picture. The colour
-    // behind the bar's words; the top scrim holds it across the bar and then fades to nothing.
-    // 72% in dark: what `text-secondary` needs for 4.5:1 over a white sky (at 60% it was 1.9:1
-    // over a pale one; review of #1195). Light mode's wallpaper wears a pale veil, so its scrim
-    // is pale too.
-    out property <color> wallpaper-scrim:   ThemeMode.dark ? #04070cb8 : #f4f6f9d9;
-    out property <length> wallpaper-scrim-top: 120px;
-    out property <length> wallpaper-scrim-bottom: 160px;
+    // The look's tint over the wallpaper. A light look lays it over the whole picture, so its dark
+    // words read on any part; a dark one only under the desk's words, and only as much as the
+    // picture there needs (`ThemeMode.desk-veil`, measured by the shell).
+    out property <color> wallpaper-wash:    (ThemeMode.has-look ? root.look-window : ThemeMode.dark ? #0a0f14 : #f3f5f8).with-alpha(ThemeMode.desk-veil);
     // The ink and the strength of YShadow, the shadow drawn as a picture (y_shadow.slint): black
     // in dark, the ground's own navy and under half as strong in light, where a black shadow on
     // pale paper reads as dirt.
@@ -319,13 +333,14 @@ export global Theme {
     // A label drawn straight on the wallpaper, with no card behind it: white in either theme,
     // over a copy of itself 1px lower in 35% black. The wallpaper is a photograph, so no single
     // ink contrasts with all of it; the shadow is what keeps white legible over its light parts.
-    out property <color> label-on-wallpaper: #ffffff;
-    out property <color> label-shadow:       #00000059;
+    out property <color> label-on-wallpaper: ThemeMode.has-look ? root.look-text : #ffffff;
+    out property <color> label-shadow:       ThemeMode.has-look && !ThemeMode.dark ? transparent : #00000059;
     // The plate under the name of a desktop icon (the Bench, #1030): flat and dark in both themes, because
     // the wallpaper is a photograph and white needs a ground under it, and a blur would cost the software
     // renderer a pass on every repaint.
-    out property <color> label-plate:        #0a0f14b8;
-    out property <color> label-plate-selected: #24456fe6;
+    out property <color> label-plate:        ThemeMode.has-look ? root.look-window.with-alpha(ThemeMode.plate) : #0a0f14b8;
+    out property <color> label-plate-selected: ThemeMode.has-look ? root.look-accent : #24456fe6;
+    out property <color> label-on-plate-selected: ThemeMode.has-look ? root.look-on-accent : #ffffff;
 
     // ─── Amber palette ────────────────────────────────────────────
     out property <color> amber:             ThemeOverrides.enabled ? ThemeOverrides.amber-override
