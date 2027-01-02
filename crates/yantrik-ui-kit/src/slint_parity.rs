@@ -70,6 +70,7 @@ fn flag(i: &ComponentInstance, name: &str) -> bool {
 fn the_slint_arithmetic_matches_the_rust_twins() {
     slint::platform::set_platform(Box::new(Platform)).ok();
     groups_and_ribbon();
+    large_text_fits_the_header();
     scaffold();
     header();
 }
@@ -113,6 +114,29 @@ export component Probe inherits Window {
     assert!(wide >= 80.0);
     t.set_property("available", Value::Number(240.0)).unwrap();
     assert!(num(&t, "group-height") > wide);
+}
+
+fn large_text_fits_the_header() {
+    let t = instance(
+        r#"import { Theme, TextScale } from "theme.slint";
+export { TextScale }
+export component Probe inherits Window {
+    title := Text { visible: false; text: "Agj"; font-size: Theme.fs-headline; font-weight: 600; }
+    second := Text { visible: false; text: "Agj"; font-size: Theme.fs-micro; }
+    out property <length> bar: Theme.h-app-header;
+    out property <length> terminal-bar: Theme.h-app-header-terminal;
+    out property <length> lines: title.preferred-height + 1px + second.preferred-height;
+}"#,
+        "Probe",
+    );
+    assert_eq!(num(&t, "bar"), 48.0);
+    assert_eq!(num(&t, "terminal-bar"), 44.0);
+    for scale in [1.0, 1.25, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for bar in ["bar", "terminal-bar"] {
+            assert!(num(&t, "lines") <= num(&t, bar), "two lines do not fit the {bar} at {scale}");
+        }
+    }
 }
 
 fn scaffold() {
