@@ -204,6 +204,15 @@ mod tests {
     }
 
     #[test]
+    fn restored_desktop_steps_leave_the_receipt_in_the_card() {
+        let mut c = Card::new("c1", "os_act", "shell.time_in", serde_json::json!({"args":{"city":"Tokyo"}}), Provenance::Reported, 150);
+        c.state = crate::agents::model::CallState::Ok;
+        c.summary = "accepted: True, settled: True".into();
+        let (_, blocks) = reply(&turn(1, "Time?", vec![Item::Card(c)], true));
+        assert_eq!(blocks[0].text, "Looked up the time in Tokyo");
+    }
+
+    #[test]
     fn restored_memory_saves_match_the_live_timeline() {
         let saves = (0..16).map(|n| {
             let mut c = Card::new(&format!("c{n}"), "memory_remember", "", serde_json::Value::Null, Provenance::Reported, 150);

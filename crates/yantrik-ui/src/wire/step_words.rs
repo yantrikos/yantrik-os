@@ -8,9 +8,8 @@
 //! place a step becomes words, so a reply's timeline while it runs, the same timeline once it has
 //! ended and the Agents screen's run words say the same thing about the same call.
 //!
-//! The rule the table keeps: never an argument dump, a token, a path or JSON. The one argument
-//! that is said is a search's query, and only a short plain one, because "Searching the web" for
-//! two minutes tells the person less than what it is searching for.
+//! Name a known app, a short place or a plain search query when it helps explain the step.
+//! Keep argument dumps, tokens, paths and JSON out of the sentence.
 
 use crate::agents::progress;
 use serde_json::Value;
@@ -251,7 +250,28 @@ fn of_action(target: &str, args: &Value, preview: &str) -> Phrase {
     };
     let (app, action) = target.split_once('.').unwrap_or((target.as_str(), ""));
     let (app, action) = (app.to_ascii_lowercase(), action.to_ascii_lowercase());
+    // os_act nests the fields. A tool named for the action passes them directly.
+    let fields = args.get("args").unwrap_or(args);
     match (app.as_str(), action.as_str()) {
+        ("shell", "time_in") => {
+            let city = fields.get("city").and_then(Value::as_str).and_then(plain).filter(|s| {
+                s.chars().count() <= QUERY_CHARS && s.chars().any(char::is_alphabetic)
+                    && s.chars().all(|c| c.is_alphabetic() || " .,'’-".contains(c))
+            });
+            match city {
+                Some(city) => verb("look", &format!(" up the time in {city}")),
+                None => verb("look", " up the time"),
+            }
+        }
+        ("shell", "open_app") => {
+            let id = fields.get("name").and_then(Value::as_str).unwrap_or_default();
+            let name = crate::windows::APP_NAMES.iter().find(|(key, _)| key.eq_ignore_ascii_case(id.trim()));
+            match name {
+                Some((_, label)) => verb("open", &format!(" {label}")),
+                None => verb("open", " an app"),
+            }
+        }
+        ("shell", "show_web_page") => verb("open", " a web page in your browser"),
         ("calendar", "add_event" | "create_event" | "new_event") => verb("add", " an event to your calendar"),
         ("calendar", "delete_event" | "remove_event" | "delete_own_event") => verb("delete", " an event from your calendar"),
         ("calendar", "update_event" | "update_own_event" | "edit_event" | "move_event") => verb("change", " an event in your calendar"),
@@ -386,6 +406,17 @@ mod tests {
         assert_eq!(call("os_describe", "calendar", Value::Null), "Looking at your calendar");
         assert_eq!(call("mcp_yantrik_os_os_describe", "notes", Value::Null), "Looking at your notes");
         assert_eq!(call("os_describe", "download-manager", Value::Null), "Looking at Download Manager");
+    }
+
+    #[test]
+    fn desktop_steps_name_only_the_place_or_known_app() {
+        let time = |city: &str| of_call("os_act", "shell.time_in", &json!({"args":{"city":city}}), "");
+        assert_eq!(time("São Paulo").running(), "Looking up the time in São Paulo");
+        assert_eq!(time("Tokyo").failed(), "Couldn’t look up the time in Tokyo");
+        assert_eq!(time("https://example.org/secret").done(), "Looked up the time");
+        assert_eq!(of_call("shell.open_app", "", &json!({"name":"calendar"}), "").done(), "Opened Calendar");
+        assert_eq!(of_call("shell.open_app", "", &json!({"name":"/tmp/secret"}), "").done(), "Opened an app");
+        assert_eq!(of_call("os_act", "shell.show_web_page", &Value::Null, "").done(), "Opened a web page in your browser");
     }
 
     #[test]
