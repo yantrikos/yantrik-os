@@ -161,7 +161,7 @@ component AccountBlock inherits Rectangle {
                     text: root.account.state == "active" ? (root.detailed && root.account.program != "" ? "Chosen for " + root.account.program : "Chosen")
                         : root.account.state == "signin" ? "Sign in"
                         : root.account.state == "missing" ? "Install" : "Choose";
-                    color: root.account.state == "active" ? Theme.accent
+                    color: root.account.state == "active" ? Theme.accent-ink
                         : root.account.state == "signin" ? Theme.color-danger
                         : Theme.text-secondary;
                     font-size: Theme.fs-caption;
@@ -205,7 +205,7 @@ component HeadButton inherits Rectangle {
     }
     Glyph {
         commands: root.commands;
-        tint: Theme.accent;
+        tint: Theme.accent-ink;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
@@ -252,7 +252,7 @@ export component AccountList inherits VerticalLayout {
                 }
                 Text {
                     text: c.what;
-                    color: Theme.accent;
+                    color: Theme.accent-ink;
                     font-size: Theme.fs-caption;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -347,7 +347,7 @@ export component MindsPanel inherits Rectangle {
             spacing: Theme.sp-2;
             VerticalLayout {
                 alignment: center;
-                Glyph { commands: Icons.companion; size: 20px; tint: Theme.accent; }
+                Glyph { commands: Icons.companion; size: 20px; tint: Theme.accent-ink; }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -412,7 +412,7 @@ export component MindsPanel inherits Rectangle {
             Text {
                 x: 0;
                 text: root.more + " more on the Accounts page →";
-                color: more-ta.has-hover ? Theme.text-primary : Theme.accent;
+                color: more-ta.has-hover ? Theme.text-primary : Theme.accent-ink;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
             }
