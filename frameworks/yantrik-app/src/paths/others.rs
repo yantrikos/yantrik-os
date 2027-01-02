@@ -68,6 +68,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Config, "settings.yaml", "shell; read by every service's gate"),
     other(Config, "theme.yaml", "shell (legacy, migrated into settings.yaml)"),
     other(Config, "theme-override.yaml", "shell"),
+    other(Config, "see-through-default.json", "shell (Settings, Appearance); read by every app's window (see_through)"),
     other(Config, "mind-mode.json", "shell; read by the gate"),
     other(Config, "agent-reach.json", "shell; read by ipc-transport"),
     other(Config, "privacy.json", "shell (legacy place of private-mode/privacy.json, moved at start); read by ipc-transport"),

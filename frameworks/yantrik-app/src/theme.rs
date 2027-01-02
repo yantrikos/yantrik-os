@@ -3,9 +3,9 @@
 //! The shell persists the user's choices in `~/.config/yantrik/settings.yaml` and applies them
 //! to the `ThemeMode` / `AccentPreset` globals at startup. A standalone app is a separate process
 //! with its own copy of those globals, so unless it reads the same file it opens in the default
-//! soft-blue-on-dark regardless of what the user picked. Reading the file at launch is enough: the
-//! shell relaunches nothing on a theme change, and an app that was open keeps its look until it
-//! is next started, which is how every other desktop behaves.
+//! soft-blue-on-dark regardless of what the user picked. It is read at launch, and again when it
+//! changes: the shell says so at once (`control/look.rs`), and the watch thread sees it a few
+//! seconds later if that word did not arrive.
 
 use std::path::PathBuf;
 
@@ -18,6 +18,38 @@ pub struct ThemeSettings {
     /// Index into `AccentPreset`: 0 soft blue, 2 violet, 4 pink (see `ACCENTS`).
     pub accent_index: i32,
     pub look: looks::Look,
+    pub icons: IconStyle,
+}
+
+/// How app icons are drawn: as they are, on one plate in the text's ink, or in the accent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IconStyle {
+    #[default]
+    Colour,
+    OneTone,
+    Accent,
+}
+
+impl IconStyle {
+    pub const ALL: [Self; 3] = [Self::Colour, Self::OneTone, Self::Accent];
+
+    /// The name kept in the settings file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Colour => "colour",
+            Self::OneTone => "one-tone",
+            Self::Accent => "accent",
+        }
+    }
+
+    pub fn named(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    /// `ThemeMode.icon-style`.
+    pub fn index(self) -> i32 {
+        self as i32
+    }
 }
 
 impl Default for ThemeSettings {
@@ -26,6 +58,7 @@ impl Default for ThemeSettings {
             dark: true,
             accent_index: 0,
             look: looks::Look::resolve(looks::DEFAULT, true, "", ""),
+            icons: IconStyle::Colour,
         }
     }
 }
@@ -94,6 +127,7 @@ fn parse(text: &str) -> ThemeSettings {
             "accent_override" => accent = value,
             "dark_mode" => t.dark = value != "false",
             "accent_color" => t.accent_index = accent_name_to_index(value),
+            "icon_style" => t.icons = IconStyle::named(value).unwrap_or_default(),
             _ => {}
         }
     }
@@ -115,8 +149,16 @@ mod tests {
                 dark: false,
                 accent_index: 2,
                 look: looks::Look::resolve("silver", false, "", ""),
+                icons: IconStyle::Colour,
             }
         );
+    }
+
+    #[test]
+    fn the_icons_are_read_and_an_unknown_kind_is_colour() {
+        assert_eq!(parse("icon_style: one-tone").icons, IconStyle::OneTone);
+        assert_eq!(parse("icon_style: 'accent'").icons, IconStyle::Accent);
+        assert_eq!(parse("icon_style: glass").icons, IconStyle::Colour);
     }
 
     #[test]

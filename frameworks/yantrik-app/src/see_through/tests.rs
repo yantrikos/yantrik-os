@@ -96,8 +96,30 @@ fn the_default_applies_to_an_app_not_set_by_hand_and_the_app_wins() {
     assert_eq!(resolve(None, Some(40), LOWEST), 40);
 }
 
+#[test]
+fn every_window_starts_at_95_where_a_graphics_card_draws_and_solid_where_none_does() {
+    assert_eq!(default_on(Some(false), None), Some(FIRST));
+    assert_eq!(default_on(Some(false), Some(88)), Some(88));
+    assert_eq!(default_on(Some(false), Some(30)), Some(DEFAULT_LOWEST), "Settings offers 80 to 100");
+    assert_eq!(default_on(Some(true), Some(88)), None, "never software OpenGL for a default");
+    assert_eq!(default_on(None, None), None);
+}
+
+#[test]
+fn a_window_is_never_less_solid_than_its_colours_need() {
+    let mut s = state(None, Some(80), None);
+    s.floor = 84;
+    assert_eq!(s.view().alpha, 0.84);
+    s.default = Some(95);
+    assert_eq!(s.view().alpha, 0.95);
+    // The Terminal backs its own text.
+    s.min = LOWEST;
+    s.default = Some(40);
+    assert_eq!(s.view().alpha, 0.40);
+}
+
 fn state(kept: Option<i64>, default: Option<i64>, file: Option<PathBuf>) -> State {
-    State { name: "Notes".into(), min: UNBACKED_LOWEST, kept, default, alpha_now: true, processor: false, for_mind: false, preview: None, file }
+    State { name: "Notes".into(), min: UNBACKED_LOWEST, kept, default, floor: 0, alpha_now: true, processor: false, for_mind: false, preview: None, file }
 }
 
 #[test]

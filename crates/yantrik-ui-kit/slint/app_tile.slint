@@ -27,10 +27,15 @@
 //     what it is and a guessed hue would imply a category; and not a generic window glyph,
 //     because a row of identical windows tells nobody which is which.
 //
+// The person may choose quieter icons (Settings, Appearance, "Icons"): then our apps are their
+// line glyph on one flat plate, in the look's own control colour or in the accent. Another maker's
+// icon keeps its colours and takes the same plate.
+//
 // The plate follows the theme, unlike the art: a pale card in the light theme, and a dim
 // graphite with a lighter rim in the dark one, where a pale tile flashed in the dock (#642).
 import { AppIcons } from "app_icons.slint";
-import { ThemeMode } from "theme.slint";
+import { Icon } from "icon.slint";
+import { Theme, ThemeMode } from "theme.slint";
 
 /// The letter on an unknown app's tile. Slint cannot take a string apart, so each window that
 /// draws tiles answers this from Rust (`yantrik_ui_kit::app_tile::initial`); unanswered, the
@@ -42,8 +47,8 @@ export global AppInitial {
 export component AppTile inherits Rectangle {
     /// The shell's app id (the icon id: `files`, `email`, `sysmonitor` …).
     in property <string> app-id;
-    /// The monochrome glyph (`Icons.app-or-window(id)` and friends). The tile no longer draws
-    /// it — the art comes from `app-id` — and keeps it so no caller has to change.
+    /// The monochrome glyph (`Icons.app-or-window(id)` and friends), drawn when the icons are in
+    /// one tone or in the accent. Without one the tile keeps its art.
     in property <string> glyph;
     /// A real icon image resolved from the icon theme, for an app there is no art for.
     in property <bool> has-icon: false;
@@ -57,7 +62,12 @@ export component AppTile inherits Rectangle {
     // call to has() and then reads it again for the comparison, which does not compile.
     property <bool> known: AppIcons.has(root.app-id);
     property <bool> blender: root.app-id == "blender";
-    property <bool> art: root.known && !(root.has-icon && root.blender);
+    property <bool> ours: root.known && !(root.has-icon && root.blender);
+    property <bool> toned: ThemeMode.icon-style != 0 && (!root.ours || root.glyph != "");
+    property <bool> accented: ThemeMode.icon-style == 2;
+    property <color> plate-fill: root.accented ? Theme.accent : Theme.look-control;
+    property <color> plate-ink: root.accented ? Theme.text-on-accent : Theme.text-primary;
+    property <bool> art: root.ours && !root.toned;
     property <int> px: ceil(root.size / 1phx);
     // Whole pixels, so the theme's icon and the initial are not smeared across a pixel edge.
     property <length> icon-size: round(root.size * 0.66 / 1px) * 1px;
@@ -66,12 +76,25 @@ export component AppTile inherits Rectangle {
     height: root.size;
     opacity: root.dimmed ? 0.7 : 1.0;
 
-    Image {
+    if !root.toned : Image {
         source: root.art ? AppIcons.art(root.app-id, root.px) : AppIcons.plate(root.px, ThemeMode.dark);
         width: root.size;
         height: root.size;
     }
-    if !root.art && root.has-icon : Image {
+    if root.toned : Image {
+        source: AppIcons.mask(root.px);
+        colorize: root.plate-fill;
+        width: root.size;
+        height: root.size;
+    }
+    if root.toned && root.ours : Icon {
+        commands: root.glyph;
+        size: round(root.size * 0.56 / 1px) * 1px;
+        tint: root.plate-ink;
+        x: round((parent.width - self.width) / 2 / 1px) * 1px;
+        y: round((parent.height - self.height) / 2 / 1px) * 1px;
+    }
+    if !root.ours && root.has-icon : Image {
         source: root.icon;
         width: root.icon-size;
         height: root.icon-size;
@@ -79,9 +102,9 @@ export component AppTile inherits Rectangle {
         y: round((parent.height - self.height) / 2 / 1px) * 1px;
         image-fit: contain;
     }
-    if !root.art && !root.has-icon : Text {
+    if !root.ours && !root.has-icon : Text {
         text: AppInitial.of(root.app-id);
-        color: AppIcons.plate-ink(ThemeMode.dark);
+        color: root.toned ? root.plate-ink : AppIcons.plate-ink(ThemeMode.dark);
         font-size: round(root.size * 0.46 / 1px) * 1px;
         font-weight: 600;
         width: root.size;

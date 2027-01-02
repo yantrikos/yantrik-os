@@ -150,6 +150,8 @@ pub struct Model {
     pub font_size: i32,
     /// How much of the panes' ground stays, 60 to 100 (`see_through.rs`).
     pub see_through: i64,
+    /// The level nobody chose for this window: the one for all windows. Not written down as its own.
+    pub see_through_default: Option<i64>,
     /// "Suggestions" in the More menu: the grey suggestion is drawn and its keys work.
     pub suggestions: bool,
     /// How many times the foot has named the key, and stops at `ghost::HINTS`.
@@ -233,6 +235,7 @@ impl Model {
             cols: 100,
             font_size: FONT_DEFAULT,
             see_through: crate::see_through::FULL,
+            see_through_default: None,
             suggestions: true,
             hinted: 0,
             ghosted: Vec::new(),

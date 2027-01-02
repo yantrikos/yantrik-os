@@ -303,3 +303,24 @@ fn a_pane_header_is_backed_as_the_text_runs_are_and_solid_when_the_window_is() {
     f.quiet();
     assert!(alphas(&f).iter().all(|a| a.1 == 1.0), "and solid again");
 }
+
+/// Settings, Appearance moves the level of all windows: this one follows, and does not write the
+/// level down as a choice of its own. One set here by hand no longer follows.
+#[test]
+fn the_level_of_all_windows_is_followed_and_not_kept_as_this_windows_own() {
+    use yantrik_app::watch::Seen;
+    let f = open();
+    f.app.seen(Seen::SeeThrough(Some(90)));
+    assert_eq!(percent(&f), 90);
+    f.act("set_font_size", json!({ "size": 15 })).ok();
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings().see_through, FULL);
+    assert_eq!(yantrik_app::see_through::read_file(&yantrik_app::see_through::app_file(f.paths.config_file())), None);
+    f.app.seen(Seen::SeeThrough(Some(85)));
+    assert_eq!(percent(&f), 85);
+    f.act("set_opacity", json!({ "percent": 70 })).unwrap();
+    f.app.seen(Seen::SeeThrough(Some(95)));
+    assert_eq!(percent(&f), 70);
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings().see_through, 70);
+}

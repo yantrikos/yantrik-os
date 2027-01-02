@@ -119,10 +119,12 @@ impl Saved {
                 focus: mine.iter().position(|t| t.id == g.focus).unwrap_or(0),
             });
         }
+        // A level that came from Settings is not this window's own choice.
+        let see_through = if m.see_through_default == Some(m.see_through) { crate::see_through::FULL } else { m.see_through };
         if split {
-            Saved { tabs, active, see_through: m.see_through, suggestions: m.suggestions, hinted: m.hinted }
+            Saved { tabs, active, see_through, suggestions: m.suggestions, hinted: m.hinted }
         } else {
-            Saved { see_through: m.see_through, suggestions: m.suggestions, hinted: m.hinted, ..Saved::default() }
+            Saved { see_through, suggestions: m.suggestions, hinted: m.hinted, ..Saved::default() }
         }
     }
 }

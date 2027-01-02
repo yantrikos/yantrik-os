@@ -9,7 +9,14 @@
 //!    in its own settings (the Terminal, `App::see_through_in_settings`) there;
 //! 2. else the default for all apps, `<yantrik config dir>/see-through-default.json`
 //!    (`{"percent": 85}`), which Settings > Appearance writes;
-//! 3. else 100.
+//! 3. else [`FIRST`].
+//!
+//! (2) and (3) are for a session whose graphics card draws. Where the processor draws, a window
+//! that shows the wallpaper through needs software OpenGL, several times dearer than the software
+//! renderer, so there a window is solid unless the person set that one by hand.
+//!
+//! Whatever is set, a window is never less solid than its colours need to be read
+//! (`Look::least_solid`).
 //!
 //! "Reset all windows" is the absence of (1): the shell deletes the per-app files.
 //!
@@ -25,6 +32,10 @@ use std::path::{Path, PathBuf};
 
 /// Opaque: the window as it always was.
 pub const FULL: i64 = 100;
+
+/// Where every window starts, and the least Settings offers for all of them.
+pub const FIRST: i64 = 95;
+pub const DEFAULT_LOWEST: i64 = UNBACKED_LOWEST;
 
 /// The lowest setting an app that backs its text can offer. With [`TEXT_ALPHA`] under every run of
 /// text, the window's ground itself may be this thin (30%) and the text still reads.
@@ -93,14 +104,36 @@ pub fn processor_draws(libgl_always_software: &str, backend: &str) -> bool {
 
 thread_local! {
     /// Whether the session drew on the processor, noted by the runner before the renderer is chosen.
-    static SESSION_PROCESSOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// None where no runner noted it (a test): there nothing is assumed of the session.
+    static SESSION_PROCESSOR: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether windows can show the wallpaper through on this session without the processor paying for
+/// it. What Settings asks before it offers the slider; the shell's own environment answers.
+pub fn shows_through() -> bool {
+    let libgl = std::env::var("LIBGL_ALWAYS_SOFTWARE").unwrap_or_default();
+    let backend = std::env::var("SLINT_BACKEND").unwrap_or_default();
+    !processor_draws(&libgl, &backend)
 }
 
 /// The runner notes it once, before `boot::choose_alpha_backend` replaces the renderer.
 pub fn note_session() {
     let libgl = std::env::var("LIBGL_ALWAYS_SOFTWARE").unwrap_or_default();
     let backend = std::env::var("SLINT_BACKEND").unwrap_or_default();
-    SESSION_PROCESSOR.with(|c| c.set(processor_draws(&libgl, &backend)));
+    SESSION_PROCESSOR.with(|c| c.set(Some(processor_draws(&libgl, &backend))));
+}
+
+/// What holds for a window nobody set by hand, given the percent Settings kept for all of them.
+pub fn default_for(kept: Option<i64>) -> Option<i64> {
+    default_on(SESSION_PROCESSOR.with(std::cell::Cell::get), kept)
+}
+
+fn default_on(processor: Option<bool>, kept: Option<i64>) -> Option<i64> {
+    match processor {
+        None => kept,
+        Some(true) => None,
+        Some(false) => Some(kept.unwrap_or(FIRST).max(DEFAULT_LOWEST)),
+    }
 }
 
 /// The one line under the slider when the processor draws (#1604: none when a GPU does).
@@ -270,6 +303,8 @@ pub struct State {
     pub kept: Option<i64>,
     /// The default for all apps.
     pub default: Option<i64>,
+    /// The least solid the look's colours allow (`Look::least_solid`); the runner keeps it.
+    pub floor: i64,
     /// This process's renderer gives the compositor alpha.
     pub alpha_now: bool,
     /// The session draws on the processor.
@@ -292,9 +327,10 @@ impl State {
             name: A::SEE_THROUGH_NAME.to_string(),
             min: A::SEE_THROUGH_MIN,
             kept: files.app.or_else(|| A::see_through_in_settings(settings)),
-            default: files.default,
+            default: default_for(files.default),
+            floor: 0,
             alpha_now: backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default()),
-            processor: SESSION_PROCESSOR.with(std::cell::Cell::get),
+            processor: SESSION_PROCESSOR.with(std::cell::Cell::get).unwrap_or(false),
             for_mind: for_mind || !A::SEE_THROUGH_WINDOW,
             preview: None,
             file: Some(app_file(paths.config_file())),
@@ -335,7 +371,8 @@ impl State {
             note.push_str(COST);
         }
         View {
-            alpha: ground_alpha(p, self.min),
+            // An app that backs its text may go as low as it likes.
+            alpha: ground_alpha(if self.min < UNBACKED_LOWEST { p } else { p.max(self.floor) }, self.min),
             step: step_of(p, self.min),
             max_step: (FULL - self.min) as i32,
             readout: readout(p, self.min),

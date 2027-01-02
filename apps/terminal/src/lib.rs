@@ -114,6 +114,11 @@ impl App for Terminal {
         Some(model.see_through)
     }
 
+    fn see_through_default(model: &mut Model, percent: i64) {
+        model.see_through = percent;
+        model.see_through_default = Some(percent);
+    }
+
     fn see_through_command(percent: i64) -> Option<Command> {
         Some(Command::SetSeeThrough(Some(percent)))
     }
@@ -132,7 +137,9 @@ impl App for Terminal {
         if !boot.for_mind && m.window.owner().is_none() {
             m.restore(boot.settings.clone().sane());
             // The framework's answer: this app's own, else the default for all apps.
-            m.see_through = yantrik_app::see_through::State::for_boot::<Self>(boot).percent();
+            let state = yantrik_app::see_through::State::for_boot::<Self>(boot);
+            m.see_through = state.percent();
+            m.see_through_default = state.kept.is_none().then_some(m.see_through);
             // What was run before, and the tools known, from this machine's own files; a Mind's
             // copy keeps and reads none of it.
             let data = boot.paths.data_dir();

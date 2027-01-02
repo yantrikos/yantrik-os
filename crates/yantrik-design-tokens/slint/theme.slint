@@ -32,6 +32,8 @@ export global ThemeMode {
     in-out property <color> look-accent;
     in-out property <color> look-on-accent;
     in-out property <color> look-accent-ink;
+    // App icons: 0 in their own colours, 1 in one tone, 2 in the accent.
+    in-out property <int> icon-style: 0;
 }
 
 // Accent color presets — index selects which accent palette is active.
@@ -951,7 +953,7 @@ export global Theme {
     out property <color> focus-ring: ThemeMode.has-look ? root.look-text : ThemeMode.dark ? #edf2f8 : #172437;
     // The groove behind a slider fill. Stronger than border-strong so an empty track still reads
     // on a popover (bg-elevated) in both themes.
-    out property <color> track-bg: ThemeMode.dark ? #2a3a50 : #14253b26;
+    out property <color> track-bg: ThemeMode.has-look ? ThemeMode.look-control : ThemeMode.dark ? #2a3a50 : #14253b26;
     // The slider thumb: the one near-white surface in the kit, so it reads as a thing you hold.
     out property <color> knob: ThemeMode.dark ? #edf2f8 : #ffffff;
     out property <color> knob-border: ThemeMode.dark ? #00000040 : #00000030;

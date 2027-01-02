@@ -118,7 +118,8 @@ pub fn rgb(value: &str) -> Option<Rgb> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
-fn contrast(a: Rgb, b: Rgb) -> f64 {
+/// WCAG contrast of two colours, 1 to 21.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
     let luminance = |[r, g, b]: Rgb| {
         let channel = |v| {
             let x = f64::from(v) / 255.0;
@@ -203,18 +204,7 @@ impl Look {
                 l.second_text = l.text
             }
         }
-        // The existing Settings swatches are mode-dependent until Appearance
-        // replaces them. An explicit hex choice stays the same across modes.
-        let custom = match (accent, dark) {
-            ("cyan", true) => rgb("#74aaf5"),
-            ("cyan", false) => rgb("#2b64a8"),
-            ("purple", true) => rgb("#b98aef"),
-            ("purple", false) => rgb("#7338b4"),
-            ("pink", true) => rgb("#f27aa0"),
-            ("pink", false) => rgb("#bd3563"),
-            _ => rgb(accent),
-        };
-        if let Some(a) = custom {
+        if let Some(a) = rgb(accent) {
             l.accent = a;
             l.on_accent = ink(a);
         }
@@ -226,7 +216,25 @@ impl Look {
         l
     }
 
-    fn readable(&self, colour: Rgb) -> bool {
+    /// Whether the window is a dark one: its text is the light ink.
+    pub fn is_dark(&self) -> bool {
+        contrast(self.text, [0; 3]) > contrast(self.text, [255; 3])
+    }
+
+    /// The least a window's ground may be solid, in percent: what its text, second text and
+    /// accent lettering need to stay at 4.5:1 over the worst wallpaper there can be.
+    pub fn least_solid(&self) -> i64 {
+        let behind = if self.is_dark() { 255.0 } else { 0.0 };
+        (1..100)
+            .find(|percent| {
+                let a = f64::from(*percent) / 100.0;
+                let ground = self.window.map(|c| (f64::from(c) * a + behind * (1.0 - a)).round() as u8);
+                [self.text, self.second_text, self.accent_ink].iter().all(|ink| contrast(*ink, ground) >= 4.5)
+            })
+            .map_or(100, i64::from)
+    }
+
+    pub fn readable(&self, colour: Rgb) -> bool {
         [self.window, self.side, self.group, self.control]
             .iter()
             .all(|bg| contrast(colour, *bg) >= 4.5)
@@ -274,24 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_swatches_follow_mode_and_custom_colours_stay_put() {
-        for dark in [true, false] {
-            let violet = Look::resolve("midnight", dark, "", "purple");
-            assert_eq!(
-                violet.accent,
-                if dark {
-                    [185, 138, 239]
-                } else {
-                    [115, 56, 180]
-                }
-            );
-            assert!(contrast(violet.on_accent, violet.accent) >= 4.5);
-            let own = Look::resolve("midnight", dark, "", "#aa7711");
-            assert_eq!(own.accent, [170, 119, 17]);
-        }
-    }
-
-    #[test]
     fn every_look_meets_the_floor_on_every_surface() {
         for t in all() {
             let l = Look::resolve(&t.id, t.dark, "", "");
@@ -303,6 +293,19 @@ mod tests {
             assert!(contrast(l.accent, l.on_accent) >= 4.5);
             assert_eq!(Look::resolve(&t.id, t.dark, "#ÿÿÿ", "no"), l);
         }
+    }
+
+    /// 95 is where every window starts, so every look must allow it.
+    #[test]
+    fn a_look_says_how_solid_it_must_stay() {
+        for t in all() {
+            let l = Look::resolve(&t.id, t.dark, "", "");
+            assert_eq!(l.is_dark(), t.dark, "{}", t.id);
+            let least = l.least_solid();
+            assert!((20..=95).contains(&least), "{}: {least}", t.id);
+        }
+        // Mid-grey has nothing to spare.
+        assert!(Look::resolve("dusk", true, "#767676", "").least_solid() >= 99);
     }
 
     #[test]
