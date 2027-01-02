@@ -42,10 +42,10 @@ export component YSegmented inherits Rectangle {
         width: root.pill-w;
         height: parent.height - 4px;
         visible: root.pill-w > 0px;
-        border-radius: Theme.r-sm;
-        background: Theme.control-fill-hover;
+        border-radius: Theme.r-md;
+        background: Theme.look-accent;
         border-width: 1px;
-        border-color: Theme.control-edge-strong;
+        border-color: Theme.look-accent;
         // It is in place when the control first appears and travels only when the selection changes
         // after that: `travel` is raised by a change of selection and dropped by a change of layout.
         animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
@@ -61,10 +61,10 @@ export component YSegmented inherits Rectangle {
             // As wide as its bold label whatever its state, so choosing never changes the layout.
             width: max(30px, seg-bold.preferred-width + 2 * Theme.sp-2);
             horizontal-stretch: 0;
-            border-radius: Theme.r-sm;
+            border-radius: Theme.r-md;
             background: !seg.in-force && seg-ta.has-hover ? Theme.hover-fill : transparent;
             border-width: seg-keys.has-focus ? 2px : 0px;
-            border-color: Theme.focus-ring;
+            border-color: seg.in-force ? Theme.look-on-accent : Theme.focus-ring;
             animate background { duration: Motion.press; }
             function follow() { if (seg.in-force) { root.pill-x = seg.x; root.pill-w = seg.width; } }
             init => { seg.follow(); }
@@ -104,7 +104,7 @@ export component YSegmented inherits Rectangle {
                 padding-right: Theme.sp-2;
                 Text {
                     text: item;
-                    color: seg.in-force ? Theme.text-primary : Theme.text-secondary;
+                    color: seg.in-force ? Theme.look-on-accent : Theme.text-secondary;
                     font-size: Theme.fs-caption;
                     font-weight: seg.in-force ? 600 : 400;
                     horizontal-alignment: center;

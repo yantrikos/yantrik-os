@@ -25,12 +25,15 @@ export component YInput inherits Rectangle {
     callback cleared();
     forward-focus: input;
 
+    /// The width left for the text, and where the text starts in it (below zero once it has moved).
+    out property <length> text-room: room.width;
+    out property <length> text-start: input.x;
     property <bool> hovered: ta.has-hover;
     property <bool> focused: input.has-focus;
     property <string> lead: root.leading-icon-path != "" ? root.leading-icon-path
                           : root.mode == 1 ? Icons.search : "";
 
-    height: Theme.h-regular + (root.error-text != "" || root.help-text != "" ? 18px : 0px);
+    height: Theme.h-regular + (root.error-text != "" || root.help-text != "" ? max(18px, Theme.fs-micro * 1.4 + 1px) : 0px);
     min-width: 180px;
 
     VerticalLayout {
@@ -40,10 +43,10 @@ export component YInput inherits Rectangle {
             height: Theme.h-regular;
             border-radius: Theme.r-md;
             background: root.disabled ? Theme.bg-surface : Theme.bg-input;
-            border-width: 1px;
+            border-width: root.focused ? Theme.focus-ring-width : 1px;
             border-color: root.has-error ? Theme.color-danger
                         : root.has-success ? Theme.color-success
-                        : root.focused ? Theme.accent-dim
+                        : root.focused ? Theme.focus-ring
                         : root.hovered ? Theme.border-strong
                         : Theme.control-edge;
             opacity: root.disabled ? 0.5 : 1.0;
@@ -65,7 +68,7 @@ export component YInput inherits Rectangle {
                     commands: root.lead;
                     size: 14px;
                     thickness: 1.7px;
-                    tint: root.focused ? Theme.accent : Theme.text-dim;
+                    tint: root.focused ? Theme.accent-ink : Theme.text-dim;
                     y: (parent.height - self.height) / 2;
                 }
                 if root.lead == "" && root.leading-icon != "" : Text {
@@ -76,19 +79,35 @@ export component YInput inherits Rectangle {
                     width: 18px;
                 }
 
-                input := TextInput {
-                    single-line: true;
-                    vertical-alignment: center;
+                // The text may be longer than its room. It moves under the cursor, and it never
+                // pushes what stands after it out of the field.
+                room := Rectangle {
                     horizontal-stretch: 1;
-                    font-size: Theme.fs-body;
-                    color: root.disabled ? Theme.text-dim : Theme.text-primary;
-                    input-type: root.mode == 2 && !root.password-visible ? password : text;
-                    text <=> root.value;
-                    enabled: !root.disabled;
-                    edited => {
-                        root.edited(self.text);
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    clip: true;
+                    input := TextInput {
+                        property <length> moved: 0px;
+                        x: min(0px, max(room.width - self.width, self.moved));
+                        y: 0px;
+                        width: max(room.width, self.preferred-width + 2px);
+                        height: 100%;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: Theme.fs-body;
+                        color: root.disabled ? Theme.text-dim : Theme.text-primary;
+                        input-type: root.mode == 2 && !root.password-visible ? password : text;
+                        text <=> root.value;
+                        enabled: !root.disabled;
+                        edited => {
+                            root.edited(self.text);
+                        }
+                        accepted => { root.accepted(self.text); }
+                        cursor-position-changed(at) => {
+                            if (at.x + self.moved < 0px) { self.moved = -at.x; }
+                            else if (at.x + self.moved > room.width - 2px) { self.moved = room.width - 2px - at.x; }
+                        }
                     }
-                    accepted => { root.accepted(self.text); }
                 }
 
                 // Success is never the green border alone: a check says it too.

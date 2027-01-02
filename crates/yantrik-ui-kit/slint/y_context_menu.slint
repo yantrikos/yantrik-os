@@ -64,7 +64,7 @@ export component YContextMenu inherits Rectangle {
         // display with five items at the top of it.
         height: root.panel-height;
         border-radius: Theme.r-lg;
-        background: Theme.bg-elevated;
+        background: Theme.bg-card;
         border-width: 1px;
         border-color: Theme.border-card;
         clip: true;
@@ -84,7 +84,7 @@ export component YContextMenu inherits Rectangle {
 
                     height: Theme.h-regular;
                     border-radius: Theme.r-md;
-                    background: hovered && !action.disabled ? Theme.hover-fill : transparent;
+                    background: hovered && !action.disabled ? Theme.look-control : transparent;
                     opacity: action.disabled ? 0.4 : 1.0;
 
                     action-ta := TouchArea {

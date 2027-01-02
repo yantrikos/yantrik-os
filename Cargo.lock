@@ -11202,6 +11202,7 @@ dependencies = [
  "softbuffer",
  "thiserror 2.0.18",
  "tokio",
+ "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
  "yantrik-file-follow",
@@ -11623,6 +11624,14 @@ version = "0.1.0"
 dependencies = [
  "notify",
  "tracing",
+]
+
+[[package]]
+name = "yantrik-file-picker"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "zbus 6.12.0",
 ]
 
 [[package]]
@@ -12059,6 +12068,7 @@ dependencies = [
 name = "yantrik-presentation"
 version = "0.1.0"
 dependencies = [
+ "image",
  "libc",
  "png",
  "serde",
@@ -12068,6 +12078,7 @@ dependencies = [
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
+ "yantrik-file-picker",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-testing",
@@ -12230,7 +12241,6 @@ dependencies = [
 name = "yantrik-spreadsheet"
 version = "0.1.0"
 dependencies = [
- "futures-util",
  "libc",
  "png",
  "serde",
@@ -12240,11 +12250,11 @@ dependencies = [
  "yantrik-app",
  "yantrik-app-build",
  "yantrik-design-tokens",
+ "yantrik-file-picker",
  "yantrik-ipc-contracts",
  "yantrik-ipc-transport",
  "yantrik-testing",
  "yantrik-ui-kit",
- "zbus 6.12.0",
 ]
 
 [[package]]

@@ -35,31 +35,40 @@ export component YListItem inherits Rectangle {
 
     property <bool> hovered: ta.has-hover && !root.disabled;
 
-    height: root.two-line ? 56px : 36px;
-    background: root.selected ? Theme.bg-selected
+    height: root.two-line ? max(56px, (Theme.fs-body + Theme.fs-caption) * 1.4 + 16px) : max(36px, Theme.fs-body * 1.4 + 12px);
+    background: root.selected ? Theme.look-accent
               : root.hovered ? Theme.hover-fill
               : transparent;
-    border-radius: Theme.r-sm;
+    border-radius: Theme.r-md;
     opacity: (root.disabled ? 0.5 : 1.0) * ((Reveal.by-row && Reveal.on && !root.inked) ? Reveal.rest : 1.0);
     clip: true;
 
     animate background { duration: Motion.press; }
 
-    // Selection bar
-    Rectangle {
-        x: 0;
-        width: 2px;
-        // Grows from its centre in `pop` (#1618).
-        height: root.selected ? parent.height - 12px : 0px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 1px;
-        background: Theme.focus-ring;
-        animate height { duration: Motion.pop; easing: Motion.arrive; }
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-enabled: !root.disabled;
+    accessible-action-default => { if (!root.disabled) { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: !root.disabled;
+        key-pressed(e) => {
+            if ((e.text == " " || e.text == "\n") && !e.repeat) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    if keys.has-focus : Rectangle {
+        border-radius: Theme.r-md;
+        border-width: Theme.focus-ring-width;
+        border-color: root.selected ? Theme.look-on-accent : Theme.focus-ring;
     }
 
     ta := TouchArea {
         mouse-cursor: root.disabled ? default : pointer;
-        clicked => { root.clicked(); }
+        clicked => { if (!root.disabled) { root.clicked(); } }
     }
 
     HorizontalLayout {
@@ -72,14 +81,14 @@ export component YListItem inherits Rectangle {
             height: 20px;
             y: (parent.height - 20px) / 2;
             mouse-cursor: pointer;
-            clicked => { root.check-toggled(!root.checked); }
+            clicked => { if (!root.disabled) { root.check-toggled(!root.checked); } }
 
             Rectangle {
                 width: 16px; height: 16px;
                 x: 2px; y: 2px;
                 border-radius: Theme.r-xs;
                 border-width: 1px;
-                border-color: root.checked ? Theme.accent : Theme.text-dim;
+                border-color: root.selected ? Theme.look-on-accent : root.checked ? Theme.accent : Theme.text-dim;
                 background: root.checked ? Theme.accent : transparent;
                 if root.checked : Icon {
                     commands: "M4 10.5L8 14.5L16 6";
@@ -96,7 +105,7 @@ export component YListItem inherits Rectangle {
             width: self.box;
             height: self.box;
             y: (parent.height - self.box) / 2;
-            border-radius: Theme.r-sm;
+            border-radius: Theme.r-md;
             background: root.icon-bg;
 
             if root.icon-path != "" : Icon {
@@ -121,7 +130,7 @@ export component YListItem inherits Rectangle {
             height: 6px;
             y: (parent.height - 6px) / 2;
             border-radius: 3px;
-            background: Theme.accent;
+            background: root.selected ? Theme.look-on-accent : Theme.accent;
         }
 
         VerticalLayout {
@@ -131,7 +140,7 @@ export component YListItem inherits Rectangle {
 
             Text {
                 text: root.title;
-                color: root.selected ? Theme.text-primary : root.unread ? Theme.text-primary : Theme.text-primary;
+                color: root.selected ? Theme.look-on-accent : Theme.text-primary;
                 font-size: Theme.fs-body;
                 font-weight: root.unread || root.selected ? 500 : Theme.fw-body;
                 overflow: elide;
@@ -139,7 +148,7 @@ export component YListItem inherits Rectangle {
 
             if root.two-line && root.subtitle != "" : Text {
                 text: root.subtitle;
-                color: Theme.text-secondary;
+                color: root.selected ? Theme.look-on-accent : Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 overflow: elide;
             }
@@ -148,20 +157,20 @@ export component YListItem inherits Rectangle {
         if root.metadata != "" : Text {
             text: root.metadata;
             // On the selected fill the dim ink is under 4.5:1 in light mode; the secondary is not.
-            color: root.selected ? Theme.text-secondary : Theme.text-dim;
+            color: root.selected ? Theme.look-on-accent : Theme.text-dim;
             font-size: Theme.fs-micro;
             vertical-alignment: center;
         }
 
         if root.badge != "" : Rectangle {
             width: badge-text.preferred-width + 12px;
-            height: 18px;
-            y: (parent.height - 18px) / 2;
+            height: max(18px, Theme.fs-micro * 1.4 + 1px);
+            y: (parent.height - self.height) / 2;
             border-radius: Theme.r-xs;
             background: root.badge-color.transparentize(85%);
             badge-text := Text {
                 text: root.badge;
-                color: root.badge-color;
+                color: root.selected ? Theme.look-on-accent : root.badge-color;
                 font-size: Theme.fs-micro;
                 font-weight: 600;
                 horizontal-alignment: center;

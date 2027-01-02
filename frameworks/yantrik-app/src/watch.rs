@@ -6,7 +6,7 @@
 //! what it means.
 //!
 //! Watched: the app's own settings file (an outside edit), the shell's `settings.yaml` (the
-//! theme, applied live), and the files of the app's open documents (`fx.watch`). Polling, not inotify: no new dependency, and it works on the
+//! theme, applied live), the see-through setting for all windows beside it, and the files of the app's open documents (`fx.watch`). Polling, not inotify: no new dependency, and it works on the
 //! network and 9p mounts a development machine runs from.
 
 use std::path::PathBuf;
@@ -48,6 +48,8 @@ pub enum Seen {
     SettingsFile,
     /// The shell's theme is not what it was.
     Theme(ThemeSettings),
+    /// The see-through setting for all windows is not what it was: what Settings keeps now.
+    SeeThrough(Option<i64>),
     /// Whether the Mind can answer is not what it was (the first tick says what it is).
     Reach(yantrik_mind::Reach),
     /// Whether the person is in Private mode is not what it was.
@@ -87,6 +89,8 @@ impl Watch {
                 let shell_settings = theme::settings_path();
                 let mut shell_seen = Fingerprint::of(&shell_settings);
                 let mut theme_seen = theme_now;
+                let see_through = crate::see_through::default_file();
+                let mut see_through_seen = Fingerprint::of(&see_through);
                 let mut reach_seen: Option<yantrik_mind::Reach> = None;
                 let mut private_seen = yantrik_ipc_transport::privacy::is_private();
                 let mut quiet = 0u32;
@@ -125,6 +129,12 @@ impl Watch {
                             saw = true;
                             notice.seen(Seen::Theme(theme_now));
                         }
+                    }
+                    let see_through_now = Fingerprint::of(&see_through);
+                    if see_through_now != see_through_seen {
+                        see_through_seen = see_through_now;
+                        saw = true;
+                        notice.seen(Seen::SeeThrough(crate::see_through::read_file(&see_through)));
                     }
                     for (key, seen, arming) in files.poll() {
                         saw = true;

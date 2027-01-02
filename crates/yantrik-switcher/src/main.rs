@@ -335,6 +335,14 @@ struct App {
     picture_size: (u32, u32),
     /// The baked rail strips, one per frame size, and what the dots were last set for.
     rails: Rails,
+    /// The look's line that is on (see `wear_look`).
+    worn: String,
+}
+
+/// Where the shell keeps the look's line (`lock_wallpaper::keep_look`).
+fn look_file() -> Option<std::path::PathBuf> {
+    let set = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|h| h.join(".cache"))).map(|c| c.join("yantrik/look"))
 }
 
 fn main() {
@@ -390,6 +398,7 @@ fn main() {
         viewport: None,
         picture_size: PICTURE,
         rails: Rails::default(),
+        worn: String::new(),
     };
     WaylandSource::new(conn, queue).insert(event_loop.handle()).expect("the Wayland source");
     loop {
@@ -452,6 +461,7 @@ impl App {
             zr::Event::SessionStart { session } => {
                 debug(format_args!("session {session} started"));
                 self.hide();
+                self.wear_look();
                 self.session = Some(Session::new(session, local_minute()));
             }
             zr::Event::Window { session, id, app_id, title, workspace, flags, idle_ms } => {
@@ -660,6 +670,20 @@ impl App {
 
     /// While the stack is up: the front card's picture again every LIVE_EVERY, unless cards are
     /// moving. Stops by itself when the session ends.
+    /// The person's colours as they are now: the shell writes them when one is changed. Nothing is
+    /// touched while they are what is on, so the next frame costs what it did.
+    fn wear_look(&mut self) {
+        let Some(line) = look_file().and_then(|f| std::fs::read_to_string(f).ok()) else { return };
+        if line == self.worn {
+            return;
+        }
+        if let Some(look) = yantrik_ui_kit::look_line::LookLine::read(&line) {
+            yantrik_ui_kit::wear_look!(self.view.global::<ThemeMode>(), &look);
+            self.rails = Rails::default();
+        }
+        self.worn = line;
+    }
+
     fn start_live(&mut self) {
         let Some(s) = self.session.as_mut() else { return };
         if s.live || self.renderer.version() < 2 {
@@ -906,7 +930,7 @@ fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, rai
         if !rails.strips.iter().any(|r| r.size == size) {
             rails.bakes += 1;
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, strip_h);
-            buf.make_mut_bytes().copy_from_slice(&model::bake_rail(w, strip_h, sx, sy));
+            buf.make_mut_bytes().copy_from_slice(&model::bake_rail(w, strip_h, sx, sy, rail_ink(view)));
             let ticks: Vec<Tick> = model::rail_marks()
                 .into_iter()
                 .filter_map(|(x, _, label)| label.map(|label| Tick { x: px(x * sx), y: px((model::rail_y(x) + 13.0) * sy), label: label.into() }))
@@ -955,6 +979,17 @@ fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, rai
     view.set_scale(scale);
     let front = model::place_at(0.0);
     (((front.w * scale).round() as u32).max(16), ((front.h * scale).round() as u32).max(16))
+}
+
+/// The rail's line and its ticks. The stock look has a blue of its own for them; a chosen one has
+/// its second text.
+fn rail_ink(view: &SwitcherView) -> [[f32; 3]; 2] {
+    let mode = view.global::<ThemeMode>();
+    if !mode.get_has_look() {
+        return model::RAIL_INK;
+    }
+    let c = mode.get_look_second_text();
+    [[c.red(), c.green(), c.blue()].map(|v| v as f32 / 255.0); 2]
 }
 
 /// The local minute of the day (0..1440, with the seconds as a fraction): the session's one

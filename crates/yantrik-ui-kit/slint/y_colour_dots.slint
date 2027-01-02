@@ -1,0 +1,108 @@
+// YColourDots — one colour out of a few, as a row of dots, and optionally one of the person's own.
+//
+//   YColourDots {
+//       label: "Accent"; dots: Appearance.accents;
+//       own: true; own-colour: #7be0b0; own-chosen: false; own-open: root.editing;
+//       chosen(i) => { … }  own-pressed() => { … }
+//   }
+//
+// The dot in force wears a ring in the text's ink, with a gap, so it is found on a dot of any
+// colour. Keyboard focus is a square outline around the dot: another shape, so the two are never
+// taken for each other. The last dot carries a pencil and says `own-pressed`; where the person's
+// own colour is in force it is filled with it. `chosen` is an input's answer: the owner decides.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+
+export struct YColourDotData {
+    colour: color,
+    // What a screen reader says: "Peach".
+    name: string,
+    chosen: bool,
+}
+
+component Dot inherits Rectangle {
+    in property <color> colour;
+    in property <bool> chosen;
+    in property <string> spoken;
+    callback pressed();
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.spoken;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.pressed(); }
+
+    width: 40px;
+    height: 40px;
+    border-radius: Theme.r-md;
+    border-width: keys.has-focus && !keys.pointer-focus ? Theme.focus-ring-width : 0px;
+    border-color: Theme.focus-ring;
+
+    Rectangle {
+        width: 36px;
+        height: 36px;
+        border-radius: self.width / 2;
+        border-width: root.chosen ? 2px : 0px;
+        border-color: Theme.text-primary;
+    }
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: self.width / 2;
+        background: root.colour;
+        border-width: 1px;
+        border-color: area.has-hover ? Theme.text-primary : Theme.look-line;
+    }
+    keys := FocusScope {
+        // A press does not earn a ring; only Tab does.
+        property <bool> pointer-focus: false;
+        changed has-focus => { if (!self.has-focus) { self.pointer-focus = false; } }
+        key-pressed(event) => {
+            if ((event.text == " " || event.text == "\n") && !event.repeat) { root.pressed(); return accept; }
+            reject
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keys.pointer-focus = true;
+            keys.focus();
+            root.pressed();
+        }
+    }
+}
+
+export component YColourDots inherits HorizontalLayout {
+    // Read before each dot: "Accent: Peach".
+    in property <string> label;
+    in property <[YColourDotData]> dots;
+    in property <bool> own: false;
+    in property <color> own-colour;
+    // The pencil's ink on the person's own colour.
+    in property <color> own-ink: Theme.text-primary;
+    in property <bool> own-chosen: false;
+    callback chosen(int);
+    callback own-pressed();
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    for dot[i] in root.dots : Dot {
+        colour: dot.colour;
+        chosen: dot.chosen;
+        spoken: root.label + ": " + dot.name;
+        pressed => { root.chosen(i); }
+    }
+    if root.own : Dot {
+        colour: root.own-chosen ? root.own-colour : Theme.look-control;
+        chosen: root.own-chosen;
+        spoken: root.label + ": one of your own";
+        pressed => { root.own-pressed(); }
+        Icon {
+            commands: Icons.pencil;
+            size: 12px;
+            tint: root.own-chosen ? root.own-ink : Theme.text-primary;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}

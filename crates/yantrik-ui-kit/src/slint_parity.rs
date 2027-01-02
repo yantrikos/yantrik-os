@@ -69,8 +69,119 @@ fn flag(i: &ComponentInstance, name: &str) -> bool {
 #[test]
 fn the_slint_arithmetic_matches_the_rust_twins() {
     slint::platform::set_platform(Box::new(Platform)).ok();
+    groups_and_ribbon();
+    large_text_fits_the_header();
     scaffold();
     header();
+}
+
+fn groups_and_ribbon() {
+    let beside = compile(
+        r#"import { YGroup, YGroupRow } from "y_group.slint";
+export component Probe inherits Window {
+    HorizontalLayout {
+        YGroup { YGroupRow { label: "Window"; interactive: false; value: "Silver"; } }
+        YGroup { YGroupRow { label: "Accent"; value: "Change"; } }
+    }
+}"#,
+    );
+    let said: Vec<String> = beside.diagnostics().map(|d| d.to_string()).collect();
+    assert!(!said.iter().any(|d| d.contains("binding loop")), "{}", said.join("\n"));
+    let t = instance(
+        r#"import { YGroup, YGroupRow } from "y_group.slint";
+import { RibbonToolButton, RibbonTabButton, RibbonDropdown } from "y_ribbon.slint";
+export component Probe inherits Window {
+    width: 500px; height: 600px;
+    in property <length> available: 460px;
+    g := YGroup {
+        width: root.available;
+        YGroupRow { label: "Appearance"; description: "Use the colours from this picture for the whole desktop."; value: "Change"; }
+        YGroupRow { divided: true; label: "Window"; interactive: false; value: "Silver"; }
+    }
+    HorizontalLayout {
+        y: g.height;
+        RibbonToolButton { label: "H1"; }
+        tab := RibbonTabButton { label: "Design"; is-active: true; }
+        RibbonDropdown { label: "Theme"; value: "Silver"; }
+    }
+    out property <length> group-height: g.height;
+    out property <bool> selected: tab.chosen;
+}"#,
+        "Probe",
+    );
+    assert!(flag(&t, "selected"));
+    let wide = num(&t, "group-height");
+    assert!(wide >= 80.0);
+    t.set_property("available", Value::Number(240.0)).unwrap();
+    assert!(num(&t, "group-height") > wide);
+}
+
+#[test]
+fn a_long_text_stays_inside_its_field() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { TextScale } from "theme.slint";
+import { YInput } from "y_input.slint";
+export { TextScale }
+export component Probe inherits Window {
+    width: 320px; height: 60px;
+    in property <string> text: "short";
+    forward-focus: field;
+    field := YInput { x: 0px; y: 0px; width: 240px; value: root.text; }
+    out property <length> text-room: field.text-room;
+    out property <length> text-start: field.text-start;
+}"#,
+        "Probe",
+    );
+    for scale in [1.0, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for text in ["short".to_string(), "blurry, watermark, signature, deformed hands. ".repeat(6)] {
+            t.set_property("text", Value::String(text.into())).unwrap();
+            // 240 less both edges, the gap and the clear button.
+            assert_eq!(num(&t, "text-room"), 240.0 - 10.0 - 8.0 - 8.0 - 20.0, "at {scale}");
+            assert!(num(&t, "text-start") <= 0.0);
+        }
+    }
+}
+
+fn large_text_fits_the_header() {
+    let t = instance(
+        r#"import { Theme, TextScale } from "theme.slint";
+import { AppHeader } from "app_header.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YListItem } from "y_list_item.slint";
+import { YStatusPill } from "y_status_pill.slint";
+export { TextScale }
+export component Probe inherits Window {
+    title := Text { visible: false; text: "Agj"; font-size: Theme.fs-headline; font-weight: 600; }
+    second := Text { visible: false; text: "Agj"; font-size: Theme.fs-micro; }
+    out property <length> bar: Theme.h-app-header;
+    out property <length> terminal-bar: Theme.h-app-header-terminal;
+    out property <length> lines: title.preferred-height + 1px + second.preferred-height;
+    header := AppHeader { visible: false; width: 1000px; title: "Downloads"; }
+    button := YButton { visible: false; label: "Add URL"; icon-path: Icons.plus; size: 0; }
+    item := YListItem { visible: false; two-line: true; }
+    pill := YStatusPill { visible: false; text: "Running"; }
+    body := Text { visible: false; text: "Agj"; font-size: Theme.fs-body; }
+    caption := Text { visible: false; text: "Agj"; font-size: Theme.fs-caption; }
+    out property <length> action-room: header.m-action-cost - Theme.sp-1 - button.preferred-width;
+    out property <length> item-room: item.height - body.preferred-height - 2px - caption.preferred-height;
+    out property <length> pill-room: pill.height - second.preferred-height;
+}"#,
+        "Probe",
+    );
+    assert_eq!(num(&t, "bar"), 48.0);
+    assert_eq!(num(&t, "terminal-bar"), 44.0);
+    for scale in [1.0, 1.25, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for bar in ["bar", "terminal-bar"] {
+            assert!(num(&t, "lines") <= num(&t, bar), "two lines do not fit the {bar} at {scale}");
+        }
+        for room in ["action-room", "item-room", "pill-room"] {
+            assert!(num(&t, room) >= 0.0, "the words do not fit at {scale}: {room} {}", num(&t, room));
+        }
+    }
 }
 
 fn scaffold() {
@@ -678,21 +789,33 @@ export component Probe inherits Window { width: 800px; height: 900px; Initiative
     assert!(errors.is_empty(), "does not compile:\n  {}", errors.join("\n  "));
 }
 
+/// A slide at any size is the page at 960 by 540, made larger or smaller: what fits is decided on the
+/// page, and no text on it is under 18 of its pixels.
 #[test]
 fn slide_page_scales_the_same_fitted_text_in_every_view() {
     slint::platform::set_platform(Box::new(Platform)).ok();
     let t = instance(
-        r#"import { SlidePage } from "../../yantrik-ui-slint/ui/components/slide_page.slint";
+        r#"import { SlidePage, SlidePoint } from "../../yantrik-ui-slint/ui/components/slide_page.slint";
 export component Probe inherits Window {
     width: 960px; height: 540px;
     in property <length> page-width: 960px;
     in property <string> content: "A short line";
+    in property <string> line: root.content;
+    in property <int> lines: 1;
     in property <int> kind: 1;
+    property <[SlidePoint]> none: [];
+    property <[SlidePoint]> one: [{ head: "Head", text: root.line }];
+    property <[SlidePoint]> many: [
+        { text: root.line }, { text: root.line }, { text: root.line }, { head: "Head", text: root.line }, { text: root.line },
+        { text: root.line }, { text: root.line }, { text: root.line }, { text: root.line }, { text: root.line },
+    ];
     page := SlidePage {
         width: root.page-width;
         kind: root.kind;
         title: "The title";
         body: root.content;
+        points: root.lines == 0 ? root.none : root.lines == 1 ? root.one : root.many;
+        split: root.lines / 2;
     }
     out property <length> h: page.height;
     out property <length> title-size: page.title-size;
@@ -701,19 +824,28 @@ export component Probe inherits Window {
 }"#,
         "Probe",
     );
-    assert_eq!(num(&t, "body-size"), 28.0);
-    assert_eq!(num(&t, "title-size"), 42.0);
+    assert_eq!((num(&t, "body-size"), num(&t, "title-size")), (30.0, 58.0));
     assert!(!flag(&t, "too-full"));
-    t.set_property("content", Value::String("A long slide with text that wraps. ".repeat(26).into())).unwrap();
-    assert!(num(&t, "body-size") < 28.0);
-    t.set_property("content", Value::String("More text and more lines.\\n".repeat(60).into())).unwrap();
-    for layout in 0..6 {
-        t.set_property("kind", Value::Number(layout as f64)).unwrap();
-        for w in [960.0, 152.0, 1440.0] {
-            t.set_property("page-width", Value::Number(w)).unwrap();
-            assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);
-            assert_eq!(flag(&t, "too-full"), layout != 4);
-            assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01);
+    // The lines are a list, and a window makes its lists when something happens to it.
+    let made = || t.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(1.0, 1.0) });
+    // More to say: the lines are made smaller and the title moves up, and it fits.
+    t.set_property("lines", Value::Number(10.0)).unwrap();
+    made();
+    assert!(num(&t, "body-size") < 30.0 && num(&t, "title-size") < 58.0);
+    assert!(!flag(&t, "too-full"));
+    // Far too much: every layout says so, at every size, and stops at 18.
+    t.set_property("content", Value::String("More text than any slide can hold. ".repeat(60).into())).unwrap();
+    for lines in [0.0, 10.0] {
+        t.set_property("lines", Value::Number(lines)).unwrap();
+        for layout in 0..6 {
+            t.set_property("kind", Value::Number(layout as f64)).unwrap();
+            made();
+            for w in [960.0, 152.0, 1440.0] {
+                t.set_property("page-width", Value::Number(w)).unwrap();
+                assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);
+                assert!(flag(&t, "too-full"), "layout {layout} at {w}");
+                assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01, "layout {layout} at {w}: {}", num(&t, "body-size"));
+            }
         }
     }
 }
@@ -727,14 +859,22 @@ export component Probe inherits Window {
     width: 960px; height: 540px;
     in property <length> w: 960px;
     in property <length> h: 540px;
+    in-out property <bool> panel <=> screen.speaker-panel;
     screen := PresentationScreen { width: root.w; height: root.h; is-presenting: true; }
     out property <length> gap: screen.present-gap;
+    out property <length> slide: screen.presented-width;
 }"#,
         "Probe",
     );
     for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (996.0, 572.0), (640.0, 900.0)] {
         t.set_property("w", Value::Number(w)).unwrap();
         t.set_property("h", Value::Number(h)).unwrap();
+        t.set_property("panel", Value::Bool(true)).unwrap();
         assert!(num(&t, "gap") >= 0.0, "the notes cover the slide in a window of {w} by {h}");
+        let with_panel = num(&t, "slide");
+        // Alone, the slide is as large as the screen allows.
+        t.set_property("panel", Value::Bool(false)).unwrap();
+        assert!((num(&t, "slide") - w.min(h * 16.0 / 9.0)).abs() <= 1.0, "the slide alone in {w} by {h}: {}", num(&t, "slide"));
+        assert!(num(&t, "gap") >= 0.0 && with_panel <= num(&t, "slide"));
     }
 }

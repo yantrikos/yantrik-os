@@ -59,7 +59,7 @@ export component LinkText inherits Rectangle {
     label := Text {
         x: root.focusable ? 4px : 0;
         text: root.text;
-        color: root.strong || root.active || touch.has-hover || link-key.has-focus ? Theme.accent : Theme.text-secondary;
+        color: root.strong || root.active || touch.has-hover || link-key.has-focus ? Theme.accent-ink : Theme.text-secondary;
         font-size: Theme.fs-caption;
         vertical-alignment: center;
     }
@@ -277,7 +277,7 @@ export component TimezoneRow inherits VerticalLayout {
                             Text {
                                 text: city.label;
                                 horizontal-stretch: 1;
-                                color: index == root.pick ? Theme.accent : Theme.text-primary;
+                                color: index == root.pick ? Theme.accent-ink : Theme.text-primary;
                                 font-size: Theme.fs-body;
                                 vertical-alignment: center;
                                 overflow: elide;

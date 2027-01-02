@@ -140,11 +140,14 @@ pub fn uncovered(card: (f32, f32, f32, f32), cover: Option<(f32, f32, f32, f32)>
 /// and the ticks; the labels and dots are drawn over it.
 pub const STRIP: (f32, f32) = (700.0, 60.0);
 
+/// The stock look's rail: the line #749ec4 and its ticks #a8d7ff.
+pub const RAIL_INK: [[f32; 3]; 2] = [[0.455, 0.620, 0.769], [0.659, 0.843, 1.0]];
+
 /// The rail's curve, shoulders and ticks as one transparent premultiplied RGBA strip, `w` x `h`
 /// pixels for an output `sx`, `sy` times the design frame, drawn once and blitted (DESIGN.md: "bake
 /// ticks and shoulders into a transparent strip"). The line is 1.3 design px, with a faint shoulder
 /// of 5 px and a fainter one of 15 below it; quarter-hour ticks are 4 px and hour ticks 9.
-pub fn bake_rail(w: u32, h: u32, sx: f32, sy: f32) -> Vec<u8> {
+pub fn bake_rail(w: u32, h: u32, sx: f32, sy: f32, [line, tick]: [[f32; 3]; 2]) -> Vec<u8> {
     let mut px = vec![0u8; (w * h * 4) as usize];
     let top = STRIP.0 * sy;
     // Source-over of a colour at `a` (0..1) onto a premultiplied pixel.
@@ -159,8 +162,6 @@ pub fn bake_rail(w: u32, h: u32, sx: f32, sy: f32) -> Vec<u8> {
         }
         px[i + 3] = (px[i + 3] as f32 * k + a * 255.0).round().min(255.0) as u8;
     };
-    let line = [0.455, 0.620, 0.769]; // #749ec4
-    let tick = [0.659, 0.843, 1.0]; // #a8d7ff
     let (x0, x1) = (RAIL_X.0 * sx, RAIL_X.1 * sx);
     for xi in (x0.floor() as i32)..=(x1.ceil() as i32) {
         let y = rail_y((xi as f32 + 0.5) / sx) * sy - top;
@@ -737,7 +738,7 @@ mod tests {
     #[test]
     fn the_baked_rail_has_a_line_ticks_and_nothing_else() {
         let (w, h) = (1280u32, 60u32);
-        let px = bake_rail(w, h, 1.0, 1.0);
+        let px = bake_rail(w, h, 1.0, 1.0, RAIL_INK);
         let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
         let top = STRIP.0;
         // The line at noon, a hair above it empty, outside the rail's ends empty.

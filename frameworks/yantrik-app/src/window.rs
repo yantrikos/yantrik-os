@@ -51,6 +51,8 @@ macro_rules! window {
             fn apply_theme(&self, theme: &$crate::theme::ThemeSettings) {
                 use $crate::slint::ComponentHandle as _;
                 self.global::<ThemeMode>().set_dark(theme.dark);
+                $crate::apply_look!(self.global::<ThemeMode>(),theme.look);
+                self.global::<ThemeMode>().set_icon_style(theme.icons.index());
                 self.global::<AccentPreset>().set_index(theme.accent_index);
             }
             fn connect_chrome(&self) {

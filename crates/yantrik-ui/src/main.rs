@@ -68,6 +68,7 @@ mod asked_as;
 mod egress_line;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
 #[allow(dead_code)]
+mod appearance;
 mod apps;
 mod bridge;
 mod brief_tick;

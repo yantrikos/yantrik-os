@@ -177,13 +177,13 @@ component MindMark inherits Rectangle {
         commands: Icons.companion;
         size: root.size * 0.52;
         thickness: 1.7px;
-        tint: root.online ? Theme.accent : Theme.text-dim;
+        tint: root.online ? Theme.accent-ink : Theme.text-dim;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
     if !root.builtin : Text {
         text: root.initial;
-        color: root.online ? Theme.accent : Theme.text-dim;
+        color: root.online ? Theme.accent-ink : Theme.text-dim;
         font-size: root.size * 0.44;
         font-weight: 700;
         horizontal-alignment: center;
@@ -531,7 +531,7 @@ component MindCard inherits Rectangle {
                 Icon {
                     commands: Icons.template;
                     size: 11px;
-                    tint: r.status == "waiting" ? Theme.amber : Theme.accent;
+                    tint: r.status == "waiting" ? Theme.amber : Theme.accent-ink;
                     y: (parent.height - self.height) / 2;
                 }
                 Text {

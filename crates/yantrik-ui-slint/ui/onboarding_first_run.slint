@@ -146,7 +146,7 @@ component FrButton inherits Rectangle {
     }
     txt := Text {
         text: root.label;
-        color: root.primary ? Theme.text-on-accent : root.link ? Theme.accent : Theme.text-primary;
+        color: root.primary ? Theme.text-on-accent : root.link ? Theme.accent-ink : Theme.text-primary;
         font-size: Theme.fs-title-2;
         font-weight: root.primary ? 600 : 500;
         horizontal-alignment: center;
@@ -314,7 +314,7 @@ component FrProviderCard inherits Rectangle {
             }
             if root.selected : Text {
                 text: "Chosen";
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 font-size: Theme.fs-body;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -335,7 +335,7 @@ component FrProviderCard inherits Rectangle {
         }
         if root.p.recommended != "" : Text {
             text: root.p.recommended;
-            color: Theme.accent;
+            color: Theme.accent-ink;
             font-size: Theme.fs-body;
             font-weight: 600;
             wrap: word-wrap;
@@ -384,7 +384,7 @@ component FrModelRow inherits Rectangle {
         }
         if root.selected : Text {
             text: "Chosen";
-            color: Theme.accent;
+            color: Theme.accent-ink;
             font-size: Theme.fs-body;
             font-weight: 600;
             vertical-alignment: center;

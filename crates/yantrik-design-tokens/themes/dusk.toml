@@ -1,0 +1,21 @@
+id = "dusk"
+name = "Dusk"
+description = "Violet with peach"
+dark = true
+accent = "cyan"
+wallpaper = "nightfall"
+overrides = true
+
+[palette]
+bg_deep = "#241B48"
+bg_surface = "#382C64"
+bg_card = "#40336E"
+bg_elevated = "#4D3F80"
+line = "#594F79"
+text_primary = "#FFFFFF"
+text_secondary = "#D6CFF0"
+text_dim = "#D6CFF0"
+accent = "#FFB07C"
+on_accent = "#2A1409"
+amber = "#d4a574"
+cyan = "#38d8cd"

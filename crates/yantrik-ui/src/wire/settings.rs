@@ -8,14 +8,10 @@ use std::sync::{Arc, Mutex};
 use crate::app_context::AppContext;
 use crate::wire::provider_models::{list_models, ListedModel};
 use crate::{
-    AIModelData, AIProviderData, AIStatusData, AccentPreset, App, SettingsCategoryItem, ThemeMode,
+    AIModelData, AIProviderData, AIStatusData, App, SettingsCategoryItem,
 };
 
-// The accents Settings offers, and what a retired one falls back to, are one table shared with
-// every app (yantrik_app_runtime::theme::ACCENTS), so the shell and an app can never disagree
-// about which colour a saved name is.
-use yantrik_app_runtime::theme::{offered_accent, ACCENTS};
-pub use yantrik_app_runtime::theme::accent_name_to_index;
+use yantrik_app_runtime::theme::offered_accent;
 
 /// The wallpapers this OS ships, the default first.
 ///
@@ -47,6 +43,9 @@ pub const WALLPAPER_PRESETS: &[&str] = &[
 pub struct UserSettings {
     pub dark_mode: bool,
     pub accent_color: String,
+    /// #rrggbb, or empty for the selected look's own colours.
+    pub window_color: String,
+    pub accent_override: String,
     pub tool_permission: String,
     pub auto_lock_secs: i32,
     pub dnd_mode: bool,
@@ -68,6 +67,18 @@ pub struct UserSettings {
     /// person set themselves because a theme they never picked exists now.
     #[serde(default)]
     pub theme_chosen: bool,
+    /// "light", "dark" or "automatic" (`appearance::kept`). Empty in a file from before #2192.
+    pub look_mode: String,
+    /// The look of each kind that was on last, for when it comes back: `dusk/#window/#accent`.
+    /// One line each: an app reads this file a line at a time.
+    pub light_look: String,
+    pub dark_look: String,
+    /// A look leaves the wallpaper alone.
+    pub keep_wallpaper: bool,
+    /// "colour", "one-tone" or "accent".
+    pub icon_style: String,
+    /// "bridge" for a person whose old theme drew that desk, until they choose a look.
+    pub desk: String,
     #[serde(default)]
     pub user_name: String,
     #[serde(default)]
@@ -118,6 +129,8 @@ impl Default for UserSettings {
         Self {
             dark_mode: true,
             accent_color: "cyan".into(),
+            window_color: String::new(),
+            accent_override: String::new(),
             tool_permission: "sensitive".into(),
             auto_lock_secs: 300,
             dnd_mode: false,
@@ -129,6 +142,12 @@ impl Default for UserSettings {
             wallpaper: DEFAULT_WALLPAPER.to_string(),
             theme: crate::wire::theme::DEFAULT.to_string(),
             theme_chosen: false,
+            look_mode: String::new(),
+            light_look: String::new(),
+            dark_look: String::new(),
+            keep_wallpaper: true,
+            icon_style: "colour".into(),
+            desk: String::new(),
             user_name: String::new(),
             companion_name: String::new(),
             agent_mode: false,
@@ -195,11 +214,11 @@ pub fn set_place(place: Place) {
     save(&settings);
 }
 
-/// The id of the theme last chosen.
-pub fn theme_id() -> String {
+/// The settings as they are now.
+pub fn now() -> UserSettings {
     match LIVE.get().and_then(|s| s.lock().ok()) {
-        Some(settings) => settings.theme.clone(),
-        None => load().theme,
+        Some(settings) => settings.clone(),
+        None => load(),
     }
 }
 
@@ -211,15 +230,15 @@ pub fn theme_chosen() -> bool {
     }
 }
 
-/// Record a chosen theme: its id, and the dark flag, accent and wallpaper it brings, which are
-/// the settings the rest of the shell reads. Saved at once, so the choice outlives a restart.
-pub fn record_theme(theme: &crate::wire::theme::Theme) -> Result<(), String> {
+/// Record what the Appearance page says now. Saved at once, so the choice outlives a restart, and
+/// every open app reads the same file.
+pub fn record_appearance(kept: &crate::appearance::Kept, chosen: bool) -> Result<(), String> {
     let apply = |settings: &mut UserSettings| {
-        settings.theme = theme.id.clone();
-        settings.theme_chosen = true;
-        settings.dark_mode = theme.dark;
-        settings.accent_color = theme.accent.clone();
-        settings.wallpaper = theme.wallpaper.clone();
+        kept.write(settings);
+        if chosen {
+            settings.theme_chosen = true;
+            settings.desk.clear();
+        }
     };
     if let Some(shared) = LIVE.get() {
         if let Ok(mut settings) = shared.lock() {
@@ -528,7 +547,12 @@ pub fn load() -> UserSettings {
 /// A file from a build that offered amber or green opens on the soft blue, with the swatch that
 /// is lit, the accent drawn and the next save all saying so.
 fn offered_choices(mut settings: UserSettings) -> UserSettings {
+    crate::appearance::kept::bring_over(&mut settings);
     settings.accent_color = offered_accent(&settings.accent_color).to_string();
+    // Migrate the look only. A wallpaper may be a personal photo or any former preset.
+    if let Some(t) = crate::wire::theme::find(&settings.theme) {
+        settings.theme.clone_from(&t.id);
+    }
     settings
 }
 
@@ -652,6 +676,28 @@ fn unavailable_service(ui: &App, service: &str) {
     }
 }
 
+/// Put a wallpaper on the desktop: a preset's name, a picture's path, or empty for none. Nothing
+/// is kept here; `Err` says why the picture could not be used.
+pub fn show_wallpaper(ui: &App, wp: &str) -> Result<(), String> {
+    if !wp.is_empty() && !WALLPAPER_PRESETS.contains(&wp) {
+        let path = std::path::Path::new(wp);
+        if !path.is_file() {
+            return Err("Wallpaper file not found. The saved wallpaper is unchanged.".into());
+        }
+        let image = slint::Image::load_from_path(path).map_err(|_| "This file could not be loaded as wallpaper.".to_string())?;
+        ui.set_wallpaper_image(image);
+    }
+    ui.set_wallpaper_path(wp.into());
+    // The lock screen shows this wallpaper, blurred once now rather than live.
+    crate::lock_wallpaper::refresh(wp);
+    Ok(())
+}
+
+/// Say under Settings why something was not done.
+pub fn say_not_done(why: String) {
+    report(&Err(why));
+}
+
 /// Wire settings callbacks with persistence.
 pub fn wire(ui: &App, ctx: &AppContext) {
     STATUS_UI.with(|slot| *slot.borrow_mut() = Some(ui.as_weak()));
@@ -688,38 +734,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             saved.agent_mode = value;
         }
         persist(&mode_settings);
-    });
-
-    // Dark mode toggle
-    let ui_weak = ui.as_weak();
-    let s = settings.clone();
-    ui.on_toggle_dark_mode(move || {
-        let Some(ui) = ui_weak.upgrade() else { return };
-        let new_val = !ui.get_settings_dark_mode();
-        ui.set_settings_dark_mode(new_val);
-        ui.global::<ThemeMode>().set_dark(new_val);
-        crate::wire::theme::dark_mode_changed(&ui);
-        if let Ok(mut st) = s.lock() {
-            st.dark_mode = new_val;
-        }
-        persist(&s);
-    });
-
-    // Cycle accent color through the offered ones: soft blue → violet → pink → soft blue
-    let ui_weak = ui.as_weak();
-    let s = settings.clone();
-    ui.on_cycle_accent_color(move || {
-        let Some(ui) = ui_weak.upgrade() else { return };
-        let current = ui.get_settings_accent_color().to_string();
-        let at = ACCENTS.iter().position(|(n, _)| *n == offered_accent(&current)).unwrap_or(0);
-        let (next_name, next_idx) = ACCENTS[(at + 1) % ACCENTS.len()];
-        ui.set_settings_accent_color(next_name.into());
-        ui.global::<AccentPreset>().set_index(next_idx);
-        if let Ok(mut st) = s.lock() {
-            st.accent_color = next_name.to_string();
-        }
-        persist(&s);
-        tracing::info!("Accent color changed");
     });
 
     // Cycle tool permission: safe → standard → sensitive → safe
@@ -867,59 +881,6 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         }
     });
 
-    // Wallpaper changed: preset name or file path
-    let ui_weak = ui.as_weak();
-    let s = settings.clone();
-    ui.on_wallpaper_changed(move |value| {
-        let Some(ui) = ui_weak.upgrade() else { return };
-        let wp = value.to_string();
-
-        // For preset names, just store them
-        if wp.is_empty() || WALLPAPER_PRESETS.contains(&wp.as_str()) {
-            ui.set_wallpaper_path(value.clone());
-            if let Ok(mut st) = s.lock() {
-                st.wallpaper = wp.clone();
-            }
-            persist(&s);
-            // The lock screen shows this wallpaper, blurred once now rather than live.
-            crate::lock_wallpaper::refresh(&wp);
-            tracing::info!("Wallpaper changed (preset)");
-            return;
-        }
-
-        // For file paths, validate and load the image
-        let path = std::path::Path::new(&wp);
-        if path.exists() && path.is_file() {
-            match slint::Image::load_from_path(path) {
-                Ok(img) => {
-                    ui.set_wallpaper_image(img);
-                    ui.set_wallpaper_path(value.clone());
-                    if let Ok(mut st) = s.lock() {
-                        st.wallpaper = wp.clone();
-                    }
-                    persist(&s);
-                    crate::lock_wallpaper::refresh(&wp);
-                    tracing::info!("Wallpaper changed (custom image)");
-                }
-                Err(_) => {
-                    tracing::warn!("Failed to load wallpaper image");
-                    if let Ok(saved) = s.lock() {
-                        ui.set_wallpaper_path(saved.wallpaper.clone().into());
-                    }
-                    report(&Err("This file could not be loaded as wallpaper.".into()));
-                }
-            }
-        } else {
-            tracing::warn!("Wallpaper file not found");
-            if let Ok(saved) = s.lock() {
-                ui.set_wallpaper_path(saved.wallpaper.clone().into());
-            }
-            report(&Err(
-                "Wallpaper file not found. The saved wallpaper is unchanged.".into(),
-            ));
-        }
-    });
-
     // Rename user
     let s = settings.clone();
     let bridge = ctx.bridge.clone();
@@ -972,24 +933,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     ui.on_retry_settings_save(move || {
         let _ = persist(&s);
     });
-    let weak = ui.as_weak();
-    let accent_settings = settings.clone();
-    ui.on_choose_accent(move |name| {
-        let Some(ui) = weak.upgrade() else { return };
-        if !ACCENTS.iter().any(|(n, _)| *n == name.as_str()) {
-            return;
-        }
-        ui.set_settings_accent_color(name.clone());
-        ui.global::<AccentPreset>()
-            .set_index(accent_name_to_index(name.as_str()));
-        if let Ok(mut saved) = accent_settings.lock() {
-            saved.accent_color = name.to_string();
-        }
-        let _ = persist(&accent_settings);
-    });
-
-    // Theme cards and what choosing one does (wire/theme.rs).
-    crate::wire::theme::wire(ui);
+    // The Appearance page, and Dark style wherever it stands.
+    crate::appearance::wire(ui);
 
     // Push initial AI status + providers to UI
     {
@@ -1720,21 +1665,18 @@ mod tests {
         }
         // One with no wallpaper in it (never chosen: a new install) gets the lake; no theme gets Lake.
         let fresh: UserSettings = serde_yaml::from_str("dark_mode: true\n").expect("parses");
-        assert_eq!((fresh.wallpaper.as_str(), fresh.theme.as_str()), ("lake", "lake"));
+        assert_eq!((fresh.wallpaper.as_str(), fresh.theme.as_str()), ("lake", "midnight"));
         assert!(!fresh.theme_chosen, "nothing was chosen, so the machine's files are left alone at start");
     }
 
-    /// Choosing a theme brings its dark flag, accent and wallpaper and saves with them.
     #[test]
-    fn a_chosen_theme_is_what_the_settings_file_says_after() {
-        let night = crate::wire::theme::find("nightfall").expect("ships");
-        let mut settings = UserSettings::default();
-        settings.theme = night.id.clone();
-        settings.dark_mode = night.dark;
-        settings.accent_color = night.accent.clone();
-        settings.wallpaper = night.wallpaper.clone();
-        let back: UserSettings = serde_yaml::from_str(&serde_yaml::to_string(&settings).unwrap()).unwrap();
-        assert_eq!((back.theme.as_str(), back.accent_color.as_str(), back.wallpaper.as_str()), ("nightfall", "purple", "nightfall"));
+    fn upgrading_a_look_does_not_choose_a_wallpaper() {
+        for (old, mapped) in [("first-light", "midnight"), ("lake", "midnight"), ("nightfall", "dusk"), ("bridge", "graphite")] {
+            let saved: UserSettings = serde_yaml::from_str(&format!("theme: {old}\nwallpaper: /home/user/Pictures/mine.png\n")).unwrap();
+            let loaded = offered_choices(saved);
+            assert_eq!(loaded.theme, mapped);
+            assert_eq!(loaded.wallpaper, "/home/user/Pictures/mine.png");
+        }
     }
 
     use std::path::{Path, PathBuf};
@@ -1834,13 +1776,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// Amber and green were accents once; a file that still says either loads as the soft blue,
-    /// and the accents still offered load as themselves.
+    /// Amber and green were accents once; a file that still says either loads as the look's own
+    /// accent. Violet and pink were offered until #2192 and stay what they were, as a colour.
     #[test]
-    fn a_retired_accent_loads_as_the_soft_blue() {
-        for (saved, loaded) in [("amber", "cyan"), ("green", "cyan"), ("purple", "purple"), ("pink", "pink"), ("cyan", "cyan")] {
+    fn a_retired_accent_loads_as_the_looks_own() {
+        for (saved, loaded) in [("amber", ""), ("green", ""), ("purple", "#A794FF"), ("pink", "#FF8FB8"), ("cyan", "")] {
             let file: UserSettings = serde_yaml::from_str(&format!("accent_color: {saved}")).expect("parses");
-            assert_eq!(offered_choices(file).accent_color, loaded, "{saved}");
+            assert_eq!(offered_choices(file).accent_override, loaded, "{saved}");
         }
     }
 

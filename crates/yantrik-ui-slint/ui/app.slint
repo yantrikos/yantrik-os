@@ -26,7 +26,9 @@ import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRu
 export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement, InstallClock, InstallReturn, InstallReturnRule } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice, CityChoice, InstallLightState, InstallArrangement }
-export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
+export { DecisionPreset, DecisionUse } from "settings.slint";
+export { Appearance, LookPictureData } from "components/appearance_state.slint";
+export { YColourDotData } from "components/y_colour_dots.slint";
 import { SettingGuide, PlaceLayout, PlaceBox } from "components/setting_guide.slint";
 export { SettingGuide, PlaceLayout, PlaceBox }
 export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm }
@@ -37,7 +39,7 @@ import { PersonalityScreen, OpinionData, SharedRefData } from "personality.slint
 import { LockScreen } from "lock.slint";
 import { LockDeparture } from "components/lock_departure.slint";
 import { LoginScreen } from "login.slint";
-import { SettingsScreen, SettingsCategoryItem, AIProviderData, AIModelData, AIStatusData, HarnessData, HarnessRowData, DecisionPreset, DecisionUse, RunsOnRow, InUseRow, ThemeCardData } from "settings.slint";
+import { SettingsScreen, SettingsCategoryItem, AIProviderData, AIModelData, AIStatusData, HarnessData, HarnessRowData, DecisionPreset, DecisionUse, RunsOnRow, InUseRow } from "settings.slint";
 import { SkillData } from "skill_store.slint";
 import { MemoryBrowser, MemoryItem } from "memory_browser.slint";
 import { FileBrowser, FileEntry, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem, FilePlaceData, FileRecentData, OpenWithItem } from "file_browser.slint";
@@ -851,13 +853,12 @@ export component App inherits Window {
     in property <string> settings-llm-api-model: "";
     in-out property <bool> settings-dark-mode: true;
     in-out property <bool> settings-incognito-mode: false;
-    in-out property <string> settings-accent-color: "cyan";
-    // The theme in use (an id from crates/yantrik-design-tokens/themes), and the cards to show.
-    in-out property <string> settings-theme: "lake";
-    // The desk the theme in use names (themes/*.toml, `desk`): "lake" or "bridge".
+    // The colour in force, #RRGGBB.
+    in property <string> settings-accent-color;
+    // The look in use (an id from crates/yantrik-design-tokens/themes).
+    in property <string> settings-theme: "midnight";
+    // "lake", or "bridge" for a person whose older theme drew that desk, until they choose a look.
     in property <string> desk: "lake";
-    in property <[ThemeCardData]> theme-cards;
-    callback choose-theme(string);
 
     // AI Provider management
     in property <AIStatusData> settings-ai-status;
@@ -945,7 +946,6 @@ export component App inherits Window {
     in-out property <bool> settings-save-error;
     in-out property <bool> settings-save-can-retry:true;
     callback retry-settings-save();
-    callback choose-accent(string);
     callback add-provider();
     callback save-provider(string, string, string, string, string, string);
     callback delete-provider(string);
@@ -993,7 +993,6 @@ export component App inherits Window {
     callback toggle-dark-mode();
     callback set-agent-mode(bool);
     callback toggle-incognito-mode();
-    callback cycle-accent-color();
     callback cycle-tool-permission();
     callback cycle-auto-lock();
     in-out property <string> wallpaper-path: "";
@@ -2322,19 +2321,12 @@ export component App inherits Window {
                 memory-count: root.memory-count;
                 version-text: root.settings-version;
                 notification-count: root.notification-unread-count;
-                dark-mode <=> root.settings-dark-mode;
                 incognito-mode <=> root.settings-incognito-mode;
                 dnd-mode <=> root.dnd-mode;
                 plain-commands <=> root.plain-commands;
                 answer-aloud <=> root.answer-aloud;
                 answer-aloud-note: root.answer-aloud-note;
                 resident-on <=> root.resident-on;
-                accent-color <=> root.settings-accent-color;
-                theme-id <=> root.settings-theme;
-                themes: root.theme-cards;
-                choose-theme(id) => { root.choose-theme(id); }
-                text-scale-changed(f) => { root.fr-text-scale-changed(f); }
-                toggle-dark-mode => { root.toggle-dark-mode(); }
                 agent-mode: root.agent-mode;
                 set-agent-mode(value) => { root.set-agent-mode(value); }
                 toggle-incognito-mode => { root.toggle-incognito-mode(); }
@@ -2346,7 +2338,6 @@ export component App inherits Window {
                 aloud-voice-note: root.aloud-voice-note;
                 try-aloud => { root.try-aloud(); }
                 toggle-resident => { root.toggle-resident(); }
-                cycle-accent-color => { root.cycle-accent-color(); }
                 cycle-tool-permission => { root.cycle-tool-permission(); }
                 // The mode, beside the ceiling it can never reach past.
                 mind-mode: root.mind-mode;
@@ -2400,7 +2391,6 @@ export component App inherits Window {
                 save-status:root.settings-save-status;save-error:root.settings-save-error;save-can-retry:root.settings-save-can-retry;
                 retry-save=>{root.retry-settings-save();}
                 open-network=>{root.launch-app("network");}
-                choose-accent(name)=>{root.choose-accent(name);}
                 runs-on-rows: root.runs-on-rows;
                 runs-on-summary: root.runs-on-summary;
                 in-use-providers: root.in-use-providers;
@@ -3091,7 +3081,7 @@ export component App inherits Window {
             win-w <=> root.window-w;
             win-h <=> root.window-h;
             icon-path: Icons.people;
-            icon-color: Theme.accent;
+            icon-color: Theme.accent-ink;
             title: Tr.title-agents;
             close => {
                 root.screen-closed(34);
@@ -3123,7 +3113,7 @@ export component App inherits Window {
             win-w <=> root.window-w;
             win-h <=> root.window-h;
             icon-path: Icons.list;
-            icon-color: Theme.accent;
+            icon-color: Theme.accent-ink;
             title: Tr.title-recipes;
             close => {
                 root.screen-closed(35);
@@ -3292,6 +3282,7 @@ export component App inherits Window {
             clock-on-desk: !root.agent-mode;
             clock-text: root.clock-text;
             date-text: root.date-text;
+            minute: root.lock-minute;
             today-open: root.today-open;
             // One panel at a time: the others hang from the same bar.
             clock-clicked => {
@@ -3675,7 +3666,7 @@ export component App inherits Window {
                                 spacing: 0px;
                                 Text {
                                     text: m.name;
-                                    color: m.active ? Theme.accent : Theme.text-primary;
+                                    color: m.active ? Theme.accent-ink : Theme.text-primary;
                                     font-size: Theme.fs-caption;
                                     font-weight: m.active ? 600 : 400;
                                 }

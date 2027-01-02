@@ -174,11 +174,9 @@ export component CommandPalette inherits Rectangle {
                             width: 100%;
                             height: 100%;
                             border-radius: Theme.r-md;
-                            background: is-selected ? Theme.tint-accent
+                            background: is-selected ? Theme.accent
                                       : parent.has-hover ? Theme.hover-fill
                                       : transparent;
-                            border-width: is-selected ? 1px : 0;
-                            border-color: is-selected ? Theme.accent-glow : transparent;
                             animate background { duration: Theme.dur-fast; }
 
                             HorizontalLayout {
@@ -192,7 +190,7 @@ export component CommandPalette inherits Rectangle {
                                     width: 28px;
                                     Text {
                                         text: item.icon-char;
-                                        color: is-selected ? Theme.accent : Theme.accent-dim;
+                                        color: is-selected ? Theme.text-on-accent : Theme.accent-ink;
                                         font-size: Theme.fs-body;
                                         font-weight: 600;
                                         horizontal-alignment: center;
@@ -203,7 +201,7 @@ export component CommandPalette inherits Rectangle {
                                 // Label
                                 Text {
                                     text: item.label;
-                                    color: is-selected ? Theme.text-primary : Theme.text-secondary;
+                                    color: is-selected ? Theme.text-on-accent : Theme.text-primary;
                                     font-size: Theme.fs-body;
                                     font-weight: is-selected ? Theme.fw-body-strong : Theme.fw-body;
                                     vertical-alignment: center;
@@ -212,7 +210,8 @@ export component CommandPalette inherits Rectangle {
                                 }
 
                                 // Category badge
-                                Rectangle {
+                                if item.category != "" : Rectangle {
+                                    y: (parent.height - self.height) / 2;
                                     width: cat-text.preferred-width + Theme.sp-3;
                                     height: 20px;
                                     border-radius: Theme.r-sm;
@@ -220,7 +219,7 @@ export component CommandPalette inherits Rectangle {
 
                                     cat-text := Text {
                                         text: item.category;
-                                        color: Theme.text-dim;
+                                        color: is-selected ? Theme.text-on-accent : Theme.text-dim;
                                         font-size: Theme.fs-caption;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -229,6 +228,7 @@ export component CommandPalette inherits Rectangle {
 
                                 // Shortcut
                                 if item.shortcut != "" : Rectangle {
+                                    y: (parent.height - self.height) / 2;
                                     width: shortcut-text.preferred-width + Theme.sp-3;
                                     height: 20px;
                                     border-radius: Theme.r-sm;
@@ -275,6 +275,8 @@ export component CommandPalette inherits Rectangle {
             Rectangle {
                 height: 32px;
                 background: Theme.bg-surface;
+                border-bottom-left-radius: Theme.r-lg;
+                border-bottom-right-radius: Theme.r-lg;
 
                 // Top separator
                 Rectangle {
@@ -293,21 +295,18 @@ export component CommandPalette inherits Rectangle {
                         color: Theme.text-dim;
                         font-size: Theme.fs-caption;
                         vertical-alignment: center;
-                        opacity: 0.7;
                     }
                     Text {
                         text: "↵ Select";
                         color: Theme.text-dim;
                         font-size: Theme.fs-caption;
                         vertical-alignment: center;
-                        opacity: 0.7;
                     }
                     Text {
                         text: "Esc Close";
                         color: Theme.text-dim;
                         font-size: Theme.fs-caption;
                         vertical-alignment: center;
-                        opacity: 0.7;
                     }
                 }
             }

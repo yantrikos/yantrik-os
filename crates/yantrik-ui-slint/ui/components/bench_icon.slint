@@ -2,8 +2,8 @@
 //
 // The tile is what the thing is: the app's own tile (with a small arrow, because it is a shortcut,
 // not the app), the picture cut from an image or a .blend, or a glyph for the rest. The label is
-// the same for all of them: two lines at most, an ellipsis after that, on a dark plate so white
-// reads over any part of the photograph. All flat fills and bitmaps: no blur, no gradient, nothing
+// the same for all of them: two lines at most, an ellipsis after that, on a plate of the look's own
+// tint so it reads over any part of the photograph. All flat fills and bitmaps: no blur, no gradient, nothing
 // that moves by itself.
 //
 // The pointer is handled by a TouchArea that stays where the icon sits while it is dragged; only
@@ -39,7 +39,7 @@ component TileGlyph inherits Rectangle {
     Icon {
         commands: glyph(root.kind);
         size: BenchState.tile * 0.5;
-        tint: root.kind == "folder" ? Theme.accent : Theme.text-secondary;
+        tint: root.kind == "folder" ? Theme.accent-ink : Theme.text-secondary;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
@@ -171,8 +171,7 @@ export component BenchIcon inherits Rectangle {
             }
         }
 
-        // The label: one treatment for every kind. The plate is dark and flat; a selected icon's
-        // is the accent's own dark blue, so the ink stays white in either theme.
+        // The label: one treatment for every kind, on a flat plate; a selected icon's is the accent.
         probe := Text {
             x: 4px + 3px;
             width: parent.width - 8px - 6px;
@@ -190,13 +189,16 @@ export component BenchIcon inherits Rectangle {
             height: root.label-h + 4px;
             border-radius: Theme.r-sm;
             background: root.item.selected ? Theme.label-plate-selected : Theme.label-plate;
+            border-width: root.item.selected ? 1px : 0px;
+            border-color: Theme.edge-on-wallpaper;
             if !root.item.renaming : AppLabel {
                 x: 3px;
                 y: 2px;
                 width: parent.width - 6px;
                 text: root.item.label;
                 lines: root.label-lines;
-                on-wallpaper: true;
+                on-wallpaper: !root.item.selected;
+                tint: root.item.selected ? Theme.label-on-plate-selected : Theme.label-ink;
             }
             if root.item.renaming : Rectangle {
                 background: Theme.bg-elevated;

@@ -16,8 +16,8 @@ pub fn open_deck(path: &Path, agent: bool) -> Result<Opened, String> {
     open::open(&DeckRules, path, agent).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The most recently changed deck in the default folder. This is what the ribbon's Open button
-/// opens: the screen has no file dialog, and a person at the keyboard almost always means "the
+/// The most recently changed deck in the default folder. This is what the menu's Open opens: a
+/// person at the keyboard almost always means "the
 /// one I was just working on". A mind or a file browser hands a path in through `open`.
 pub fn most_recent_deck(dir: &Path) -> Result<PathBuf, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("could not read {}: {e}", dir.display()))?;

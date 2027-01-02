@@ -343,6 +343,7 @@ fn agents_row_and_card(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Bo
         age_text: "Expires in 2 min, then declined".into(),
         decided_at: "".into(),
         session: false,
+        ..Default::default()
     };
     let item = |kind: &str, key: &str, text: &str| AgentItemData { kind: kind.into(), key: key.into(), text: text.into(), ..Default::default() };
     g.set_items(ModelRc::new(VecModel::from(vec![

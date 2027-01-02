@@ -1,0 +1,272 @@
+// Presenting: the slide alone, as large as the screen allows. Who sits in the audience sees the
+// same screen, so nothing else is on it.
+//
+// The speaker's own panel (the notes, the next slide, the clock, the arrows) comes and goes with
+// the key N, or with the "Notes" that shows beside "End" for three seconds after the pointer
+// moves. The pointer hides with them. At the start, for three seconds, a line says the two keys.
+// A timer runs only while one of these is on the screen.
+import { Theme } from "theme.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YGroup } from "y_group.slint";
+import { SlidePage, PresentTheme } from "slide_page.slint";
+import { SlideData } from "slide_list.slint";
+
+// The speaker's panel.
+component SpeakerPanel inherits Rectangle {
+    in property <SlideData> following;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    in property <string> notes;
+    in property <string> next-title;
+    in property <string> next-body;
+    in property <bool> has-next;
+    in property <string> progress;
+    in property <string> clock;
+    in property <bool> clock-runs;
+    callback go-on();
+    callback go-back();
+    callback start-or-stop();
+    callback reset();
+    callback put-away();
+    callback leave();
+
+    background: Theme.look-side;
+    // A press on the panel is not a press on the slide.
+    TouchArea { x: 0px; y: 0px; width: 100%; height: 100%; }
+
+    HorizontalLayout {
+        padding: Theme.sp-3;
+        spacing: Theme.sp-4;
+
+        YGroup {
+            height: root.height - 2 * Theme.sp-3;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding: Theme.sp-3;
+                spacing: Theme.sp-2;
+                Text { text: "Speaker notes"; color: Theme.look-second-text; font-size: Theme.fs-caption; font-weight: 600; }
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+                    viewport-height: max(self.height, said.preferred-height);
+                    said := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        text: root.notes != "" ? root.notes : "No notes for this slide";
+                        color: root.notes != "" ? Theme.look-text : Theme.look-second-text;
+                        font-size: Theme.fs-title-2;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            width: round((root.height - 24px - 20px - Theme.sp-2) * 16 / 9px) * 1px;
+            spacing: Theme.sp-2;
+            Text { height: 20px; text: root.next-title == "" ? "Next slide" : "Next: " + root.next-title; color: Theme.look-second-text; font-size: Theme.fs-caption; font-weight: 600; overflow: elide; }
+            Rectangle {
+                if root.has-next : SlidePage {
+                    x: 0px;
+                    y: 0px;
+                    width: min(parent.width, parent.height * 16 / 9);
+                    light: root.light;
+                    ground: root.ground;
+                    kind: root.following.layout;
+                    title: root.next-title;
+                    body: root.next-body;
+                    points: root.following.points;
+                    split: root.following.split;
+                    picture: root.following.picture;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                Text { text: root.clock; color: Theme.look-text; font-size: Theme.fs-page; font-weight: 600; vertical-alignment: center; min-width: 84px; }
+                VerticalLayout { alignment: center; YButton { variant: 1; icon-only: true; icon-path: root.clock-runs ? Icons.pause : Icons.play; label: root.clock-runs ? "Stop the clock" : "Start the clock"; clicked => { root.start-or-stop(); } } }
+                VerticalLayout { alignment: center; YButton { variant: 1; icon-only: true; icon-path: Icons.rotate-ccw; label: "Set the clock to zero"; clicked => { root.reset(); } } }
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-1;
+                YButton { variant: 1; icon-only: true; icon-path: Icons.chevron-left; label: "Previous slide"; clicked => { root.go-back(); } }
+                Text { text: root.progress; color: Theme.look-text; font-size: Theme.fs-body; horizontal-alignment: center; vertical-alignment: center; horizontal-stretch: 1; }
+                YButton { variant: 1; icon-only: true; icon-path: Icons.chevron-right; label: "Next slide"; clicked => { root.go-on(); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                YButton { variant: 1; label: "Notes"; clicked => { root.put-away(); } }
+                YButton { variant: 1; label: "End (Esc)"; clicked => { root.leave(); } }
+            }
+        }
+    }
+}
+
+export component SlidePresenter inherits Rectangle {
+    in property <bool> presenting;
+    in property <SlideData> slide;
+    in property <SlideData> following;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    in property <string> title;
+    in property <string> body;
+    in property <int> kind;
+    in property <string> notes;
+    in property <string> next-title;
+    in property <string> next-body;
+    in property <bool> has-next: true;
+    in property <string> progress;
+    in property <string> clock;
+    in property <bool> clock-runs;
+    callback go-on();
+    callback go-back();
+    callback start-or-stop();
+    callback reset();
+    callback leave();
+    /// The keyboard goes back to the deck after a button took it, so Space is the next slide again.
+    callback keys-back();
+    /// The pointer is to be seen, or not.
+    callback pointer-wanted(bool);
+
+    /// The speaker's panel is open.
+    in-out property <bool> notes-open: false;
+    /// "Notes" and "End" are on the screen.
+    out property <bool> controls-shown: root.awake && !root.notes-open;
+    /// The line with the two keys is on the screen.
+    out property <bool> hint-shown: root.hint;
+    /// What is left between the slide's foot and the panel, or the screen's foot with no panel.
+    out property <length> present-gap: root.height - root.panel-h - (page.y + page.height);
+    /// How wide the slide is drawn.
+    out property <length> page-width: page.width;
+
+    property <length> panel-h: root.notes-open ? round(clamp(root.height * 0.27, 176px, 264px) / 1px) * 1px : 0px;
+
+    // ── What comes and goes ──
+    property <bool> hint: false;
+    property <bool> awake: false;
+    // Where the pointer last was. The first place it is seen at is where it was left when the
+    // screen was filled: that is not a move.
+    property <bool> placed: false;
+    property <length> last-x;
+    property <length> last-y;
+    property <bool> pointer-shown: !root.presenting || root.awake || (root.notes-open && !over.has-hover);
+    changed pointer-shown => { root.pointer-wanted(root.pointer-shown); }
+
+    function pointer-moved() {
+        if (!root.presenting || (over.mouse-x == root.last-x && over.mouse-y == root.last-y)) { return; }
+        root.last-x = over.mouse-x;
+        root.last-y = over.mouse-y;
+        if (!root.placed) {
+            root.placed = true;
+            return;
+        }
+        root.awake = true;
+        sleep.restart();
+    }
+    changed presenting => {
+        root.notes-open = false;
+        root.awake = false;
+        root.placed = false;
+        root.hint = root.presenting;
+    }
+    sleep := Timer {
+        interval: 3s;
+        running: root.awake;
+        triggered => { root.awake = false; }
+    }
+    Timer {
+        interval: 3s;
+        running: root.hint;
+        triggered => { root.hint = false; }
+    }
+
+    // Beside a slide of one plain colour the screen is that colour; beside any other it is black.
+    background: page.plain ? page.paper : black;
+
+    over := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: max(0px, parent.height - root.panel-h);
+        clicked => { if (self.mouse-x < self.width / 2) { root.go-back(); } else { root.go-on(); } }
+        // These follow the pointer over the buttons as well, which take its moves for themselves.
+        changed mouse-x => { root.pointer-moved(); }
+        changed mouse-y => { root.pointer-moved(); }
+
+        page := SlidePage {
+            x: round((parent.width - self.width) / 2px) * 1px;
+            y: floor((parent.height - self.height) / 2px) * 1px;
+            width: floor(max(0px, min(parent.width, parent.height * 16 / 9)) / 1px) * 1px;
+            light: root.light;
+            ground: root.ground;
+            kind: root.kind;
+            title: root.title;
+            body: root.body;
+            points: root.slide.points;
+            split: root.slide.split;
+            picture: root.slide.picture;
+        }
+
+        if root.controls-shown : Rectangle {
+            x: parent.width - self.width - Theme.sp-4;
+            y: parent.height - self.height - Theme.sp-4;
+            width: controls.preferred-width;
+            height: controls.preferred-height;
+            border-radius: Theme.r-md;
+            background: Theme.look-side;
+            controls := HorizontalLayout {
+                padding: Theme.sp-1;
+                spacing: Theme.sp-1;
+                YButton { variant: 1; label: "Notes"; clicked => { root.keys-back(); root.notes-open = true; } }
+                YButton { variant: 1; label: "End (Esc)"; clicked => { root.keys-back(); root.leave(); } }
+            }
+        }
+        if root.hint : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - Theme.sp-4;
+            width: keys-line.preferred-width + 2 * Theme.sp-4;
+            height: Theme.h-regular;
+            border-radius: Theme.r-md;
+            background: Theme.look-side;
+            keys-line := Text {
+                x: Theme.sp-4;
+                y: 0px;
+                height: 100%;
+                text: "N: notes, Esc: end";
+                color: Theme.look-text;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if root.notes-open : SpeakerPanel {
+        x: 0px;
+        y: root.height - root.panel-h;
+        width: root.width;
+        height: root.panel-h;
+        following: root.following;
+        light: root.light;
+        ground: root.ground;
+        notes: root.notes;
+        next-title: root.next-title;
+        next-body: root.next-body;
+        has-next: root.has-next;
+        progress: root.progress;
+        clock: root.clock;
+        clock-runs: root.clock-runs;
+        go-on => { root.keys-back(); root.go-on(); }
+        go-back => { root.keys-back(); root.go-back(); }
+        start-or-stop => { root.keys-back(); root.start-or-stop(); }
+        reset => { root.keys-back(); root.reset(); }
+        put-away => { root.keys-back(); root.notes-open = false; }
+        leave => { root.keys-back(); root.leave(); }
+    }
+}

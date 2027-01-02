@@ -346,36 +346,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         };
         ui.set_scene("settings".into());
+        let page = ui.global::<Appearance>();
+        lock_theme_tests::fill_looks(&page, "dusk");
+        let modes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (heard, weak) = (modes.clone(), ui.as_weak());
+        page.on_set_mode(move |mode| {
+            heard.borrow_mut().push(mode);
+            weak.unwrap().global::<Appearance>().set_mode(mode);
+        });
         redraw();
-        // The Dark/Light cards sit under the themes (Lake, Nightfall) since #601: 196px lower.
-        const BELOW_THEMES: f32 = 196.;
-        click(&window, 400., 240. + BELOW_THEMES);
-        assert_eq!(
-            ui.get_app_action_count(),
-            0,
-            "Selecting the active theme does not toggle it"
-        );
-        click(&window, 900., 240. + BELOW_THEMES);
-        assert_eq!(
-            ui.get_app_action(),
-            "theme",
-            "Light theme dispatches the existing callback"
-        );
-        assert_eq!(ui.get_app_action_count(), 1);
+        click(&window, 1121., 469.);
+        assert!(modes.borrow().is_empty(), "Dark is on already: pressing it asks for nothing");
+        click(&window, 1072., 469.);
+        assert_eq!(*modes.borrow(), [0], "Light asks for the light look");
         redraw();
         key(&window, " ".into());
-        assert_eq!(
-            ui.get_app_action_count(),
-            1,
-            "Space on the now-active theme is idempotent"
-        );
-        // First light is the third tile since Lake became the first preset (#601).
-        click(&window, 680., 510. + BELOW_THEMES);
+        assert_eq!(*modes.borrow(), [0], "Space on the choice in force asks for nothing");
+        // The wallpapers are below the fold. First light is the third since Lake became the first (#601).
+        window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(900., 500.),
+            delta_x: 0.,
+            delta_y: -420.,
+        });
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        redraw();
+        click(&window, 682., 590.);
         assert_eq!(ui.get_app_action(), "wallpaper:first-light");
         key(&window, "\n".into());
         assert_eq!(
             ui.get_app_action_count(),
-            3,
+            2,
             "Wallpaper choices also activate with Enter"
         );
         ui.set_scene("files".into());
@@ -439,7 +439,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         redraw();
         assert!(!ui.get_notes_library() && ui.get_notes_assistant(), "Resizing keeps the assistant without squeezing the editor");
         println!("PASS: Notes panel toggles, reachable Save, and resize handling");
-        println!("PASS: theme selection/idempotence, keyboard wallpaper activation, disabled navigation, adaptive file grid hit targets");
+        println!("PASS: light or dark and its idempotence, keyboard wallpaper activation, disabled navigation, adaptive file grid hit targets");
         return Ok(());
     }
     if args.iter().any(|a| a == "verify-launcher") {

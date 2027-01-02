@@ -396,7 +396,7 @@ export component EmailClient inherits Rectangle {
                                 Icon {
                                     commands: Icons.mail;
                                     size: 15px;
-                                    tint: Theme.accent;
+                                    tint: Theme.accent-ink;
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                 }
@@ -662,7 +662,7 @@ export component EmailClient inherits Rectangle {
 
                                         match-count-text := Text {
                                             text: root.email-search-count;
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-micro;
                                             font-weight: 600;
                                             horizontal-alignment: center;
@@ -822,7 +822,7 @@ export component EmailClient inherits Rectangle {
                                         Text {
                                             text: email.avatar-initial != "" ? email.avatar-initial :
                                                 (email.from-name != "" ? email.from-name : "?");
-                                            color: email.avatar-color != #000000 ? email.avatar-color : Theme.accent;
+                                            color: email.avatar-color != #000000 ? email.avatar-color : Theme.accent-ink;
                                             font-size: Theme.fs-body;
                                             font-weight: 700;
                                             horizontal-alignment: center;
@@ -1148,7 +1148,7 @@ export component EmailClient inherits Rectangle {
                             // AI toolbar label
                             Text {
                                 text: "Yantrik";
-                                color: Theme.accent;
+                                color: Theme.accent-ink;
                                 font-size: Theme.fs-micro;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -1162,7 +1162,7 @@ export component EmailClient inherits Rectangle {
                                     clicked => { root.show-ai-prompt = !root.show-ai-prompt; }
                                     mouse-cursor: pointer;
                                 }
-                                Text { text: "AI Draft"; color: Theme.accent; font-size: Theme.fs-micro; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { text: "AI Draft"; color: Theme.accent-ink; font-size: Theme.fs-micro; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
                             }
 
                             // Enhance button
@@ -1596,10 +1596,10 @@ export component EmailClient inherits Rectangle {
 
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        Icon { commands: Icons.spark; size: 13px; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                                        Icon { commands: Icons.spark; size: 13px; tint: Theme.accent-ink; y: (parent.height - self.height) / 2; }
                                         Text {
                                             text: "Yantrik AI Summary";
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-caption;
                                             font-weight: 600;
                                             vertical-alignment: center;
@@ -1827,7 +1827,7 @@ export component EmailClient inherits Rectangle {
                     }
                     Text {
                         text: root.email-folder-unread + " unread";
-                        color: Theme.accent;
+                        color: Theme.accent-ink;
                         font-size: Theme.fs-micro;
                         font-weight: 500;
                         vertical-alignment: center;

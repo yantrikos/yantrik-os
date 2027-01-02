@@ -29,6 +29,10 @@ fn sample_picture(w: u32, h: u32, hue: [u8; 3]) -> Image {
 /// print what each kind of frame costs: the first (cold) one, a snapped selection with its
 /// pictures cached, and a half-size glide frame. The times are of this machine and this build.
 pub fn preview(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::path::Path) {
+    // The person's look, when the shell has written one.
+    if let Some(look) = look_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|l| yantrik_ui_kit::look_line::LookLine::read(&l)) {
+        yantrik_ui_kit::wear_look!(view.global::<ThemeMode>(), &look);
+    }
     let (w, h) = (DESIGN.0 as u32, DESIGN.1 as u32);
     // 14:30 on the session's clock; Notes was in use 4 minutes ago, the terminal an hour and a
     // half ago, the browser has no known time, and the editor was last used the day before.

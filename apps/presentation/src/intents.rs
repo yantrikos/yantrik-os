@@ -18,7 +18,8 @@ use yantrik_app::intents::{Args, Intent, Intents, Settle};
 use yantrik_app::Refused;
 
 use crate::caller::Caller;
-use crate::command::{Act, Command, Index};
+use crate::command::{Act, Command, Index, Said};
+use crate::deck::layouts_said;
 use crate::model::Model;
 use crate::YPresent;
 
@@ -46,6 +47,11 @@ fn index_arg(a: &Args<'_>, name: &str) -> Index {
         return Err(format!("`{name}` is {raw}; slides are numbered from 0"));
     }
     Ok(raw as usize)
+}
+
+/// What a call says of a slide.
+fn said(a: &Args<'_>) -> Said {
+    Said { title: text(a, "title"), body: text(a, "body"), notes: text(a, "notes"), layout: text(a, "layout") }
 }
 
 /// Declares an intent: its arguments read into an [`Act`], raised with who is calling, answered
@@ -82,38 +88,36 @@ pub fn table(table: &mut Intents<YPresent>) {
 
     add(
         table,
-        Action::new("new_deck", "Start an empty deck").arg(Param::text("title").describe("What to call it").optional()),
-        |a| Act::NewDeck { title: text(a, "title") },
+        Action::new("new_deck", "Start an empty deck")
+            .arg(Param::text("title").describe("What to call it").optional())
+            .arg(Param::text("theme").describe("paper (the one to use unless asked for another), night, dawn, clean or ink").optional()),
+        |a| Act::NewDeck { title: text(a, "title"), theme: text(a, "theme") },
     );
 
     add(
         table,
-        Action::new("add_slide", "Add a slide and select it")
-            .arg(Param::text("title").optional())
-            .arg(Param::text("body").optional())
-            .arg(Param::text("notes").optional())
-            .arg(Param::number("after").describe("Insert after this slide index").optional()),
-        |a| Act::AddSlide {
-            title: text(a, "title"),
-            body: text(a, "body"),
-            notes: text(a, "notes"),
-            after: a.raw().get("after").map(|_| index_arg(a, "after")),
-        },
+        Action::new(
+            "add_slide",
+            "Add a slide and select it. A deck uses more than one layout: a new deck's first slide is its title slide; \
+             then a statement or cards where they fit, and points where they are needed",
+        )
+        .arg(Param::text("title").optional())
+        .arg(Param::text("body").describe("One point to a line").optional())
+        .arg(Param::text("notes").optional())
+        .arg(Param::number("after").describe("Insert after this slide index").optional())
+        .arg(Param::text("layout").describe(&format!("Points if left out.\n{}", layouts_said())).optional()),
+        |a| Act::AddSlide { said: said(a), after: a.raw().get("after").map(|_| index_arg(a, "after")) },
     );
 
     add(
         table,
-        Action::new("set_slide", "Change the text of one slide")
+        Action::new("set_slide", "Change the text of one slide, or its layout")
             .arg(Param::number("index"))
             .arg(Param::text("title").optional())
             .arg(Param::text("body").optional())
-            .arg(Param::text("notes").optional()),
-        |a| Act::SetSlide {
-            index: index_arg(a, "index"),
-            title: text(a, "title"),
-            body: text(a, "body"),
-            notes: text(a, "notes"),
-        },
+            .arg(Param::text("notes").optional())
+            .arg(Param::text("layout").describe("A layout's name, as add_slide gives them").optional()),
+        |a| Act::SetSlide { index: index_arg(a, "index"), said: said(a) },
     );
 
     // Graded sensitive because it destroys writing. Nothing else on this surface does: `new_deck`

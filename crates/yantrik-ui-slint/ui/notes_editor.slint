@@ -249,7 +249,7 @@ export component NotesEditor inherits Rectangle {
             actions: [
                 // Keep the most frequent actions visible at compact widths.
                 { id: "new",       icon: Icons.plus,         label: "New",       emphasis: 2 },
-                { id: "save",      icon: Icons.save,         label: "Save",      emphasis: 1, active: root.is-modified, disabled: root.selected-index < 0 },
+                { id: "save",      icon: Icons.save,         label: "Save",      emphasis: 1, disabled: root.selected-index < 0 },
                 { separator: true },
                 // The note: what you can do to the thing you are looking at.
                 { id: "meeting",   icon: Icons.people, label: "Meeting mode", active: root.meeting-mode, disabled: root.selected-index < 0 },
@@ -627,7 +627,7 @@ export component NotesEditor inherits Rectangle {
                                                 background: Theme.accent.transparentize(80%);
                                                 tag-chip-text := Text {
                                                     text: entry.tags;
-                                                    color: Theme.accent;
+                                                    color: Theme.accent-ink;
                                                     font-size: Theme.fs-micro;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
@@ -966,10 +966,10 @@ export component NotesEditor inherits Rectangle {
 
                             HorizontalLayout {
                                 spacing: 6px;
-                                Icon { commands: Icons.link; size: 13px; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                                Icon { commands: Icons.link; size: 13px; tint: Theme.accent-ink; y: (parent.height - self.height) / 2; }
                                 Text {
                                     text: "Links";
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     font-size: Theme.fs-caption;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -1102,12 +1102,12 @@ export component NotesEditor inherits Rectangle {
                                                 Icon {
                                                     commands: Icons.reply;
                                                     size: 12px;
-                                                    tint: Theme.accent;
+                                                    tint: Theme.accent-ink;
                                                     y: (parent.height - self.height) / 2;
                                                 }
                                                 Text {
                                                     text: bl.title;
-                                                    color: Theme.accent;
+                                                    color: Theme.accent-ink;
                                                     font-size: Theme.fs-micro;
                                                     font-weight: 500;
                                                     vertical-alignment: center;
@@ -1139,12 +1139,12 @@ export component NotesEditor inherits Rectangle {
                                 Icon {
                                     commands: Icons.image;
                                     size: 13px;
-                                    tint: Theme.accent;
+                                    tint: Theme.accent-ink;
                                     y: (parent.height - self.height) / 2;
                                 }
                                 Text {
                                     text: "Images";
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     font-size: Theme.fs-caption;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -1443,10 +1443,10 @@ export component NotesEditor inherits Rectangle {
                     // Header
                     HorizontalLayout {
                         spacing: 6px;
-                        Icon { commands: Icons.history; size: 13px; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                        Icon { commands: Icons.history; size: 13px; tint: Theme.accent-ink; y: (parent.height - self.height) / 2; }
                         Text {
                             text: "Versions";
-                            color: Theme.accent;
+                            color: Theme.accent-ink;
                             font-size: Theme.fs-caption;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -1522,7 +1522,7 @@ export component NotesEditor inherits Rectangle {
                                                 background: parent.has-hover ? Theme.hover-fill-strong : Theme.hover-fill;
                                                 Text {
                                                     text: "View";
-                                                    color: Theme.accent;
+                                                    color: Theme.accent-ink;
                                                     font-size: Theme.fs-micro;
                                                     font-weight: 500;
                                                     horizontal-alignment: center;

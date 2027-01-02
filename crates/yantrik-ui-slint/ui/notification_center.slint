@@ -335,7 +335,7 @@ export component NotificationCenter inherits Rectangle {
                         background: hovered ? Theme.hover-fill : transparent;
                         border-radius: Theme.r-md;
                         border-width: notif.urgency == 2 ? 1px : 0px;
-                        border-color: notif.urgency == 2 ? Theme.color-danger-dim : transparent;
+                        border-color: notif.urgency == 2 ? Theme.danger-edge : transparent;
                         // Everything variable on this card lives inside `nc`, one unconditional
                         // layout, so this Rectangle has a real preferred height. A Rectangle
                         // whose children are all behind `if` reports zero and its content spills
@@ -358,7 +358,7 @@ export component NotificationCenter inherits Rectangle {
                                 Rectangle {
                                     width: 8px; height: 8px; y: 5px;
                                     border-radius: 4px;
-                                    background: !notif.is-read ? (notif.urgency == 2 ? Theme.color-danger : notif.urgency == 0 ? Theme.text-dim : Theme.accent) : transparent;
+                                    background: !notif.is-read ? (notif.urgency == 2 ? Theme.danger-edge : notif.urgency == 0 ? Theme.text-dim : Theme.accent) : transparent;
                                 }
 
                                 Text {

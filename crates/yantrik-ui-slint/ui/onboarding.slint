@@ -309,7 +309,7 @@ export component OnboardingScreen inherits Rectangle {
                     : phase == 8 ? "Set up your AI provider."
                     : phase == 9 ? "Testing your AI..."
                     : "You're all set.";
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 font-size: phase < 4 ? 28px : 22px;
                 font-weight: 300;
                 letter-spacing: 2px;
@@ -447,7 +447,7 @@ export component OnboardingScreen inherits Rectangle {
 
                 Text {
                     text: interest-count + " selected";
-                    color: interest-count >= 3 ? Theme.accent : Theme.text-dim;
+                    color: interest-count >= 3 ? Theme.accent-ink : Theme.text-dim;
                     font-size: Theme.fs-caption;
                     horizontal-alignment: center;
                 }
@@ -792,7 +792,7 @@ export component OnboardingScreen inherits Rectangle {
                             Text {
                                 text: root.ai-hw-gpu-ok ? "GPU available — local inference recommended"
                                     : "No GPU — cloud provider recommended";
-                                color: Theme.accent;
+                                color: Theme.accent-ink;
                                 font-size: Theme.fs-body;
                                 font-weight: 500;
                                 horizontal-alignment: center;
@@ -866,7 +866,7 @@ export component OnboardingScreen inherits Rectangle {
                                         border-color: Theme.accent-dim;
                                         rec-local-txt := Text {
                                             text: "Recommended";
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-micro;
                                             font-weight: 600;
                                             horizontal-alignment: center;
@@ -931,7 +931,7 @@ export component OnboardingScreen inherits Rectangle {
                                         border-color: Theme.accent-dim;
                                         rec-cloud-txt := Text {
                                             text: "Recommended";
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-micro;
                                             font-weight: 600;
                                             horizontal-alignment: center;
@@ -1127,7 +1127,7 @@ export component OnboardingScreen inherits Rectangle {
                                     HorizontalLayout { alignment: center; YBrandMark { kind: "provider"; id: prov-item.id; size: 20px; } }
                                     Text {
                                         text: prov-item.label;
-                                        color: root.ai-selected-provider == prov-item.id ? Theme.accent : Theme.text-secondary;
+                                        color: root.ai-selected-provider == prov-item.id ? Theme.accent-ink : Theme.text-secondary;
                                         font-size: Theme.fs-body;
                                         font-weight: root.ai-selected-provider == prov-item.id ? 600 : 400;
                                         horizontal-alignment: center;
@@ -1278,7 +1278,7 @@ export component OnboardingScreen inherits Rectangle {
                                         }
                                         Text {
                                             text: root.ai-test-model;
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-caption;
                                             font-weight: 500;
                                         }

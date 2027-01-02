@@ -267,28 +267,47 @@ pub fn run_lock(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32
     Ok(())
 }
 
-/// The theme cards' colours, from the theme files themselves: the card must show what the theme
-/// has, so the fixture reads the same files the shell embeds.
-pub(crate) fn theme_card(file: &str, id: &str, wallpaper: &str) -> ThemeCardData {
-    let value = |key: &str| -> slint::Color {
+/// The eight looks, from the files the shell embeds: a picture must show what the look has.
+pub(crate) fn fill_looks(page: &Appearance, chosen: &str) {
+    macro_rules! file {
+        ($($id:literal),+) => { [$(($id, include_str!(concat!("../../../crates/yantrik-design-tokens/themes/", $id, ".toml")))),+] };
+    }
+    let looks = file!("dusk", "midnight", "forest", "ember", "berry", "graphite", "silver", "sand");
+    let value = |file: &str, key: &str| -> slint::Color {
         // The last one: `accent` is also a top-level preset id, before the palette's own.
-        let line = file.lines().filter(|l| l.trim_start().starts_with(&format!("{key} ="))).last().unwrap_or_else(|| panic!("{id}: no {key}"));
-        let hex = line.split('"').nth(1).unwrap().trim_start_matches('#');
-        let n = u32::from_str_radix(hex, 16).unwrap();
+        let line = file.lines().filter(|l| l.trim_start().starts_with(&format!("{key} ="))).last().unwrap_or_else(|| panic!("no {key}"));
+        let n = u32::from_str_radix(line.split('"').nth(1).unwrap().trim_start_matches('#'), 16).unwrap();
         slint::Color::from_rgb_u8((n >> 16) as u8, (n >> 8) as u8, n as u8)
     };
-    let text = |key: &str| file.lines().find(|l| l.starts_with(&format!("{key} ="))).and_then(|l| l.split('"').nth(1)).unwrap_or_default().to_string();
-    ThemeCardData {
-        id: id.into(),
-        name: text("name").into(),
-        description: text("description").into(),
-        preview: lock_wallpaper::preview_image(wallpaper).expect("a preview"),
-        ground: value("bg_deep"),
-        surface: value("bg_surface"),
-        text: value("text_primary"),
-        accent: value("accent"),
-        ..Default::default()
-    }
+    let name = |file: &str| file.lines().find(|l| l.starts_with("name =")).and_then(|l| l.split('"').nth(1)).unwrap().to_string();
+    page.set_looks(ModelRc::new(VecModel::from(
+        looks
+            .iter()
+            .map(|(id, file)| LookPictureData {
+                id: (*id).into(),
+                name: name(file).into(),
+                window: value(file, "bg_deep"),
+                side: value(file, "bg_surface"),
+                text: value(file, "text_primary"),
+                accent: value(file, "accent"),
+                chosen: *id == chosen,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    let dots = |key: &str| {
+        ModelRc::new(VecModel::from(
+            looks
+                .iter()
+                .map(|(id, file)| YColourDotData { colour: value(file, key), name: name(file).into(), chosen: *id == chosen })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    page.set_accents(dots("accent"));
+    page.set_windows(dots("bg_deep"));
+    page.set_mode_says("Automatic follows the sun".into());
+    let (rgb, w, h) = lock_wallpaper::small("lake").expect("a preview");
+    page.set_picture(slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&rgb, w as u32, h as u32)));
+    page.set_has_picture(true);
 }
 
 pub fn run_themes(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
@@ -298,27 +317,25 @@ pub fn run_themes(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u
     let all: Vec<_> = ["Appearance", "AI & Intelligence", "Desktop", "Network", "Accounts", "Privacy & Security", "System", "Skills", "Minds"]
         .iter().enumerate().map(|(i, s)| SettingsCategoryItem { id: i as i32, label: (*s).into(), icon: "".into() }).collect();
     ui.set_categories(ModelRc::new(VecModel::from(all)));
-    ui.set_themes(ModelRc::new(VecModel::from(vec![
-        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/lake.toml"), "lake", "lake"),
-        theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/nightfall.toml"), "nightfall", "nightfall"),
-    ])));
+    let page = ui.global::<Appearance>();
+    fill_looks(&page, "dusk");
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let heard = asked.clone();
+    page.on_choose_look(move |id| *heard.borrow_mut() = id.to_string());
     ui.set_category(0);
     ui.set_dark(true);
     ui.show()?;
     w.set_size(slint::PhysicalSize::new(width, height));
     let draw = drawer(w, width, height);
-    let first = draw();
-    save(&first, output, width, height)?;
+    save(&draw(), output, width, height)?;
 
-    // Lake is chosen; pressing Nightfall's card chooses it (and only reports: wiring is Rust's).
-    let cy = 270.;
-    click(w, 460., cy);
-    assert_eq!(ui.get_action(), "theme:lake", "a click on the first card chooses it");
-    click(w, 840., cy);
-    assert_eq!(ui.get_action(), "theme:nightfall", "a click on the second card chooses it");
-    ui.set_theme("nightfall".into());
-    save(&draw(), &output.replace(".png", "-nightfall.png"), width, height)?;
-    println!("PASS: theme cards at {width}x{height}: both places drawn from their files, a click chooses one");
+    // Four to a row, each as wide as the page allows; a press asks for the one under it.
+    let (left, cell) = (252. + 26., (width as f32 - 252. - 52. + 8.) / 4.);
+    for (i, id) in ["dusk", "midnight", "forest", "ember", "berry", "graphite", "silver", "sand"].iter().enumerate() {
+        click(w, left + cell * (i % 4) as f32 + cell / 2., 180. + 153. * (i / 4) as f32);
+        assert_eq!(asked.borrow().as_str(), *id, "a click on a look's picture asks for it");
+    }
+    println!("PASS: the eight looks at {width}x{height}: drawn from their files, a click asks for one");
     Ok(())
 }
 

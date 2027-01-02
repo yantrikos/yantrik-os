@@ -5,7 +5,8 @@
 //
 // This file holds no secret: `digits` is how many characters are in the field, and
 // `revealed-text` is filled in by main.rs only while the person has the eye open.
-import { Theme } from "theme.slint";
+import { Theme, ThemeMode } from "theme.slint";
+export { ThemeMode }
 import { YLockView } from "lock_view.slint";
 
 export component LockView inherits Window {

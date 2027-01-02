@@ -107,7 +107,7 @@ fn the_label_tokens_are_13px_medium_on_a_whole_pixel_line() {
         "out property <length> fs-label: 13px * TextScale.factor;",
         "out property <int>    fw-label: 500;",
         "out property <length> lh-label: 16px * TextScale.factor;",
-        "out property <color> label-on-wallpaper: #ffffff;",
+        "out property <color> label-ink:          ThemeMode.has-look ? root.look-text : #ffffff;",
     ] {
         assert!(theme.contains(token), "theme.slint lacks `{token}`");
     }

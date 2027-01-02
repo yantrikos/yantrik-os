@@ -439,7 +439,7 @@ export component SnippetManagerScreen inherits Rectangle {
                             match-count-text := Text {
                                 text: root.match-count;
                                 font-size: Theme.fs-micro;
-                                color: Theme.accent;
+                                color: Theme.accent-ink;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -550,7 +550,7 @@ export component SnippetManagerScreen inherits Rectangle {
                                     lang-text := Text {
                                         text: snip.language;
                                         font-size: Theme.fs-micro;
-                                        color: Theme.accent;
+                                        color: Theme.accent-ink;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
@@ -1168,7 +1168,7 @@ export component SnippetManagerScreen inherits Rectangle {
                     Text {
                         text: root.match-count;
                         font-size: Theme.font-small;
-                        color: Theme.accent;
+                        color: Theme.accent-ink;
                         vertical-alignment: center;
                     }
                     Text {
@@ -1191,7 +1191,7 @@ export component SnippetManagerScreen inherits Rectangle {
             if root.detail-language != "" : Text {
                 text: root.detail-language;
                 font-size: Theme.font-small;
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 vertical-alignment: center;
             }
         }

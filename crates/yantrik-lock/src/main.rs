@@ -142,6 +142,8 @@ struct Look {
     /// False on a machine declared open at boot: there, Restart would come back to an unlocked
     /// desktop, so the button is not drawn and the request is ignored (security review of #601).
     can_restart: bool,
+    /// The person's colours. Without them, or with a line that is not whole, the stock dark ones.
+    colours: Option<yantrik_ui_kit::look_line::LookLine>,
 }
 
 impl Look {
@@ -153,6 +155,7 @@ impl Look {
             network: value("--network").unwrap_or_default(),
             notifications: value("--notifications").and_then(|n| n.parse().ok()).unwrap_or(0).max(0),
             can_restart: !args.iter().any(|a| a == "--no-restart"),
+            colours: value("--look").and_then(|l| yantrik_ui_kit::look_line::LookLine::read(&l)),
         }
     }
 }
@@ -275,6 +278,9 @@ fn main() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).expect("one platform");
     let view = LockView::new().expect("the lock view");
+    if let Some(colours) = &look.colours {
+        yantrik_ui_kit::wear_look!(view.global::<ThemeMode>(), colours);
+    }
     // The name under the avatar; a shell that sent none (an older one) sends its greeting.
     let name = if look.name.is_empty() { greeting } else { look.name.clone() };
     view.set_initial(initial_of(&name).into());
@@ -797,6 +803,9 @@ mod tests {
         assert!(bare.name.is_empty() && bare.network.is_empty() && bare.wallpaper.is_none());
         assert_eq!(bare.notifications, 0);
         assert_eq!(Look::from_args(&args(&["--notifications", "-4"])).notifications, 0, "a count is never negative");
+        assert!(Look::from_args(&args(&["--look", "dark"])).colours.is_none(), "not a whole look: its own");
+        let line = format!("light 0 0.950 0.800{}", " #e9ebef".repeat(yantrik_ui_kit::look_line::COLOURS));
+        assert!(Look::from_args(&args(&["--look", &line])).colours.is_some_and(|c| !c.dark));
         assert!(Look::from_args(&args(&["--wallpaper", ""])).wallpaper.is_none(), "an empty path is no wallpaper");
         assert!(bare.can_restart, "Restart is offered unless the shell says not to");
         assert!(!Look::from_args(&args(&["--no-restart"])).can_restart, "a start-open machine draws no Restart");

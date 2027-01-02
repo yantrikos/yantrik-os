@@ -1,0 +1,67 @@
+// What Settings, Appearance shows and what it asks for. The shell fills it and answers it
+// (crates/yantrik-ui/src/appearance/); a choice is drawn as made only when the shell says so.
+import { YColourDotData } from "y_colour_dots.slint";
+
+// One of the ready looks, in its own colours.
+export struct LookPictureData {
+    id: string,
+    name: string,
+    window: color,
+    side: color,
+    text: color,
+    accent: color,
+    chosen: bool,
+}
+
+export global Appearance {
+    in property <[LookPictureData]> looks;
+    // A small piece of the person's own wallpaper, behind every look's picture.
+    in property <image> picture;
+    in property <bool> has-picture: false;
+
+    // 0 Light, 1 Dark, 2 Automatic.
+    in property <int> mode: 1;
+    in property <string> mode-says;
+
+    in property <[YColourDotData]> accents;
+    in property <[YColourDotData]> windows;
+    // The colours in force, as #RRGGBB, and whether each is one of the person's own.
+    in property <string> accent-hex;
+    in property <string> window-hex;
+    in property <color> accent-colour;
+    in property <color> window-colour;
+    in property <color> accent-ink;
+    in property <color> window-ink;
+    in property <bool> accent-own: false;
+    in property <bool> window-own: false;
+    // The row of hues beside the field for a colour of one's own.
+    in property <[YColourDotData]> accent-hues;
+    in property <[YColourDotData]> window-hues;
+
+    // How much shows through, 0 to 20 percent; false where windows are solid on this machine.
+    in property <int> see-through: 5;
+    in property <bool> can-see-through: true;
+    // 0 Colour, 1 One tone, 2 Accent.
+    in property <int> icons: 0;
+    in property <bool> keep-wallpaper: true;
+    in property <bool> can-take-back: false;
+
+    // The page is on screen: what was done before it can no longer be taken back.
+    callback shown();
+    callback choose-look(string);
+    callback set-mode(int);
+    // A typed colour. False: it is not one.
+    callback set-accent(string) -> bool;
+    callback set-window(string) -> bool;
+    // A dot or a hue of the rows above, by its place.
+    callback pick-accent(int);
+    callback pick-window(int);
+    callback pick-accent-hue(int);
+    callback pick-window-hue(int);
+    callback set-see-through(int);
+    callback set-icons(int);
+    callback set-keep-wallpaper(bool);
+    callback match-wallpaper();
+    callback take-back();
+    callback set-text-size(int);
+}

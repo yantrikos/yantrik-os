@@ -1,6 +1,5 @@
 // YTabs — a tab strip with a 2px accent underline on the active tab.
 import { Theme, Motion } from "theme.slint";
-import { AppIdentity } from "app_color.slint";
 import { Icon } from "icon.slint";
 
 export struct YTabItem {
@@ -38,7 +37,7 @@ export component YTabs inherits Rectangle {
         width: root.mark-w;
         visible: root.active-id != "" && root.mark-w > 0px;
         border-radius: 1px;
-        background: AppIdentity.accent;
+        background: Theme.accent-ink;
         // In place when the strip first appears; travels only when the active tab changes after
         // that (`travel` is raised by a change of tab and dropped by a change of layout).
         animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
@@ -76,6 +75,22 @@ export component YTabs inherits Rectangle {
                 font-weight: 500;
             }
 
+            background: self.is-active ? Theme.look-accent : self.hovered ? Theme.hover-fill : transparent;
+            border-radius: Theme.r-md;
+            border-width: tab-keys.has-focus ? Theme.focus-ring-width : 0px;
+            border-color: self.is-active ? Theme.look-on-accent : Theme.focus-ring;
+            tab-keys := FocusScope {
+                accessible-role: button;
+                accessible-label: tab.label;
+                accessible-action-default => { root.tab-clicked(tab.id); }
+                key-pressed(e) => {
+                    if ((e.text == " " || e.text == "\n") && !e.repeat) {
+                        root.tab-clicked(tab.id);
+                        return accept;
+                    }
+                    reject
+                }
+            }
             tab-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.tab-clicked(tab.id); }
@@ -88,19 +103,19 @@ export component YTabs inherits Rectangle {
                 if tab.icon-path != "" : Icon {
                     commands: tab.icon-path;
                     size: 14px;
-                    tint: is-active ? AppIdentity.accent : Theme.text-secondary;
+                    tint: is-active ? Theme.look-on-accent : Theme.text-secondary;
                     y: (parent.height - self.height) / 2;
                 }
                 if tab.icon-path == "" && tab.icon != "" : Text {
                     text: tab.icon;
-                    color: is-active ? AppIdentity.accent : Theme.text-secondary;
+                    color: is-active ? Theme.look-on-accent : Theme.text-secondary;
                     font-size: Theme.fs-body;
                     vertical-alignment: center;
                 }
 
                 tab-label := Text {
                     text: tab.label;
-                    color: is-active ? Theme.text-primary
+                    color: is-active ? Theme.look-on-accent
                          : hovered ? Theme.text-secondary
                          : Theme.text-dim;
                     font-size: Theme.font-label;
@@ -113,10 +128,10 @@ export component YTabs inherits Rectangle {
                     height: 18px;
                     y: (parent.height - 18px) / 2;
                     border-radius: Theme.r-xs;
-                    background: is-active ? Theme.tint-accent : Theme.hover-fill;
+                    background: is-active ? transparent : Theme.hover-fill;
                     cnt := Text {
                         text: tab.badge-count;
-                        color: is-active ? AppIdentity.accent : Theme.text-secondary;
+                        color: is-active ? Theme.look-on-accent : Theme.text-secondary;
                         font-size: Theme.fs-micro;
                         font-weight: 600;
                         horizontal-alignment: center;

@@ -48,7 +48,7 @@ component ChannelChip inherits Rectangle {
         text: root.label;
         font-size: Theme.fs-micro;
         font-weight: root.selected ? 700 : 500;
-        color: root.selected ? Theme.accent : Theme.text-secondary;
+        color: root.selected ? Theme.accent-ink : Theme.text-secondary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -223,7 +223,7 @@ export component AboutScreen inherits Rectangle {
                                     // Not "v" + version: a git describe already starts with
                                     // the tag, so prefixing gave "vv0.1.0-258-g64165ad".
                                     text: root.version-text != "" ? root.version-text : "unknown";
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     font-size: Theme.fs-micro;
                                     font-weight: 600;
                                     horizontal-alignment: center;
@@ -642,7 +642,7 @@ export component AboutScreen inherits Rectangle {
                                 padding-right: 4px;
                                 Text {
                                     text: "Open AI Settings";
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     font-size: Theme.font-body;
                                     font-weight: 500;
                                     horizontal-stretch: 1;

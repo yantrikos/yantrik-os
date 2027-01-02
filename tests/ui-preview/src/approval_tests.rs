@@ -86,6 +86,7 @@ pub(crate) fn card(summary: &str) -> ApprovalRequest {
         age_text: "Expires in 2 min, then declined".into(),
         decided_at: "".into(),
         session: false,
+        ..Default::default()
     }
 }
 

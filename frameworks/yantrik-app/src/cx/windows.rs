@@ -87,6 +87,7 @@ impl<A: App> Core<A> {
     /// The theme the runner started the first window with, for the windows opened after it.
     pub fn set_theme(&self, theme: ThemeSettings) {
         self.windows.borrow_mut().theme = Some(theme);
+        self.see_through.borrow_mut().floor = theme.look.least_solid();
     }
 
     /// Every open window draws what changed.
@@ -110,13 +111,17 @@ impl<A: App> Core<A> {
 
     /// The new theme, on every window.
     pub(super) fn apply_theme(&self, theme: &ThemeSettings) {
-        self.windows.borrow_mut().theme = Some(*theme);
+        self.set_theme(*theme);
         if let Some(ui) = self.primary() {
             ui.apply_theme(theme);
         }
         let more: Vec<A::Ui> = self.windows.borrow().more.values().map(|ui| ui.clone_strong()).collect();
         for ui in more {
             ui.apply_theme(theme);
+        }
+        // The new colours may need a more solid ground.
+        if !self.see_through.borrow().for_mind {
+            self.show_see_through();
         }
     }
 

@@ -11,6 +11,19 @@ pub fn initial_of(name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// "Saturday 2 January": the day as the top bar and the lock screen write it. The weekday counts
+/// from Sunday and the month from January, both from nought; empty for a day there is not.
+pub fn day_line(weekday: u32, day: u32, month: u32) -> String {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+    ];
+    match (DAYS.get(weekday as usize), MONTHS.get(month as usize)) {
+        (Some(name), Some(month)) => format!("{name} {day} {month}"),
+        _ => String::new(),
+    }
+}
+
 /// Width and height of a PNG or JPEG, from its header alone; `None` for any other format or a
 /// header that does not parse. A picture is checked with this before it is decoded, because a
 /// small file can claim a picture of billions of pixels and the decoder would try to hold them.
@@ -445,6 +458,13 @@ mod guard_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_is_written_one_way() {
+        assert_eq!(day_line(6, 2, 0), "Saturday 2 January");
+        assert_eq!(day_line(0, 31, 11), "Sunday 31 December");
+        assert_eq!(day_line(7, 1, 0), "");
+    }
 
     #[test]
     fn the_avatar_letter_is_the_first_letter_of_the_name() {

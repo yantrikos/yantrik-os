@@ -346,7 +346,7 @@ export component TerminalScreen inherits Rectangle {
                     Text {
                         x: 10px;
                         text: root.ai-generating ? "Generating..." : root.ai-generated-command;
-                        color: root.ai-generating ? Theme.text-dim : Theme.accent;
+                        color: root.ai-generating ? Theme.text-dim : Theme.accent-ink;
                         font-family: Theme.font-mono;
                         font-size: Theme.fs-mono;
                         vertical-alignment: center;
@@ -443,7 +443,7 @@ export component TerminalScreen inherits Rectangle {
                         text: root.search-match-count > 0
                             ? "\{root.search-current-match}/\{root.search-match-count}"
                             : "0";
-                        color: root.search-match-count > 0 ? Theme.accent : Theme.color-danger;
+                        color: root.search-match-count > 0 ? Theme.accent-ink : Theme.color-danger;
                         font-size: Theme.fs-micro;
                         font-weight: 500;
                         horizontal-alignment: center;

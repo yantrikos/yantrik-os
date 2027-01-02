@@ -602,6 +602,15 @@ pub fn load_saved(path: &Path) -> Saved {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+/// The text size in percent, and keeping one: Settings, Appearance writes what the first run wrote.
+pub fn text_percent() -> i32 {
+    (load_saved(&saved_path()).text_scale.max(1.0) * 100.0).round() as i32
+}
+
+pub fn keep_text_percent(percent: i32) {
+    update_saved(&saved_path(), |s| s.text_scale = percent as f32 / 100.0);
+}
+
 fn update_saved(path: &Path, f: impl FnOnce(&mut Saved)) {
     let mut s = load_saved(path);
     f(&mut s);

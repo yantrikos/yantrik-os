@@ -47,6 +47,9 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
     assert!(!ui.get_app_grid_open(), "a second press closes it again");
 
+    // The Appearance page with its looks on it, as the shell fills it: empty, it is the launcher's ground.
+    lock_theme_tests::fill_looks(&ui.global::<Appearance>(), "dusk");
+
     // Files, Notifications, Recipes, Settings: the screens the live tour pressed it on.
     for (screen, name) in [(8, "Files"), (9, "Notifications"), (35, "Recipes"), (7, "Settings")] {
         ui.set_app_grid_open(false);

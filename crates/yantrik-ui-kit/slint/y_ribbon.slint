@@ -1,0 +1,98 @@
+// Document toolbars use the same focus, ink and pressed states as other actions.
+import { Theme } from "theme.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YTooltip } from "y_tooltip.slint";
+
+export component RibbonToolButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-path;
+    in property <bool> is-active;
+    in property <string> tooltip-text;
+    callback clicked();
+
+    width: Theme.h-regular;
+    height: Theme.h-regular;
+    button := YButton {
+        variant: 1;
+        chosen: root.is-active;
+        width: parent.width;
+        icon-only: true;
+        icon-path: root.icon-path;
+        icon: root.label;
+        label: root.tooltip-text != "" ? root.tooltip-text : root.label;
+        tooltip: root.tooltip-text;
+        clicked => { root.clicked(); }
+    }
+    YTooltip {
+        text: root.tooltip-text;
+        hovered: button.pointer-over;
+        x: (parent.width - self.width) / 2;
+        y: -self.height - Theme.sp-1;
+    }
+}
+
+export component RibbonToolButtonWide inherits YButton {
+    in property <bool> is-active;
+    in property <string> tooltip-text;
+    variant: 1;
+    min-width: 40px;
+    chosen: root.is-active;
+    tooltip: root.tooltip-text;
+}
+
+export component RibbonTabButton inherits YButton {
+    in property <bool> is-active;
+    variant: 1;
+    chosen: root.is-active;
+    min-width: 44px;
+}
+
+export component RibbonDropdown inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> tooltip-text;
+    callback clicked();
+    horizontal-stretch: 0;
+    height: Theme.h-regular;
+    HorizontalLayout {
+        YButton {
+            variant: 1;
+            label: root.label == "" ? root.value : root.label + " " + root.value;
+            tooltip: root.tooltip-text;
+            icon-trailing: true;
+            icon-path: Icons.chevron-down;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+export component RibbonSeparator inherits Rectangle {
+    width: 1px;
+    height: Theme.h-compact;
+    background: Theme.look-line;
+}
+
+export component RibbonGroupLabel inherits Rectangle {
+    in property <string> label;
+
+    horizontal-stretch: 0;
+    min-width: 20px;
+    height: 32px;
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        alignment: center;
+
+        gl := Text {
+            text: root.label;
+            color: Theme.text-dim;
+            font-size: Theme.fs-micro;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

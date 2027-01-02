@@ -16,6 +16,8 @@ import { Theme, Motion } from "theme.slint";
 
 export component YSwitch inherits Rectangle {
     in property <string> label;
+    // The name a screen reader says, where the switch stands beside words of its own row.
+    in property <string> spoken: root.label;
     in property <bool> on: false;
     in property <bool> enabled: true;
     // A consent: only a pointer press flips it. No keyboard focus, no Space or Enter, and the accessibility
@@ -38,7 +40,7 @@ export component YSwitch inherits Rectangle {
     keys := FocusScope {
         enabled: root.enabled && !root.pointer-only;
         accessible-role: switch;
-        accessible-label: root.label;
+        accessible-label: root.spoken;
         accessible-checkable: true;
         accessible-checked: root.on;
         accessible-enabled: root.enabled && !root.pointer-only;
@@ -61,7 +63,7 @@ export component YSwitch inherits Rectangle {
         spacing: Theme.sp-2;
         alignment: center;
 
-        Text {
+        if root.label != "" : Text {
             text: root.label;
             color: Theme.text-primary;
             font-size: Theme.fs-caption;
@@ -75,9 +77,9 @@ export component YSwitch inherits Rectangle {
             height: 18px;
             y: (parent.height - self.height) / 2;
             border-radius: self.height / 2;
-            background: root.on ? Theme.accent : transparent;
+            background: root.on ? Theme.look-accent : Theme.look-control;
             border-width: root.on ? 0px : 1px;
-            border-color: Theme.outline-border;
+            border-color: root.on ? Theme.look-on-accent : Theme.outline-border;
             animate background { duration: Motion.pop; }
 
             Rectangle {

@@ -7,15 +7,12 @@
 // lozenge with no bar, Settings a full-width band with a bar, the kit's YSidebar a tinted pill
 // with a bar (sharper pass, 12 Nov 2026).
 //
-// The place in force is a neutral plate (Theme.control-fill) with a 3px rule in the app's own
-// colour at its leading edge, the icon in that colour and the label a weight heavier: a shape
-// and a weight, not a colour alone. The plate is neutral because a tint of the accent over a
-// navy ground is one more navy; the rule and the icon carry the colour.
+// The place in force is filled with the accent, its icon and label in the ink for that and the
+// label a weight heavier. Nothing else marks it.
 //
 // A Tab stop; Enter or Space chooses it. The row fills the width it is given: its owner gives
 // the sidebar its padding.
 import { Theme, Motion } from "theme.slint";
-import { AppIdentity } from "app_color.slint";
 import { Icon } from "icon.slint";
 
 export component YNavRow inherits Rectangle {
@@ -33,27 +30,16 @@ export component YNavRow inherits Rectangle {
     // 36px at least (Theme.h-nav-row); a label that wraps its scale grows the row, it never clips.
     height: max(Theme.h-nav-row, label-text.preferred-height + Theme.sp-3);
     border-radius: Theme.r-md;
-    background: root.active ? Theme.control-fill
+    background: root.active ? Theme.look-accent
               : touch.has-hover ? Theme.hover-fill
               : transparent;
     border-width: keys.has-focus && !keys.pointer-focus ? Theme.focus-ring-width : 0px;
-    border-color: Theme.focus-ring;
+    border-color: root.active ? Theme.look-on-accent : Theme.focus-ring;
     animate background { duration: Motion.press; }
 
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
-
-    // The rule grows from its centre in `pop` (#1618).
-    Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.active ? 16px : 0px;
-        border-radius: 1.5px;
-        background: AppIdentity.accent;
-        animate height { duration: Motion.pop; easing: Motion.arrive; }
-    }
 
     // The keyboard half under the pointer half, which hands it focus when pressed. A press does
     // not earn a ring; only Tab does.
@@ -84,13 +70,13 @@ export component YNavRow inherits Rectangle {
             commands: root.icon;
             size: 16px;
             thickness: 1.7px;
-            tint: root.active ? AppIdentity.accent : Theme.text-secondary;
+            tint: root.active ? Theme.look-on-accent : Theme.text-secondary;
             y: (parent.height - self.height) / 2;
         }
 
         label-text := Text {
             text: root.label;
-            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            color: root.active ? Theme.look-on-accent : Theme.text-secondary;
             font-size: Theme.fs-nav;
             font-weight: root.active ? 600 : Theme.fw-body;
             vertical-alignment: center;
@@ -100,7 +86,7 @@ export component YNavRow inherits Rectangle {
 
         if root.badge != "" : Text {
             text: root.badge;
-            color: root.active ? Theme.text-primary : Theme.text-dim;
+            color: root.active ? Theme.look-on-accent : Theme.text-dim;
             font-size: Theme.fs-micro;
             font-weight: 500;
             vertical-alignment: center;

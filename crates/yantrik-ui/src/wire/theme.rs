@@ -1,15 +1,11 @@
-//! Themes are places: one choice that sets the palette, the accent, the wallpaper and the dark
-//! flag together, and reaches the parts of the desktop the shell does not draw.
+//! The look outside the shell's own window. The eight looks are files in
+//! `crates/yantrik-design-tokens/themes/`, read by one catalogue for the shell and every app
+//! (`yantrik_app_runtime::theme::looks`); which one is on, and the person's own colours on it, is
+//! `crate::appearance`'s. What a look reaches from here, on a worker:
 //!
-//! A theme is a small file in `crates/yantrik-design-tokens/themes/` (embedded here). Choosing one:
-//!
-//!   * on the UI thread, sets the tokens' `ThemeOverrides`, the dark flag, the accent and the
-//!     wallpaper, and saves them as the person's settings;
-//!   * on a worker, writes what other programs read, then asks the compositor to look again:
-//!       - labwc's `themerc` (title bars, menus and the Alt+Tab list, so the window frames match),
-//!       - foot's colours (a terminal opened afterwards; one already open keeps its colours),
-//!       - the GTK colour scheme (apps that follow it, and the settings files GTK 3 and 4 read),
-//!       - and the lock screen's blurred wallpaper (`lock_wallpaper.rs`).
+//!   * labwc's `themerc` (title bars, menus and the Alt+Tab list, so the window frames match),
+//!   * foot's colours (a terminal opened afterwards; one already open keeps its colours),
+//!   * the GTK colour scheme (apps that follow it, and the settings files GTK 3 and 4 read).
 //!
 //! Nothing here runs a process on the UI thread: `labwc --reconfigure` and `gsettings` are on the
 //! worker, each with a timeout of its own, and a missing tool is a log line, not an error the
@@ -20,13 +16,10 @@
 //! its marker lines and replaced in place on the next choice.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde::Deserialize;
-use slint::ComponentHandle;
-
-use crate::{AccentPreset, App, ThemeCardData, ThemeMode, ThemeOverrides};
+use crate::App;
+use yantrik_app_runtime::theme::looks::Look;
 
 /// Give a window of the shell's own (an agent's pop-out, the capture bar) the shell's theme:
 /// dark or light, the accent, any community theme. Every Slint window has its own copy of every
@@ -45,6 +38,29 @@ macro_rules! sync_window_theme {
             }};
         }
         copy!(ThemeMode, get_dark, set_dark);
+        copy!(ThemeMode, get_has_look, set_has_look);
+        copy!(ThemeMode, get_look_window, set_look_window);
+        copy!(ThemeMode, get_look_side, set_look_side);
+        copy!(ThemeMode, get_look_group, set_look_group);
+        copy!(ThemeMode, get_look_control, set_look_control);
+        copy!(ThemeMode, get_look_line, set_look_line);
+        copy!(ThemeMode, get_look_text, set_look_text);
+        copy!(ThemeMode, get_look_second_text, set_look_second_text);
+        copy!(ThemeMode, get_look_accent, set_look_accent);
+        copy!(ThemeMode, get_look_on_accent, set_look_on_accent);
+        copy!(ThemeMode, get_look_accent_ink, set_look_accent_ink);
+        copy!(ThemeMode, get_ink_y, set_ink_y);
+        copy!(ThemeMode, get_ink_needs_you, set_ink_needs_you);
+        copy!(ThemeMode, get_ink_mind, set_ink_mind);
+        copy!(ThemeMode, get_ink_success, set_ink_success);
+        copy!(ThemeMode, get_ink_danger, set_ink_danger);
+        copy!(ThemeMode, get_ink_warning, set_ink_warning);
+        copy!(ThemeMode, get_ink_grade, set_ink_grade);
+        copy!(ThemeMode, get_ink_amber, set_ink_amber);
+        copy!(ThemeMode, get_ink_cyan, set_ink_cyan);
+        copy!(ThemeMode, get_ink_purple, set_ink_purple);
+        copy!(ThemeMode, get_plate, set_plate);
+        copy!(ThemeMode, get_icon_style, set_icon_style);
         copy!(AccentPreset, get_index, set_index);
         copy!(ThemeOverrides, get_enabled, set_enabled);
         copy!(ThemeOverrides, get_bg_deep_override, set_bg_deep_override);
@@ -64,92 +80,9 @@ pub(crate) use sync_window_theme;
 // The file writers live beside this; re-exported so callers and the tests keep one path.
 pub use super::theme_files::*;
 
-/// The theme a new install starts on and a reset returns to.
-pub const DEFAULT: &str = "lake";
-
-/// The shipped themes, in the order Settings shows them.
-const FILES: &[&str] = &[
-    include_str!("../../../yantrik-design-tokens/themes/lake.toml"),
-    include_str!("../../../yantrik-design-tokens/themes/nightfall.toml"),
-    include_str!("../../../yantrik-design-tokens/themes/bridge.toml"),
-    include_str!("../../../yantrik-design-tokens/themes/first-light.toml"),
-];
-
-/// The desks a theme may name. Lake is the default when the key is absent.
-pub const DESKS: &[&str] = &["lake", "bridge"];
-
-fn lake_desk() -> String {
-    "lake".to_string()
-}
-
-/// Parse one theme file and refuse a desk that does not exist.
-pub(crate) fn parse(text: &str) -> Result<Theme, String> {
-    let theme: Theme = toml::from_str(text).map_err(|e| e.to_string())?;
-    if !DESKS.contains(&theme.desk.as_str()) {
-        return Err(format!("theme \"{}\" names the desk \"{}\"; the desks are: {}", theme.id, theme.desk, DESKS.join(", ")));
-    }
-    Ok(theme)
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Theme {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub dark: bool,
-    /// An accent Settings offers: `cyan` (the soft blue), `purple` (violet) or `pink`.
-    pub accent: String,
-    /// A wallpaper preset id.
-    pub wallpaper: String,
-    /// Whether the palette replaces the tokens' own. Lake's palette IS the tokens' own.
-    pub overrides: bool,
-    /// Which desk draws the facts: `lake` (the default when absent) or `bridge`.
-    #[serde(default = "lake_desk")]
-    pub desk: String,
-    pub palette: Palette,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Palette {
-    pub bg_deep: String,
-    pub bg_surface: String,
-    pub bg_card: String,
-    pub bg_elevated: String,
-    pub amber: String,
-    pub cyan: String,
-    pub text_primary: String,
-    pub text_secondary: String,
-    pub text_dim: String,
-    pub accent: String,
-}
-
-/// Every shipped theme. A file that does not parse is a build-time mistake and a test fails on
-/// it; at run time it is skipped, so one bad theme cannot take the Settings page with it.
-pub fn all() -> &'static [Theme] {
-    static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
-    THEMES.get_or_init(|| {
-        FILES
-            .iter()
-            .filter_map(|text| match parse(text) {
-                Ok(theme) => Some(theme),
-                Err(_) => {
-                    tracing::error!("A shipped theme does not parse; it is left out");
-                    None
-                }
-            })
-            .collect()
-    })
-}
-
-pub fn find(id: &str) -> Option<&'static Theme> {
-    all().iter().find(|t| t.id == id)
-}
-
-/// The theme named, or the default when the name is unknown (a settings file from a newer or
-/// older build).
-pub fn find_or_default(id: &str) -> Option<&'static Theme> {
-    find(id).or_else(|| find(DEFAULT))
-}
+pub use yantrik_app_runtime::theme::looks::{all, find, find_or_default, Theme, DEFAULT};
+#[cfg(test)]
+use yantrik_app_runtime::theme::looks::{parse, FILES};
 
 /// Run `program args` and wait at most `limit`; the child is killed past it. `Err` says why not.
 fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<(), String> {
@@ -196,49 +129,29 @@ pub fn apply_to_machine(t: &Theme) {
     }
 }
 
-/// Put the theme's palette on the tokens: its colours as `ThemeOverrides` (or none, for a theme
-/// whose palette is the tokens' own). UI thread; no I/O.
-fn apply_palette(ui: &App, t: &Theme) {
-    let overrides = ui.global::<ThemeOverrides>();
-    // A palette made for the dark ground is not laid over the light one: the overrides are mode
-    // blind, and near-white text on a pale card is unreadable. Light mode shows the stock light.
-    overrides.set_enabled(t.overrides && ui.global::<ThemeMode>().get_dark());
-    if !t.overrides {
-        return;
+/// The look as the programs outside are given it: its file, with the colours in force.
+pub fn painted(t: &Theme, look: &Look, dark: bool) -> Theme {
+    let mut t = t.clone();
+    t.dark = dark;
+    let p = &mut t.palette;
+    for (place, colour) in [
+        (&mut p.bg_deep, look.window),
+        (&mut p.bg_surface, look.side),
+        (&mut p.bg_card, look.group),
+        (&mut p.bg_elevated, look.control),
+        (&mut p.line, look.line),
+        (&mut p.text_primary, look.text),
+        (&mut p.text_secondary, look.second_text),
+        (&mut p.accent, look.accent),
+        (&mut p.on_accent, look.on_accent),
+    ] {
+        *place = hex(colour);
     }
-    let colour = |hex: &str| rgb(hex).map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b));
-    let p = &t.palette;
-    let set = |value: &str, setter: &dyn Fn(slint::Color)| {
-        if let Some(c) = colour(value) {
-            setter(c);
-        }
-    };
-    set(&p.bg_deep, &|c| overrides.set_bg_deep_override(c));
-    set(&p.bg_surface, &|c| overrides.set_bg_surface_override(c));
-    set(&p.bg_card, &|c| overrides.set_bg_card_override(c));
-    set(&p.bg_elevated, &|c| overrides.set_bg_elevated_override(c));
-    set(&p.amber, &|c| overrides.set_amber_override(c));
-    set(&p.cyan, &|c| overrides.set_cyan_override(c));
-    set(&p.text_primary, &|c| overrides.set_text_primary_override(c));
-    set(&p.text_secondary, &|c| overrides.set_text_secondary_override(c));
-    set(&p.text_dim, &|c| overrides.set_text_dim_override(c));
-    set(&p.accent, &|c| overrides.set_accent_override(c));
-}
-
-/// Set the shell's own tokens and flags for `t`: palette, dark flag, accent, wallpaper. UI thread.
-pub fn apply_to_ui(ui: &App, t: &Theme) {
-    ui.global::<ThemeMode>().set_dark(t.dark);
-    ui.set_settings_dark_mode(t.dark);
-    ui.set_settings_accent_color(t.accent.clone().into());
-    ui.global::<AccentPreset>().set_index(crate::wire::settings::accent_name_to_index(&t.accent));
-    ui.set_settings_theme(t.id.clone().into());
-    set_desk(ui, &t.desk);
-    apply_palette(ui, t);
-    ui.set_wallpaper_path(t.wallpaper.clone().into());
+    t
 }
 
 /// Name the desk, and when it is the Bridge, fill what it shows (cheap: cached readings, one worker).
-fn set_desk(ui: &App, desk: &str) {
+pub fn set_desk(ui: &App, desk: &str) {
     if ui.get_desk().as_str() == desk {
         return;
     }
@@ -249,102 +162,28 @@ fn set_desk(ui: &App, desk: &str) {
     }
 }
 
-/// The person switched between the dark and light appearance: a theme's own palette goes with the
-/// dark one and gives way to the stock light colours, and comes back with it.
-pub fn dark_mode_changed(ui: &App) {
-    if let Some(theme) = find(ui.get_settings_theme().as_str()) {
-        apply_palette(ui, theme);
-    }
-}
-
-/// Choose a theme: the tokens now, the settings saved, the machine's files on a worker. Called
-/// on the UI thread, by the Settings cards and by the control surface alike. The unknown id is
-/// an error, not a quiet fallback.
-pub fn choose(ui: &App, id: &str) -> Result<&'static Theme, String> {
-    let theme = find(id).ok_or_else(|| {
-        format!("There is no theme called \"{id}\". The themes are: {}.", all().iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(", "))
-    })?;
-    apply_to_ui(ui, theme);
-    if crate::wire::settings::record_theme(theme).is_err() {
-        tracing::warn!("The theme was applied but could not be saved");
-    }
-    std::thread::spawn(move || apply_to_machine(theme));
-    crate::lock_wallpaper::refresh(&theme.wallpaper);
-    Ok(theme)
-}
-
-/// At start: the saved theme's palette onto the tokens, and, if a theme was ever chosen, its files
-/// on the machine. The dark
-/// flag, accent and wallpaper are the person's current settings, read before this runs; they may
-/// have changed them since choosing the theme, and a restart must not undo that.
-pub fn restore(ui: &App) {
-    let id = crate::wire::settings::theme_id();
-    let Some(theme) = find_or_default(&id) else { return };
-    ui.set_settings_theme(theme.id.clone().into());
-    set_desk(ui, &theme.desk);
-    apply_palette(ui, theme);
-    // The machine's files only for a theme somebody chose: a machine that has never been told
-    // keeps its window frames and its terminal's colours exactly as they are.
-    if crate::wire::settings::theme_chosen() {
-        std::thread::spawn(move || apply_to_machine(theme));
-    }
-}
-
-/// The cards Settings shows, from the theme files: their own colours and their own wallpaper.
-fn cards() -> Vec<ThemeCardData> {
-    let colour = |hex: &str| {
-        let [r, g, b] = rgb(hex).unwrap_or([0, 0, 0]);
-        slint::Color::from_rgb_u8(r, g, b)
-    };
-    all()
-        .iter()
-        .map(|t| ThemeCardData {
-            id: t.id.clone().into(),
-            name: t.name.clone().into(),
-            description: t.description.clone().into(),
-            desk: t.desk.clone().into(),
-            preview: crate::lock_wallpaper::preview_image(&t.wallpaper).unwrap_or_default(),
-            ground: colour(&t.palette.bg_deep),
-            surface: colour(&t.palette.bg_surface),
-            text: colour(&t.palette.text_primary),
-            accent: colour(&t.palette.accent),
-        })
-        .collect()
-}
-
-/// Settings' theme cards and what choosing one does.
-pub fn wire(ui: &App) {
-    super::bridge::wire(ui);
-    ui.set_theme_cards(slint::ModelRc::new(slint::VecModel::from(cards())));
-    ui.set_settings_theme(find_or_default(&crate::wire::settings::theme_id()).map_or_else(String::new, |t| t.id.clone()).into());
-    let weak = ui.as_weak();
-    ui.on_choose_theme(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
-        if choose(&ui, id.as_str()).is_err() {
-            tracing::warn!("Theme not applied");
-        }
-    });
-}
-
 /// What `describe shell` says about themes.
 pub fn for_describe(current: &str, dark_on: bool) -> serde_json::Value {
-    serde_json::json!({
+    let mut said = serde_json::json!({
         "current": current,
-        // Which of Dark and Light is on, and that both exist for every theme (#2153).
+        // Which of Dark and Light is on, and that both exist (#2153).
         "style": crate::theme_style::reading(dark_on),
-        "desk": find(current).map_or("lake", |t| t.desk.as_str()),
         "themes": all().iter().map(|t| serde_json::json!({
-            "id": t.id, "name": t.name, "dark": t.dark, "accent": t.accent, "wallpaper": t.wallpaper, "desk": t.desk,
+            "id": t.id, "name": t.name, "dark": t.dark, "accent": t.palette.accent, "wallpaper": t.wallpaper,
         })).collect::<Vec<_>>(),
-    })
+    });
+    if let (Some(said), serde_json::Value::Object(more)) = (said.as_object_mut(), crate::appearance::for_describe()) {
+        said.extend(more);
+    }
+    said
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn lake() -> &'static Theme {
-        find("lake").expect("Lake ships")
+    fn midnight() -> &'static Theme {
+        find(DEFAULT).expect("Midnight ships")
     }
 
     #[test]
@@ -352,8 +191,8 @@ mod tests {
         // Teal means a mind and amber means it needs you, on every theme (colour system): a theme
         // may change the grounds and the accent, never what those two say.
         for t in all() {
-            assert_eq!(t.palette.cyan.to_lowercase(), lake().palette.cyan.to_lowercase(), "{} recolours the minds' teal", t.id);
-            assert_eq!(t.palette.amber.to_lowercase(), lake().palette.amber.to_lowercase(), "{} recolours needs-you amber", t.id);
+            assert_eq!(t.palette.cyan.to_lowercase(), midnight().palette.cyan.to_lowercase(), "{} recolours the minds' teal", t.id);
+            assert_eq!(t.palette.amber.to_lowercase(), midnight().palette.amber.to_lowercase(), "{} recolours needs-you amber", t.id);
         }
     }
 
@@ -374,6 +213,8 @@ cyan = "#000000"
 text_primary = "#000000"
 text_secondary = "#000000"
 text_dim = "#000000"
+line = "#000000"
+on_accent = "#ffffff"
 accent = "#000000"
 "##;
 
@@ -383,8 +224,8 @@ accent = "#000000"
         assert_eq!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"bridge\"")).unwrap().desk, "bridge");
         assert_eq!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"lake\"")).unwrap().desk, "lake");
         assert!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"orbit\"")).is_err(), "a third desk is refused");
-        assert_eq!(find("bridge").map(|t| t.desk.as_str()), Some("bridge"));
-        assert_eq!(lake().desk, "lake");
+        assert!(all().iter().all(|t| t.desk == "lake"), "a look is colours: it moves nothing on the desk");
+        assert_eq!(midnight().desk, "lake");
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -396,7 +237,7 @@ accent = "#000000"
     #[test]
     fn every_shipped_theme_parses_and_names_things_that_exist() {
         assert_eq!(FILES.len(), all().len(), "a theme file that does not parse is left out at run time; here it fails");
-        assert!(all().len() >= 4, "Lake, Nightfall, Bridge and First light");
+        assert_eq!(all().len(), 8);
         assert_eq!(all()[0].id, DEFAULT, "the default theme leads the cards");
         for t in all() {
             assert!(crate::wire::settings::WALLPAPER_PRESETS.contains(&t.wallpaper.as_str()), "{} names wallpaper {}", t.id, t.wallpaper);
@@ -409,29 +250,30 @@ accent = "#000000"
         assert_eq!(ids.len(), ids.iter().collect::<std::collections::HashSet<_>>().len(), "ids are unique");
     }
 
-    /// Lake turns the overrides off and says its palette is the tokens' own. If theme.slint's
-    /// stock colours move and this file does not, the Settings card, the window frames and the
-    /// terminal would show a colour the desktop no longer has.
+    /// A colour of the person's own reaches the menus and the terminal as well.
     #[test]
-    fn lake_is_the_stock_palette_of_the_tokens() {
-        let slint = include_str!("../../../yantrik-design-tokens/slint/theme.slint");
-        let block = &slint[slint.find("export global ThemeOverrides").unwrap()..];
-        let block = &block[..block.find('}').unwrap()];
-        let default_of = |name: &str| {
-            let line = block.lines().find(|l| l.contains(&format!("{name}-override"))).unwrap_or_else(|| panic!("no {name}-override"));
-            line.split(':').nth(1).unwrap().trim().trim_end_matches(';').trim().to_string()
-        };
-        let p = &lake().palette;
-        for (name, value) in [
-            ("bg-deep", &p.bg_deep), ("bg-surface", &p.bg_surface), ("bg-card", &p.bg_card), ("bg-elevated", &p.bg_elevated),
-            ("amber", &p.amber), ("cyan", &p.cyan), ("text-primary", &p.text_primary), ("text-secondary", &p.text_secondary),
-            ("text-dim", &p.text_dim), ("accent", &p.accent),
-        ] {
-            assert_eq!(&default_of(name), value, "Lake's {name}");
+    fn what_is_written_outside_wears_the_colours_in_force() {
+        let look = Look::resolve("dusk", true, "#2B2410", "#7BE0B0");
+        let t = painted(find("dusk").unwrap(), &look, true);
+        assert!(foot_block(&t).contains("background=2b2410"));
+        assert!(themerc(&t).lines().any(|l| l == "menu.items.active.bg.color: #7be0b0"));
+        let plain = painted(find("dusk").unwrap(), &Look::resolve("dusk", true, "", ""), true);
+        assert_eq!(themerc(&plain).to_lowercase(), themerc(find("dusk").unwrap()).to_lowercase());
+    }
+
+    #[test]
+    fn settings_and_the_window_resolve_the_same_palette() {
+        for theme in all() {
+            let look = Look::resolve(&theme.id, theme.dark, "", "");
+            let p = &theme.palette;
+            for (key, value) in [
+                (&p.bg_deep, look.window), (&p.bg_surface, look.side), (&p.bg_card, look.group),
+                (&p.bg_elevated, look.control), (&p.line, look.line), (&p.text_primary, look.text),
+                (&p.text_secondary, look.second_text), (&p.accent, look.accent), (&p.on_accent, look.on_accent),
+            ] {
+                assert_eq!(rgb(key), Some(value), "{}: {key}", theme.id);
+            }
         }
-        assert!(!lake().overrides, "stock colours are not overrides");
-        assert!(lake().dark && lake().accent == "cyan", "navy and soft blue");
-        assert!(find("nightfall").is_some_and(|t| t.overrides), "a theme with its own palette overrides");
     }
 
     #[test]
@@ -497,8 +339,8 @@ accent = "#000000"
     /// The shipped themerc is what a session wears before the shell has written the theme's own:
     /// its frame must be the one the shell writes, so the file and the derivation cannot drift apart.
     #[test]
-    fn the_shipped_themerc_frames_a_window_as_lake_does() {
-        let colours: std::collections::HashMap<_, _> = frame_colours(lake()).into_iter().collect();
+    fn the_shipped_themerc_frames_a_window_as_midnight_does() {
+        let colours: std::collections::HashMap<_, _> = frame_colours(midnight()).into_iter().collect();
         for key in FRAME.iter().map(|(k, _)| *k) {
             let line = format!("{key}: {}", colours[key]);
             assert!(BASE_THEMERC.lines().any(|l| l == line), "config/labwc/themerc should say `{line}`");
@@ -553,7 +395,7 @@ accent = "#000000"
             assert!(rc.lines().any(|l| l == format!("osd.bg.color: {}", t.palette.bg_surface)), "{}", t.id);
             assert!(rc.lines().any(|l| l == "window.active.title.bg.color: #1c344f"), "{}", t.id);
         }
-        assert_ne!(themerc(lake()), themerc(find("nightfall").unwrap()));
+        assert_ne!(themerc(midnight()), themerc(find("nightfall").unwrap()));
     }
 
     #[test]
@@ -566,8 +408,8 @@ accent = "#000000"
 
     #[test]
     fn foot_keeps_the_persons_settings_and_swaps_only_the_colours() {
-        let block = foot_block(lake());
-        assert!(block.contains("background=0b121c") && block.contains("foreground=b0bdce"));
+        let block = foot_block(midnight());
+        assert!(block.contains("background=101D3C") && block.contains("foreground=C2D2F0"));
 
         // The ISO's file: fonts, scrollback and a [colors] section in the middle.
         let iso = "[main]\nfont=DejaVu Sans Mono:size=11\n\n[colors]\nbackground=0c0b10\nforeground=c8c8d0\nregular0=1a1a2e\n\n[cursor]\nstyle=beam\n";
@@ -580,7 +422,7 @@ accent = "#000000"
         let night = foot_block(find("nightfall").unwrap());
         let again = merge_foot(&merged, &night);
         assert_eq!(again.matches(FOOT_BEGIN).count(), 1, "one block, not two");
-        assert!(again.contains("background=0a0d17") && !again.contains("background=0b121c"));
+        assert!(again.contains("background=241B48") && !again.contains("background=101D3C"));
         assert!(again.contains("font=DejaVu Sans Mono:size=11") && again.contains("[cursor]\nstyle=beam"));
         assert_eq!(merge_foot(&again, &night), again, "the same choice twice is the same file");
 
@@ -592,8 +434,8 @@ accent = "#000000"
 
     #[test]
     fn the_gtk_scheme_follows_the_dark_flag_and_the_ini_keeps_its_other_keys() {
-        assert_eq!(gtk_scheme(lake()), "prefer-dark");
-        let mut light = lake().clone();
+        assert_eq!(gtk_scheme(midnight()), "prefer-dark");
+        let mut light = midnight().clone();
         light.dark = false;
         assert_eq!(gtk_scheme(&light), "default");
 
@@ -623,9 +465,9 @@ accent = "#000000"
         );
         assert!(first.themerc_changed, "a new frame: the compositor is told");
         let rc = std::fs::read_to_string(dirs.themerc()).unwrap();
-        assert!(rc.contains("osd.bg.color: #111627"));
+        assert!(rc.contains("osd.bg.color: #382C64"));
         let foot = std::fs::read_to_string(dirs.config.join("foot/foot.ini")).unwrap();
-        assert!(foot.contains("font=monospace") && foot.contains("background=0a0d17"));
+        assert!(foot.contains("font=monospace") && foot.contains("background=241B48"));
         for gtk in ["gtk-3.0", "gtk-4.0"] {
             let ini = std::fs::read_to_string(dirs.config.join(gtk).join("settings.ini")).unwrap();
             assert!(ini.contains("gtk-application-prefer-dark-theme=1"), "{gtk}");
@@ -634,14 +476,14 @@ accent = "#000000"
         let second = write_files(find("nightfall").unwrap(), &dirs).expect("written");
         assert!(!second.themerc_changed, "the same theme again: no reconfigure, no flicker");
 
-        let back = write_files(lake(), &dirs).unwrap();
+        let back = write_files(midnight(), &dirs).unwrap();
         assert_eq!(
             std::fs::read_to_string(dirs.config.join("foot/foot.ini.before-yantrik-theme")).unwrap(),
             "[main]\nfont=monospace\n",
             "and not replaced by a later copy of ours"
         );
         assert!(back.themerc_changed);
-        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("osd.bg.color: #111b28"));
+        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("osd.bg.color: #1B2C55"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -652,7 +494,7 @@ accent = "#000000"
         // foot's folder is a FILE: foot.ini cannot be created under it.
         std::fs::create_dir_all(&dirs.config).unwrap();
         std::fs::write(dirs.config.join("foot"), "in the way").unwrap();
-        let result = write_files(lake(), &dirs);
+        let result = write_files(midnight(), &dirs);
         assert!(result.is_err(), "the failure is reported");
         assert!(dirs.themerc().exists(), "but the window frames were written");
         assert!(dirs.config.join("gtk-3.0/settings.ini").exists(), "and GTK's file");
@@ -665,7 +507,7 @@ accent = "#000000"
         assert_eq!(find_or_default("no-such-place").map(|t| t.id.as_str()), Some(DEFAULT), "an old settings file lands on the default");
         let say = for_describe("lake", true);
         assert_eq!(say["current"], "lake");
-        assert_eq!(say["themes"][0]["id"], "lake");
+        assert_eq!(say["themes"][0]["id"], DEFAULT);
         assert_eq!(say["themes"].as_array().unwrap().len(), all().len());
     }
 
@@ -685,18 +527,19 @@ accent = "#000000"
     #[test]
     fn the_ui_thread_functions_run_no_process() {
         let source = include_str!("theme.rs");
-        let body = |name: &str| {
+        let body = |source: &'static str, name: &str| {
             let at = source.find(&format!("pub fn {name}(")).unwrap();
             let rest = &source[at..];
             let end = rest.find("\n}\n").unwrap();
             &rest[..end]
         };
-        for name in ["apply_to_ui", "dark_mode_changed", "choose", "restore"] {
-            let text = body(name);
-            for blocking in ["Command::new", "run_for(", "write_files(", "std::fs::", "apply_to_machine(theme)"] {
+        let appearance = include_str!("../appearance/mod.rs");
+        for (source, name) in [(source, "set_desk"), (appearance, "change"), (appearance, "restore"), (appearance, "on_minute")] {
+            let text = body(source, name);
+            for blocking in ["Command::new", "run_for(", "write_files(", "std::fs::", "apply_to_machine("] {
                 // The machine's part is only ever handed to a thread.
-                if blocking == "apply_to_machine(theme)" {
-                    assert!(!text.contains(blocking) || text.contains("std::thread::spawn(move || apply_to_machine(theme))"), "{name} must run it on a worker");
+                if blocking == "apply_to_machine(" {
+                    assert!(!text.contains(blocking) || text.contains("std::thread::spawn(move || theme::apply_to_machine(&painted))"), "{name} must run it on a worker");
                 } else {
                     assert!(!text.contains(blocking), "{name} must not call {blocking} on the UI thread");
                 }

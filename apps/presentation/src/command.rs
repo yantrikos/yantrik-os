@@ -7,8 +7,10 @@ use yantrik_app::documents::Observed;
 use crate::caller::Caller;
 use crate::deck::{Content, Edits};
 use crate::files::open::Opened;
+use crate::files::picker::{Choice, Wanted};
 use crate::files::save::{SaveFailed, Wrote};
 use crate::model::NotesAsk;
+use crate::update::pictures::Read;
 
 #[derive(Clone)]
 pub enum Command {
@@ -51,6 +53,15 @@ pub enum Command {
     LegacyArchived(Result<(), String>),
     /// The Mind's answer to a request for speaker notes, with the slide it was asked about.
     NotesWritten { ask: NotesAsk, result: Result<String, String> },
+    /// A picture was read, or could not be.
+    PictureRead(Read),
+    /// The desktop's file picker answered.
+    Picked { wanted: Wanted, choice: Choice },
+    /// Who is asked for a file, and which wallpaper is the person's, for a test to say.
+    #[cfg(test)]
+    UseAsk(crate::files::picker::Ask),
+    #[cfg(test)]
+    UseWallpaper(String),
     /// The disk saves write through, for a test to make a step fail.
     #[cfg(test)]
     UseDisk(std::sync::Arc<dyn yantrik_app::documents::disk::Disk>),
@@ -67,6 +78,8 @@ pub enum WindowAction {
     DuplicateSlide,
     MoveUp,
     MoveDown,
+    /// A slide dragged to another place in the list.
+    Move { from: i64, to: i64 },
     Select(i64),
     Next,
     Previous,
@@ -75,10 +88,18 @@ pub enum WindowAction {
     Escape,
     SetLayout(i32),
     SetTheme(i32),
-    OpenGallery,
+    /// The picture beside the slide's text: chosen from the files, or the wallpaper again.
+    ChoosePicture,
+    UseWallpaper,
     TogglePresent,
     Save,
-    /// The ribbon's Open: the deck most recently worked on.
+    SaveAs,
+    /// A path typed because the desktop's file picker could not be asked, or that question closed.
+    PathEntered(String),
+    PathCancelled,
+    /// The notice was read.
+    DismissNotice,
+    /// The menu's Open: the deck most recently worked on.
     OpenRecent,
     ExportMarkdown,
     ExportOutline,
@@ -94,6 +115,16 @@ pub enum WindowAction {
 /// A slide number out of a call's arguments, or why it is not one.
 pub type Index = Result<usize, String>;
 
+/// What a call says of a slide; each part is left as it is when it is not given.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub notes: Option<String>,
+    /// By name, or by the number a deck file holds.
+    pub layout: Option<String>,
+}
+
 /// A call from the surface, its arguments read.
 #[derive(Debug, Clone)]
 pub enum Act {
@@ -101,9 +132,9 @@ pub enum Act {
     Show,
     Save,
     SaveAs { path: String, overwrite: bool },
-    NewDeck { title: Option<String> },
-    AddSlide { title: Option<String>, body: Option<String>, notes: Option<String>, after: Option<Index> },
-    SetSlide { index: Index, title: Option<String>, body: Option<String>, notes: Option<String> },
+    NewDeck { title: Option<String>, theme: Option<String> },
+    AddSlide { said: Said, after: Option<Index> },
+    SetSlide { index: Index, said: Said },
     DeleteSlide { index: Index },
     MoveSlide { from: Index, to: Index },
     GoTo { index: Index },
@@ -150,12 +181,13 @@ pub enum Cause {
 #[derive(Debug, Clone)]
 pub enum Next {
     File(Box<Opened>),
-    Blank(String),
+    /// Its title, and its theme.
+    Blank(String, usize),
 }
 
-/// Why the window's Save wrote a new file instead of the deck's own: the window has no Save As, so
-/// a deck whose file is gone, or was changed by another program, is kept beside it instead of
-/// being written over it or left unsaved.
+/// Why the window's Save wrote a new file instead of the deck's own: Save asks nothing, so a deck
+/// whose file is gone, or was changed by another program, is kept beside it instead of being
+/// written over it or left unsaved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Away {
     /// The file was moved or deleted.

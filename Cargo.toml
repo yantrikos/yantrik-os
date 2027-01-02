@@ -77,6 +77,8 @@ members = [
     "crates/yantrik-file-follow",
     # files_find: the walk that finds names by words, judged at every folder (#1907).
     "crates/yantrik-file-find",
+    # The desktop's file picker over the portal: ySheets and yPresent ask it.
+    "crates/yantrik-file-picker",
     "crates/yantrik-say",
     # Test help only: the log lines a test caught, so a "not in the log" check has seen the line (#2174).
     "crates/yantrik-log-catch",
@@ -272,6 +274,7 @@ yantrik-notifications = { path = "frameworks/yantrik-notifications" }
 yantrik-foundation = { path = "frameworks/yantrik-foundation" }
 yantrik-file-follow = { path = "crates/yantrik-file-follow" }
 yantrik-file-find = { path = "crates/yantrik-file-find" }
+yantrik-file-picker = { path = "crates/yantrik-file-picker" }
 yantrik-say = { path = "crates/yantrik-say" }
 yantrik-log-catch = { path = "crates/yantrik-log-catch" }
 yantrik-hearing = { path = "crates/yantrik-hearing" }

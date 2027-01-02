@@ -15,6 +15,7 @@ pub mod brand;
 pub mod deeds;
 pub mod header_layout;
 pub mod lock_shared;
+pub mod look_line;
 pub mod picture;
 pub mod reply;
 pub mod scaffold_layout;
@@ -901,8 +902,8 @@ mod kit_sizes_hold {
             let l = line.trim_start();
             assert!(!l.starts_with("y:") && !l.starts_with("x:"), "the button's layout is positioned: `{l}`");
         }
-        assert!(src[end..].matches("+ root.nudge;").count() == 3 && src[end..].matches("y: root.nudge;").count() == 2,
-            "each of the layout's five children carries the press nudge");
+        assert!(src[end..].matches("+ root.nudge;").count() == 4 && src[end..].matches("y: root.nudge;").count() == 2,
+            "each of the layout's six children carries the press nudge");
     }
 
     /// A dialog is as tall as what it holds. With no height its card filled the window.

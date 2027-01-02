@@ -808,8 +808,29 @@ mod tests {
     fn the_theme_follows_the_shell_while_the_app_is_open() {
         use yantrik_app::theme::ThemeSettings;
         let app = TestApp::<Hello>::start();
-        app.seen(Seen::Theme(ThemeSettings { dark: false, accent_index: 2 }));
+        let look = yantrik_app::theme::looks::Look::resolve("silver", false, "", "#A794FF");
+        app.seen(Seen::Theme(ThemeSettings { dark: false, accent_index: 2, look, ..Default::default() }));
+        assert!(app.ui(|ui| ui.global::<ThemeMode>().get_has_look()));
+        let [r, g, b] = look.accent;
+        assert_eq!(app.ui(|ui| ui.global::<ThemeMode>().get_look_accent()), slint::Color::from_rgb_u8(r, g, b));
         assert!(!app.ui(|ui| ui.global::<ThemeMode>().get_dark()));
         assert_eq!(app.ui(|ui| ui.global::<AccentPreset>().get_index()), 2);
+    }
+
+    /// Settings, Appearance: how solid all windows are. An open one follows, and its colours may
+    /// ask for more than was set.
+    #[test]
+    fn see_through_follows_settings_while_the_app_is_open() {
+        use yantrik_app::theme::{looks::Look, ThemeSettings};
+        let app = TestApp::<Hello>::start();
+        let alpha = || app.ui(|ui| ui.global::<WindowChrome>().get_see_through());
+        assert_eq!(alpha(), 1.0);
+        app.seen(Seen::SeeThrough(Some(85)));
+        assert!((alpha() - 0.85).abs() < 1e-6, "{}", alpha());
+        let grey = Look::resolve("dusk", true, "#767676", "");
+        app.seen(Seen::Theme(ThemeSettings { look: grey, ..Default::default() }));
+        assert!(alpha() >= 0.99, "mid-grey has no contrast to spare: {}", alpha());
+        app.seen(Seen::SeeThrough(None));
+        assert_eq!(alpha(), 1.0);
     }
 }

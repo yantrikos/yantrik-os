@@ -181,7 +181,7 @@ export component DocumentEditorScreen inherits Rectangle {
             subtitle: root.doc-file-path != "" ? root.doc-file-path : "Not saved yet — Save gives it a home";
             modified: root.doc-is-modified;
             leading-actions: [
-                { id: "save", icon: Icons.save, label: "Save", emphasis: 2, active: root.doc-is-modified },
+                { id: "save", icon: Icons.save, label: "Save", emphasis: 1 },
                 { id: "undo", icon: Icons.rotate-ccw },
                 { id: "redo", icon: Icons.rotate-cw },
             ];
@@ -504,7 +504,7 @@ export component DocumentEditorScreen inherits Rectangle {
 
                                         Text {
                                             text: heading.level == 1 ? "H1" : (heading.level == 2 ? "H2" : "H3");
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-micro;
                                             font-weight: 700;
                                             vertical-alignment: center;
@@ -670,6 +670,7 @@ export component DocumentEditorScreen inherits Rectangle {
 
             // Top border
             Rectangle {
+                y: 0px;
                 height: 1px;
                 background: Theme.separator;
             }
@@ -747,7 +748,7 @@ export component DocumentEditorScreen inherits Rectangle {
 
                 Text {
                     text: "AI Assistant";
-                    color: Theme.accent;
+                    color: Theme.accent-ink;
                     font-size: Theme.fs-body;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -775,7 +776,7 @@ export component DocumentEditorScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.accent.transparentize(0.6);
                     summarize-ta := TouchArea { clicked => { root.doc-ai-summarize(); } }
-                    Text { text: "Summarise"; color: Theme.accent; font-size: Theme.fs-micro; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Summarise"; color: Theme.accent-ink; font-size: Theme.fs-micro; horizontal-alignment: center; vertical-alignment: center; }
                 }
 
                 Rectangle {
@@ -785,7 +786,7 @@ export component DocumentEditorScreen inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.accent.transparentize(0.6);
                     improve-ta := TouchArea { clicked => { root.doc-ai-improve(); } }
-                    Text { text: "Shorten"; color: Theme.accent; font-size: Theme.fs-micro; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "Shorten"; color: Theme.accent-ink; font-size: Theme.fs-micro; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
 

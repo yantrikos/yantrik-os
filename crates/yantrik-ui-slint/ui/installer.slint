@@ -84,11 +84,11 @@ component StepMark inherits HorizontalLayout {
                 y: (parent.height - self.height) / 2;
                 commands: Icons.check;
                 size: 12px;
-                tint: Theme.accent;
+                tint: Theme.accent-ink;
             }
             if root.current <= root.number : Text {
                 text: root.number + 1;
-                color: root.current == root.number ? Theme.accent : Theme.text-dim;
+                color: root.current == root.number ? Theme.accent-ink : Theme.text-dim;
                 font-size: Theme.fs-micro;
                 font-weight: 600;
                 horizontal-alignment: center;
@@ -204,7 +204,7 @@ component StageRow inherits HorizontalLayout {
         Icon {
             commands: root.done ? Icons.check : Icons.clock;
             size: 14px;
-            tint: root.done ? Theme.color-success : root.active ? Theme.accent : Theme.text-dim;
+            tint: root.done ? Theme.color-success : root.active ? Theme.accent-ink : Theme.text-dim;
         }
     }
     Text {
@@ -655,7 +655,7 @@ export component InstallerScreen inherits Rectangle {
                     : root.step == 3 ? "Ready to install"
                     : root.step == 4 ? "Installing Yantrik OS"
                     : "Yantrik OS is installed";
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 font-size: root.step == 0 ? 32px : 24px;
                 font-weight: 300;
                 letter-spacing: 2px;
@@ -768,7 +768,7 @@ export component InstallerScreen inherits Rectangle {
                                         Text {
                                             text: choice.label;
                                             horizontal-stretch: 1;
-                                            color: choice.code == root.keyboard ? Theme.accent : Theme.text-primary;
+                                            color: choice.code == root.keyboard ? Theme.accent-ink : Theme.text-primary;
                                             font-size: Theme.fs-body;
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -877,7 +877,7 @@ export component InstallerScreen inherits Rectangle {
                             spacing: 6px;
                             VerticalLayout {
                                 alignment: center;
-                                Icon { commands: Icons.eye; size: 14px; tint: root.show-password ? Theme.accent : Theme.text-dim; }
+                                Icon { commands: Icons.eye; size: 14px; tint: root.show-password ? Theme.accent-ink : Theme.text-dim; }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -1292,7 +1292,7 @@ export component InstallerScreen inherits Rectangle {
                                     if root.encrypt : Icon {
                                         commands: Icons.check;
                                         size: 12px;
-                                        tint: Theme.accent;
+                                        tint: Theme.accent-ink;
                                     }
                                 }
                             }
@@ -1302,7 +1302,7 @@ export component InstallerScreen inherits Rectangle {
                                 Icon {
                                     commands: Icons.lock;
                                     size: 14px;
-                                    tint: root.encrypt ? Theme.accent : Theme.text-dim;
+                                    tint: root.encrypt ? Theme.accent-ink : Theme.text-dim;
                                 }
                             }
                             VerticalLayout {
@@ -1351,7 +1351,7 @@ export component InstallerScreen inherits Rectangle {
                                     if root.boot-first : Icon {
                                         commands: Icons.check;
                                         size: 12px;
-                                        tint: Theme.accent;
+                                        tint: Theme.accent-ink;
                                     }
                                 }
                             }
@@ -1605,7 +1605,7 @@ export component InstallerScreen inherits Rectangle {
                     HorizontalLayout {
                         Text {
                             text: root.install-progress + "%";
-                            color: Theme.accent;
+                            color: Theme.accent-ink;
                             font-size: Theme.fs-headline;
                             font-weight: 600;
                         }

@@ -53,6 +53,13 @@ pub fn wire(cx: &Cx<YPresent>, ui: &PresentationApp) {
     ui.on_duplicate_slide(button(cx, ui, WindowAction::DuplicateSlide));
     ui.on_move_slide_up(button(cx, ui, WindowAction::MoveUp));
     ui.on_move_slide_down(button(cx, ui, WindowAction::MoveDown));
+    let (run, weak) = (cx.clone(), ui.as_weak());
+    ui.on_move_slide(move |from, to| {
+        if let Some(ui) = weak.upgrade() {
+            let action = WindowAction::Move { from: i64::from(from), to: i64::from(to) };
+            run.run(Command::Window { action, canvas: canvas(&ui) });
+        }
+    });
     ui.on_select_slide(press(cx, ui, |index: i32| WindowAction::Select(i64::from(index))));
 
     // Navigation. Every path ends in the one move that commits the canvas first.
@@ -89,16 +96,28 @@ pub fn wire(cx: &Cx<YPresent>, ui: &PresentationApp) {
 
     // Themes.
     ui.on_set_theme(press(cx, ui, WindowAction::SetTheme));
-    ui.on_pres_select_template(press(cx, ui, WindowAction::SetTheme));
-    ui.on_pres_open_template_gallery(button(cx, ui, WindowAction::OpenGallery));
+
+    // The picture beside a slide's text.
+    ui.on_choose_picture(button(cx, ui, WindowAction::ChoosePicture));
+    ui.on_use_wallpaper(button(cx, ui, WindowAction::UseWallpaper));
 
     // Present, and the clock.
     ui.on_toggle_present(button(cx, ui, WindowAction::TogglePresent));
+    let weak = ui.as_weak();
+    ui.on_pointer_wanted(move |shown| {
+        if let Some(ui) = weak.upgrade() {
+            yantrik_app::chrome::show_pointer(ui.window(), shown);
+        }
+    });
     ui.on_toggle_timer(button(cx, ui, WindowAction::ToggleTimer));
     ui.on_reset_timer(button(cx, ui, WindowAction::ResetTimer));
 
     // Files.
     ui.on_save_presentation(button(cx, ui, WindowAction::Save));
+    ui.on_save_as(button(cx, ui, WindowAction::SaveAs));
+    ui.on_path_entered(press(cx, ui, |text: SharedString| WindowAction::PathEntered(text.to_string())));
+    ui.on_path_cancelled(button(cx, ui, WindowAction::PathCancelled));
+    ui.on_notice_dismissed(button(cx, ui, WindowAction::DismissNotice));
     ui.on_load_presentation(button(cx, ui, WindowAction::OpenRecent));
     ui.on_export_markdown(button(cx, ui, WindowAction::ExportMarkdown));
     ui.on_export_outline(button(cx, ui, WindowAction::ExportOutline));

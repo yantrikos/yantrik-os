@@ -249,7 +249,7 @@ component ApprovalSource inherits VerticalLayout {
         // width can lose the wrapped final word, including the grade.
         for said in root.data.discrepancies : Rectangle {
             height: discrepancy.preferred-height;
-            Rectangle { x: 0px; width: 3px; background: Theme.color-danger; }
+            Rectangle { x: 0px; width: 3px; background: Theme.danger-edge; }
             discrepancy := Text {
                 x: 3px + Theme.sp-2;
                 width: parent.width - 3px - Theme.sp-2;
@@ -313,7 +313,7 @@ export component ApprovalCard inherits Rectangle {
     // (it is still a question that waits for the person, and the heading says so). When every
     // request was amber the grade was only in the small print and the cue was gone (review of
     // #580). Tokens only, so the colour system can restyle them.
-    property <color> grade-edge: root.data.grade == "dangerous" ? Theme.color-danger
+    property <color> grade-edge: root.data.grade == "dangerous" ? Theme.danger-edge
         : root.data.grade == "sensitive" ? Theme.grade-sensitive : Theme.chat-border;
     property <color> grade-ink: root.data.grade == "dangerous" ? Theme.color-danger
         : root.data.grade == "sensitive" ? Theme.grade-sensitive : Theme.chat-text;
@@ -434,8 +434,8 @@ export component ApprovalCard inherits Rectangle {
         // something that cannot be undone must not have another window's words showing through it.
         // The card's own ground (`chat-card`), so Decline reads as an outline in both modes.
         background: Theme.chat-card;
-        border-width: 1px;
-        // The edge carries the grade (`grade-edge` above).
+        // The edge carries the grade (`grade-edge` above), a dangerous one in twice the width.
+        border-width: root.data.grade == "dangerous" ? 2px : 1px;
         border-color: root.grade-edge;
         drop-shadow-blur: 18px;
         drop-shadow-color: Theme.overlay-shadow;
@@ -1883,8 +1883,7 @@ export component IntentLens inherits Rectangle {
                                     height: 24px;
                                     y: (parent.height - 24px) / 2;
                                     border-radius: 6px;
-                                    background: Theme.color-answer;
-                                    opacity: 0.2;
+                                    background: Theme.color-answer.with-alpha(0.2);
                                     drop-shadow-blur: 8px;
                                     drop-shadow-color: Theme.holo-blue.transparentize(81%);
 
@@ -1956,7 +1955,7 @@ export component IntentLens inherits Rectangle {
                                 height: 20px;
                                 y: (parent.height - 20px) / 2;
                                 border-radius: 4px;
-                                background:
+                                background: (
                                     result.result-type == "do"        ? Theme.color-do :
                                     result.result-type == "find"      ? Theme.color-find :
                                     result.result-type == "ask"       ? Theme.color-ask :
@@ -1965,8 +1964,7 @@ export component IntentLens inherits Rectangle {
                                     result.result-type == "clipboard" ? Theme.color-clipboard :
                                     result.result-type == "context"   ? Theme.color-context :
                                     result.result-type == "recent"    ? Theme.color-recent :
-                                    Theme.color-setting;
-                                opacity: 0.15;
+                                    Theme.color-setting).with-alpha(0.15);
 
                                 Text {
                                     text: result.icon-char;
@@ -2128,8 +2126,7 @@ export component IntentLens inherits Rectangle {
                                         height: 20px;
                                         y: (parent.height - 20px) / 2;
                                         border-radius: 4px;
-                                        background: Theme.color-context;
-                                        opacity: 0.12;
+                                        background: Theme.color-context.with-alpha(0.12);
 
                                         // Pulsing ambient dot
                                         Rectangle {
@@ -2231,8 +2228,7 @@ export component IntentLens inherits Rectangle {
                                         height: 20px;
                                         y: (parent.height - 20px) / 2;
                                         border-radius: 4px;
-                                        background: Theme.color-recent;
-                                        opacity: 0.12;
+                                        background: Theme.color-recent.with-alpha(0.12);
 
                                         Text {
                                             text: rc.icon-char;
@@ -2254,7 +2250,6 @@ export component IntentLens inherits Rectangle {
                                             color: Theme.text-secondary;
                                             font-size: Theme.fs-body;
                                             overflow: elide;
-                                            opacity: 0.8;
                                         }
                                     }
                                 }

@@ -381,6 +381,10 @@ pub trait App: Sized + 'static {
         None
     }
 
+    /// The setting for all windows moved, and this window is not set by hand: an app that holds the
+    /// setting in its model takes the new one here, as something nobody chose for it.
+    fn see_through_default(_model: &mut Self::Model, _percent: i64) {}
+
     /// The command an app takes when the person moves the window's slider, for an app that holds
     /// the setting in its model (`see_through_in_model`). `None`, the default: the framework sets
     /// it itself.

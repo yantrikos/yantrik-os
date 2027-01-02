@@ -96,9 +96,7 @@ export component AppsScene inherits Rectangle {
         width: 100%; height: 100%;
         agent-mode: root.overview;
         set-agent-mode(value) => { root.overview = value; root.action(value ? "overview" : "everyday"); }
-        dark-mode: ThemeMode.dark;
         wallpaper-path: "serenity";
-        toggle-dark-mode => { ThemeMode.dark = !ThemeMode.dark; root.action("theme"); }
         wallpaper-changed(id) => { root.action("wallpaper:" + id); }
     }
 }

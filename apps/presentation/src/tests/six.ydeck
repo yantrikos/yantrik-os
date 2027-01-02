@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "title": "Yantrik OS",
+  "theme": 0,
+  "slides": [
+    {
+      "title": "Yantrik OS",
+      "body": "A desktop with a mind in it",
+      "notes": "",
+      "layout": 0
+    },
+    {
+      "title": "Meet Yantrik Mind",
+      "body": "The mind of this computer\nYou talk to me in the chat panel\nI act through the apps on the same machine\nI say what I did, and say when I don't know",
+      "notes": "",
+      "layout": 1
+    },
+    {
+      "title": "What's on the desktop",
+      "body": "Everyday: calendar, notes, email, weather, music\nCreating: documents, slides, spreadsheets, editor, studio\nUnder the hood: terminal, containers, network, system monitor",
+      "notes": "",
+      "layout": 1
+    },
+    {
+      "title": "You stay in charge",
+      "body": "Every action has a grade\nModes: ask, auto, plan and bypass\nIn ask mode, actions above routine wait for your yes\nPlan mode refuses every change",
+      "notes": "",
+      "layout": 1
+    },
+    {
+      "title": "Memory and teamwork",
+      "body": "I keep notes on your decisions and preferences\nYou can ask me to forget them\nHelpers for set roles: researcher, planner, coder, reviewer",
+      "notes": "",
+      "layout": 1
+    },
+    {
+      "title": "Just ask",
+      "body": "\"Remind me to call at five\"\n\"What's on Monday?\"\n\"Make me a presentation about yourself\"\nThank you. Questions?",
+      "notes": "The last example is how this deck was made.",
+      "layout": 1
+    }
+  ]
+}

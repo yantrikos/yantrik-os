@@ -43,16 +43,30 @@ pub fn slide_body(s: &Slide) -> String {
     s.bullets.iter().map(|b| format!("- {b}")).collect::<Vec<_>>().join("\n")
 }
 
+/// Which of the Presentation app's layouts fits a slide: the first is the title slide (0), one
+/// sentence with nothing under it is a statement (3), two to four `Name: what it is` lines are
+/// cards (4), and anything else is points (1).
+fn layout(at: usize, s: &Slide) -> i32 {
+    let named = |b: &String| b.split_once(": ").is_some_and(|(head, _)| head.len() <= 32 && head.split_whitespace().count() <= 5);
+    match s.bullets.len() {
+        _ if at == 0 => 0,
+        0 => 3,
+        2..=4 if s.bullets.iter().all(named) => 4,
+        _ => 1,
+    }
+}
+
 /// The text of a `.ydeck` file for `slides`, in the Presentation app's own format (version 1:
-/// `{version, title, theme, slides: [{title, body, notes, layout}]}`; layout 0 is the title slide,
-/// 1 a titled body). Written by the job itself into its folder, so no open deck is touched.
+/// `{version, title, theme, look, slides: [{title, body, notes, layout}]}`; `look` names the theme,
+/// and `theme` is its number in a build that does not read the name). Written by the job itself
+/// into its folder, so no open deck is touched.
 pub fn ydeck(title: &str, slides: &[Slide]) -> String {
     let slides: Vec<serde_json::Value> = slides
         .iter()
         .enumerate()
-        .map(|(i, s)| serde_json::json!({ "title": s.title, "body": slide_body(s), "notes": "", "layout": if i == 0 { 0 } else { 1 } }))
+        .map(|(i, s)| serde_json::json!({ "title": s.title, "body": slide_body(s), "notes": "", "layout": layout(i, s) }))
         .collect();
-    serde_json::to_string_pretty(&serde_json::json!({ "version": 1, "title": title, "theme": 0, "slides": slides })).unwrap_or_default()
+    serde_json::to_string_pretty(&serde_json::json!({ "version": 1, "title": title, "theme": 1, "look": "paper", "slides": slides })).unwrap_or_default()
 }
 
 /// Markdown for the folder's `sources.md`.
@@ -110,6 +124,15 @@ mod tests {
         assert!(s.iter().all(|x| x.bullets.len() == 5));
         assert_eq!(s[0].title, "Slide 0");
         assert!(slides("no outline at all").is_empty());
+    }
+
+    #[test]
+    fn a_deck_uses_the_layout_that_fits_each_slide_and_opens_on_paper() {
+        let s = slides("# Launch\n- On Show HN\n# One command, and it runs.\n# Who helps\n- Maya: the demo\n- Ravi: the numbers\n# Before\n- test it\n- At noon: post\n- rest");
+        let v: serde_json::Value = serde_json::from_str(&ydeck("Launch", &s)).unwrap();
+        let used: Vec<i64> = v["slides"].as_array().unwrap().iter().map(|s| s["layout"].as_i64().unwrap()).collect();
+        assert_eq!(used, [0, 3, 4, 1]);
+        assert_eq!((v["look"].as_str(), v["version"].as_i64()), (Some("paper"), Some(1)));
     }
 
     #[test]

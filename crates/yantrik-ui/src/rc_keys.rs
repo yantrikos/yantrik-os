@@ -154,6 +154,11 @@ const HANDLED_IN_THE_WINDOW: &[(&str, &str)] = &[
     ("ui/spreadsheet.slint", "ctrl+shift+s"),
     ("ui/spreadsheet.slint", "ctrl+z"),
     ("ui/spreadsheet.slint", "ctrl+y"),
+    // yPresent's menus show the keys its own window reads (the capture-key-pressed of its screen).
+    ("ui/presentation.slint", "ctrl+f"),
+    ("ui/presentation.slint", "ctrl+shift+s"),
+    ("ui/presentation.slint", "alt+up"),
+    ("ui/presentation.slint", "alt+down"),
 ];
 
 /// A screen must not advertise a key the compositor does not bind.

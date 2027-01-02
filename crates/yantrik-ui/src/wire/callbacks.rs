@@ -86,7 +86,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
             }
             ui.set_current_screen(3);
             ui.set_lock_error("".into());
-            ui.set_lock_date_text(app_context::current_date_text().into());
+            ui.set_lock_date_text(app_context::current_date_long().into());
             ui.set_lock_greeting(ui.get_greeting_text());
             // Who is locked in, and what the screen says about the machine, read here on the UI
             // thread from what the shell already holds: no process, no probe.
@@ -112,6 +112,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
                 // to anyone standing at the lock screen (security review of #601).
                 network: network_kind(ui.get_network_online(), &ui.get_network_medium(), network_read(&ui)),
                 no_restart,
+                colours: crate::appearance::line(),
                 notifications: ui.get_notification_unread_count().max(0) as u32,
                 wallpaper,
             };

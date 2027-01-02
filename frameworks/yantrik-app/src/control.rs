@@ -175,6 +175,7 @@ use yantrik_surface::{
 };
 
 pub mod private_mode;
+pub mod look;
 pub mod reveal;
 mod made;
 mod explain;
@@ -878,6 +879,12 @@ impl ControlRpc {
             reveal::METHOD => reveal::answer(who, &params, &self.app_id, |app, order| {
                 on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)
             }),
+
+            // Settings changed the look: read it again now (see `look.rs`).
+            look::METHOD => {
+                reveal::admit(who, params.get(AGENT_TOKEN).is_some(), reveal::is_the_shell)?;
+                on_ui_thread(who, |_| look::read_again()).map_err(unanswered)
+            }
 
             other => Err(ServiceError {
                 code: NO_SUCH_METHOD,

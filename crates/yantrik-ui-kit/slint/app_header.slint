@@ -265,6 +265,8 @@ export component AppHeader inherits Rectangle {
     property <bool> glyphs: root.l < 920px || (root.mind-live && root.l < 1000px);
     property <bool> name-shown: root.l >= (root.mind-live ? 672px : 570px);
     property <bool> search-to-more: root.tiny || (root.mind-live && root.l < 640px);
+    // Off the bar contract it is the most actions the bar shows, the rest in More: an app with a
+    // row of tools of its own keeps 0 on the bar.
     // Ordered toolbars have a single list: the first N icon commands fit from
     // the right, the remainder appear in More in declaration order. Keep the
     // primary glyph beside More even at compact widths.
@@ -359,21 +361,24 @@ export component AppHeader inherits Rectangle {
     // How many actions stay on the bar is decided by the width that is left, not by a count and a
     // 900px breakpoint (First light 8). The title is measured (`title-measure`); the frame's fixed
     // parts, the search field and the leading actions are subtracted; what remains is divided by
-    // what an action costs: 40px as an icon, 104px with its words. The title has priority over the
+    // what an action costs: 40px as an icon, 104px with its words, more with larger text. The title has priority over the
     // secondary actions, so a long object name wins the space a fourth action would have taken.
     property <length> fixed-width: (root.show-back ? 48px : 16px) + (root.icon != "" ? 40px : 0px)
         + (root.controls-shown ? root.controls-w + Theme.sp-2 : Theme.sp-3) + (root.show-search ? search-w + 12px : 0px)
         + root.leading-actions.length * 44px + (root.modified ? 15px : 0px) + (root.status != "" ? 100px : 0px);
     property <length> search-w: max(140px, min(240px, root.width * 0.18));
     property <length> title-want: min(title-measure.preferred-width + 8px, 320px);
-    property <length> action-cost: root.width < 720px ? 40px : 104px;
-    property <length> more-cost: 88px;
+    property <float> text-scale: Theme.fs-caption / 13px;
+    property <length> action-cost: root.width < 720px ? 40px : 44px + 60px * root.text-scale;
+    property <length> more-cost: 44px + 44px * root.text-scale;
+    out property <length> m-action-cost: root.action-cost;
     // The fewest the bar shows: the first (the primary, by convention) while any room is left.
     property <int> inline-fit: max(0, floor((root.width - root.fixed-width - root.title-want - root.more-cost) / root.action-cost));
-    property <int> inline-count: root.inline-fit >= root.actions.length ? root.actions.length : min(root.inline-fit, root.actions.length);
+    property <int> inline-count: min(root.toolbar-count >= 0 ? root.toolbar-count : root.actions.length, root.inline-fit, root.actions.length);
     // The line under a short title may be wider than it ("Make Yantrik yours" under "Settings"): it takes free room only, never an
-    // action's place, and none beside segments, whose width is not counted here.
-    property <length> subtitle-want: root.subtitle == "" || root.segments.length > 0 ? 0px : min(subtitle-measure.preferred-width + 8px, 240px);
+    // action's place. Beside segments, whose width is not counted here, less, and none in a narrow window.
+    property <length> subtitle-want: root.subtitle == "" || (root.segments.length > 0 && root.width < 900px) ? 0px
+        : min(subtitle-measure.preferred-width + 8px, root.segments.length > 0 ? 160px : 240px);
     // Give the title the remaining width. On a narrow window the controls take priority.
     property <length> title-w: min(max(title-measure.preferred-width + 8px, root.subtitle-want), max(0px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
     // A slider at the foot of the More menu, for one setting an app keeps beside its commands
@@ -557,7 +562,7 @@ export component AppHeader inherits Rectangle {
 
             if root.status != "" : Text {
                 text: root.status;
-                color: Theme.accent;
+                color: Theme.accent-ink;
                 font-size: Theme.fs-caption;
                 vertical-alignment: center;
                 overflow: elide;
@@ -612,7 +617,7 @@ export component AppHeader inherits Rectangle {
                 border-radius: Theme.r-md;
                 background: Theme.bg-input;
                 border-width: 1px;
-                border-color: search-input.has-focus ? Theme.accent-dim : Theme.border-default;
+                border-color: search-input.has-focus ? Theme.focus-ring : Theme.border-default;
                 clip: true;
                 animate border-color { duration: Theme.dur-fast; }
 
@@ -823,7 +828,7 @@ export component AppHeader inherits Rectangle {
             border-radius: 8px;
             background: Theme.bg-input;
             border-width: 1px;
-            border-color: contract-input.has-focus ? Theme.accent-dim : Theme.border-default;
+            border-color: contract-input.has-focus ? Theme.focus-ring : Theme.border-default;
             opacity: root.dim ? 0.62 : 1.0;
             clip: true;
             accessible-role: text-input;
@@ -864,7 +869,7 @@ export component AppHeader inherits Rectangle {
             border-radius: 8px;
             background: Theme.bg-input;
             border-width: 1px;
-            border-color: Theme.accent-dim;
+            border-color: Theme.focus-ring;
             clip: true;
             HorizontalLayout {
                 padding-left: 10px;
@@ -1123,7 +1128,7 @@ export component AppHeader inherits Rectangle {
                             accessible-action-default => { overflow-menu.close(); root.action(root.primary.id); }
                             HorizontalLayout {
                                 padding-left: 10px; padding-right: 10px; spacing: 10px;
-                                Icon { commands: root.primary.icon; size: 16px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                                Icon { commands: root.primary.icon; size: 16px; y: (parent.height - self.height) / 2; tint: Theme.accent-ink; }
                                 Text { text: root.primary.label; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                             }
                             primary-row := TouchArea { mouse-cursor: pointer; clicked => { overflow-menu.close(); root.action(root.primary.id); } }
@@ -1150,7 +1155,7 @@ export component AppHeader inherits Rectangle {
                                 Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
                                 Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                 if a.shortcut != "" : Text { text: a.shortcut; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
-                                if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                                if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent-ink; }
                             }
                             row-touch := TouchArea {
                                 enabled: !a.disabled && !a.loading && !a.separator;

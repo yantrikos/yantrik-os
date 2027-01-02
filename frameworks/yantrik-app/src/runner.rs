@@ -264,6 +264,7 @@ pub fn run<A: App>() -> ExitCode {
             crate::control::reveal::install(move |order| {
                 revealing.upgrade().map_or(0, |core| core.apply_reveal(order.on, &order.ids))
             });
+            crate::control::look::install(core.notice());
             // A logout or a shutdown (SIGTERM, SIGHUP) asks the app, so it can save, rather than
             // killing it (`quit`). Without the handler the signals keep their default.
             if let Err(_e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {

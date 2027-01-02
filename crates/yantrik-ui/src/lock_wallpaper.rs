@@ -110,11 +110,19 @@ fn plate(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-/// A shipped wallpaper's preview as an image for the shell's own windows (the Settings theme
-/// cards), decoded from the same bytes the blur is made from.
-pub fn preview_image(id: &str) -> Option<slint::Image> {
-    let (rgb, w, h) = decode_png(preview(id)?).ok()?;
-    Some(slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&rgb, w as u32, h as u32)))
+/// A wallpaper in small, as packed RGB with its size: what Settings draws the looks over and takes
+/// a colour from. A shipped one is its preview; the person's own file is shrunk to 480 wide, which
+/// is work for a worker.
+pub fn small(source: &str) -> Result<(Vec<u8>, usize, usize), String> {
+    match preview(source) {
+        Some(bytes) => decode_png(bytes),
+        None => load_custom(source),
+    }
+}
+
+/// Whether [`small`] is quick enough for the UI thread: a shipped wallpaper.
+pub fn is_shipped(source: &str) -> bool {
+    preview(source).is_some()
 }
 
 fn cache_dir() -> PathBuf {
@@ -132,6 +140,15 @@ fn image_path() -> PathBuf {
 /// What the blurred file was made from, kept beside it so a start can tell whether it is current.
 fn stamp_path() -> PathBuf {
     cache_dir().join("lock-wallpaper.source")
+}
+
+/// The look in one line, where `yantrik-switcher` reads it. Written beside, then renamed in.
+pub fn keep_look(line: &str) -> std::io::Result<()> {
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join("look.tmp");
+    std::fs::write(&tmp, line)?;
+    std::fs::rename(&tmp, dir.join("look"))
 }
 
 fn first_light_stamp(plate_name: &str) -> String {
@@ -198,6 +215,10 @@ fn source_stamp(source: &str) -> String {
 /// thread. Never blocks the caller; a failure is logged and leaves whatever was there, which at
 /// worst is the previous wallpaper's blur.
 pub fn refresh(source: &str) {
+    // A test has a folder of its own for a home, and a worker would outlive it.
+    if cfg!(test) {
+        return;
+    }
     let source = source.to_string();
     std::thread::spawn(move || match build(&source, &cache_dir()) {
         Ok(()) => tracing::info!("Lock-screen wallpaper blurred"),
@@ -228,10 +249,7 @@ pub fn build(source: &str, dir: &Path) -> Result<(), String> {
         // The painted valley as it is.
         return write_first_light(current_plate(), dir);
     }
-    let (mut rgb, w, h) = match preview(source) {
-        Some(bytes) => decode_png(bytes)?,
-        None => load_custom(source)?,
-    };
+    let (mut rgb, w, h) = small(source)?;
     blur_rgb(&mut rgb, w, h, RADIUS, PASSES);
     // Written beside, then renamed in: a lock client reading it never sees half a file.
     let tmp = dir.join("lock-wallpaper.png.tmp");

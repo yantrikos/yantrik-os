@@ -1,0 +1,219 @@
+// The slides of a deck, one under the other: each one's number, and the slide itself. The selected
+// one has the accent's ring and its number filled. A slide is moved by dragging it, or with
+// Alt and the arrows (the window's keys).
+//
+// Every row is the same height, so where a slide is in the list is arithmetic, and only the slides
+// in view are made. (Slint's ListView guesses where a far row is and lands on the top of one near
+// it, which left the selected slide half outside the list.)
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { SlidePage, SlidePoint, PresentTheme } from "slide_page.slint";
+
+// A slide as the list and the canvas read it. Its number is its place in the list.
+export struct SlideData {
+    title: string,
+    body: string,
+    notes: string,
+    layout: int,
+    points: [SlidePoint],
+    split: int,
+    picture: image,
+    // Which picture that is, so a row is told from the one it replaces without looking at pixels.
+    picture-key: string,
+}
+
+// One slide in the list.
+component SlideRow inherits Rectangle {
+    in property <SlideData> slide;
+    in property <int> number;
+    in property <bool> on;
+    in property <bool> under-pointer;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    in property <length> number-w;
+    in property <length> page-w;
+    callback pressed();
+
+    accessible-role: list-item;
+    accessible-label: "Slide " + root.number + ", " + root.slide.title + (mini.too-full ? ", too full" : "");
+    accessible-item-selected: root.on;
+    accessible-action-default => { root.pressed(); }
+
+    Rectangle {
+        x: Theme.sp-1;
+        y: 2px;
+        width: root.number-w - Theme.sp-1;
+        height: 20px;
+        border-radius: Theme.r-xs;
+        background: root.on ? Theme.look-accent : transparent;
+        Text {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            text: root.number;
+            color: root.on ? Theme.look-on-accent : Theme.look-second-text;
+            font-size: Theme.fs-micro;
+            font-weight: root.on ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if mini.too-full : Icon {
+        x: Theme.sp-1 + (root.number-w - Theme.sp-1 - self.width) / 2;
+        y: 28px;
+        commands: Icons.warning;
+        size: 14px;
+        tint: Theme.amber;
+    }
+    mini := SlidePage {
+        x: root.number-w + Theme.sp-2;
+        y: 3px;
+        width: root.page-w;
+        light: root.light;
+        ground: root.ground;
+        kind: root.slide.layout;
+        title: root.slide.title;
+        body: root.slide.body;
+        points: root.slide.points;
+        split: root.slide.split;
+        picture: root.slide.picture;
+    }
+    Rectangle {
+        x: mini.x - 3px;
+        y: mini.y - 3px;
+        width: mini.width + 6px;
+        height: mini.height + 6px;
+        border-radius: Theme.r-xs;
+        border-width: root.on ? 2px : root.under-pointer ? 1px : 0px;
+        border-color: root.on ? Theme.look-accent : Theme.look-second-text;
+    }
+}
+
+export component SlideList inherits Rectangle {
+    in property <[SlideData]> slides;
+    in property <int> selected;
+    in property <PresentTheme> light;
+    in property <image> ground;
+    callback chosen(int);
+    callback moved(int, int);
+
+    background: Theme.look-side;
+    clip: true;
+
+    property <length> number-w: 30px;
+    property <length> page-w: round(max(60px, root.width - root.number-w - Theme.sp-2 - Theme.sp-3) / 1px) * 1px;
+    property <length> row-h: round((root.page-w * 9 / 16 + Theme.sp-4) / 1px) * 1px;
+    property <length> all-h: root.slides.length * root.row-h;
+
+    // ── Dragging ──
+    property <int> held: -1;
+    property <bool> carrying: false;
+    property <length> held-y;
+    // The gap the slide would land in: 0 above the first, n under the last.
+    property <int> gap: max(0, min(root.slides.length, round(root.held-y / root.row-h)));
+
+    // No further up than the first slide, and no further down than the last.
+    function scroll-to(at: length) {
+        view.viewport-y = max(min(0px, view.height - root.all-h), min(0px, at));
+    }
+    // The selected slide is brought into view, and no further than it has to be.
+    function bring-into-view() {
+        if (root.selected * root.row-h + view.viewport-y < 0px || view.height < root.row-h) {
+            root.scroll-to(-root.selected * root.row-h);
+        } else if ((root.selected + 1) * root.row-h + view.viewport-y > view.height) {
+            root.scroll-to(view.height - (root.selected + 1) * root.row-h);
+        }
+    }
+    changed selected => { root.bring-into-view(); }
+    changed height => { root.bring-into-view(); }
+    // Fewer slides, and the list would end above its foot.
+    changed all-h => { root.scroll-to(view.viewport-y); root.bring-into-view(); }
+
+    view := Flickable {
+        x: 0px;
+        y: Theme.sp-3;
+        width: parent.width;
+        height: max(0px, parent.height - Theme.sp-3);
+        viewport-width: self.width;
+        viewport-height: max(self.height, root.all-h);
+        // The wheel scrolls it; a drag is for a slide.
+        interactive: false;
+
+        for slide[idx] in root.slides : Rectangle {
+            x: 0px;
+            y: idx * root.row-h;
+            width: root.width;
+            height: root.row-h;
+            opacity: root.held == idx && root.carrying ? 0.45 : 1.0;
+
+            if (idx + 1) * root.row-h + view.viewport-y > 0px && idx * root.row-h + view.viewport-y < view.height : SlideRow {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                slide: slide;
+                number: idx + 1;
+                on: idx == root.selected;
+                under-pointer: press.has-hover;
+                light: root.light;
+                ground: root.ground;
+                number-w: root.number-w;
+                page-w: root.page-w;
+                pressed => { root.chosen(idx); }
+            }
+            press := TouchArea {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                pointer-event(e) => {
+                    if (e.button != PointerEventButton.left) { return; }
+                    if (e.kind == PointerEventKind.down) {
+                        root.carrying = false;
+                        root.held = idx;
+                    } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        if (root.carrying && e.kind == PointerEventKind.up && root.gap != idx && root.gap != idx + 1) {
+                            root.moved(idx, root.gap > idx ? root.gap - 1 : root.gap);
+                        }
+                        root.carrying = false;
+                        root.held = -1;
+                    }
+                }
+                moved => {
+                    if (abs(self.mouse-y - self.pressed-y) > 8px) { root.carrying = true; }
+                    if (root.carrying) {
+                        root.held-y = idx * root.row-h + self.mouse-y;
+                        // Near an edge the list follows the slide it is carrying.
+                        if (root.held-y + view.viewport-y > view.height - 24px) {
+                            root.scroll-to(view.viewport-y - 12px);
+                        } else if (root.held-y + view.viewport-y < 24px) {
+                            root.scroll-to(view.viewport-y + 12px);
+                        }
+                    }
+                }
+                // Not at the end of a drag: that was a move.
+                clicked => { if (abs(self.mouse-y - self.pressed-y) <= 8px) { root.chosen(idx); } }
+            }
+        }
+
+        // Where the carried slide would land.
+        if root.carrying && root.gap != root.held && root.gap != root.held + 1 : Rectangle {
+            x: root.number-w + Theme.sp-2;
+            y: max(0px, root.gap * root.row-h - Theme.sp-1h);
+            width: root.page-w;
+            height: 2px;
+            background: Theme.look-accent;
+        }
+    }
+
+    // How far down the list this is.
+    if root.all-h > view.height && view.height > 0px : Rectangle {
+        x: root.width - 5px;
+        y: view.y + (view.height - self.height) * (-view.viewport-y / (root.all-h - view.height));
+        width: 3px;
+        height: max(24px, view.height * (view.height / root.all-h));
+        border-radius: 1.5px;
+        background: Theme.look-line;
+    }
+}

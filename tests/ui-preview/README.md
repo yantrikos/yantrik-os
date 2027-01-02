@@ -68,7 +68,7 @@ cargo run --manifest-path tests/ui-preview/Cargo.toml --profile fast -- target/u
 ```
 
 This sends real pointer/key events to the production components and checks theme
-selection, repeated activation of the active theme, wallpaper keyboard activation,
+selection, wallpaper keyboard activation,
 disabled history navigation, and distinct file-grid hit targets across rows.
 
 The file-grid probe resizes the native window from 1280×800 to 800×600 and verifies

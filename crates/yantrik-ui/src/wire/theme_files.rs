@@ -17,15 +17,7 @@ pub(crate) const BASE_THEMERC: &str = include_str!("../../../../config/labwc/the
 
 // ── Colours ────────────────────────────────────────────────────────────
 
-/// `#rrggbb` as three bytes.
-pub(crate) fn rgb(hex: &str) -> Option<[u8; 3]> {
-    let hex = hex.strip_prefix('#')?;
-    if hex.len() != 6 {
-        return None;
-    }
-    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some([byte(0)?, byte(2)?, byte(4)?])
-}
+pub(crate) use yantrik_app_runtime::theme::looks::rgb;
 
 pub(crate) fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
@@ -53,7 +45,7 @@ pub(crate) fn frame_colours(t: &Theme) -> Vec<(&'static str, String)> {
         ("menu.items.text.color", p.text_primary.clone()),
         // The accent, not teal: teal marks minds, and a menu highlight is not one.
         ("menu.items.active.bg.color", p.accent.clone()),
-        ("menu.items.active.text.color", p.bg_deep.clone()),
+        ("menu.items.active.text.color", p.on_accent.clone()),
         ("menu.border.color", edge.clone()),
         // The Alt+Tab list, so the switcher is the same card as the rest.
         ("osd.bg.color", p.bg_surface.clone()),

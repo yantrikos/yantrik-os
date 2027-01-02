@@ -219,6 +219,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str, width: u32, height: u32) -> 
         reason: "A mind asked to read a password saved in the vault.".into(),
         error: "".into(),
         first_time: false,
+        ..Default::default()
     });
     let both = settle(w, width, height);
     save(&both, &output.replace(".png", "-vault.png"), width, height)?;

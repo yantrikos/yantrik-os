@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, ThemeMode } from "theme.slint";
 import { AppColor } from "app_color.slint";
 import { Icon } from "icon.slint";
 
@@ -9,12 +9,16 @@ export component HeaderMark inherits Rectangle {
     in property <string> glyph;
     in property <length> size;
     in property <bool> dim;
-    property <color> ink: root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
+    // One tone or the accent, where the person chose it for the icons.
+    property <bool> toned: ThemeMode.icon-style != 0;
+    property <color> ink: ThemeMode.icon-style == 1 ? Theme.text-primary : ThemeMode.icon-style == 2 ? Theme.text-on-accent
+        : root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
 
     width: root.size;
     height: root.size;
     border-radius: Theme.r-md;
-    background: root.dim ? Theme.bg-deep : root.app-id != "" ? AppColor.tint-for-app(root.app-id) : Theme.tint-accent;
+    background: root.dim ? Theme.bg-deep : ThemeMode.icon-style == 2 ? Theme.accent : root.toned ? Theme.look-control
+        : root.app-id != "" ? AppColor.tint-for-app(root.app-id) : Theme.tint-accent;
     border-width: Theme.hairline;
     border-color: root.dim ? Theme.border-default : root.ink.transparentize(0.78);
     Icon {

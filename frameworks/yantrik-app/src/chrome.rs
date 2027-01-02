@@ -88,6 +88,26 @@ pub fn toggle_maximize(window: &slint::Window) -> bool {
     })
 }
 
+/// Fill the whole screen, or go back to the size and place the window had before. The compositor
+/// keeps that size, so nothing here remembers it, and its own keys (the launcher, Alt+Tab) go on
+/// working. Straight to winit, for the reason [`minimize`] gives.
+pub fn fill_screen(window: &slint::Window, fill: bool) {
+    use slint::winit_030::winit::window::Fullscreen;
+    let asked = window.with_winit_window(|w| {
+        w.set_fullscreen(fill.then_some(Fullscreen::Borderless(None)));
+    });
+    if asked.is_none() {
+        window.set_fullscreen(fill);
+    }
+}
+
+/// Show the pointer over the window, or hide it. Slint's own `mouse-cursor: none` is read only when
+/// the pointer moves, so a pointer that is to go away while it rests is hidden here. It shows
+/// again as soon as Slint gives it another shape.
+pub fn show_pointer(window: &slint::Window, shown: bool) {
+    let _ = window.with_winit_window(|w| w.set_cursor_visible(shown));
+}
+
 /// Ask the window to close, through the app's own close request.
 pub fn close(window: &slint::Window) {
     let _ = window.dispatch_event(slint::platform::WindowEvent::CloseRequested);

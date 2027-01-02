@@ -400,8 +400,8 @@ pub fn wire(ui: &App) {
                 g.set_asking(true);
                 g.set_instruction(match target {
                     4 => "Which size? Choose a percentage in Text size.",
-                    5 => "Which color? Choose an accent swatch.",
-                    _ => "Which theme? Choose a preview.",
+                    5 => "Which colour? Choose a dot by Accent.",
+                    _ => "Which look? Choose a picture.",
                 }.into());
                 g.set_phase(1);
             }

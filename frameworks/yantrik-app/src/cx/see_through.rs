@@ -96,7 +96,23 @@ impl<A: App> Core<A> {
         }
     }
 
-    fn show_see_through(&self) {
+    /// Settings > Appearance set it for every window: the ones nobody set by hand follow.
+    pub(super) fn see_through_for_all(&self, kept: Option<i64>) {
+        {
+            let mut st = self.see_through.borrow_mut();
+            if st.for_mind {
+                return;
+            }
+            st.default = crate::see_through::default_for(kept);
+            if st.kept.is_none() {
+                A::see_through_default(&mut self.model.borrow_mut(), st.percent());
+            }
+        }
+        self.show_see_through();
+        self.render_all();
+    }
+
+    pub(super) fn show_see_through(&self) {
         let view = self.see_through_view();
         for id in self.windows_open() {
             if let Some(ui) = self.window(id) {

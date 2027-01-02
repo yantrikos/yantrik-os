@@ -16,7 +16,7 @@ use super::{drafts, saving, say, surface};
 use crate::agent_rule::HIDDEN;
 use crate::caller::Caller;
 use crate::command::{Cause, Command, Next};
-use crate::deck::{parse, Deck};
+use crate::deck::{layouts_said, parse, Deck};
 use crate::files::open::{most_recent_deck, open_deck, Opened};
 use crate::model::{self, Model, Work};
 use crate::YPresent;
@@ -135,15 +135,15 @@ pub fn put_in_front(m: &mut Model, fx: &mut Effects<YPresent>, next: Next, then:
     // went is read by an agent through `describe`.
     let was_hidden = m.doc.hidden;
     match next {
-        Next::Blank(title) => {
+        Next::Blank(title, theme) => {
             close_current(m, fx);
             let draft = m.next_draft();
-            m.doc = model::blank(&mut m.documents, draft, Deck::blank(title));
+            m.doc = model::blank(&mut m.documents, draft, Deck::blank_in(title, theme));
             arrived(m);
             if let Cause::Surface(_) = &then {
                 let answer = json!({
                     "deck_title": m.title(), "slides": m.deck().len(), "index": m.deck().current(),
-                    "previous_deck_saved_to": saved_to,
+                    "previous_deck_saved_to": saved_to, "how": how_to_fill(),
                 });
                 surface::answer(m, fx, answer);
             }
@@ -190,4 +190,15 @@ pub fn put_in_front(m: &mut Model, fx: &mut Effects<YPresent>, next: Next, then:
         let for_agents = format!("The deck you were editing was saved to {HIDDEN}.");
         m.notice.set_about(was_hidden, if held.is_empty() { kept } else { format!("{kept} {held}") }, || for_agents);
     }
+}
+
+/// How a mind fills the deck it has just started. A mind is shown the acts by name only, so what it
+/// has to know about layouts stands in this answer, where it reads it.
+fn how_to_fill() -> String {
+    format!(
+        "Slide 0 is the title slide: set_slide its title and one short line. Then one add_slide for each slide, with title, body and layout \
+         together. Use at least three layouts in a deck of four slides or more. Body: short lines, one to a line, never a paragraph; what \
+         you would say aloud goes into notes.\nlayout is one of:\n{}",
+        layouts_said()
+    )
 }

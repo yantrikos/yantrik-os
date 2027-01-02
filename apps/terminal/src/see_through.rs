@@ -29,6 +29,7 @@ pub fn set(m: &mut Model, fx: &mut Effects<Terminal>, percent: Option<i64>) {
     };
     if m.see_through != p {
         m.see_through = p;
+        m.see_through_default = None;
         fx.changed(crate::model::PART_SEE_THROUGH);
         crate::update::panes::keep(m, fx);
     }

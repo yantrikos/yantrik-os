@@ -172,7 +172,7 @@ component Tile inherits Rectangle {
         height: why.height + 4px;
         border-radius: Theme.r-sm;
         background: Theme.label-plate-selected;
-        why := AppLabel { x: 6px; y: 2px; width: parent.width - 12px; text: root.tile.why; on-wallpaper: true; align: left; }
+        why := AppLabel { x: 6px; y: 2px; width: parent.width - 12px; text: root.tile.why; tint: Theme.label-on-plate-selected; align: left; }
     }
     if root.selected || touch.has-hover : Rectangle {
         border-radius: Theme.r-sm;

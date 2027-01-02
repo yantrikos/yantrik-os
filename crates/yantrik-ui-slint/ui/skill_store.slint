@@ -167,7 +167,7 @@ export component SkillStore inherits Rectangle {
 
                         cat-label := Text {
                             text: cat;
-                            color: root.active-category == cat ? Theme.accent : Theme.text-dim;
+                            color: root.active-category == cat ? Theme.accent-ink : Theme.text-dim;
                             font-size: Theme.fs-micro;
                             font-weight: root.active-category == cat ? 600 : 400;
                             vertical-alignment: center;
@@ -223,7 +223,7 @@ export component SkillStore inherits Rectangle {
                                 Icon {
                                     commands: Icons.glyph(skill.icon);
                                     size: 18px;
-                                    tint: skill.enabled ? Theme.accent : Theme.text-dim;
+                                    tint: skill.enabled ? Theme.accent-ink : Theme.text-dim;
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                 }

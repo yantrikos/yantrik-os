@@ -95,12 +95,12 @@ export component JumpToPresent inherits Rectangle {
                 Icon {
                     commands: Icons.arrow-down;
                     size: 13px;
-                    tint: root.missed ? Theme.accent : Theme.text-secondary;
+                    tint: root.missed ? Theme.accent-ink : Theme.text-secondary;
                 }
             }
             Text {
                 text: root.missed ? root.new-label : root.label;
-                color: root.missed ? Theme.accent : Theme.text-primary;
+                color: root.missed ? Theme.accent-ink : Theme.text-primary;
                 font-size: Theme.fs-caption;
                 font-weight: 600;
                 vertical-alignment: center;
