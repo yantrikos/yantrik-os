@@ -859,14 +859,22 @@ export component Probe inherits Window {
     width: 960px; height: 540px;
     in property <length> w: 960px;
     in property <length> h: 540px;
+    in-out property <bool> panel <=> screen.speaker-panel;
     screen := PresentationScreen { width: root.w; height: root.h; is-presenting: true; }
     out property <length> gap: screen.present-gap;
+    out property <length> slide: screen.presented-width;
 }"#,
         "Probe",
     );
     for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (996.0, 572.0), (640.0, 900.0)] {
         t.set_property("w", Value::Number(w)).unwrap();
         t.set_property("h", Value::Number(h)).unwrap();
+        t.set_property("panel", Value::Bool(true)).unwrap();
         assert!(num(&t, "gap") >= 0.0, "the notes cover the slide in a window of {w} by {h}");
+        let with_panel = num(&t, "slide");
+        // Alone, the slide is as large as the screen allows.
+        t.set_property("panel", Value::Bool(false)).unwrap();
+        assert!((num(&t, "slide") - w.min(h * 16.0 / 9.0)).abs() <= 1.0, "the slide alone in {w} by {h}: {}", num(&t, "slide"));
+        assert!(num(&t, "gap") >= 0.0 && with_panel <= num(&t, "slide"));
     }
 }

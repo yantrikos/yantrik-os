@@ -74,10 +74,15 @@ export component PresentationApp inherits AppWindow {
     in-out property <string> path-answer <=> pres.path-answer;
 
     // ── What the window alone holds ──
+    out property <bool> typing <=> pres.typing;
     in-out property <int> open-menu <=> pres.open-menu;
     in-out property <bool> fitted <=> pres.fitted;
     in-out property <bool> show-notes <=> pres.show-notes;
     out property <length> present-gap <=> pres.present-gap;
+    out property <length> presented-width <=> pres.presented-width;
+    in-out property <bool> speaker-panel <=> pres.speaker-panel;
+    out property <bool> present-controls <=> pres.present-controls;
+    out property <bool> present-hint <=> pres.present-hint;
 
     // ── Callbacks ──
     callback add-slide <=> pres.add-slide;
@@ -113,6 +118,7 @@ export component PresentationApp inherits AppWindow {
     callback redo <=> pres.redo;
     callback generate-notes <=> pres.generate-notes;
     callback notice-dismissed <=> pres.notice-dismissed;
+    callback pointer-wanted <=> pres.pointer-wanted;
 
     pres := PresentationScreen {
         window-bar: true;

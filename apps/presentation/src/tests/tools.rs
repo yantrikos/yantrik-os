@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -29,8 +30,7 @@ fn four() -> TestApp<YPresent> {
 }
 
 fn drawn(app: &TestApp<YPresent>) {
-    for _ in 0..6 {
-        app.advance(std::time::Duration::from_millis(20));
+    for _ in 0..2 {
         app.ui(|ui| ui.window().take_snapshot().unwrap().width());
         app.ui(|_| slint::platform::update_timers_and_animations());
     }
@@ -42,16 +42,20 @@ fn send(app: &TestApp<YPresent>, event: WindowEvent) {
     drawn(app);
 }
 
+/// A key, with others held. All at once: Slint keeps one record of what is held for every window on
+/// the thread, and the windows of the tests beside this one are on it too.
 fn key(app: &TestApp<YPresent>, held: &[Key], text: impl Into<SharedString>) {
-    let text = text.into();
-    for k in held {
-        send(app, WindowEvent::KeyPressed { text: (*k).into() });
-    }
-    send(app, WindowEvent::KeyPressed { text: text.clone() });
-    send(app, WindowEvent::KeyReleased { text });
-    for k in held {
-        send(app, WindowEvent::KeyReleased { text: (*k).into() });
-    }
+    let (text, held): (SharedString, Vec<SharedString>) = (text.into(), held.iter().map(|k| (*k).into()).collect());
+    app.ui(move |ui| {
+        let down = held.iter().cloned().map(|text| WindowEvent::KeyPressed { text });
+        let up = held.iter().cloned().map(|text| WindowEvent::KeyReleased { text });
+        let own = [WindowEvent::KeyPressed { text: text.clone() }, WindowEvent::KeyReleased { text }];
+        for event in down.chain(own).chain(up) {
+            ui.window().dispatch_event(event);
+        }
+    });
+    settle(app);
+    drawn(app);
 }
 
 fn pick(app: &TestApp<YPresent>, choice: Choice) -> Arc<Mutex<Vec<Wanted>>> {
@@ -153,6 +157,7 @@ Files: found" })).unwrap();
     };
     // Far to the right of the first line: its end.
     press_at(1000.0, 340.0);
+    assert!(app.ui(|ui| ui.get_typing()), "the person is in the text");
     key(&app, &[], "!");
     assert_eq!(app.model(|m| m.deck().current_slide().body.clone()), "Mail: in order!
 Files: found");
@@ -309,4 +314,82 @@ fn presenting_fills_the_screen_and_escape_gives_the_window_back() {
     assert!(!app.ui(|ui| ui.get_is_presenting() || ui.window().is_fullscreen()));
     act(&app, "presenter_view", json!({ "mode": "on" })).unwrap();
     assert!(app.ui(|ui| ui.window().is_fullscreen()), "a Mind's act is the same");
+}
+
+// ── Presenting ───────────────────────────────────────────────────────
+
+/// The line with the keys, the two buttons, and the speaker's panel: what is on the screen now.
+fn over_the_slide(app: &TestApp<YPresent>) -> (bool, bool, bool) {
+    app.ui(|ui| (ui.get_present_hint(), ui.get_present_controls(), ui.get_speaker_panel()))
+}
+
+#[test]
+fn the_audience_sees_the_slide_alone() {
+    let app = four();
+    let time = app.still_time();
+    let pass = |ms: u64| {
+        time.pass(Duration::from_millis(ms));
+        drawn(&app);
+    };
+    // Every word of the window about the pointer, in order.
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let said = heard.clone();
+    app.ui(move |ui| ui.on_pointer_wanted(move |shown| said.lock().unwrap().push(shown)));
+
+    key(&app, &[], Key::F5);
+    assert_eq!(over_the_slide(&app), (true, false, false), "for a moment, the two keys are named");
+    assert_eq!(*heard.lock().unwrap(), [false], "and the pointer is gone");
+    pass(3200);
+    assert_eq!(over_the_slide(&app), (false, false, false), "then nothing but the slide");
+
+    // Where the pointer was left is not a move; a move is.
+    let at = |x: f32, y: f32| WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) };
+    send(&app, at(600.0, 300.0));
+    assert_eq!(over_the_slide(&app), (false, false, false));
+    send(&app, at(640.0, 320.0));
+    assert_eq!(over_the_slide(&app), (false, true, false));
+    assert_eq!(*heard.lock().unwrap(), [false, true]);
+    // A move while they show keeps them for three seconds more.
+    pass(2000);
+    send(&app, at(660.0, 330.0));
+    pass(2000);
+    assert!(over_the_slide(&app).1, "still there two seconds after the last move");
+    pass(1500);
+    assert_eq!(over_the_slide(&app), (false, false, false));
+    assert_eq!(*heard.lock().unwrap(), [false, true, false]);
+
+    // Going on by key brings nothing up.
+    key(&app, &[], " ");
+    assert_eq!((current(&app), over_the_slide(&app)), (1, (false, false, false)));
+    key(&app, &[], Key::Escape);
+    assert_eq!(heard.lock().unwrap().last(), Some(&true), "and the window has its pointer again");
+}
+
+#[test]
+fn the_speakers_panel_comes_and_goes_and_every_start_is_without_it() {
+    let app = four();
+    let _time = app.still_time();
+    key(&app, &[], Key::F5);
+    key(&app, &[], "n");
+    assert!(over_the_slide(&app).2);
+    let small = app.ui(|ui| ui.get_presented_width());
+    key(&app, &[], "N");
+    assert!(!over_the_slide(&app).2 && app.ui(|ui| ui.get_presented_width()) > small);
+
+    // By the button beside End; the keys stay the deck's.
+    let at = |x: f32, y: f32| LogicalPosition::new(x, y);
+    send(&app, WindowEvent::PointerMoved { position: at(600.0, 300.0) });
+    let (position, button) = (at(1120.0, 760.0), PointerEventButton::Left);
+    send(&app, WindowEvent::PointerMoved { position });
+    assert!(over_the_slide(&app).1);
+    send(&app, WindowEvent::PointerPressed { position, button });
+    send(&app, WindowEvent::PointerReleased { position, button });
+    assert_eq!((over_the_slide(&app).1, over_the_slide(&app).2), (false, true), "the panel has the two buttons now");
+    assert_eq!(current(&app), 0, "a press on a button is not a press on the slide");
+    key(&app, &[], " ");
+    assert_eq!((current(&app), over_the_slide(&app).2), (1, true), "Space is the next slide, not the button again");
+
+    key(&app, &[], Key::Escape);
+    key(&app, &[], Key::F5);
+    assert!(!over_the_slide(&app).2, "the next audience does not see them either");
 }

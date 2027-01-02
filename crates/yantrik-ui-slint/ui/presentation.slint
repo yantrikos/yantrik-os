@@ -113,13 +113,20 @@ export component PresentationScreen inherits Rectangle {
     /// The slide alone, as large as it goes.
     in-out property <bool> fitted: false;
     in-out property <bool> show-notes: true;
+    /// Presenting: what is left under the slide, the speaker's panel, and what shows for a moment.
     out property <length> present-gap: presenter.present-gap;
+    out property <length> presented-width: presenter.page-width;
+    in-out property <bool> speaker-panel <=> presenter.notes-open;
+    out property <bool> present-controls: presenter.controls-shown;
+    out property <bool> present-hint: presenter.hint-shown;
+    /// The pointer is to be seen, or not: it hides over a slide that is presented.
+    callback pointer-wanted <=> presenter.pointer-wanted;
 
     property <PresentTheme> light: root.themes.length > 0 ? root.themes[0] : { name: "" };
     property <SlideData> here: root.current-slide-index < root.slides.length ? root.slides[root.current-slide-index] : { title: "" };
     property <SlideData> following: root.current-slide-index + 1 < root.slides.length ? root.slides[root.current-slide-index + 1] : { title: "" };
     // The person is in a text, so a plain key is theirs.
-    property <bool> typing: canvas.typing || notes-input.has-focus;
+    out property <bool> typing: canvas.typing || notes-input.has-focus;
     property <[AppAction]> save-button: [{ id: "save", icon: Icons.save, label: "Save", emphasis: 1 }];
     property <[AppAction]> no-button: [];
     property <bool> narrow: root.width < 820px;
@@ -163,6 +170,7 @@ export component PresentationScreen inherits Rectangle {
                 if (event.text == Key.LeftArrow || event.text == Key.UpArrow || event.text == Key.PageUp) { root.key-pressed("previous"); return accept; }
                 if (event.text == Key.Home) { root.key-pressed("first"); return accept; }
                 if (event.text == Key.End) { root.key-pressed("last"); return accept; }
+                if (event.text == "n" || event.text == "N") { presenter.notes-open = !presenter.notes-open; return accept; }
                 return reject;
             }
             if (event.text == Key.F5) { root.toggle-present(); return accept; }
@@ -181,6 +189,8 @@ export component PresentationScreen inherits Rectangle {
 
         presenter := SlidePresenter {
             visible: root.is-presenting;
+            presenting: root.is-presenting;
+            keys-back => { keys.focus(); }
             width: 100%;
             height: 100%;
             slide: root.here;

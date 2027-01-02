@@ -365,12 +365,17 @@ export component SlidePage inherits Rectangle {
         || (root.kind == 4 && (root.points.length > 4 || (!root.cards-large && cards-small.preferred-height > root.card-room)));
     out property <length> title-size: headline.fitted * root.zoom;
     out property <length> body-size: (root.has-lines ? root.line-size : root.cards > 0 ? (root.cards-large ? root.text-large : root.text-small) : copy.fitted) * root.zoom;
+    /// The page's ground, and whether the page is that one colour to its edges: no picture, and no
+    /// mark that runs off it. What stands beside the page may then be the same colour.
+    out property <brush> paper: root.on-cover ? root.light.cover-bg : root.light.bg-color;
+    out property <bool> plain: root.kind != 5 && root.light.mark != 3 && (root.light.mark != 0 || root.cover)
+        && !(root.on-picture && root.ground.width > 0);
     /// The person is in the slide's text.
     out property <bool> typing: headline.typing || copy.typing;
     property <bool> editing: root.editable && copy.typing;
 
     // ── The ground ──
-    background: root.on-cover ? root.light.cover-bg : root.light.bg-color;
+    background: root.paper;
     if root.on-picture && root.ground.width > 0 : Image {
         width: 100%;
         height: 100%;
