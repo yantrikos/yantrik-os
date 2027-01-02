@@ -23,6 +23,7 @@ export component YGroupRow inherits Rectangle {
     height: max(Theme.h-nav-row + Theme.sp-2, contents.preferred-height);
     if root.divided : Rectangle {
         x: Theme.sp-3;
+        y: 0px;
         width: max(0px, parent.width - Theme.sp-3 * 2);
         height: 1px;
         background: Theme.look-line;
