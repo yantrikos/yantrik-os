@@ -396,7 +396,7 @@ accent = "#000000"
     /// The shipped themerc is what a session wears before the shell has written the theme's own:
     /// its frame must be the one the shell writes, so the file and the derivation cannot drift apart.
     #[test]
-    fn the_shipped_themerc_frames_a_window_as_lake_does() {
+    fn the_shipped_themerc_frames_a_window_as_midnight_does() {
         let colours: std::collections::HashMap<_, _> = frame_colours(midnight()).into_iter().collect();
         for key in FRAME.iter().map(|(k, _)| *k) {
             let line = format!("{key}: {}", colours[key]);
@@ -522,7 +522,7 @@ accent = "#000000"
         );
         assert!(first.themerc_changed, "a new frame: the compositor is told");
         let rc = std::fs::read_to_string(dirs.themerc()).unwrap();
-        assert!(rc.contains("osd.bg.color: #111627"));
+        assert!(rc.contains("osd.bg.color: #382C64"));
         let foot = std::fs::read_to_string(dirs.config.join("foot/foot.ini")).unwrap();
         assert!(foot.contains("font=monospace") && foot.contains("background=241B48"));
         for gtk in ["gtk-3.0", "gtk-4.0"] {
@@ -540,7 +540,7 @@ accent = "#000000"
             "and not replaced by a later copy of ours"
         );
         assert!(back.themerc_changed);
-        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("osd.bg.color: #111b28"));
+        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("osd.bg.color: #1B2C55"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

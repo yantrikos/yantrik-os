@@ -120,6 +120,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_saved_look_and_quoted_custom_colours() {
+        let saved = parse("theme: silver\ndark_mode: false\nwindow_color: '#abcdef'\naccent_override: \"#123456\"\n");
+        assert_eq!(saved.look.window, [171, 205, 239]);
+        assert_eq!(saved.look.accent, [18, 52, 86]);
+        assert_eq!(
+            parse("theme: nightfall\n").look,
+            looks::Look::resolve("dusk", true, "", "")
+        );
+    }
+
+    #[test]
     fn unknown_accent_falls_back_to_cyan() {
         assert_eq!(accent_name_to_index("teal"), 0);
         assert_eq!(accent_name_to_index("Pink"), 4);
