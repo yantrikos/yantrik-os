@@ -283,12 +283,26 @@ export component YLockView inherits Rectangle {
         }
 
         // What the shell said about the last try ("Wrong password. Try again in 4 s").
-        Text {
-            text: root.error-text;
-            color: Theme.lock-error;
-            font-size: Theme.fs-body;
-            horizontal-alignment: center;
-            wrap: word-wrap;
+        // On the field's own ground: on the picture no red reads over every wallpaper.
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                visible: root.error-text != "";
+                background: Theme.lock-field;
+                border-radius: Theme.r-md;
+                width: min(Theme.lock-field-width + 64px, error.preferred-width + Theme.sp-5);
+                height: error.preferred-height + Theme.sp-2;
+                error := Text {
+                    x: Theme.sp-2h;
+                    width: parent.width - Theme.sp-5;
+                    text: root.error-text;
+                    color: Theme.lock-error;
+                    font-size: Theme.fs-body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
         }
     }
 

@@ -197,6 +197,7 @@ pub fn lock_headless() -> bool {
     let look = Look {
         name: std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default(),
         no_restart: crate::lock::start_open_marker_present(),
+        colours: crate::appearance::line(),
         ..Look::default()
     };
     start_client(ui, String::new(), look, secret, move |ui, given, kind| (handler.lock().unwrap_or_else(|e| e.into_inner()))(ui, given, kind));
@@ -513,6 +514,8 @@ pub struct Look {
     pub wallpaper: Option<std::path::PathBuf>,
     /// The machine is declared open at boot (`lock::start_open_marker_present`): no Restart.
     pub no_restart: bool,
+    /// The person's colours (`appearance::line`); empty: the client keeps its own.
+    pub colours: String,
 }
 
 impl Look {
@@ -528,6 +531,9 @@ impl Look {
         }
         if self.no_restart {
             args.push("--no-restart".to_string());
+        }
+        if !self.colours.is_empty() {
+            args.extend(["--look".to_string(), self.colours.clone()]);
         }
         args
     }
@@ -818,6 +824,7 @@ mod tests {
             notifications: 3,
             wallpaper: Some("/home/p/.cache/yantrik/lock-wallpaper.png".into()),
             no_restart: false,
+            colours: String::new(),
         };
         assert_eq!(
             look.args(),
@@ -829,6 +836,8 @@ mod tests {
         // Nothing up and no picture: no flags for them, so the lock draws neither.
         let bare = Look { name: "Pranab".into(), ..Look::default() };
         assert_eq!(bare.args(), ["--name", "Pranab", "--notifications", "0"]);
+        let coloured = Look { name: "Pranab".into(), colours: "dark 0 0.950 0.740".into(), ..Look::default() };
+        assert_eq!(coloured.args(), ["--name", "Pranab", "--notifications", "0", "--look", "dark 0 0.950 0.740"]);
     }
 
     /// The shell's own lock screen is the lock on a compositor with no session lock too: the

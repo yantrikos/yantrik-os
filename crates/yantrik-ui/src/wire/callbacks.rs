@@ -112,6 +112,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
                 // to anyone standing at the lock screen (security review of #601).
                 network: network_kind(ui.get_network_online(), &ui.get_network_medium(), network_read(&ui)),
                 no_restart,
+                colours: crate::appearance::line(),
                 notifications: ui.get_notification_unread_count().max(0) as u32,
                 wallpaper,
             };

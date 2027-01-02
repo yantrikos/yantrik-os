@@ -810,16 +810,16 @@ export global Theme {
     // it (what `text-primary` becomes in light mode) would vanish. The scrim is what keeps the
     // clock readable over any wallpaper, a person's own included, so it is a token and not a
     // guess at one image.
-    out property <color> lock-sun:          #ffdb9e;   // the light on the lock clock’s day arc
-    out property <color> lock-scrim:        #080b0e8c;
-    out property <color> lock-ground:       #101417;   // no wallpaper: the dock's charcoal, solid
-    out property <color> lock-text:         #f2f4f5;
-    out property <color> lock-text-dim:     #b4bcc2;
-    out property <color> lock-field:        #101417e6;
-    out property <color> lock-field-line:   #4a535a;
-    out property <color> lock-action:       #151a1ee0;
-    out property <color> lock-action-hover: #1e252b;
-    out property <color> lock-error:        #f4a3a3;
+    out property <color> lock-sun:          ThemeMode.has-look && !ThemeMode.dark ? ThemeMode.ink-y : #ffdb9e;   // the light on the lock clock’s day arc
+    out property <color> lock-scrim:        ThemeMode.has-look ? root.look-window.with-alpha(ThemeMode.lock-veil) : #080b0e8c;
+    out property <color> lock-ground:       ThemeMode.has-look ? root.look-window : #101417;   // no wallpaper: the dock's charcoal, solid
+    out property <color> lock-text:         ThemeMode.has-look ? root.look-text : #f2f4f5;
+    out property <color> lock-text-dim:     ThemeMode.has-look ? root.look-second-text : #b4bcc2;
+    out property <color> lock-field:        ThemeMode.has-look ? root.look-group : #101417e6;
+    out property <color> lock-field-line:   ThemeMode.has-look ? root.look-second-text.with-alpha(0.5) : #4a535a;
+    out property <color> lock-action:       ThemeMode.has-look ? root.look-group : #151a1ee0;
+    out property <color> lock-action-hover: ThemeMode.has-look ? root.look-control : #1e252b;
+    out property <color> lock-error:        ThemeMode.has-look ? ThemeMode.ink-danger : #f4a3a3;
     out property <length> lock-field-width: 340px;
     out property <length> lock-field-height: 52px;
     out property <length> lock-avatar: 88px;
