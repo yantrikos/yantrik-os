@@ -1,5 +1,5 @@
 //! Saving: how much of a failure reached the disk said honestly, another program's edit never
-//! written over, and what the window's Save does when it cannot write the deck's own file (it has
+//! written over, and what the window's Save does when it cannot write the deck's own file (it
 //! asks nothing, so the deck is kept beside the file rather than lost or written over).
 
 use serde_json::json;
