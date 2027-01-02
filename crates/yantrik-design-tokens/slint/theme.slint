@@ -901,10 +901,10 @@ export global Theme {
     // The level bar beside the percentage: a 4px track, thinner than a slider's, because nothing
     // drags it.
     out property <length> osd-track-h: 4px;
-    out property <color> osd-bg: #151a1e;
-    out property <color> osd-border: #ffffff1f;
-    out property <color> osd-text: #f4f6fa;
-    out property <color> osd-track: #ffffff26;
+    out property <color> osd-bg: ThemeMode.has-look ? root.look-side : #151a1e;
+    out property <color> osd-border: ThemeMode.has-look ? root.look-line : #ffffff1f;
+    out property <color> osd-text: ThemeMode.has-look ? root.look-text : #f4f6fa;
+    out property <color> osd-track: ThemeMode.has-look ? root.look-control : #ffffff26;
     // Window overview (Super+Tab card): a cell's widest size and its height (12 + the 48px app
     // tile + 8 + a 14px name + a 12px title + 12), the tile, the card's widest size (four cells
     // across at 640), and the card widths below which it draws three and two columns.
@@ -975,10 +975,10 @@ export global Theme {
     // colours).
     // (Pranab, 2 Oct: tiles disappeared into the panels.) An opaque tile one step lighter than
     // the #151A1E panel it sits on, with its own 1px border, so it stands out from the panel.
-    out property <color> tile-off:         ThemeMode.dark ? #1c293b : #e6ecf3;
-    out property <color> tile-off-hover:   ThemeMode.dark ? #22324a : #dbe3ed;
-    out property <color> tile-off-pressed: ThemeMode.dark ? #2d363e : #d2d8df;
-    out property <color> tile-border:      ThemeMode.dark ? #2c343b : #c5ccd4;
+    out property <color> tile-off:         ThemeMode.has-look ? root.look-control : ThemeMode.dark ? #1c293b : #e6ecf3;
+    out property <color> tile-off-hover:   ThemeMode.has-look ? root.look-control.mix(root.look-text, 0.9) : ThemeMode.dark ? #22324a : #dbe3ed;
+    out property <color> tile-off-pressed: ThemeMode.has-look ? root.look-control.mix(root.look-text, 0.82) : ThemeMode.dark ? #2d363e : #d2d8df;
+    out property <color> tile-border:      ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #2c343b : #c5ccd4;
     // A notice that informs and waits on nothing (YNoticeBar, tone 0): the same raised neutral
     // surface and edge as a tile, and no hue -- red is for what failed, amber for what needs you.
     out property <color> notice-surface:   root.tile-off;

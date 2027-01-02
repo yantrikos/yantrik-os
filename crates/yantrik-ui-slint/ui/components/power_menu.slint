@@ -54,12 +54,12 @@ component PowerRow inherits Rectangle {
         Icon {
             commands: root.icon;
             size: Theme.sp-5;
-            tint: root.danger ? Theme.destructive : Theme.text-secondary;
+            tint: root.danger ? Theme.color-danger : Theme.text-secondary;
             y: (parent.height - self.height) / 2;
         }
         Text {
             text: root.label;
-            color: root.danger ? Theme.destructive : Theme.text-primary;
+            color: root.danger ? Theme.color-danger : Theme.text-primary;
             font-size: Theme.fs-body;
             font-weight: root.danger ? Theme.fw-body-strong : 400;
             vertical-alignment: center;

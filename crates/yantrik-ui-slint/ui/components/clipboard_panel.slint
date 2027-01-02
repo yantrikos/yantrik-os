@@ -54,7 +54,7 @@ export component ClipboardPanel inherits Rectangle {
         // Its shadow is a picture under it (y_shadow.slint): a VM draws no `drop-shadow`.
         YShadow { width: 100%; height: 100%; }
         Rectangle {
-            background: Theme.bg-elevated;
+            background: Theme.look-group;
             border-radius: 16px;
             border-width: 1px;
             border-color: Theme.border-subtle;
@@ -87,7 +87,7 @@ export component ClipboardPanel inherits Rectangle {
 
                         pill-text := Text {
                             text: root.entries.length == 1 ? "1 item" : root.entries.length + " items";
-                            color: Theme.accent;
+                            color: Theme.accent-ink;
                             font-size: Theme.fs-micro;
                             font-weight: 500;
                             horizontal-alignment: center;
@@ -183,7 +183,7 @@ export component ClipboardPanel inherits Rectangle {
 
                                 Text {
                                     text: i < 9 ? (i + 1) + "" : "\u{00B7}";
-                                    color: i < 9 ? Theme.accent : Theme.text-dim;
+                                    color: i < 9 ? Theme.accent-ink : Theme.text-dim;
                                     font-size: Theme.fs-micro;
                                     font-weight: 600;
                                     horizontal-alignment: center;

@@ -86,7 +86,7 @@ component NetworkRowItem inherits Rectangle {
                 Icon {
                     commands: root.entry.bars >= 4 ? Icons.signal-4 : root.entry.bars == 3 ? Icons.signal-3 : root.entry.bars == 2 ? Icons.signal-2 : Icons.signal-1;
                     size: Theme.bar-icon-size;
-                    tint: root.entry.connected ? Theme.accent : Theme.text-primary;
+                    tint: root.entry.connected ? Theme.accent-ink : Theme.text-primary;
                     thickness: Theme.icon-stroke;
                     y: (parent.height - self.height) / 2;
                 }
@@ -104,7 +104,7 @@ component NetworkRowItem inherits Rectangle {
                 }
                 Text {
                     text: root.caption;
-                    color: root.entry.connected ? Theme.accent : root.asked-by != "" ? Theme.color-warning : Theme.text-secondary;
+                    color: root.entry.connected ? Theme.accent-ink : root.asked-by != "" ? Theme.color-warning : Theme.text-secondary;
                     font-size: Theme.fs-caption;
                     overflow: elide;
                 }
