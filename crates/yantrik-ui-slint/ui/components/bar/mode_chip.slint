@@ -2,8 +2,8 @@
 //
 // Plain and neutral (a shield and a word on a 1px edge) in the ordinary modes, because the ordinary
 // mode is not news. It takes a colour only when it should: red for either bypass ("it is not
-// asking you"), amber for Plan's "read-only" (the existing meaning, kept), the accent for Private,
-// when the Mind is off whatever the mode says. The label carries a bypass's countdown.
+// asking you") and the accent for Private, both filled, amber for Plan's "read-only" (the existing meaning, kept). In
+// Private the Mind is off whatever the mode says. The label carries a bypass's countdown.
 // It says what the Mind may do, as permission: "Mind · Acts within limits", not "Minds: Auto"
 // (art direction, 20 Oct 2026, A: one identity, one safety control). A mode word alone does not
 // say whose mode it is, and "Auto" does not say what it allows. A bypass keeps its own label,
@@ -21,22 +21,23 @@ export component ModeChip inherits Rectangle {
     callback clicked();
 
     property <bool> in-bypass: root.mode == "bypass_all";
-    property <color> ink: root.private-mode ? Theme.accent
-        : root.in-bypass ? Theme.color-danger
+    property <bool> filled: root.private-mode || root.in-bypass;
+    property <color> ink: root.private-mode ? Theme.text-on-accent
+        : root.in-bypass ? Theme.text-on-danger
         : root.mode == "plan" ? Theme.amber
         : Theme.text-primary;
 
     height: Theme.bar-chip-h;
     width: row.preferred-width;
     border-radius: Theme.bar-chip-radius;
-    background: area.pressed ? Theme.hover-fill-strong
+    background: root.private-mode ? Theme.accent
+        : root.in-bypass ? (area.pressed ? Theme.destructive-pressed : area.has-hover ? Theme.destructive-hover : Theme.destructive)
+        : area.pressed ? Theme.hover-fill-strong
         : area.has-hover ? Theme.hover-fill
-        : root.private-mode ? Theme.tint-accent
-        : root.in-bypass ? Theme.color-danger-dim
         : transparent;
     animate background { duration: Theme.dur-fast; }
-    border-width: Theme.hairline;
-    border-color: root.private-mode ? Theme.accent : root.in-bypass ? Theme.color-danger : Theme.bar-border;
+    border-width: root.filled ? 0px : Theme.hairline;
+    border-color: Theme.bar-border;
     accessible-role: button;
     accessible-label: root.private-mode ? "Private mode" : root.permission;
     // What the mode allows, said as permission. A bypass says its own label (with its countdown).
@@ -86,7 +87,7 @@ export component BypassStop inherits Rectangle {
     border-radius: Theme.bar-chip-radius;
     background: area.pressed ? Theme.color-danger : area.has-hover ? Theme.color-danger-dim : transparent;
     border-width: Theme.hairline;
-    border-color: Theme.color-danger;
+    border-color: Theme.danger-edge;
     accessible-role: button;
     accessible-label: "Stop Bypass";
 

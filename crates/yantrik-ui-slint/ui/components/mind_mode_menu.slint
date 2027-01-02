@@ -58,11 +58,11 @@ component ModeRow inherits Rectangle {
     // (the Ask sentence was cut at "and before eve…" on 9 Dec).
     height: max(44px, words.preferred-height + 2 * Theme.sp-1);
     border-radius: Theme.r-md;
-    background: root.selected ? (root.danger ? Theme.color-danger-dim : Theme.tint-accent)
+    background: root.selected ? (root.danger ? Theme.destructive : Theme.accent)
         : ta.has-hover ? Theme.hover-fill : transparent;
-    border-width: 1px;
-    border-color: root.selected ? (root.danger ? Theme.color-danger : Theme.accent-dim)
-        : transparent;
+    // The ink on a chosen row's fill.
+    property <color> on-fill: root.danger ? Theme.text-on-danger : Theme.text-on-accent;
+    property <color> ink: root.selected ? root.on-fill : root.danger ? Theme.color-danger : Theme.text-primary;
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -81,8 +81,7 @@ component ModeRow inherits Rectangle {
             y: (parent.height - 22px) / 2;
             height: 22px;
             border-radius: 2px;
-            background: root.selected ? (root.danger ? Theme.color-danger : Theme.accent)
-                : transparent;
+            background: root.selected ? root.on-fill : transparent;
         }
 
         words := VerticalLayout {
@@ -92,7 +91,7 @@ component ModeRow inherits Rectangle {
 
             Text {
                 text: root.label;
-                color: root.danger ? Theme.color-danger : Theme.text-primary;
+                color: root.ink;
                 font-size: Theme.fs-body;
                 font-weight: root.selected ? 600 : 500;
                 wrap: no-wrap;
@@ -100,7 +99,7 @@ component ModeRow inherits Rectangle {
             }
             Text {
                 text: root.means;
-                color: Theme.text-dim;
+                color: root.selected ? root.on-fill : Theme.text-dim;
                 font-size: Theme.fs-micro;
                 wrap: word-wrap;
             }
@@ -120,7 +119,7 @@ component MenuButton inherits Rectangle {
         ? (root.danger ? Theme.color-danger-dim : Theme.hover-fill-strong)
         : (root.danger ? transparent : Theme.bg-elevated);
     border-width: 1px;
-    border-color: root.danger ? Theme.color-danger : Theme.border-default;
+    border-color: root.danger ? Theme.danger-edge : Theme.border-default;
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -543,7 +542,7 @@ export component MindModeMenu inherits Rectangle {
                     }
                     Text {
                         text: root.mind-view-on ? "in its own window" : "on my desktop";
-                        color: root.mind-view-on ? Theme.accent : Theme.text-primary;
+                        color: root.mind-view-on ? Theme.accent-ink : Theme.text-primary;
                         font-size: Theme.fs-caption;
                         font-weight: 600;
                         vertical-alignment: center;

@@ -462,6 +462,9 @@ export global Theme {
     // color-danger behind a word or a glyph. The deep ground in dark mode, white in light — the
     // same rule as text-on-accent, for the same reason: the dark-mode reds are light.
     out property <color> text-on-danger: ThemeMode.dark ? #0b121c : #ffffff;
+    // An edge or a mark that says danger, no words: redder than the ink may be, so no warm accent is
+    // taken for it.
+    out property <color> danger-edge:        ThemeMode.has-look && ThemeMode.dark ? #ff5a5f : root.color-danger;
     out property <color> color-danger-dim:   ThemeMode.dark ? #ef9a9a28 : #c6282820;
     // The close button's hover fill, with white on it. Deliberately the same in both themes:
     // it is not a surface that adapts, it is the one colour in the OS that means "this
