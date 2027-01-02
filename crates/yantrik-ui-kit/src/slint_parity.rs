@@ -69,8 +69,39 @@ fn flag(i: &ComponentInstance, name: &str) -> bool {
 #[test]
 fn the_slint_arithmetic_matches_the_rust_twins() {
     slint::platform::set_platform(Box::new(Platform)).ok();
+    groups_and_ribbon();
     scaffold();
     header();
+}
+
+fn groups_and_ribbon() {
+    let t = instance(
+        r#"import { YGroup, YGroupRow } from "y_group.slint";
+import { RibbonToolButton, RibbonTabButton, RibbonDropdown } from "y_ribbon.slint";
+export component Probe inherits Window {
+    width: 500px; height: 600px;
+    in property <length> available: 460px;
+    g := YGroup {
+        width: root.available;
+        YGroupRow { label: "Appearance"; description: "Use the colours from this picture for the whole desktop."; value: "Change"; }
+        YGroupRow { divided: true; label: "Window"; interactive: false; value: "Silver"; }
+    }
+    HorizontalLayout {
+        y: g.height;
+        RibbonToolButton { label: "H1"; }
+        tab := RibbonTabButton { label: "Design"; is-active: true; }
+        RibbonDropdown { label: "Theme"; value: "Silver"; }
+    }
+    out property <length> group-height: g.height;
+    out property <bool> selected: tab.chosen;
+}"#,
+        "Probe",
+    );
+    assert!(flag(&t, "selected"));
+    let wide = num(&t, "group-height");
+    assert!(wide >= 80.0);
+    t.set_property("available", Value::Number(240.0)).unwrap();
+    assert!(num(&t, "group-height") > wide);
 }
 
 fn scaffold() {

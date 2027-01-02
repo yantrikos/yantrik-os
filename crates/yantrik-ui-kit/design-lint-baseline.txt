@@ -22,7 +22,6 @@ private-control 1 crates/yantrik-ui-slint/ui/agents_start.slint
 private-control 3 crates/yantrik-ui-slint/ui/agents_workroom.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/ai_accounts_card.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/app_grid.slint
-private-control 4 crates/yantrik-ui-slint/ui/components/app_ribbon.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/bar/minds_chip.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/bar/mode_chip.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/bar/notice_chip.slint
