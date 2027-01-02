@@ -70,11 +70,23 @@ fn flag(i: &ComponentInstance, name: &str) -> bool {
 fn the_slint_arithmetic_matches_the_rust_twins() {
     slint::platform::set_platform(Box::new(Platform)).ok();
     groups_and_ribbon();
+    large_text_fits_the_header();
     scaffold();
     header();
 }
 
 fn groups_and_ribbon() {
+    let beside = compile(
+        r#"import { YGroup, YGroupRow } from "y_group.slint";
+export component Probe inherits Window {
+    HorizontalLayout {
+        YGroup { YGroupRow { label: "Window"; interactive: false; value: "Silver"; } }
+        YGroup { YGroupRow { label: "Accent"; value: "Change"; } }
+    }
+}"#,
+    );
+    let said: Vec<String> = beside.diagnostics().map(|d| d.to_string()).collect();
+    assert!(!said.iter().any(|d| d.contains("binding loop")), "{}", said.join("\n"));
     let t = instance(
         r#"import { YGroup, YGroupRow } from "y_group.slint";
 import { RibbonToolButton, RibbonTabButton, RibbonDropdown } from "y_ribbon.slint";
@@ -102,6 +114,46 @@ export component Probe inherits Window {
     assert!(wide >= 80.0);
     t.set_property("available", Value::Number(240.0)).unwrap();
     assert!(num(&t, "group-height") > wide);
+}
+
+fn large_text_fits_the_header() {
+    let t = instance(
+        r#"import { Theme, TextScale } from "theme.slint";
+import { AppHeader } from "app_header.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YListItem } from "y_list_item.slint";
+import { YStatusPill } from "y_status_pill.slint";
+export { TextScale }
+export component Probe inherits Window {
+    title := Text { visible: false; text: "Agj"; font-size: Theme.fs-headline; font-weight: 600; }
+    second := Text { visible: false; text: "Agj"; font-size: Theme.fs-micro; }
+    out property <length> bar: Theme.h-app-header;
+    out property <length> terminal-bar: Theme.h-app-header-terminal;
+    out property <length> lines: title.preferred-height + 1px + second.preferred-height;
+    header := AppHeader { visible: false; width: 1000px; title: "Downloads"; }
+    button := YButton { visible: false; label: "Add URL"; icon-path: Icons.plus; size: 0; }
+    item := YListItem { visible: false; two-line: true; }
+    pill := YStatusPill { visible: false; text: "Running"; }
+    body := Text { visible: false; text: "Agj"; font-size: Theme.fs-body; }
+    caption := Text { visible: false; text: "Agj"; font-size: Theme.fs-caption; }
+    out property <length> action-room: header.m-action-cost - Theme.sp-1 - button.preferred-width;
+    out property <length> item-room: item.height - body.preferred-height - 2px - caption.preferred-height;
+    out property <length> pill-room: pill.height - second.preferred-height;
+}"#,
+        "Probe",
+    );
+    assert_eq!(num(&t, "bar"), 48.0);
+    assert_eq!(num(&t, "terminal-bar"), 44.0);
+    for scale in [1.0, 1.25, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for bar in ["bar", "terminal-bar"] {
+            assert!(num(&t, "lines") <= num(&t, bar), "two lines do not fit the {bar} at {scale}");
+        }
+        for room in ["action-room", "item-room", "pill-room"] {
+            assert!(num(&t, room) >= 0.0, "the words do not fit at {scale}: {room} {}", num(&t, room));
+        }
+    }
 }
 
 fn scaffold() {

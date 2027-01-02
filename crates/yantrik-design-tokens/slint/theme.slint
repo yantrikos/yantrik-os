@@ -715,12 +715,14 @@ export global Theme {
     // The app header. One number, because every app wears the same frame: AppFrame in the UI
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was
     // 28, 32, 36, 44, 48, 56 and 64 across sixteen apps when each of them drew its own.
-    out property <length> h-app-header: 48px;
+    // It grows only when the title and the line under it need it (large text).
+    property <length> header-lines: (root.fs-headline + root.fs-micro) * 1.4 + 2px;
+    out property <length> h-app-header: max(48px, root.header-lines);
     // The bar of an app that has opted into the bar contract (`bar-contract: true`): 52. Apps that
     // have not keep `h-app-header` (48) and every fixed offset that reads it, until their slice.
     out property <length> h-app-bar: 52px;
     // The Terminal's bar: one 44px bar contiguous with the well (First light, app shell).
-    out property <length> h-app-header-terminal: 44px;
+    out property <length> h-app-header-terminal: max(44px, root.header-lines);
     // The bar's measures (the bar contract): a 46px target at full bar height, the 34px More and
     // glyph targets, the gap between the primary and More, and the trailing cluster's width.
     out property <length> bar-control-width: 46px;

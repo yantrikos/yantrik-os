@@ -14,7 +14,7 @@ import { Theme } from "theme.slint";
 export component YStatusPill inherits Rectangle {
     in property <string> text;
 
-    height: 22px;
+    height: max(22px, Theme.fs-micro * 1.4 + 4px);
     preferred-width: label.preferred-width + 2 * Theme.sp-3;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
