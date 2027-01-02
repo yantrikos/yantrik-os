@@ -808,7 +808,11 @@ mod tests {
     fn the_theme_follows_the_shell_while_the_app_is_open() {
         use yantrik_app::theme::ThemeSettings;
         let app = TestApp::<Hello>::start();
-        app.seen(Seen::Theme(ThemeSettings { dark: false, accent_index: 2 }));
+        let look = yantrik_app::theme::looks::Look::resolve("silver", false, "", "purple");
+        app.seen(Seen::Theme(ThemeSettings { dark: false, accent_index: 2, look }));
+        assert!(app.ui(|ui| ui.global::<ThemeMode>().get_has_look()));
+        let [r, g, b] = look.accent;
+        assert_eq!(app.ui(|ui| ui.global::<ThemeMode>().get_look_accent()), slint::Color::from_rgb_u8(r, g, b));
         assert!(!app.ui(|ui| ui.global::<ThemeMode>().get_dark()));
         assert_eq!(app.ui(|ui| ui.global::<AccentPreset>().get_index()), 2);
     }

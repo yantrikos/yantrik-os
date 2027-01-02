@@ -1,0 +1,21 @@
+id = "sand"
+name = "Sand"
+description = "Warm paper with rust"
+dark = false
+accent = "cyan"
+wallpaper = "first-light"
+overrides = true
+
+[palette]
+bg_deep = "#F4ECDF"
+bg_surface = "#E9DDCA"
+bg_card = "#FFF9F1"
+bg_elevated = "#DDD0BD"
+line = "#CABAA4"
+text_primary = "#2B2115"
+text_secondary = "#594B3B"
+text_dim = "#594B3B"
+accent = "#953C0E"
+on_accent = "#FFFFFF"
+amber = "#d4a574"
+cyan = "#38d8cd"

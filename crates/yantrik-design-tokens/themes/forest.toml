@@ -1,0 +1,21 @@
+id = "forest"
+name = "Forest"
+description = "Pine with mint"
+dark = true
+accent = "cyan"
+wallpaper = "lake"
+overrides = true
+
+[palette]
+bg_deep = "#0F2B28"
+bg_surface = "#1A3F3A"
+bg_card = "#1E4741"
+bg_elevated = "#2B5B54"
+line = "#446A64"
+text_primary = "#FFFFFF"
+text_secondary = "#CCEAE3"
+text_dim = "#CCEAE3"
+accent = "#7BE0B0"
+on_accent = "#0A291D"
+amber = "#d4a574"
+cyan = "#38d8cd"

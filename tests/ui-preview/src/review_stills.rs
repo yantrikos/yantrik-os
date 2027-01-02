@@ -51,7 +51,7 @@ pub(crate) fn settle(w: &MinimalSoftwareWindow, width: u32, height: u32) -> Pixe
     }
 }
 
-const NIGHTFALL: &str = include_str!("../../../crates/yantrik-design-tokens/themes/nightfall.toml");
+const NIGHTFALL: &str = include_str!("../../../crates/yantrik-design-tokens/themes/dusk.toml");
 
 fn palette(key: &str) -> slint::Color {
     let line = NIGHTFALL.lines().filter(|l| l.trim_start().starts_with(&format!("{key} ="))).last().unwrap();
@@ -207,10 +207,10 @@ fn appearance(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std
         .iter().enumerate().map(|(i, s)| SettingsCategoryItem { id: i as i32, label: (*s).into(), icon: "".into() }).collect();
     ui.set_categories(ModelRc::new(VecModel::from(all)));
     ui.set_themes(ModelRc::new(VecModel::from(vec![
-        lock_theme_tests::theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/lake.toml"), "lake", "lake"),
-        lock_theme_tests::theme_card(NIGHTFALL, "nightfall", "nightfall"),
+        lock_theme_tests::theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/midnight.toml"), "midnight", "first-light"),
+        lock_theme_tests::theme_card(NIGHTFALL, "dusk", "nightfall"),
     ])));
-    ui.set_theme("lake".into());
+    ui.set_theme("midnight".into());
     ui.set_accent("cyan".into());
     ui.set_wallpaper("lake".into());
     ui.set_category(0);

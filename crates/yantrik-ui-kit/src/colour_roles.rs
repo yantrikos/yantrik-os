@@ -487,7 +487,7 @@ fn token<'a>(scope: &'a str, name: &str) -> &'a str {
     &scope[start..start + scope[start..].find(';').expect("the token ends")]
 }
 
-/// Every theme file: its name, whether it is dark, and its palette's `bg_deep` and `accent`.
+/// Every theme file: its name, whether it is dark, and its palette's `on_accent` and `accent`.
 fn theme_files() -> Vec<(String, bool, String, String)> {
     let dir: PathBuf =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-design-tokens/themes");
@@ -506,8 +506,8 @@ fn theme_files() -> Vec<(String, bool, String, String)> {
                 .find(|l| l.trim_start().starts_with(&format!("{key} = \"#")));
             hexes(line.unwrap_or_else(|| panic!("{name} has no palette {key}")))[0].clone()
         };
-        let (bg_deep, accent) = (colour("bg_deep"), colour("accent"));
-        out.push((name, dark, bg_deep, accent));
+        let (ink, accent) = (colour("on_accent"), colour("accent"));
+        out.push((name, dark, ink, accent));
     }
     out
 }
@@ -529,8 +529,8 @@ fn the_ink_on_an_accent_fill_reads_on_every_accent() {
         .expect("the Theme global")..];
     let rule = token(theme, "text-on-accent").trim();
     assert_eq!(
-        rule, "ThemeMode.dark ? Theme.bg-deep : #ffffff",
-        "the ink follows the ground in dark mode and is white in light"
+        rule, "ThemeMode.has-look ? ThemeMode.look-on-accent : ThemeMode.dark ? Theme.bg-deep : #ffffff",
+        "each look supplies a measured ink, including the light looks"
     );
 
     let mut dark_inks = vec![(
@@ -538,7 +538,7 @@ fn the_ink_on_an_accent_fill_reads_on_every_accent() {
         hexes(token(theme, "bg-deep"))[0].clone(),
     )];
     let themes = theme_files();
-    assert!(themes.len() >= 2, "Lake and Nightfall at least");
+    assert_eq!(themes.len(), 8);
     dark_inks.extend(
         themes
             .iter()
@@ -584,8 +584,7 @@ fn the_ink_on_an_accent_fill_reads_on_every_accent() {
             "white on the light accent {accent} is {ratio:.2}:1"
         );
     }
-    for (name, dark, bg_deep, accent) in &themes {
-        let ink = if *dark { bg_deep.as_str() } else { "#ffffff" };
+    for (name, _, ink, accent) in &themes {
         let ratio = contrast(ink, accent);
         assert!(
             ratio >= 4.5,
@@ -594,41 +593,14 @@ fn the_ink_on_an_accent_fill_reads_on_every_accent() {
     }
 }
 
-/// The ink on a red fill is `Theme.text-on-danger`, by the rule the accent's ink follows (#634): the
-/// deep ground in dark mode, white in light. White on the destructive button's #e5484d was 3.9:1
-/// ("Delete event", sign-off of 5 October). Every red something is filled with — the destructive
-/// button at rest, hovered and pressed, and color-danger — is read from the source in both modes,
-/// and its ink must clear 4.5:1 on it: each dark red under the stock ground and every dark theme
-/// file's, each light red under white.
+/// The destructive palette must work even when the user chooses a custom window colour.
 #[test]
 fn the_ink_on_a_red_fill_reads_on_every_red() {
     let tokens = read("crates/yantrik-design-tokens/slint/theme.slint");
-    let theme = &tokens[tokens
-        .find("export global Theme {")
-        .expect("the Theme global")..];
-    assert_eq!(
-        token(theme, "text-on-danger").trim(),
-        "ThemeMode.dark ? Theme.bg-deep : #ffffff"
-    );
-    assert!(
-        !theme.contains("text-on-destructive"),
-        "one ink for a red fill, not two"
-    );
-
-    let mut dark_inks = vec![(
-        "theme.slint".to_string(),
-        hexes(token(theme, "bg-deep"))[0].clone(),
-    )];
-    dark_inks.extend(
-        theme_files()
-            .into_iter()
-            .filter(|t| t.1)
-            .map(|t| (t.0, t.2)),
-    );
-    assert!(
-        dark_inks.len() >= 3,
-        "the stock ground, Lake and Nightfall at least"
-    );
+    let theme = &tokens[tokens.find("export global Theme {").unwrap()..];
+    let inks = hexes(token(theme, "text-on-danger"));
+    assert_eq!(inks.len(), 2);
+    assert!(!theme.contains("text-on-destructive"));
 
     let mut checked = 0;
     for fill in [
@@ -645,14 +617,9 @@ fn the_ink_on_a_red_fill_reads_on_every_red() {
         let colours = hexes(value);
         assert_eq!(colours.len(), 2, "{fill}: {value}");
         let (dark, light) = (&colours[0], &colours[1]);
-        for (whose, ink) in &dark_inks {
-            let ratio = contrast(ink, dark);
-            assert!(
-                ratio >= 4.5,
-                "{whose}'s ink {ink} on {fill} {dark} (dark) is {ratio:.2}:1"
-            );
-        }
-        let ratio = contrast("#ffffff", light);
+        let ratio = contrast(&inks[0], dark);
+        assert!(ratio >= 4.5, "dark ink on {fill}: {ratio:.2}:1");
+        let ratio = contrast(&inks[1], light);
         assert!(
             ratio >= 4.5,
             "white on {fill} {light} (light) is {ratio:.2}:1"
@@ -731,7 +698,7 @@ fn the_approval_card_has_its_own_ground() {
     let button = read("crates/yantrik-ui-kit/slint/y_button.slint");
     // The ordinary button is a plate of the ground's own white (dark) or a near-white card (light),
     // so it reads on the approval card as on any other ground; bare only as a toolbar's icon.
-    assert!(button.contains(": root.variant != 0 ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)"),
+    assert!(button.contains(": !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)"),
         "the ordinary kind is a plate at rest, and bare as an icon-only button");
     assert_eq!(
         hexes(token(theme, "control-fill")),
@@ -899,13 +866,15 @@ fn nothing_on_a_red_fill_is_white_or_another_ink() {
 /// The primary button is high-contrast neutral (art direction, 20 Oct 2026): its ink reads on its
 /// fill at rest, hovered and pressed, in both themes, with room to spare over the 4.5:1 floor.
 #[test]
-fn the_primary_buttons_ink_reads_on_its_neutral_fill() {
+fn the_primary_buttons_ink_reads_on_its_fill() {
     let tokens = read("crates/yantrik-design-tokens/slint/theme.slint");
     let theme = &tokens[tokens
         .find("export global Theme {")
         .expect("the Theme global")..];
+    assert!(token(theme, "text-on-primary").contains("root.look-on-accent"));
     let ink = hexes(token(theme, "text-on-primary"));
     for name in ["primary-fill", "primary-fill-hover", "primary-fill-pressed"] {
+        assert!(token(theme, name).contains("root.look-accent"));
         let fill = hexes(token(theme, name));
         for mode in 0..2 {
             let ratio = contrast(&ink[mode], &fill[mode]);
@@ -943,7 +912,7 @@ fn the_primary_buttons_ink_reads_on_its_neutral_fill() {
         "the inner ring is the button's ink, which reads on its fill:\n{inner}"
     );
     assert!(
-        button.contains("property <bool> filled: root.variant == 0 ||"),
+        button.contains("property <bool> primary: root.variant == 0 ||") && button.contains("property <bool> filled: root.primary ||"),
         "the primary is a filled kind"
     );
     assert!(

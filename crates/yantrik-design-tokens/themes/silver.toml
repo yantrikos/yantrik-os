@@ -1,0 +1,21 @@
+id = "silver"
+name = "Silver"
+description = "Cool grey with ink"
+dark = false
+accent = "cyan"
+wallpaper = "lake"
+overrides = true
+
+[palette]
+bg_deep = "#E9EBEF"
+bg_surface = "#DCDFE5"
+bg_card = "#F7F8FA"
+bg_elevated = "#CFD3DA"
+line = "#B9BFC9"
+text_primary = "#17181C"
+text_secondary = "#454C5A"
+text_dim = "#454C5A"
+accent = "#1C1D22"
+on_accent = "#FFFFFF"
+amber = "#d4a574"
+cyan = "#38d8cd"

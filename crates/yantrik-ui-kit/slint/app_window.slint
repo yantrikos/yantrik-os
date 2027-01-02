@@ -149,7 +149,7 @@ export component AppWindow inherits Window {
         clip: root.width > 0px && root.height > 0px;
         border-radius: frame.corner-radius;
         if root.see-through >= 1.0 : Rectangle {
-            background: Theme.bg-deep;
+            background: root.ground;
         }
 
         // The see-through ground, under the bar and the app. The opaque ground is on the clip.

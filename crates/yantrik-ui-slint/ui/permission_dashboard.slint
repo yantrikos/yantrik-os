@@ -50,52 +50,7 @@ export struct PermFileData {
 
 // ── Tab button component ──
 
-component PermTabButton inherits TouchArea {
-    in property <string> label;
-    in property <bool> active;
-    in property <string> icon;
-    in property <string> icon-path;
-    height: 44px;
 
-    Rectangle {
-        background: active ? Theme.bg-elevated : (parent.has-hover ? Theme.hover-fill : transparent);
-
-        HorizontalLayout {
-            spacing: Theme.sp-2;
-            padding-left: Theme.sp-4;
-            padding-right: Theme.sp-4;
-            alignment: center;
-
-            if root.icon-path != "" : Icon {
-                commands: root.icon-path;
-                size: 14px;
-                tint: root.active ? AppIdentity.accent : Theme.text-secondary;
-                y: (parent.height - self.height) / 2;
-            }
-            if root.icon-path == "" : Text {
-                text: icon;
-                color: active ? AppIdentity.accent : Theme.text-secondary;
-                font-size: Theme.fs-headline;
-                vertical-alignment: center;
-            }
-            Text {
-                text: label;
-                color: active ? AppIdentity.accent : Theme.text-secondary;
-                font-size: Theme.font-body;
-                font-weight: active ? 600 : 400;
-                vertical-alignment: center;
-            }
-        }
-
-        // Bottom accent line
-        if active : Rectangle {
-            y: parent.height - 2px;
-            width: 100%;
-            height: 2px;
-            background: Theme.accent;
-        }
-    }
-}
 
 // ── Risk badge component ──
 
@@ -755,28 +710,31 @@ export component PermissionDashboardScreen inherits Rectangle {
                 spacing: 0px;
                 alignment: start;
 
-                PermTabButton {
+                YButton {
+                    variant: 1;
                     icon-path: Icons.people;
                     label: "Users & Groups";
-                    active: root.active-tab == 0;
+                    chosen: root.active-tab == 0;
                     clicked => {
                         root.active-tab = 0;
                         root.perm-tab(0);
                     }
                 }
-                PermTabButton {
+                YButton {
+                    variant: 1;
                     icon-path: Icons.lock;
                     label: "SUID/SGID Files";
-                    active: root.active-tab == 1;
+                    chosen: root.active-tab == 1;
                     clicked => {
                         root.active-tab = 1;
                         root.perm-tab(1);
                     }
                 }
-                PermTabButton {
+                YButton {
+                    variant: 1;
                     icon-path: Icons.warning;
                     label: "World-Writable";
-                    active: root.active-tab == 2;
+                    chosen: root.active-tab == 2;
                     clicked => {
                         root.active-tab = 2;
                         root.perm-tab(2);

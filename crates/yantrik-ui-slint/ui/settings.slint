@@ -10,6 +10,7 @@ import { SkillStore, SkillData } from "skill_store.slint";
 import { YButton, YIconButton } from "components/y_button.slint";
 import { ModelTierBadge } from "components/model_tier_badge.slint";
 import { YInput } from "components/y_input.slint";
+import { YGroup, YGroupRow } from "y_group.slint";
 import { YNavRow } from "y_nav_row.slint";
 import { SettingsFlickable, PageNavigation } from "components/settings_flickable.slint";
 import { SettingGuide, SettingRing, SettingHelp, PlaceBox, PlaceLayout } from "components/setting_guide.slint";
@@ -305,24 +306,25 @@ component RowHit inherits Rectangle {
     out property <PlaceBox> box: {x: self.absolute-position.x, y: self.absolute-position.y, w: self.width, h: self.height};
 }
 
+// Keep the Settings guide's hit geometry local. All painting and layout live in the kit.
 component SettingRow inherits Rectangle {
     out property <PlaceBox> hit: row-hit.box;
-    row-hit := RowHit { }
     in property <string> label;
     in property <string> description;
     in property <string> value;
-    in property <bool> interactive:true;
+    in property <bool> interactive: true;
     callback activated();
-    background:Theme.bg-card;border-radius:10px;border-width:1px;border-color:Theme.border-subtle;
-    height:max(88px,details.preferred-height+32px);
-    HorizontalLayout {padding:16px;spacing:18px;
-        details:=VerticalLayout {spacing:6px;alignment:center;horizontal-stretch:1;
-            Text{text:root.label;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;}
-            Text{text:root.description;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+    height: group.height;
+    group := YGroup {
+        YGroupRow {
+            label: root.label;
+            description: root.description;
+            value: root.value;
+            interactive: root.interactive;
+            activated => { root.activated(); }
         }
-        if root.interactive : YButton {label:root.value;variant:1;size:0;clicked=>{root.activated();}}
-        if !root.interactive : Text {text:root.value;color:Theme.text-secondary;font-size:13px;vertical-alignment:center;overflow:elide;max-width:220px;}
     }
+    row-hit := RowHit { }
 }
 component AccentChoice inherits Rectangle {
     in property <color> swatch;
@@ -430,7 +432,7 @@ export component SettingsScreen inherits Rectangle {
     in-out property <string> accent-color: "cyan";
     // The themes (places) to choose from, and the one in use.
     in property <[ThemeCardData]> themes;
-    in-out property <string> theme-id: "lake";
+    in-out property <string> theme-id: "midnight";
     callback choose-theme(string);
     callback text-scale-changed(float);
     callback toggle-dark-mode();

@@ -40,10 +40,10 @@ export component YInput inherits Rectangle {
             height: Theme.h-regular;
             border-radius: Theme.r-md;
             background: root.disabled ? Theme.bg-surface : Theme.bg-input;
-            border-width: 1px;
+            border-width: root.focused ? Theme.focus-ring-width : 1px;
             border-color: root.has-error ? Theme.color-danger
                         : root.has-success ? Theme.color-success
-                        : root.focused ? Theme.accent-dim
+                        : root.focused ? Theme.focus-ring
                         : root.hovered ? Theme.border-strong
                         : Theme.control-edge;
             opacity: root.disabled ? 0.5 : 1.0;
@@ -65,7 +65,7 @@ export component YInput inherits Rectangle {
                     commands: root.lead;
                     size: 14px;
                     thickness: 1.7px;
-                    tint: root.focused ? Theme.accent : Theme.text-dim;
+                    tint: root.focused ? Theme.accent-ink : Theme.text-dim;
                     y: (parent.height - self.height) / 2;
                 }
                 if root.lead == "" && root.leading-icon != "" : Text {

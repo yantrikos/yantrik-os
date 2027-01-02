@@ -1,0 +1,21 @@
+id = "ember"
+name = "Ember"
+description = "Mahogany with orange"
+dark = true
+accent = "cyan"
+wallpaper = "sunset"
+overrides = true
+
+[palette]
+bg_deep = "#331818"
+bg_surface = "#4B2624"
+bg_card = "#542B28"
+bg_elevated = "#693934"
+line = "#81514B"
+text_primary = "#FFFFFF"
+text_secondary = "#F3CFC4"
+text_dim = "#F3CFC4"
+accent = "#FF9D5C"
+on_accent = "#351707"
+amber = "#d4a574"
+cyan = "#38d8cd"

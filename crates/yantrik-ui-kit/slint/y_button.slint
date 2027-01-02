@@ -1,22 +1,7 @@
-// YButton — the one button.
-//
-// Kinds (`variant`), exactly four:
-//   0 primary      filled high-contrast neutral (Theme.primary-fill), not the accent: blue is for
-//                  the selection and focus (art direction, 20 Oct 2026). One per group at most.
-//   1 secondary    a plate: Theme.control-fill with a faint control-edge, white label. As an
-//                  icon-only button (a toolbar's) it is bare at rest and a plate on hover.
-//   3 destructive  filled red, its label the red's ink (text-on-danger). Only for what cannot
-//                  be undone: delete, erase, power off.
-//   4 destructive, at rest  an outline with a red label or glyph, filled red on hover and
-//                  press. For a delete that repeats down a list: a filled red square on every
-//                  row shouts the one action nobody came to the list to take, so it waits in
-//                  outline until the pointer is on it.
-// Any other value draws as secondary, so a stale call site (2 was a quiet "tertiary" kind,
-// now retired) still draws something valid. Hover and pressed are neutral steps (a lighter or
-// darker fill, a brighter outline), never new colours. Focus is a 2px ring: on an outline kind
-// it is the button's edge in Theme.focus-ring; on a filled kind (primary, red) it sits 2px inside
-// the edge in the button's own ink, because the neutral primary fill and the focus-ring colour
-// are nearly one colour (1.07:1 dark), and a ring on the edge would not show (review of #881).
+// The primary action (variant 0) and chosen secondary actions share the
+// accent and its measured ink. Plain actions (1) use a quieter plate.
+// Destructive actions are filled (3) or outlined until hover (4).
+// Filled buttons draw the keyboard ring in their own ink inside the edge.
 // Sizes: 0 compact 28px, 1 regular 32px, 2 prominent 36px.
 //
 // Icons are stroke paths (`icon-path`, an SVG path on the 20×20 grid from the Icons global),
@@ -68,11 +53,14 @@ export component YButton inherits Rectangle {
     accessible-enabled: !root.disabled && !root.loading && !root.pointer-only;
     accessible-action-default => { if (!root.disabled && !root.loading && !root.pointer-only) { root.clicked(); } }
 
+    // A selected plain action keeps the same fill and ink as a primary action.
+    in property <bool> chosen: false;
+    property <bool> primary: root.variant == 0 || (root.chosen && root.variant < 3);
     property <bool> hovered: ta.has-hover && !root.disabled;
     property <bool> pressed: ta.pressed && !root.disabled;
     property <bool> red-filled: root.variant == 3 || (root.variant == 4 && (root.hovered || root.pressed));
-    property <color> fg: root.variant == 0 ? Theme.text-on-primary : root.red-filled ? Theme.text-on-danger : root.variant == 4 ? Theme.color-danger : Theme.text-primary;
-    property <bool> filled: root.variant == 0 || root.red-filled;
+    property <color> fg: root.primary ? Theme.text-on-primary : root.red-filled ? Theme.text-on-danger : root.variant == 4 ? Theme.color-danger : Theme.text-primary;
+    property <bool> filled: root.primary || root.red-filled;
     property <length> glyph: root.size == 0 ? 13px : 15px;
 
     height: root.size == 0 ? Theme.h-compact : root.size == 2 ? Theme.h-prominent : Theme.h-regular;
@@ -87,7 +75,7 @@ export component YButton inherits Rectangle {
     background:
         root.variant == 3 ? (root.pressed ? Theme.destructive-pressed : root.hovered ? Theme.destructive-hover : Theme.destructive)
       : root.variant == 4 ? (root.pressed ? Theme.destructive-pressed : root.hovered ? Theme.destructive : transparent)
-      : root.variant != 0 ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)
+      : !root.primary ? (root.pressed ? Theme.control-fill-pressed : root.hovered ? Theme.control-fill-hover : root.icon-only ? transparent : Theme.control-fill)
       :                     (root.pressed ? Theme.primary-fill-pressed : root.hovered ? Theme.primary-fill-hover : Theme.primary-fill);
 
     // The plate's edge is quiet and does not change with the pointer: the fill says hover and
