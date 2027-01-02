@@ -8,7 +8,6 @@ hex 44 crates/yantrik-ui-kit/slint/app_color.slint
 hex 2 crates/yantrik-ui-kit/slint/app_icons.slint
 hex 1 crates/yantrik-ui-slint/ui/agents.slint
 hex 1 crates/yantrik-ui-slint/ui/boot.slint
-hex 1 crates/yantrik-ui-slint/ui/desktop.slint
 hex 1 crates/yantrik-ui-slint/ui/document_editor.slint
 hex 4 crates/yantrik-ui-slint/ui/email.slint
 hex 6 crates/yantrik-ui-slint/ui/terminal_workbench.slint
@@ -51,7 +50,7 @@ px-font 14 apps/notes/ui/app.slint
 px-font 2 apps/spreadsheet/ui/sheet_dialog.slint
 px-font 7 apps/studio/ui/app.slint
 px-font 15 apps/text-editor/ui/app.slint
-px-font 3 crates/yantrik-switcher/ui/switcher.slint
+px-font 2 crates/yantrik-switcher/ui/switcher.slint
 px-font 1 crates/yantrik-ui-kit/slint/line_chart.slint
 px-font 1 crates/yantrik-ui-slint/ui/desktop.slint
 px-font 2 crates/yantrik-ui-slint/ui/document_editor.slint
@@ -69,7 +68,6 @@ raw-motion 14 crates/yantrik-ui-slint/ui/app.slint
 raw-motion 6 crates/yantrik-ui-slint/ui/boot.slint
 raw-motion 7 crates/yantrik-ui-slint/ui/components/intent_lens.slint
 raw-motion 2 crates/yantrik-ui-slint/ui/components/morning_brief.slint
-raw-motion 2 crates/yantrik-ui-slint/ui/components/status_bar.slint
 raw-motion 4 crates/yantrik-ui-slint/ui/components/whisper_card.slint
 raw-motion 2 crates/yantrik-ui-slint/ui/download_manager.slint
 raw-motion 1 crates/yantrik-ui-slint/ui/installer.slint

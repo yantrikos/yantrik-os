@@ -219,7 +219,7 @@ export component MusicPlayerScreen inherits Rectangle {
                                         if row-ta.has-hover || tr.is-current : Icon {
                                             commands: tr.is-current && root.is-playing ? Icons.volume : Icons.play;
                                             size: 13px;
-                                            tint: tr.is-current ? Theme.accent : Theme.text-primary;
+                                            tint: tr.is-current ? Theme.accent-ink : Theme.text-primary;
                                             x: parent.width - self.width;
                                             y: (parent.height - self.height) / 2;
                                         }

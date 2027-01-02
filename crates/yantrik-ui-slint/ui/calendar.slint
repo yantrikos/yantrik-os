@@ -350,7 +350,7 @@ export component CalendarScreen inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 4px;
                                         alignment: center;
-                                        Icon { commands: tpl.icon; size: 14px; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                                        Icon { commands: tpl.icon; size: 14px; tint: Theme.accent-ink; y: (parent.height - self.height) / 2; }
                                         Text {
                                             text: tpl.name;
                                             color: Theme.text-primary;
@@ -416,7 +416,7 @@ export component CalendarScreen inherits Rectangle {
                                 width: 100%;
                                 overflow: elide;
                                 text: root.week-day-labels.length > idx ? root.week-day-labels[idx] : "";
-                                color: idx == root.week-today-column ? Theme.accent : Theme.text-secondary;
+                                color: idx == root.week-today-column ? Theme.accent-ink : Theme.text-secondary;
                                 font-size: Theme.fs-micro;
                                 font-weight: 600;
                                 horizontal-alignment: center;

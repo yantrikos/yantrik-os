@@ -172,14 +172,14 @@ export component TerminalPaneGrid inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 8px; padding-right: 2px; spacing: 8px;
                     Text {
-                        text: pane.dir; color: pane.focused ? Theme.accent : Theme.text-dim;
+                        text: pane.dir; color: pane.focused ? Theme.accent-ink : Theme.text-dim;
                         font-size: Theme.fs-caption; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
                     }
                     if pane.running != "" : Text {
                         text: pane.running; color: Theme.text-dim; font-family: Theme.font-mono;
                         font-size: Theme.fs-caption; vertical-alignment: center; overflow: elide; max-width: parent.width * 0.4;
                     }
-                    Text { text: pane.who; color: pane.edge == 3 ? Theme.accent : Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
+                    Text { text: pane.who; color: pane.edge == 3 ? Theme.accent-ink : Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                     close := Rectangle {
                         width: pane.header; background: close-touch.has-hover ? Theme.accent-glow-strong : transparent;
                         accessible-role: button; accessible-label: "Close pane";

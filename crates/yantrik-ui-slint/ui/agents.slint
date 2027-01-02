@@ -534,7 +534,7 @@ component ItemView inherits Rectangle {
                     width: reveal.preferred-width;
                     reveal := Text {
                         text: root.item.revealed ? "Hide what was erased here" : "Show what was erased here";
-                        color: Theme.accent;
+                        color: Theme.accent-ink;
                         font-size: Theme.fs-micro;
                         vertical-alignment: center;
                     }
@@ -576,7 +576,7 @@ component ItemView inherits Rectangle {
                     width: open-all.preferred-width;
                     open-all := Text {
                         text: "Open all in Editor";
-                        color: Theme.accent;
+                        color: Theme.accent-ink;
                         font-size: Theme.fs-micro;
                         vertical-alignment: center;
                     }
@@ -806,7 +806,7 @@ export component AgentDetailsColumn inherits Rectangle {
                     alignment: start;
                     Text {
                         text: reach-toggle.open ? "hide the exact patterns" : "the exact patterns";
-                        color: Theme.accent;
+                        color: Theme.accent-ink;
                         font-size: Theme.fs-micro;
                         vertical-alignment: center;
                     }

@@ -798,7 +798,7 @@ export component FileBrowser inherits Rectangle {
                                 width: parent.width;
                                 height: self.preferred-height;
                                 spacing: Theme.sp-3;
-                                Icon { commands: Icons.file-kind(root.file-details.icon-char); size: 42px; tint: Theme.accent; }
+                                Icon { commands: Icons.file-kind(root.file-details.icon-char); size: 42px; tint: Theme.accent-ink; }
                                 Text { text: root.file-details.name; color: Theme.text-primary; font-size: Theme.fs-title-2; font-weight: 600; wrap: word-wrap; }
                                 Text { text: root.file-details.file-type + "\n" + root.file-details.size-text + "\n" + root.file-details.modified-text; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                                 Text { text: root.file-details.path-text; color: Theme.text-dim; font-size: Theme.fs-caption; wrap: word-wrap; }
