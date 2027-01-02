@@ -5,8 +5,9 @@
 //! by their own linked account. For every other caller it stays as it was: no door runs a call with an
 //! agent's token while the screen is locked, since the shell does not say what that token may do.
 //!
-//! This file is the whole exception. It holds for the turn that runs now and for its own token, and it
-//! is asked at each call, so Unlink, Private mode and the end of the turn close it for the next one.
+//! This file is the whole exception. It holds while a turn of the linked account's chat runs, for that
+//! chat's token (which turns in a row may share), and it is asked at each call: Unlink, Private mode and
+//! the end of the turn close it for the next one.
 //! That such a turn only reads is not decided here but at the gate, as with an open screen.
 
 use std::sync::{Mutex, MutexGuard};
