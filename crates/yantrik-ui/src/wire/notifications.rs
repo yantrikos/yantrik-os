@@ -412,6 +412,11 @@ fn invoke_action(weak: &slint::Weak<App>, id: &str, action_id: &str) {
                 }
             } else if crate::capture::notice::handles(action_id) {
                 crate::capture::notice::press(&ui, action_id, args.as_ref(), from_desktop);
+            } else if let Some(agent) = crate::notification_groups::agent_to_show(action_id, args.as_ref(), from_desktop) {
+                // The person's press, carried out here. On the surface the shell itself counts as a mind, and no mind takes the screen.
+                ui.set_today_open(false);
+                ui.global::<crate::AgentsState>().invoke_show_agent(agent.into());
+                let _ = crate::windows::raise_shell();
             } else {
                 forward_to_app(&ui, &app, action_id, args);
             }
