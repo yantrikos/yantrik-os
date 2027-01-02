@@ -142,6 +142,15 @@ fn stamp_path() -> PathBuf {
     cache_dir().join("lock-wallpaper.source")
 }
 
+/// The look in one line, where `yantrik-switcher` reads it. Written beside, then renamed in.
+pub fn keep_look(line: &str) -> std::io::Result<()> {
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir)?;
+    let tmp = dir.join("look.tmp");
+    std::fs::write(&tmp, line)?;
+    std::fs::rename(&tmp, dir.join("look"))
+}
+
 fn first_light_stamp(plate_name: &str) -> String {
     format!("{FIRST_LIGHT}@{plate_name}")
 }

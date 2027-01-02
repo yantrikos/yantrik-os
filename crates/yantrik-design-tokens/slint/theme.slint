@@ -255,7 +255,7 @@ export global Theme {
     // found before it is read, and no lighter than leaves every dark theme's dim ink 4.5:1 on
     // it (Lake 4.72, Nightfall 4.55; a test in wire/theme.rs holds each theme to it). It was
     // #1d2d42, the accent at 12% over the ground.
-    out property <color> bg-selected: ThemeMode.dark ? #23324a : #dde6f1;
+    out property <color> bg-selected: ThemeMode.has-look ? root.look-control : ThemeMode.dark ? #23324a : #dde6f1;
 
     // ─── Glass ────────────────────────────────────────────────────
     //
@@ -277,22 +277,22 @@ export global Theme {
     // considered and not done: it needs a decoder and blur in the shell (no `image` crate
     // here), a full-screen RGBA copy in memory per wallpaper, and every glass panel tracking
     // its own screen position to crop it — for a wallpaper that is already soft.
-    out property <color> glass-card:    ThemeMode.dark ? #172333 : #ffffff;
-    out property <color> glass-panel:   ThemeMode.dark ? #172333 : #ffffff;
-    out property <color> glass-raised:  ThemeMode.dark ? #1c293b : #ffffff;
+    out property <color> glass-card:    ThemeMode.has-look ? root.look-group : ThemeMode.dark ? #172333 : #ffffff;
+    out property <color> glass-panel:   ThemeMode.has-look ? root.look-group : ThemeMode.dark ? #172333 : #ffffff;
+    out property <color> glass-raised:  ThemeMode.has-look ? root.look-control : ThemeMode.dark ? #1c293b : #ffffff;
     // The hairline that gives a glass edge its shape. Slightly lighter than the fill, because
     // a border darker than what it contains reads as a hole rather than a pane.
     // The two full-height rails. More transparent than a card, because they are the only
     // surfaces large enough for the wallpaper behind them to read as a scene rather than as a
     // sliver -- and because what they hold is labels and numbers, which stay legible over a
     // pre-blurred photograph in a way a paragraph would not.
-    out property <color> glass-rail:    ThemeMode.dark ? #111b28 : #eaeff5;
-    out property <color> glass-border:  ThemeMode.dark ? #ffffff1c : #14253b24;
-    out property <color> glass-border-strong: ThemeMode.dark ? #ffffff29 : #14253b2e;
+    out property <color> glass-rail:    ThemeMode.has-look ? root.look-side : ThemeMode.dark ? #111b28 : #eaeff5;
+    out property <color> glass-border:  ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff1c : #14253b24;
+    out property <color> glass-border-strong: ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff29 : #14253b2e;
     // The three hairlines of the levels: structural (7%), floating (11%), interruptive (16%).
-    out property <color> border-structural: ThemeMode.dark ? #ffffff12 : #14253b1a;
-    out property <color> border-floating:   ThemeMode.dark ? #ffffff1c : #14253b24;
-    out property <color> border-interrupt:  ThemeMode.dark ? #ffffff29 : #14253b2e;
+    out property <color> border-structural: ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff12 : #14253b1a;
+    out property <color> border-floating:   ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff1c : #14253b24;
+    out property <color> border-interrupt:  ThemeMode.has-look ? root.look-second-text.with-alpha(0.5) : ThemeMode.dark ? #ffffff29 : #14253b2e;
     // A floating surface's shadow (blur 20, down 6) and an interruptive one's (blur 32, down 10).
     out property <color> shadow-float:      ThemeMode.dark ? #00000047 : #14253b1f;
     out property <color> shadow-interrupt:  ThemeMode.dark ? #00000066 : #14253b2e;
@@ -329,13 +329,13 @@ export global Theme {
 
     // ─── Amber palette ────────────────────────────────────────────
     out property <color> amber:             ThemeOverrides.enabled ? ThemeOverrides.amber-override
-        : (ThemeMode.dark ? #d4a574 : #8a6030);
+        : ThemeMode.has-look ? ThemeMode.ink-amber : (ThemeMode.dark ? #d4a574 : #8a6030);
     // The words on the install's light (#1989): the picture is always dark, so these are light in every theme
     // (crates/yantrik-install-light, ink.rs, holds each to 4.5 to 1 on the brightest ground behind it).
     out property <color> light-ink:         #f4f7fb;
     out property <color> light-ink-dim:     #d2dbe6;
     out property <color> light-ink-note:    #ffdca4;
-    out property <color> amber-light:       ThemeMode.dark ? #e8c496 : #a07840;
+    out property <color> amber-light:       ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #e8c496 : #a07840;
     out property <color> amber-dim:         ThemeMode.dark ? #a07a50 : #c4a070;
     out property <color> amber-glow:        ThemeMode.dark ? #d4a57450 : #d4a57430;
     out property <color> amber-glow-strong: ThemeMode.dark ? #d4a574a0 : #d4a57460;
@@ -345,7 +345,7 @@ export global Theme {
     // person's accent. Fixed, so a mind reads the same whichever accent preset is chosen
     // (design/minds-surfaces-spec-2026-10-02.md, "Colour roles"). Amber, above, is the other
     // half of the rule: a response from the person is pending.
-    out property <color> mind:              ThemeMode.dark ? #69c8bc : #1d7a70;
+    out property <color> mind:              ThemeMode.has-look ? ThemeMode.ink-mind : ThemeMode.dark ? #69c8bc : #1d7a70;
 
     // ─── Presence gold ────────────────────────────────────────────
     // The assistant's own mark: the gold Y (brand/yantrik-mark.svg) at the right end of the dock
@@ -371,15 +371,15 @@ export global Theme {
     // A window behind recedes: its header is muted and its body sits under this navy tint.
     out property <color> behind-header:       ThemeMode.has-look ? root.look-window : ThemeMode.dark ? #0b1524 : #e9eef5;
     out property <color> behind-tint:         ThemeMode.has-look ? transparent : ThemeMode.dark ? #020b1c70 : #14253b1f;
-    out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b8c;
-    out property <color> edge-floating:       ThemeMode.dark ? #ffffff2e : #14253b3d;
+    out property <color> edge-window-active:  ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #ffffff66 : #14253b8c;
+    out property <color> edge-floating:       ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff2e : #14253b3d;
 
     // ─── Colour has an owner (consult 4.1; DESIGN.md "Colour has an owner") ──
     // Semantic roles, fixed across accent presets. Y wrote or prepared this: gold. A person's
     // decision is pending: ember. System action, focus, selection and a person's own edit: ice.
-    out property <color> role-y:          ThemeMode.dark ? #ffcf79 : #8a5a00;
-    out property <color> role-needs-you:  ThemeMode.dark ? #ff956c : #b3401a;
-    out property <color> role-system:     ThemeMode.dark ? #a5dcff : #1f5f8f;
+    out property <color> role-y:          ThemeMode.has-look ? ThemeMode.ink-y : ThemeMode.dark ? #ffcf79 : #8a5a00;
+    out property <color> role-needs-you:  ThemeMode.has-look ? ThemeMode.ink-needs-you : ThemeMode.dark ? #ff956c : #b3401a;
+    out property <color> role-system:     ThemeMode.has-look ? root.accent-ink : ThemeMode.dark ? #a5dcff : #1f5f8f;
     out property <color> role-person:     Theme.role-system;   // a blue edit edge, paired with "Your correction"
 
     // ─── Paper (DESIGN.md "Paper") ────────────────────────────────
@@ -388,10 +388,10 @@ export global Theme {
     out property <color> paper-ink:            ThemeMode.dark ? #f5fbff : #232f2c;
     out property <color> paper-ink-secondary:  ThemeMode.dark ? #b4c6db : #55605c;
     out property <color> paper-ink-disputed:   ThemeMode.dark ? #ffb08a : #92421a;
-    out property <color> paper-link:           ThemeMode.dark ? #a5dcff : #1f5f8f;
-    out property <color> paper-role-y:         ThemeMode.dark ? #ffcf79 : #8a5a00;
-    out property <color> paper-role-needs-you: ThemeMode.dark ? #ff956c : #b3401a;
-    out property <color> paper-role-system:    ThemeMode.dark ? #a5dcff : #1f5f8f;
+    out property <color> paper-link:           ThemeMode.has-look ? root.accent-ink : ThemeMode.dark ? #a5dcff : #1f5f8f;
+    out property <color> paper-role-y:         ThemeMode.has-look ? ThemeMode.ink-y : ThemeMode.dark ? #ffcf79 : #8a5a00;
+    out property <color> paper-role-needs-you: ThemeMode.has-look ? ThemeMode.ink-needs-you : ThemeMode.dark ? #ff956c : #b3401a;
+    out property <color> paper-role-system:    ThemeMode.has-look ? root.accent-ink : ThemeMode.dark ? #a5dcff : #1f5f8f;
     // The translucent keyline shades code. Rules and outlines need 3:1 against the page.
     out property <color> paper-keyline:        ThemeMode.dark ? #a5dcff18 : #2328251f;
     out property <color> paper-boundary:       ThemeMode.dark ? #687e96 : #83877e;
@@ -400,14 +400,14 @@ export global Theme {
     // The same crisp cyan as the default accent: most of what reads "cyan" here is the accent
     // written before AccentPreset existed, and the two must not drift apart.
     out property <color> cyan:             ThemeOverrides.enabled ? ThemeOverrides.cyan-override
-        : (ThemeMode.dark ? #38d8cd : #08747e);
-    out property <color> cyan-light:       ThemeMode.dark ? #74e6de : #3aa9b4;
+        : ThemeMode.has-look ? ThemeMode.ink-cyan : (ThemeMode.dark ? #38d8cd : #08747e);
+    out property <color> cyan-light:       ThemeMode.has-look ? ThemeMode.ink-cyan : ThemeMode.dark ? #74e6de : #3aa9b4;
     out property <color> cyan-dim:         ThemeMode.dark ? #1fa89b : #80c8d0;
     out property <color> cyan-glow:        ThemeMode.dark ? #38d8cd40 : #08747e30;
     out property <color> cyan-glow-strong: ThemeMode.dark ? #38d8cd70 : #08747e50;
 
     // ─── Holographic blue palette (kept for legacy, alias to accent) ──
-    out property <color> holo-blue:       ThemeOverrides.enabled ? ThemeOverrides.accent-override
+    out property <color> holo-blue:       ThemeMode.has-look ? root.accent-ink : ThemeOverrides.enabled ? ThemeOverrides.accent-override
         : (ThemeMode.dark ? #4ab8f0 : #2080c0);
     out property <color> holo-blue-light: ThemeMode.dark ? #6ed0ff : #50a0d0;
     out property <color> holo-blue-dim:   ThemeMode.dark ? #2a7ab0 : #80c0e0;
@@ -417,19 +417,19 @@ export global Theme {
 
     // ─── Accent palette (resolved from AccentPreset) ──────────────
     out property <color> accent:             ThemeMode.has-look ? ThemeMode.look-accent : AccentPreset.accent;
-    out property <color> accent-light:       AccentPreset.accent-light;
-    out property <color> accent-dim:         AccentPreset.accent-dim;
-    out property <color> accent-glow:        AccentPreset.accent-glow;
-    out property <color> accent-glow-strong: AccentPreset.accent-glow-strong;
-    out property <color> tint-accent:        AccentPreset.tint;
+    out property <color> accent-light:       ThemeMode.has-look ? root.look-accent : AccentPreset.accent-light;
+    out property <color> accent-dim:         ThemeMode.has-look ? root.look-accent.with-alpha(0.7) : AccentPreset.accent-dim;
+    out property <color> accent-glow:        ThemeMode.has-look ? root.look-accent.with-alpha(0.25) : AccentPreset.accent-glow;
+    out property <color> accent-glow-strong: ThemeMode.has-look ? root.look-accent.with-alpha(0.44) : AccentPreset.accent-glow-strong;
+    out property <color> tint-accent:        ThemeMode.has-look ? root.look-accent.with-alpha(0.08) : AccentPreset.tint;
 
     // ─── Semantic status colors ───────────────────────────────────
     // Success is green in both modes. The dark value was #26a69a, a teal, and teal is a mind's
     // colour and nothing else's: a finished download read as a mind being present. Never by
     // colour alone either; a success carries a check or a word beside the green.
-    out property <color> color-success:      ThemeMode.dark ? #3fb950 : #2e7d32;
+    out property <color> color-success:      ThemeMode.has-look ? ThemeMode.ink-success : ThemeMode.dark ? #3fb950 : #2e7d32;
     out property <color> color-success-dim:  ThemeMode.dark ? #3fb95028 : #2e7d3220;
-    out property <color> color-danger:       ThemeMode.dark ? #ef9a9a : #c62828;
+    out property <color> color-danger:       ThemeMode.has-look ? ThemeMode.ink-danger : ThemeMode.dark ? #ef9a9a : #c62828;
     // The destructive button's fill: the one red, for what cannot be undone (delete, erase,
     // power off). A filled button, so it is a stronger red than color-danger, which is a text
     // and badge colour. Its label is Theme.text-on-danger, below.
@@ -457,9 +457,9 @@ export global Theme {
     // with labwc's common treatment). This is therefore the only place the value lives.
     out property <color> color-close-hover:  #c63f52;
     out property <color> text-on-close:      #ffffff;
-    out property <color> color-warning:      ThemeMode.dark ? #ffb74d : #e65100;
+    out property <color> color-warning:      ThemeMode.has-look ? ThemeMode.ink-warning : ThemeMode.dark ? #ffb74d : #e65100;
     out property <color> color-warning-dim:  ThemeMode.dark ? #ffb74d28 : #e6510020;
-    out property <color> color-purple:       ThemeMode.dark ? #b084e0 : #7840b0;
+    out property <color> color-purple:       ThemeMode.has-look ? ThemeMode.ink-purple : ThemeMode.dark ? #b084e0 : #7840b0;
     out property <color> color-purple-dim:   ThemeMode.dark ? #b084e028 : #7840b020;
 
     // The ink on an accent fill: every label, glyph, knob and count that sits on Theme.accent,
@@ -480,15 +480,15 @@ export global Theme {
     out property <color> text-on-primary:      ThemeMode.has-look ? root.look-on-accent : ThemeMode.dark ? #111b28 : #ffffff;
 
     // AI/overlay panel background
-    out property <color> bg-overlay-panel: ThemeMode.dark ? #1a2230 : #e8eef4;
+    out property <color> bg-overlay-panel: ThemeMode.has-look ? root.look-side : ThemeMode.dark ? #1a2230 : #e8eef4;
 
     // ─── Instinct colors ──────────────────────────────────────────
-    out property <color> color-pattern:   ThemeMode.dark ? #c48bd4 : #9040a0;
-    out property <color> color-reminder:  ThemeMode.dark ? #8be86b : #40a020;
-    out property <color> color-emotional: ThemeMode.dark ? #e86b6b : #c04040;
-    out property <color> color-check-in:  ThemeMode.dark ? #d4a03c : #a07020;
-    out property <color> color-follow-up: ThemeMode.dark ? #6bb8e8 : #2080b0;
-    out property <color> color-conflict:  ThemeMode.dark ? #e8a06b : #c07030;
+    out property <color> color-pattern:   ThemeMode.has-look ? ThemeMode.ink-purple : ThemeMode.dark ? #c48bd4 : #9040a0;
+    out property <color> color-reminder:  ThemeMode.has-look ? ThemeMode.ink-success : ThemeMode.dark ? #8be86b : #40a020;
+    out property <color> color-emotional: ThemeMode.has-look ? ThemeMode.ink-danger : ThemeMode.dark ? #e86b6b : #c04040;
+    out property <color> color-check-in:  ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #d4a03c : #a07020;
+    out property <color> color-follow-up: ThemeMode.has-look ? root.accent-ink : ThemeMode.dark ? #6bb8e8 : #2080b0;
+    out property <color> color-conflict:  ThemeMode.has-look ? ThemeMode.ink-warning : ThemeMode.dark ? #e8a06b : #c07030;
 
     // ─── Text hierarchy ───────────────────────────────────────────
     // Primary near-white, secondary a clear light grey, dim for metadata — every one readable
@@ -510,9 +510,9 @@ export global Theme {
     // with, so it is where the hairline had to land for them to get one: at 3.5% white it was
     // there in the markup and invisible on screen. Now 7%, visible as an edge and still quiet as
     // a divider inside a list.
-    out property <color> border-subtle:     ThemeMode.dark ? #ffffff12 : #0000000f;
-    out property <color> border-default:    ThemeMode.dark ? #ffffff1a : #00000017;
-    out property <color> border-strong:     ThemeMode.dark ? #ffffff29 : #00000024;
+    out property <color> border-subtle:     ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff12 : #0000000f;
+    out property <color> border-default:    ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff1a : #00000017;
+    out property <color> border-strong:     ThemeMode.has-look ? root.look-second-text.with-alpha(0.5) : ThemeMode.dark ? #ffffff29 : #00000024;
     // The hairline on a card or a panel drawn from now on: one pixel, a little lighter than the
     // surface it edges, so the surface has an outline in dark mode and a crisp rim in light
     // mode. New with bright-and-sharp.
@@ -531,7 +531,7 @@ export global Theme {
     out property <color> seam:              ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #000000a6 : #14253b33;
     // A window's own hairline, inside the compositor's dark keyline: lighter than a card's, so
     // the window is the first edge the eye finds on a dark photograph.
-    out property <color> window-edge:       ThemeMode.dark ? #ffffff2e : #14253b3d;
+    out property <color> window-edge:       ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff2e : #14253b3d;
     // The lit top edge of a raised plate (a button): one pixel, inside its border.
     out property <color> edge-lit:          ThemeMode.dark ? #ffffff29 : #ffffff;
     out property <color> hover-fill:        ThemeMode.dark ? #ffffff0a : #0000000a;

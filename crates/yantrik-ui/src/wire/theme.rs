@@ -49,6 +49,17 @@ macro_rules! sync_window_theme {
         copy!(ThemeMode, get_look_accent, set_look_accent);
         copy!(ThemeMode, get_look_on_accent, set_look_on_accent);
         copy!(ThemeMode, get_look_accent_ink, set_look_accent_ink);
+        copy!(ThemeMode, get_ink_y, set_ink_y);
+        copy!(ThemeMode, get_ink_needs_you, set_ink_needs_you);
+        copy!(ThemeMode, get_ink_mind, set_ink_mind);
+        copy!(ThemeMode, get_ink_success, set_ink_success);
+        copy!(ThemeMode, get_ink_danger, set_ink_danger);
+        copy!(ThemeMode, get_ink_warning, set_ink_warning);
+        copy!(ThemeMode, get_ink_grade, set_ink_grade);
+        copy!(ThemeMode, get_ink_amber, set_ink_amber);
+        copy!(ThemeMode, get_ink_cyan, set_ink_cyan);
+        copy!(ThemeMode, get_ink_purple, set_ink_purple);
+        copy!(ThemeMode, get_plate, set_plate);
         copy!(ThemeMode, get_icon_style, set_icon_style);
         copy!(AccentPreset, get_index, set_index);
         copy!(ThemeOverrides, get_enabled, set_enabled);

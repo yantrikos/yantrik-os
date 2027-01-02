@@ -151,6 +151,21 @@ pub struct Look {
     pub accent_ink: Rgb,
 }
 
+/// See [`Look::signals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signals {
+    pub y: Rgb,
+    pub needs_you: Rgb,
+    pub mind: Rgb,
+    pub success: Rgb,
+    pub danger: Rgb,
+    pub warning: Rgb,
+    pub grade: Rgb,
+    pub amber: Rgb,
+    pub cyan: Rgb,
+    pub purple: Rgb,
+}
+
 fn ink(bg: Rgb) -> Rgb {
     if contrast([0; 3], bg) > contrast([255; 3], bg) {
         [0; 3]
@@ -234,6 +249,41 @@ impl Look {
             .map_or(100, i64::from)
     }
 
+    /// The colours that mean something, each in its own hue and readable on every surface of this
+    /// look: gold is Y's, ember a person's answer, teal a mind, then how a thing went.
+    pub fn signals(&self) -> Signals {
+        let pick = |dark: Rgb, light: Rgb| self.legible(if self.is_dark() { dark } else { light });
+        Signals {
+            y: pick([0xff, 0xcf, 0x79], [0x8a, 0x5a, 0x00]),
+            needs_you: pick([0xff, 0x95, 0x6c], [0xb3, 0x40, 0x1a]),
+            mind: pick([0x69, 0xc8, 0xbc], [0x1d, 0x7a, 0x70]),
+            success: pick([0x3f, 0xb9, 0x50], [0x2e, 0x7d, 0x32]),
+            danger: pick([0xff, 0x7b, 0x7b], [0xc6, 0x28, 0x28]),
+            warning: pick([0xff, 0xb7, 0x4d], [0xb8, 0x45, 0x00]),
+            grade: pick([0xe7, 0xb5, 0x67], [0x9a, 0x6a, 0x14]),
+            amber: pick([0xd4, 0xa5, 0x74], [0x8a, 0x60, 0x30]),
+            cyan: pick([0x38, 0xd8, 0xcd], [0x08, 0x74, 0x7e]),
+            purple: pick([0xb0, 0x84, 0xe0], [0x78, 0x40, 0xb0]),
+        }
+    }
+
+    /// `colour` moved towards the text's ink only as far as it takes to be read everywhere.
+    fn legible(&self, colour: Rgb) -> Rgb {
+        (0..=20u32)
+            .map(|step| {
+                std::array::from_fn(|i| {
+                    ((u32::from(colour[i]) * (20 - step) + u32::from(self.text[i]) * step + 10) / 20) as u8
+                })
+            })
+            .find(|c| self.readable(*c) && contrast(*c, self.tinted(*c)) >= 4.5)
+            .unwrap_or(self.text)
+    }
+
+    /// A chip's ground: a group with a little of the chip's own colour in it.
+    fn tinted(&self, colour: Rgb) -> Rgb {
+        std::array::from_fn(|i| ((u32::from(self.group[i]) * 84 + u32::from(colour[i]) * 16 + 50) / 100) as u8)
+    }
+
     pub fn readable(&self, colour: Rgb) -> bool {
         [self.window, self.side, self.group, self.control]
             .iter()
@@ -258,6 +308,17 @@ macro_rules! apply_look {
         m.set_look_accent(c(look.accent));
         m.set_look_on_accent(c(look.on_accent));
         m.set_look_accent_ink(c(look.accent_ink));
+        let s = look.signals();
+        m.set_ink_y(c(s.y));
+        m.set_ink_needs_you(c(s.needs_you));
+        m.set_ink_mind(c(s.mind));
+        m.set_ink_success(c(s.success));
+        m.set_ink_danger(c(s.danger));
+        m.set_ink_warning(c(s.warning));
+        m.set_ink_grade(c(s.grade));
+        m.set_ink_amber(c(s.amber));
+        m.set_ink_cyan(c(s.cyan));
+        m.set_ink_purple(c(s.purple));
         m.set_has_look(true);
     }};
 }
@@ -292,6 +353,24 @@ mod tests {
             );
             assert!(contrast(l.accent, l.on_accent) >= 4.5);
             assert_eq!(Look::resolve(&t.id, t.dark, "#ÿÿÿ", "no"), l);
+        }
+    }
+
+    #[test]
+    fn what_means_something_can_be_read_under_every_look_and_keeps_its_hue() {
+        let own = [Look::resolve("dusk", true, "#2B2410", ""), Look::resolve("dusk", true, "#808080", "")];
+        for l in all().iter().map(|t| Look::resolve(&t.id, t.dark, "", "")).chain(own) {
+            let s = l.signals();
+            for ink in [s.y, s.needs_you, s.mind, s.success, s.danger, s.warning, s.grade, s.amber, s.cyan, s.purple] {
+                assert!(l.readable(ink), "{ink:?} on {l:?}");
+                assert!(ink == l.text || contrast(ink, l.tinted(ink)) >= 4.5, "{ink:?} on a chip of {l:?}");
+            }
+            if l != own[1] {
+                let [r, g, b] = s.needs_you;
+                assert!(r > g && g >= b && r - b >= 60, "ember stays ember: {:?}", s.needs_you);
+                let [r, g, b] = s.mind;
+                assert!(g > r && b > r, "teal stays teal: {:?}", s.mind);
+            }
         }
     }
 

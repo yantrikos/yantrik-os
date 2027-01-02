@@ -148,6 +148,8 @@ pub const ENTRIES: &[Entry] = &[
     other(Cache, "work", "foot scrollback"),
     other(Cache, "lock-wallpaper.png", "shell, yantrik-lock"),
     other(Cache, "lock-wallpaper.source", "shell, yantrik-lock"),
+    other(Cache, "look", "shell, yantrik-switcher (the look's colours in one line)"),
+    other(Cache, "look.tmp", "shell (look, while it is written)"),
     other(Cache, "model-catalogue.json", "shell"),
     other(Cache, "thumbs", "shell (the Bench's desktop thumbnails)"),
     other(Cache, "binaries", "dev scripts"),

@@ -6,6 +6,7 @@
 //! (`apps.rs`) and written for the programs the shell does not draw (`wire/theme.rs`).
 
 mod apps;
+mod desk;
 pub mod hues;
 pub mod kept;
 mod sun;
@@ -52,12 +53,21 @@ const WINDOWS: [(&str, &str); 9] = [
 struct Picture {
     source: String,
     pixels: Vec<u8>,
+    wide: usize,
 }
 
 thread_local! {
     /// What the page changed since it was opened, oldest first.
     static BACK: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     static PICTURE: RefCell<Option<Picture>> = const { RefCell::new(None) };
+}
+
+/// The look as the lock client and the window switcher take it, for any thread.
+static LINE: Mutex<String> = Mutex::new(String::new());
+
+/// The look in one line (`yantrik_ui_kit::look_line`). Empty before the desktop has drawn one.
+pub fn line() -> String {
+    LINE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// More steps than anybody takes back.
@@ -112,8 +122,8 @@ pub fn match_wallpaper(ui: &App) -> Result<Kept, String> {
     }
     let have = PICTURE.with_borrow(|p| p.as_ref().is_some_and(|p| p.source == source));
     if !have {
-        let (pixels, _, _) = crate::lock_wallpaper::small(&source)?;
-        PICTURE.set(Some(Picture { source, pixels }));
+        let (pixels, wide, _) = crate::lock_wallpaper::small(&source)?;
+        PICTURE.set(Some(Picture { source, pixels, wide }));
     }
     change(ui, |k, day| {
         let (window, accent) = PICTURE.with_borrow(|p| hues::from_wallpaper(&p.as_ref().expect("just read").pixels, k.dark));
@@ -197,9 +207,40 @@ fn show(ui: &App, kept: &Kept) {
     mode.set_dark(kept.dark);
     looks::apply_look!(&mode, look);
     mode.set_icon_style(kept.icons.index());
+    mode.set_plate(desk::plate(&look, kept.solid));
+    mode.set_lock_veil(desk::lock_veil(&look));
+    tint(ui, kept);
+    tell_the_switcher(yantrik_ui_kit::look_of!(&mode).write());
     ui.set_settings_dark_mode(kept.dark);
     ui.set_settings_theme(kept.now.theme.as_str().into());
     ui.set_settings_accent_color(hues::hex(look.accent).into());
+}
+
+/// The tint under the desk's words, for this look over this wallpaper.
+fn tint(ui: &App, kept: &Kept) {
+    let veil = PICTURE.with_borrow(|p| {
+        let seen = p.as_ref().filter(|p| p.source == kept.wallpaper);
+        desk::veil(&kept.look(), seen.map(|p| desk::Small { pixels: &p.pixels, wide: p.wide }))
+    });
+    ui.global::<ThemeMode>().set_desk_veil(veil);
+}
+
+/// The window switcher is a program of its own and reads this when it is asked for.
+fn tell_the_switcher(line: String) {
+    {
+        let mut last = LINE.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == line {
+            return;
+        }
+        last.clone_from(&line);
+    }
+    // A test writes nothing into the cache of whoever runs it.
+    if cfg!(test) {
+        return;
+    }
+    if let Err(why) = crate::lock_wallpaper::keep_look(&line) {
+        tracing::warn!(%why, "the look could not be written for the window switcher");
+    }
 }
 
 /// The open apps, then the programs the shell does not draw, on a worker. Presses may come faster
@@ -302,6 +343,7 @@ fn fill(ui: &App, kept: &Kept) {
     page.set_keep_wallpaper(kept.keep_wallpaper);
     page.set_can_take_back(BACK.with_borrow(|b| !b.is_empty()));
     fill_picture(ui, &kept.wallpaper);
+    tint(ui, kept);
 }
 
 /// The wallpaper in small: at once for a shipped one, from a worker for a picture of the person's.
@@ -324,6 +366,7 @@ fn fill_picture(ui: &App, source: &str) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             if settings::now().wallpaper == source {
                 show_picture(&ui, source, small);
+                tint(&ui, &now());
             }
         });
     });
@@ -336,7 +379,7 @@ fn show_picture(ui: &App, source: String, small: Result<(Vec<u8>, usize, usize),
         return;
     };
     let image = slint::Image::from_rgb8(SharedPixelBuffer::clone_from_slice(&pixels, w as u32, h as u32));
-    PICTURE.set(Some(Picture { source, pixels }));
+    PICTURE.set(Some(Picture { source, pixels, wide: w }));
     page.set_picture(image);
     page.set_has_picture(true);
 }
