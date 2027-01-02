@@ -734,7 +734,7 @@ export component SettingsScreen inherits Rectangle {
                                                 }
                                                 Text {
                                                     text: r.state;
-                                                    color: r.answering ? Theme.accent : Theme.text-dim;
+                                                    color: r.answering ? Theme.accent-ink : Theme.text-dim;
                                                     font-size: Theme.fs-caption;
                                                     font-weight: r.answering ? 600 : 400;
                                                 }
@@ -930,7 +930,7 @@ export component SettingsScreen inherits Rectangle {
                                             border-color: Theme.border-subtle;
                                             Text {
                                                 text: "Use this computer's setup for the companion (" + root.ai-status.config-setup + ")";
-                                                color: Theme.accent;
+                                                color: Theme.accent-ink;
                                                 font-size: Theme.fs-caption;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
@@ -953,7 +953,7 @@ export component SettingsScreen inherits Rectangle {
                                             spacing: Theme.sp-2;
                                             Text {
                                                 text: root.ai-status.model-name != "" ? root.ai-status.model-name : "—";
-                                                color: Theme.accent;
+                                                color: Theme.accent-ink;
                                                 font-size: Theme.fs-body;
                                                 font-weight: 500;
                                             }
@@ -991,7 +991,7 @@ export component SettingsScreen inherits Rectangle {
                                                     text: root.tool-permission == "safe" ? "Safe"
                                                         : (root.tool-permission == "standard" ? "Standard"
                                                         : "Sensitive");
-                                                    color: root.tool-permission == "safe" ? Theme.accent
+                                                    color: root.tool-permission == "safe" ? Theme.accent-ink
                                                         : (root.tool-permission == "standard" ? Theme.amber
                                                         : Theme.color-emotional);
                                                     font-size: Theme.fs-micro;
@@ -1039,12 +1039,10 @@ export component SettingsScreen inherits Rectangle {
                                                 property <bool> on: root.mind-mode == choice.id
                                                     || (choice.id == "bypass" && root.mind-in-bypass);
                                                 background: self.on
-                                                    ? (choice.id == "bypass" ? Theme.color-danger-dim : Theme.tint-accent)
+                                                    ? (choice.id == "bypass" ? Theme.destructive : Theme.accent)
                                                     : (mode-ta.has-hover ? Theme.hover-fill : transparent);
-                                                border-width: 1px;
-                                                border-color: self.on
-                                                    ? (choice.id == "bypass" ? Theme.color-danger : Theme.accent-dim)
-                                                    : Theme.border-subtle;
+                                                border-width: self.on ? 0px : 1px;
+                                                border-color: Theme.border-subtle;
 
                                                 mode-ta := TouchArea {
                                                     mouse-cursor: pointer;
@@ -1059,8 +1057,8 @@ export component SettingsScreen inherits Rectangle {
                                                 Text {
                                                     text: choice.id == "bypass" && root.mind-in-bypass
                                                         ? root.mind-mode-label : choice.label;
-                                                    color: choice.id == "bypass" ? Theme.color-danger
-                                                        : parent.on ? AppIdentity.accent
+                                                    color: parent.on ? (choice.id == "bypass" ? Theme.text-on-danger : Theme.text-on-accent)
+                                                        : choice.id == "bypass" ? Theme.color-danger
                                                         : Theme.text-secondary;
                                                     font-size: Theme.fs-micro;
                                                     font-weight: parent.on ? 700 : 500;
@@ -1136,7 +1134,7 @@ export component SettingsScreen inherits Rectangle {
                                             border-color: Theme.accent-dim;
                                             Text {
                                                 text: "+";
-                                                color: Theme.accent;
+                                                color: Theme.accent-ink;
                                                 font-size: Theme.fs-headline;
                                                 font-weight: 600;
                                                 horizontal-alignment: center;
@@ -1145,7 +1143,7 @@ export component SettingsScreen inherits Rectangle {
                                         }
                                         Text {
                                             text: "Add Provider";
-                                            color: Theme.accent;
+                                            color: Theme.accent-ink;
                                             font-size: Theme.fs-caption;
                                             font-weight: 500;
                                             vertical-alignment: center;
@@ -1258,7 +1256,7 @@ export component SettingsScreen inherits Rectangle {
                                             width: ptype-txt.preferred-width + 12px;
                                             height: 20px;
                                             border-radius: 10px;
-                                            background: Theme.border-subtle;
+                                            background: Theme.track-bg;
                                             ptype-txt := Text {
                                                 text: provider.provider-type;
                                                 color: Theme.text-secondary;
@@ -1275,7 +1273,7 @@ export component SettingsScreen inherits Rectangle {
                                             background: Theme.tint-accent;
                                             pri-txt := Text {
                                                 text: "Companion uses this";
-                                                color: Theme.accent;
+                                                color: Theme.accent-ink;
                                                 font-size: Theme.fs-micro;
                                                 font-weight: 600;
                                                 horizontal-alignment: center;
@@ -1329,7 +1327,7 @@ export component SettingsScreen inherits Rectangle {
                                                 border-color: Theme.border-subtle;
                                                 models-btn-txt := Text {
                                                     text: "Show all models";
-                                                    color: Theme.accent;
+                                                    color: Theme.accent-ink;
                                                     font-size: Theme.fs-caption;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
@@ -1369,7 +1367,7 @@ export component SettingsScreen inherits Rectangle {
                                                 border-color: Theme.border-subtle;
                                                 set-pri-txt := Text {
                                                     text: "Use for the companion";
-                                                    color: Theme.accent;
+                                                    color: Theme.accent-ink;
                                                     font-size: Theme.fs-caption;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
@@ -1461,7 +1459,7 @@ export component SettingsScreen inherits Rectangle {
                                 }
                                 Text {
                                     text: "MODELS";
-                                    color: Theme.accent;
+                                    color: Theme.accent-ink;
                                     font-size: Theme.fs-caption;
                                     font-weight: 600;
                                     letter-spacing: 3px;
@@ -1482,7 +1480,7 @@ export component SettingsScreen inherits Rectangle {
                                         Icon {
                                             commands: Icons.refresh;
                                             size: 14px;
-                                            tint: Theme.accent;
+                                            tint: Theme.accent-ink;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                         }
@@ -1525,7 +1523,7 @@ export component SettingsScreen inherits Rectangle {
                                             alignment: center;
                                             Text {
                                                 text: model.name;
-                                                color: model.is-active ? AppIdentity.accent : Theme.text-primary;
+                                                color: model.is-active ? Theme.accent-ink : Theme.text-primary;
                                                 font-size: Theme.fs-body;
                                                 font-weight: model.is-active ? 600 : 400;
                                             }
@@ -2191,7 +2189,7 @@ about-row := SettingRow{label:"About this device";description:"Detailed informat
                             }
                             Text {
                                 text: "MINDS";
-                                color: Theme.accent;
+                                color: Theme.accent-ink;
                                 font-size: Theme.fs-caption;
                                 font-weight: 600;
                                 letter-spacing: 3px;
