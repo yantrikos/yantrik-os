@@ -70,19 +70,8 @@ component ModeRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: Theme.sp-2;
-        padding-right: Theme.sp-2;
-        spacing: Theme.sp-2;
-
-        // The selected mode is marked rather than only tinted: a tint is a colour somebody has
-        // to have been told the meaning of, and this bar is read in a glance.
-        Rectangle {
-            width: 4px;
-            y: (parent.height - 22px) / 2;
-            height: 22px;
-            border-radius: 2px;
-            background: root.selected ? root.on-fill : transparent;
-        }
+        padding-left: Theme.sp-3;
+        padding-right: Theme.sp-3;
 
         words := VerticalLayout {
             horizontal-stretch: 1;

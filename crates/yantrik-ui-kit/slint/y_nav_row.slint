@@ -7,10 +7,8 @@
 // lozenge with no bar, Settings a full-width band with a bar, the kit's YSidebar a tinted pill
 // with a bar (sharper pass, 12 Nov 2026).
 //
-// The place in force is a neutral plate (Theme.control-fill) with a 3px rule in the app's own
-// colour at its leading edge, the icon in that colour and the label a weight heavier: a shape
-// and a weight, not a colour alone. The plate is neutral because a tint of the accent over a
-// navy ground is one more navy; the rule and the icon carry the colour.
+// The place in force is filled with the accent, its icon and label in the ink for that and the
+// label a weight heavier. Nothing else marks it.
 //
 // A Tab stop; Enter or Space chooses it. The row fills the width it is given: its owner gives
 // the sidebar its padding.
@@ -42,17 +40,6 @@ export component YNavRow inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
-
-    // The rule grows from its centre in `pop` (#1618).
-    Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.active ? 16px : 0px;
-        border-radius: 1.5px;
-        background: Theme.look-on-accent;
-        animate height { duration: Motion.pop; easing: Motion.arrive; }
-    }
 
     // The keyboard half under the pointer half, which hands it focus when pressed. A press does
     // not earn a ring; only Tab does.
