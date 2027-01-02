@@ -75,6 +75,17 @@ fn the_slint_arithmetic_matches_the_rust_twins() {
 }
 
 fn groups_and_ribbon() {
+    let beside = compile(
+        r#"import { YGroup, YGroupRow } from "y_group.slint";
+export component Probe inherits Window {
+    HorizontalLayout {
+        YGroup { YGroupRow { label: "Window"; interactive: false; value: "Silver"; } }
+        YGroup { YGroupRow { label: "Accent"; value: "Change"; } }
+    }
+}"#,
+    );
+    let said: Vec<String> = beside.diagnostics().map(|d| d.to_string()).collect();
+    assert!(!said.iter().any(|d| d.contains("binding loop")), "{}", said.join("\n"));
     let t = instance(
         r#"import { YGroup, YGroupRow } from "y_group.slint";
 import { RibbonToolButton, RibbonTabButton, RibbonDropdown } from "y_ribbon.slint";
