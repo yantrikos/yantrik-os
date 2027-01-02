@@ -208,21 +208,36 @@ fn show(ui: &App, kept: &Kept) {
     looks::apply_look!(&mode, look);
     mode.set_icon_style(kept.icons.index());
     mode.set_plate(desk::plate(&look, kept.solid));
-    mode.set_lock_veil(desk::lock_veil(&look));
     tint(ui, kept);
-    tell_the_switcher(yantrik_ui_kit::look_of!(&mode).write());
     ui.set_settings_dark_mode(kept.dark);
     ui.set_settings_theme(kept.now.theme.as_str().into());
     ui.set_settings_accent_color(hues::hex(look.accent).into());
 }
 
-/// The tint under the desk's words, for this look over this wallpaper.
+/// The ink and the tint of what lies bare on the wallpaper, here and on the lock; then the two
+/// programs beside the shell are told the whole look.
 fn tint(ui: &App, kept: &Kept) {
-    let veil = PICTURE.with_borrow(|p| {
+    let look = kept.look();
+    // No picture is the window's own colour, and the Bridge has a night sky of its own.
+    let plain = if settings::now().desk == "bridge" { Some([0; 3]) } else { kept.wallpaper.is_empty().then_some(look.window) };
+    let (words, line, lock) = PICTURE.with_borrow(|p| {
         let seen = p.as_ref().filter(|p| p.source == kept.wallpaper);
-        desk::veil(&kept.look(), seen.map(|p| desk::Small { pixels: &p.pixels, wide: p.wide }))
+        let small = match &plain {
+            Some(colour) => Some(desk::Small { pixels: colour, wide: 1 }),
+            None => seen.map(|p| desk::Small { pixels: &p.pixels, wide: p.wide }),
+        };
+        let words = desk::words(&look, small);
+        (words, desk::timeline(&words, small), desk::lock(&look, seen.map(|p| desk::Small { pixels: &p.pixels, wide: p.wide })))
     });
-    ui.global::<ThemeMode>().set_desk_veil(veil);
+    let mode = ui.global::<ThemeMode>();
+    mode.set_picture_ink(colour(words.ink));
+    mode.set_picture_tint(colour(words.tint));
+    mode.set_desk_veil(words.veil);
+    mode.set_line_veil(line);
+    mode.set_lock_ink(colour(lock.ink));
+    mode.set_lock_tint(colour(lock.tint));
+    mode.set_lock_veil(lock.veil);
+    tell_the_switcher(yantrik_ui_kit::look_of!(&mode).write());
 }
 
 /// The window switcher is a program of its own and reads this when it is asked for.

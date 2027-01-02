@@ -2,12 +2,12 @@
 //! it as an argument, the window switcher reads it from a file. They have no settings of their own
 //! and work nothing out: the shell did.
 //!
-//! `dark|light icon-style plate lock-veil` and then twenty colours as `#rrggbb`, in `__look_colours!`'s order.
+//! `dark|light icon-style plate lock-veil` and then twenty-two colours as `#rrggbb`, in `__look_colours!`'s order.
 
 pub type Rgb = [u8; 3];
 
 /// How many colours a line has.
-pub const COLOURS: usize = 20;
+pub const COLOURS: usize = 22;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LookLine {
@@ -16,7 +16,7 @@ pub struct LookLine {
     pub icon_style: i32,
     /// How solid bars and plates are, 0 to 1.
     pub plate: f32,
-    /// How much tint lies over the lock's picture, 0 to 1.
+    /// How much of its tint lies over the lock's picture, 0 to 1.
     pub lock_veil: f32,
     pub colours: [Rgb; COLOURS],
 }
@@ -67,7 +67,7 @@ macro_rules! __look_colours {
             get_ink_y set_ink_y, get_ink_needs_you set_ink_needs_you, get_ink_mind set_ink_mind,
             get_ink_success set_ink_success, get_ink_danger set_ink_danger, get_ink_warning set_ink_warning,
             get_ink_grade set_ink_grade, get_ink_amber set_ink_amber, get_ink_cyan set_ink_cyan,
-            get_ink_purple set_ink_purple
+            get_ink_purple set_ink_purple, get_lock_ink set_lock_ink, get_lock_tint set_lock_tint
         ])
     };
 }

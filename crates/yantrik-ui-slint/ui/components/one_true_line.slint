@@ -153,6 +153,7 @@ export component OneTrueLine inherits Rectangle {
         alignment: start;
         // "Nothing needs you right now." has no buttons.
         if OneLineState.id != "" && OneLineState.show-label != "" : YButton {
+            on-picture: true;
             label: OneLineState.show-label;
             variant: 0;
             size: 2;

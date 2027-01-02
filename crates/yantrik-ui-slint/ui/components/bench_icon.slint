@@ -189,6 +189,8 @@ export component BenchIcon inherits Rectangle {
             height: root.label-h + 4px;
             border-radius: Theme.r-sm;
             background: root.item.selected ? Theme.label-plate-selected : Theme.label-plate;
+            border-width: root.item.selected ? 1px : 0px;
+            border-color: Theme.edge-on-wallpaper;
             if !root.item.renaming : AppLabel {
                 x: 3px;
                 y: 2px;
@@ -196,7 +198,7 @@ export component BenchIcon inherits Rectangle {
                 text: root.item.label;
                 lines: root.label-lines;
                 on-wallpaper: !root.item.selected;
-                tint: root.item.selected ? Theme.label-on-plate-selected : Theme.label-on-wallpaper;
+                tint: root.item.selected ? Theme.label-on-plate-selected : Theme.label-ink;
             }
             if root.item.renaming : Rectangle {
                 background: Theme.bg-elevated;

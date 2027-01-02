@@ -46,11 +46,18 @@ export global ThemeMode {
     in-out property <color> ink-purple;
     // How solid the bar, the dock and the plates on the wallpaper are. The shell sets it.
     in-out property <float> plate: 0.95;
-    // How much of the look's tint lies under the words on the home screen: what the wallpaper there
-    // needs for 4.5:1. Without a look, or unmeasured, as much as a white picture would need.
+    // Words bare on the wallpaper: white or dark, by the picture and not by the look, and the tint
+    // under them, no more than the picture there needs for 4.5:1 (the shell's `appearance/desk.rs`).
+    // Unmeasured: white words, under what a white picture would need.
+    in-out property <color> picture-ink: #ffffff;
+    in-out property <color> picture-tint: #0a0f14;
     in-out property <float> desk-veil: 0.8;
-    // The same over the lock's picture, for the worst picture there can be.
-    in-out property <float> lock-veil: 0.8;
+    // The same tint along the timeline's line, for its own part of the picture.
+    in-out property <float> line-veil: 0;
+    // The same for the lock's picture.
+    in-out property <color> lock-ink: #f2f4f5;
+    in-out property <color> lock-tint: #080b0e;
+    in-out property <float> lock-veil: 0.55;
     // App icons: 0 in their own colours, 1 in one tone, 2 in the accent.
     in-out property <int> icon-style: 0;
 }
@@ -319,10 +326,9 @@ export global Theme {
     out property <length> shadow-float-dy: 6px;
     out property <length> shadow-interrupt-blur: 32px;
     out property <length> shadow-interrupt-dy: 10px;
-    // The look's tint over the wallpaper. A light look lays it over the whole picture, so its dark
-    // words read on any part; a dark one only under the desk's words, and only as much as the
-    // picture there needs (`ThemeMode.desk-veil`, measured by the shell).
-    out property <color> wallpaper-wash:    (ThemeMode.has-look ? root.look-window : ThemeMode.dark ? #0a0f14 : #f3f5f8).with-alpha(ThemeMode.desk-veil);
+    // The tint under the desk's bare words, and along the timeline's line.
+    out property <color> wallpaper-wash:    ThemeMode.picture-tint.with-alpha(ThemeMode.desk-veil);
+    out property <color> wallpaper-line:    ThemeMode.picture-tint.with-alpha(ThemeMode.line-veil);
     // The ink and the strength of YShadow, the shadow drawn as a picture (y_shadow.slint): black
     // in dark, the ground's own navy and under half as strong in light, where a black shadow on
     // pale paper reads as dirt.
@@ -330,10 +336,14 @@ export global Theme {
     out property <float> shadow-strength:   ThemeMode.dark ? 1.0 : 0.42;
     // A modal's scrim: no blur, the ground's own darkness.
     out property <color> scrim:             ThemeMode.dark ? #03070d8f : #14253b47;
-    // A label drawn straight on the wallpaper, with no card behind it: white in either theme,
-    // over a copy of itself 1px lower in 35% black. The wallpaper is a photograph, so no single
-    // ink contrasts with all of it; the shadow is what keeps white legible over its light parts.
-    out property <color> label-on-wallpaper: ThemeMode.has-look ? root.look-text : #ffffff;
+    // Words bare on the wallpaper, and what Y prepared there: by the picture, under any look.
+    out property <color> label-on-wallpaper: ThemeMode.picture-ink;
+    // Round a fill that lies on the picture: an accent may be as dark or as light as the picture is.
+    out property <color> edge-on-wallpaper: ThemeMode.picture-ink.with-alpha(0.5);
+    out property <color> gold-on-wallpaper: ThemeMode.picture-ink.to-hsv().value > 0.5 ? #ffcf79 : #8a5a00;
+    // A label on a plate of its own over the wallpaper: the look's text. Without a look white, over a
+    // copy of itself 1px lower in 35% black.
+    out property <color> label-ink:          ThemeMode.has-look ? root.look-text : #ffffff;
     out property <color> label-shadow:       ThemeMode.has-look && !ThemeMode.dark ? transparent : #00000059;
     // The plate under the name of a desktop icon (the Bench, #1030): flat and dark in both themes, because
     // the wallpaper is a photograph and white needs a ground under it, and a blur would cost the software
@@ -814,9 +824,10 @@ export global Theme {
     // it (what `text-primary` becomes in light mode) would vanish. The scrim is what keeps the
     // clock readable over any wallpaper, a person's own included, so it is a token and not a
     // guess at one image.
-    out property <color> lock-sun:          ThemeMode.has-look && !ThemeMode.dark ? ThemeMode.ink-y : #ffdb9e;   // the light on the lock clock’s day arc
-    out property <color> lock-scrim:        ThemeMode.has-look ? root.look-window.with-alpha(ThemeMode.lock-veil) : #080b0e8c;
+    out property <color> lock-sun:          ThemeMode.lock-ink.to-hsv().value > 0.5 ? #ffdb9e : #8a5a00;   // the light on the lock clock’s day arc
+    out property <color> lock-scrim:        ThemeMode.lock-tint.with-alpha(ThemeMode.lock-veil);
     out property <color> lock-ground:       ThemeMode.has-look ? root.look-window : #101417;   // no wallpaper: the dock's charcoal, solid
+    out property <color> lock-ink:          ThemeMode.lock-ink;   // bare on the picture; the rest is on plates
     out property <color> lock-text:         ThemeMode.has-look ? root.look-text : #f2f4f5;
     out property <color> lock-text-dim:     ThemeMode.has-look ? root.look-second-text : #b4bcc2;
     out property <color> lock-field:        ThemeMode.has-look ? root.look-group : #101417e6;

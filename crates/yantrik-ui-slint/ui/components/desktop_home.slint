@@ -168,7 +168,7 @@ export component DesktopHome inherits Rectangle {
                     background: Theme.label-plate;
                     border-width: recent-focus.has-focus ? 2px : 1px;
                     border-color: recent-focus.has-focus ? Theme.accent
-                                : recent-touch.has-hover ? Theme.label-on-wallpaper.with-alpha(0.28) : Theme.label-on-wallpaper.with-alpha(0.12);
+                                : recent-touch.has-hover ? Theme.label-ink.with-alpha(0.28) : Theme.label-ink.with-alpha(0.12);
                     animate background, border-color { duration: Theme.dur-fast; }
                     accessible-role: button;
                     // The words on the row, both, so `yos screen` reads what the person sees.
@@ -183,10 +183,10 @@ export component DesktopHome inherits Rectangle {
                     recent-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-continue(); } }
                     continue-row := HorizontalLayout {
                         padding-left: Theme.sp-3; padding-right: Theme.sp-3h; spacing: Theme.sp-2;
-                        Icon { commands: Icons.file; size: 16px; tint: Theme.label-on-wallpaper; y: (parent.height - self.height) / 2; }
+                        Icon { commands: Icons.file; size: 16px; tint: Theme.label-ink; y: (parent.height - self.height) / 2; }
                         Text {
                             text: "Continue " + root.continue-title;
-                            font-size: Theme.fs-body; font-weight: 600; color: Theme.label-on-wallpaper;
+                            font-size: Theme.fs-body; font-weight: 600; color: Theme.label-ink;
                             vertical-alignment: center; overflow: elide;
                             // The name is what the line is for: when the row is narrower than
                             // its words, the name keeps the room and the place gives way.
@@ -194,7 +194,7 @@ export component DesktopHome inherits Rectangle {
                         }
                         if root.continue-subtitle != "" : Text {
                             text: root.continue-subtitle;
-                            font-size: Theme.fs-body; color: Theme.label-on-wallpaper;
+                            font-size: Theme.fs-body; color: Theme.label-ink;
                             // Already cut at a word by the shell (`recent.rs`): never an ellipsis glyph.
                             vertical-alignment: center; overflow: clip;
                             max-width: root.ask-width / 3;

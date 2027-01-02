@@ -103,8 +103,9 @@ export component YLockView inherits Rectangle {
         source: root.wallpaper;
         image-fit: cover;
     }
-    // Scrim: the clock and the field read over any picture, a person's own included.
-    Rectangle { background: Theme.lock-scrim; }
+    // What lies bare on the picture has its ink from the picture, over no more tint than it needs.
+    property <color> ink: root.has-wallpaper ? Theme.lock-ink : Theme.lock-text;
+    if root.has-wallpaper : Rectangle { background: Theme.lock-scrim; }
 
     HorizontalLayout {
         x: Theme.sp-6;
@@ -114,13 +115,13 @@ export component YLockView inherits Rectangle {
         alignment: start;
         VerticalLayout {
             alignment: center;
-            Icon { commands: Icons.lock; size: 18px; tint: Theme.lock-text; thickness: Theme.icon-stroke; }
+            Icon { commands: Icons.lock; size: 18px; tint: root.ink; thickness: Theme.icon-stroke; }
         }
         Text {
             text: "Locked";
             font-size: Theme.fs-body;
             vertical-alignment: center;
-            color: Theme.lock-text;
+            color: root.ink;
         }
     }
 
@@ -128,12 +129,13 @@ export component YLockView inherits Rectangle {
         width: root.width;
         screen-height: root.height;
         text: root.clock-text;
+        ink: root.ink;
     }
     date := Text {
         y: clock.y + clock.height;
         width: root.width;
         text: root.date-text;
-        color: Theme.lock-text;
+        color: root.ink;
         font-size: Theme.fs-title-1;
         horizontal-alignment: center;
     }
@@ -142,6 +144,7 @@ export component YLockView inherits Rectangle {
         x: (root.width - self.width) / 2;
         y: date.y + date.height + (root.tall ? Theme.sp-6 : Theme.sp-2);
         minute: root.minute;
+        ink: root.ink;
     }
 
     // ── Who, and where to type ──
@@ -161,7 +164,7 @@ export component YLockView inherits Rectangle {
                 border-radius: Theme.lock-avatar / 2;
                 background: Theme.lock-field;
                 border-width: 2px;
-                border-color: Theme.lock-text.with-alpha(0.6);
+                border-color: root.ink.with-alpha(0.6);
                 Text {
                     text: root.initial;
                     color: Theme.lock-text;
@@ -174,7 +177,7 @@ export component YLockView inherits Rectangle {
         }
         Text {
             text: root.user-name;
-            color: Theme.lock-text;
+            color: root.ink;
             font-size: Theme.fs-title-1;
             font-weight: 600;
             horizontal-alignment: center;
@@ -267,6 +270,9 @@ export component YLockView inherits Rectangle {
                 border-radius: Theme.r-lg;
                 // The accent, as every primary button on the desktop is (colour system).
                 background: go-ta.pressed ? Theme.accent-button-pressed : Theme.accent;
+                // The accent may be as dark or as light as the picture is.
+                border-width: 1px;
+                border-color: root.ink.with-alpha(0.5);
                 accessible-role: button;
                 accessible-label: "Unlock";
                 accessible-action-default => { root.submit(); }
@@ -317,10 +323,10 @@ export component YLockView inherits Rectangle {
         spacing: Theme.sp-5;
         if root.battery-percent >= 0 : HorizontalLayout {
             spacing: Theme.sp-2;
-            VerticalLayout { alignment: center; Icon { commands: Icons.battery; size: 18px; tint: Theme.lock-text; thickness: Theme.icon-stroke; } }
+            VerticalLayout { alignment: center; Icon { commands: Icons.battery; size: 18px; tint: root.ink; thickness: Theme.icon-stroke; } }
             Text {
                 text: root.battery-percent + "%" + (root.battery-charging ? " · charging" : "");
-                color: Theme.lock-text;
+                color: root.ink;
                 font-size: Theme.fs-body;
                 vertical-alignment: center;
             }
@@ -344,12 +350,12 @@ export component YLockView inherits Rectangle {
                 : root.network-text == "Offline" ? Icons.network-off
                 : Icons.network;
             size: root.network-h;
-            tint: root.network-text == "Offline" ? Theme.lock-text-dim : Theme.lock-text;
+            tint: root.ink;
             thickness: Theme.icon-stroke;
         }
         Text {
             text: root.network-text;
-            color: root.network-text == "Offline" ? Theme.lock-text-dim : Theme.lock-text;
+            color: root.ink;
             font-size: Theme.fs-caption;
             vertical-alignment: center;
         }
@@ -367,13 +373,13 @@ export component YLockView inherits Rectangle {
         spacing: 2px;
         Text {
             text: root.notification-count == 1 ? "1 notification" : root.notification-count + " notifications";
-            color: Theme.lock-text;
+            color: root.ink;
             font-size: Theme.fs-body;
         }
         Text {
             text: "Details are hidden until you unlock";
             wrap: word-wrap;
-            color: Theme.lock-text-dim;
+            color: root.ink;
             font-size: Theme.fs-caption;
         }
     }

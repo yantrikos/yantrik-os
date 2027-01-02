@@ -1,6 +1,6 @@
 // A fresh copy of the public time, never a screenshot of the lock or its entry.
 // The compositor and fallback both finish unlocking before the shell calls lift.
-import { Motion } from "theme.slint";
+import { Motion, Theme } from "theme.slint";
 import { LockDigits } from "lock_clock.slint";
 
 export component LockDeparture inherits Rectangle {
@@ -21,6 +21,7 @@ export component LockDeparture inherits Rectangle {
         width: root.width;
         screen-height: root.height;
         text: root.clock-text;
+        ink: Theme.label-on-wallpaper;
         travel: root.travel;
     }
 }

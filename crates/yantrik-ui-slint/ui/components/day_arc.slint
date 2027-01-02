@@ -1,6 +1,6 @@
 // A day runs from midnight to midnight. Only the marker changes with the clock.
 // Tomorrow's rows sit at the right without a pin on today's scale.
-import { Theme } from "theme.slint";
+import { Theme, ThemeMode } from "theme.slint";
 import { DeskNextState } from "desk_next.slint";
 
 export component DayArc inherits Rectangle {
@@ -31,10 +31,13 @@ export component DayArc inherits Rectangle {
         return i == 1 ? second : max(desired(2), second + root.pitch);
     }
 
-    for weight[i] in [6px, 1.5px] : Path {
+    // A tint along the line and its ticks, where the picture behind them asks for one, then the line.
+    for weight[i] in [22px, 6px, 1.5px] : Path {
+        visible: i > 0 || ThemeMode.line-veil > 0;
+        y: i == 0 ? 4px : 0px;
         width: root.width; height: root.height;
         viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
-        stroke: root.ink.with-alpha(i == 0 ? 0.12 : 0.91);
+        stroke: i == 0 ? Theme.wallpaper-line : root.ink.with-alpha(i == 1 ? 0.12 : 0.91);
         stroke-width: weight;
         commands: "M 0 " + (root.rim / 1px) + " Q " + (root.width / 2px) + " "
             + ((root.rim - root.rise * 2) / 1px) + " " + (root.width / 1px) + " " + (root.rim / 1px);
@@ -54,7 +57,7 @@ export component DayArc inherits Rectangle {
         x: root.tx(i * 360) - self.width / 2;
         y: root.ty(root.tx(i * 360)) + Theme.sp-3;
         Text {
-            text: hour; color: root.ink;
+            text: hour; color: Theme.label-ink;
             horizontal-alignment: center; vertical-alignment: center;
             font-family: Theme.font-mono; font-size: Theme.fs-micro; font-weight: 600;
         }
@@ -67,10 +70,10 @@ export component DayArc inherits Rectangle {
             width: 22px; height: self.width; x: -self.width / 2; y: self.x;
             border-radius: self.width / 2;
             background: Theme.label-plate;
-            border-width: 2px; border-color: root.ink;
+            border-width: 2px; border-color: Theme.label-ink;
             Rectangle {
                 width: 10px; height: self.width; x: 6px; y: 6px;
-                border-radius: self.width / 2; background: root.ink;
+                border-radius: self.width / 2; background: Theme.label-ink;
             }
         }
         Rectangle {
@@ -78,7 +81,7 @@ export component DayArc inherits Rectangle {
             width: 56px; height: 21px;
             background: Theme.label-plate; border-radius: Theme.r-md;
             Text {
-                text: root.clock; color: root.ink;
+                text: root.clock; color: Theme.label-ink;
                 horizontal-alignment: center; vertical-alignment: center;
                 font-family: Theme.font-mono; font-size: Theme.fs-body; font-weight: 700;
             }
@@ -88,7 +91,7 @@ export component DayArc inherits Rectangle {
     for row[i] in DeskNextState.rows : event := Rectangle {
         property <length> pin: root.tx(row.minute);
         property <length> end: root.ty(self.pin);
-        property <color> line: row.prepared ? Theme.role-y : root.ink;
+        property <color> line: row.prepared ? Theme.gold-on-wallpaper : root.ink;
         property <length> start: clamp(self.pin, label.x + Theme.sp-4, label.x + label.width - Theme.sp-4);
         if !row.tomorrow : Path {
             width: root.width; height: root.height;
@@ -110,7 +113,7 @@ export component DayArc inherits Rectangle {
             background: touch.has-hover ? Theme.bg-elevated : Theme.bg-card;
             border-radius: Theme.r-lg;
             border-width: keys.has-focus ? Theme.focus-ring-width : 1px;
-            border-color: keys.has-focus ? Theme.focus-ring : event.line.with-alpha(0.42);
+            border-color: keys.has-focus ? Theme.focus-ring : row.prepared ? Theme.role-y.with-alpha(0.42) : Theme.border-floating;
             accessible-role: button;
             accessible-label: (row.tomorrow ? "Tomorrow " : "") + row.when + " " + row.title
                 + (row.prepared ? ", prepared" : "") + ", open Calendar";

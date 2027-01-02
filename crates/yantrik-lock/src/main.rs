@@ -804,7 +804,7 @@ mod tests {
         assert_eq!(bare.notifications, 0);
         assert_eq!(Look::from_args(&args(&["--notifications", "-4"])).notifications, 0, "a count is never negative");
         assert!(Look::from_args(&args(&["--look", "dark"])).colours.is_none(), "not a whole look: its own");
-        let line = format!("light 0 0.950 0.800{}", " #e9ebef".repeat(20));
+        let line = format!("light 0 0.950 0.800{}", " #e9ebef".repeat(yantrik_ui_kit::look_line::COLOURS));
         assert!(Look::from_args(&args(&["--look", &line])).colours.is_some_and(|c| !c.dark));
         assert!(Look::from_args(&args(&["--wallpaper", ""])).wallpaper.is_none(), "an empty path is no wallpaper");
         assert!(bare.can_restart, "Restart is offered unless the shell says not to");

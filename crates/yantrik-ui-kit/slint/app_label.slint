@@ -16,7 +16,7 @@
 // on VM 542, 12 Nov 2026). Whether the GPU renderer does is not yet measured.
 //
 // On the wallpaper, with no card behind it, the name is in the look's ink, and in the dark over a copy
-// of itself 1px lower in 35% black (Theme.label-on-wallpaper, Theme.label-shadow).
+// of itself 1px lower in 35% black (Theme.label-ink, Theme.label-shadow).
 import { Theme } from "theme.slint";
 
 export component AppLabel inherits Rectangle {
@@ -26,7 +26,7 @@ export component AppLabel inherits Rectangle {
     in property <int> lines: 1;
     in property <bool> on-wallpaper: false;
     /// Its ink; a label on a plate of another colour says its own.
-    in property <color> tint: root.on-wallpaper ? Theme.label-on-wallpaper : Theme.text-primary;
+    in property <color> tint: root.on-wallpaper ? Theme.label-ink : Theme.text-primary;
     in property <TextHorizontalAlignment> align: center;
 
     height: root.lines * Theme.lh-label;

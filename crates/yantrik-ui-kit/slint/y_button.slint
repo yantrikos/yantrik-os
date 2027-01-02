@@ -29,6 +29,8 @@ export component YButton inherits Rectangle {
     // No plate until the pointer is on it: for a command in a row of tools, where the row is the
     // plate. An icon-only button is always drawn so.
     in property <bool> flat: false;
+    // It lies on the wallpaper, with no card behind it: a filled one then has a fine edge.
+    in property <bool> on-picture: false;
     property <bool> bare: root.icon-only || root.flat;
     // Pointer-only: never takes keyboard focus, so Tab cannot land on it and Enter or Space can
     // never press it, and the accessibility default action (AT-SPI DoDefaultAction, which a
@@ -86,8 +88,8 @@ export component YButton inherits Rectangle {
 
     // The plate's edge is quiet and does not change with the pointer: the fill says hover and
     // press. A bare toolbar button has no edge at rest. The red-at-rest kind keeps its outline.
-    border-width: keyboard.has-focus && !root.filled ? Theme.focus-ring-width : root.filled || (root.bare && root.variant != 4 && !root.hovered && !root.pressed) ? 0 : 1px;
-    border-color: keyboard.has-focus ? Theme.focus-ring : root.variant == 4 ? Theme.outline-border : Theme.control-edge;
+    border-width: keyboard.has-focus && !root.filled ? Theme.focus-ring-width : root.filled && root.on-picture ? 1px : root.filled || (root.bare && root.variant != 4 && !root.hovered && !root.pressed) ? 0 : 1px;
+    border-color: root.filled && root.on-picture ? Theme.edge-on-wallpaper : keyboard.has-focus ? Theme.focus-ring : root.variant == 4 ? Theme.outline-border : Theme.control-edge;
 
     // A filled button's focus: a ring in its own ink, inside the edge.
     if keyboard.has-focus && root.filled : Rectangle {

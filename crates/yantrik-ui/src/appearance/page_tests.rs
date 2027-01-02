@@ -228,3 +228,29 @@ fn a_wallpaper_or_the_text_size_leaves_the_terminals_colours_alone() {
         page.ui.hide().unwrap();
     });
 }
+
+/// Silver with nightfall kept was grey on a real machine: the picture is drawn as it is, to the
+/// pixel, and the words on it and on the lock are white.
+#[test]
+fn a_light_look_leaves_a_dark_wallpaper_alone() {
+    on_a_wide_stack(|| {
+        let page = Page::open("look-night", (1280, 800), "dark_mode: true\ntheme: dusk\nwallpaper: nightfall\nkeep_wallpaper: true\nuser_name: Ana\n");
+        page.ui.set_current_screen(1);
+        // Right of the words, under the card, over the timeline: nothing stands there.
+        let bare = |image: &SharedPixelBuffer<Rgb8Pixel>| -> Vec<Rgb8Pixel> {
+            (340..360).flat_map(|y| (20..600).map(move |x| y * 1280 + x)).map(|at| image.as_slice()[at]).collect()
+        };
+        let dusk = bare(&page.draw());
+        page.ui.global::<Appearance>().invoke_choose_look("silver".into());
+        assert_eq!(page.ui.get_wallpaper_path().as_str(), "nightfall");
+        assert!(bare(&page.draw()) == dusk, "the picture itself changed with the look");
+        let mode = page.ui.global::<ThemeMode>();
+        let white = Color::from_rgb_u8(255, 255, 255);
+        assert_eq!((mode.get_picture_ink(), mode.get_lock_ink()), (white, white));
+        assert_eq!((mode.get_desk_veil(), mode.get_line_veil(), mode.get_lock_veil()), (0.0, 0.0, 0.0));
+        let line = yantrik_ui_kit::look_line::LookLine::read(&line()).unwrap();
+        assert!(!line.dark && line.lock_veil == 0.0, "the lock client is told the same");
+        page.keep("home-1280-silver-over-nightfall");
+        page.ui.hide().unwrap();
+    });
+}

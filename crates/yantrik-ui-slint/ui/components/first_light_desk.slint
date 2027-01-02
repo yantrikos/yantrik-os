@@ -113,7 +113,7 @@ export component FirstLightDesk inherits Rectangle {
     // Only a very long message or a large text scale needs to scroll.
     handover := Flickable {
         x: root.gutter; y: 0px;
-        width: root.dense ? root.width / 2 - self.x - Theme.sp-4 : (root.paper || root.brief ? root.side-x - Theme.sp-8 : root.width - root.gutter) - self.x;
+        width: root.dense ? root.width / 2 - self.x - Theme.sp-4 : (root.paper || root.brief ? root.side-x - Theme.sp-8 : min(root.width - root.gutter, root.width * 0.64)) - self.x;
         height: root.handover-h;
         viewport-width: self.width;
         viewport-height: max(self.height, column.preferred-height);
@@ -150,7 +150,7 @@ export component FirstLightDesk inherits Rectangle {
                 spacing: Theme.sp-2;
                 height: root.compact ? Theme.h-compact : Theme.h-prominent;
                 if root.actionable : YButton {
-                    label: OneLineState.show-label; size: root.compact ? 0 : 2;
+                    on-picture: true; label: OneLineState.show-label; size: root.compact ? 0 : 2;
                     icon-path: Icons.arrow-right; icon-trailing: true;
                     clicked => { root.show(); }
                 }
@@ -163,7 +163,7 @@ export component FirstLightDesk inherits Rectangle {
                     clicked => { OneLineState.open-list(); }
                 }
                 if !root.has-line && root.resume && root.paper : YButton {
-                    label: "Continue"; size: root.compact ? 0 : 2; icon-path: Icons.arrow-right; icon-trailing: true;
+                    on-picture: true; label: "Continue"; size: root.compact ? 0 : 2; icon-path: Icons.arrow-right; icon-trailing: true;
                     clicked => { BenchState.continue-open(); }
                 }
             }
