@@ -95,7 +95,7 @@ export component ToastBanner inherits Rectangle {
                 // rounded outline around it.
                 background: Theme.bg-card.transparentize(8%);
                 border-width: 1px;
-                border-color: toast.urgency == 2 ? Theme.color-emotional.transparentize(60%) : Theme.accent.transparentize(80%);
+                border-color: toast.urgency == 2 ? Theme.danger-edge : Theme.border-floating;
                 drop-shadow-blur: 24px;
                 drop-shadow-color: Theme.overlay-backdrop;
                 clip: true;
@@ -106,8 +106,9 @@ export component ToastBanner inherits Rectangle {
                     x: 0; y: 0;
                     width: 3px;
                     height: parent.height;
-                    background: toast.urgency == 2 ? Theme.color-emotional :
-                                toast.urgency == 1 ? Theme.amber : Theme.accent;
+                    border-top-left-radius: Theme.r-lg;
+                    border-bottom-left-radius: Theme.r-lg;
+                    background: toast.urgency == 2 ? Theme.danger-edge : Theme.accent;
                 }
 
                 // The body is a click target — it opens the app that sent this. Declared before
