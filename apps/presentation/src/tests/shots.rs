@@ -52,7 +52,7 @@ fn sized(app: &TestApp<YPresent>, width: u32, height: u32) {
 
 fn look(app: &TestApp<YPresent>, id: &str) {
     let dark = id != "silver";
-    app.seen(Seen::Theme(ThemeSettings { dark, accent_index: 0, look: Look::resolve(id, dark, "", "") }));
+    app.seen(Seen::Theme(ThemeSettings { dark, accent_index: 0, look: Look::resolve(id, dark, "", ""), ..Default::default() }));
 }
 
 /// A deck's file, opened as the person opens one.
