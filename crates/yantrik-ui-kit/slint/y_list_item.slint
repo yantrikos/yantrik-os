@@ -66,18 +66,6 @@ export component YListItem inherits Rectangle {
         border-color: root.selected ? Theme.look-on-accent : Theme.focus-ring;
     }
 
-    // Selection bar
-    Rectangle {
-        x: 0;
-        width: 2px;
-        // Grows from its centre in `pop` (#1618).
-        height: root.selected ? parent.height - 12px : 0px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 1px;
-        background: Theme.look-on-accent;
-        animate height { duration: Motion.pop; easing: Motion.arrive; }
-    }
-
     ta := TouchArea {
         mouse-cursor: root.disabled ? default : pointer;
         clicked => { if (!root.disabled) { root.clicked(); } }
