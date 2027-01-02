@@ -271,18 +271,13 @@ fn no_accent_is_amber_or_teal() {
             in_a_reserved_family(c).unwrap()
         );
     }
-    // Settings offers the soft blue, violet and pink, and nothing the presets no longer have.
+    // The presets are the soft blue, violet and pink. What a person picks in Settings, Appearance is
+    // theirs and may be any colour (#2192).
     for gone in ["swatch-1", "swatch-3"] {
         assert!(
             !presets.contains(gone),
             "{gone} was amber or green; it is not a preset any more"
         );
-    }
-    let settings = read(&format!("{UI}settings.slint"));
-    let list = &settings[settings.find("for accent in [").unwrap()..];
-    let list = &list[..list.find("] : AccentChoice").unwrap()];
-    for gone in ["\"amber\"", "\"green\""] {
-        assert!(!list.contains(gone), "Settings offers the {gone} accent");
     }
 
     // A theme file's accent, and the fallback a theme file gets for an accent it leaves out.

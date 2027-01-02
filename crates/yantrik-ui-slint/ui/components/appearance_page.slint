@@ -1,0 +1,568 @@
+// Settings, Appearance (#2192): eight looks, light or dark, accent, window colour, see-through,
+// icons and the wallpaper. Every choice shows at once, on the desktop and in every open app.
+import { Theme, TextScale } from "theme.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YInput } from "y_input.slint";
+import { YSwitch } from "y_switch.slint";
+import { YSlider } from "y_slider.slint";
+import { YSegmented } from "y_segmented.slint";
+import { YColourDots, YColourDotData } from "y_colour_dots.slint";
+import { YGroup } from "y_group.slint";
+import { SettingsFlickable } from "settings_flickable.slint";
+import { SettingGuide, SettingRing, PlaceBox, RowHit } from "setting_guide.slint";
+import { Appearance, LookPictureData } from "appearance_state.slint";
+
+// A look: a small window in its colours over a piece of the person's own wallpaper.
+component LookPicture inherits Rectangle {
+    in property <LookPictureData> look;
+    callback chosen();
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: "Look: " + root.look.name;
+    accessible-checkable: true;
+    accessible-checked: root.look.chosen;
+    accessible-action-default => { root.chosen(); }
+    property <length> picture-h: 112px;
+    property <length> ring: 4px;
+    height: root.picture-h + 2 * root.ring + name.preferred-height + Theme.sp-2;
+
+    Rectangle {
+        x: root.ring;
+        y: root.ring;
+        width: parent.width - 2 * root.ring;
+        height: root.picture-h;
+        clip: true;
+        background: root.look.side;
+        if Appearance.has-picture : Image {
+            width: 100%;
+            height: 100%;
+            source: Appearance.picture;
+            image-fit: cover;
+        }
+        small := Rectangle {
+            x: 16px;
+            y: 18px;
+            width: parent.width - 50px;
+            height: parent.height - 38px;
+            border-radius: Theme.r-md;
+            background: root.look.window;
+            Rectangle {
+                x: 0px;
+                width: parent.width * 0.3;
+                border-top-left-radius: Theme.r-md;
+                border-bottom-left-radius: Theme.r-md;
+                background: root.look.side;
+            }
+            for line in [
+                { x: 0.03, y: 12, w: 0.20, h: 8, accent: true, strength: 1.0 },
+                { x: 0.03, y: 27, w: 0.17, h: 4, accent: false, strength: 0.7 },
+                { x: 0.38, y: 12, w: 0.42, h: 7, accent: false, strength: 1.0 },
+                { x: 0.38, y: 27, w: 0.54, h: 4, accent: false, strength: 0.55 },
+                { x: 0.38, y: 52, w: 0.24, h: 12, accent: true, strength: 1.0 },
+            ] : Rectangle {
+                x: small.width * line.x;
+                y: line.y * 1px;
+                width: small.width * line.w;
+                height: line.h * 1px;
+                border-radius: self.height / 2;
+                background: line.accent ? root.look.accent : root.look.text.with-alpha(line.strength);
+            }
+        }
+    }
+    // The ring of the look in force; on the others the page's own colour. It rounds the corners
+    // of the picture under it, which the software renderer draws square.
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: root.picture-h + 2 * root.ring;
+        border-radius: Theme.r-lg;
+        border-width: root.ring;
+        border-color: root.look.chosen ? Theme.accent : Theme.look-window;
+    }
+    name := Text {
+        y: root.picture-h + 2 * root.ring + Theme.sp-1;
+        width: 100%;
+        text: root.look.name;
+        color: Theme.text-primary;
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    // The keyboard is here: around the picture and its name.
+    if keys.has-focus && !keys.pointer-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.r-lg;
+        border-width: Theme.focus-ring-width;
+        border-color: Theme.focus-ring;
+    }
+    keys := FocusScope {
+        // A press does not earn a ring; only Tab does.
+        property <bool> pointer-focus: false;
+        changed has-focus => { if (!self.has-focus) { self.pointer-focus = false; } }
+        key-pressed(e) => {
+            if ((e.text == "\n" || e.text == " ") && !e.repeat) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keys.pointer-focus = true;
+            keys.focus();
+            root.chosen();
+        }
+    }
+}
+
+// One setting of a group: its name and one line, and its control at the right, or under them
+// where the page is too narrow for both.
+component SettingLine inherits Rectangle {
+    in property <string> title;
+    in property <string> says;
+    in property <bool> first: false;
+    out property <PlaceBox> hit: row-hit.box;
+    property <bool> stacked: root.width < control.preferred-width + 250px;
+    height: root.stacked
+        ? words.preferred-height + control.preferred-height + Theme.sp-7
+        : max(66px, max(words.preferred-height, control.preferred-height) + Theme.sp-5);
+    row-hit := RowHit { }
+    if !root.first : Rectangle {
+        y: 0px;
+        height: Theme.hairline;
+        background: Theme.look-line;
+    }
+    words := VerticalLayout {
+        x: Theme.sp-5;
+        y: root.stacked ? Theme.sp-3 : (root.height - self.height) / 2;
+        width: root.width - 2 * Theme.sp-5 - (root.stacked ? 0px : control.preferred-width + Theme.sp-5);
+        height: self.preferred-height;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.fs-headline;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.says != "" : Text {
+            text: root.says;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            wrap: word-wrap;
+        }
+    }
+    control := HorizontalLayout {
+        x: root.stacked ? Theme.sp-5 : root.width - Theme.sp-5 - self.width;
+        y: root.stacked ? words.y + words.height + Theme.sp-2 : (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: Theme.sp-3;
+        @children
+    }
+}
+
+// A colour of one's own: a row of hues, or the colour's number.
+component OwnColour inherits SettingLine {
+    in property <[YColourDotData]> hues;
+    in-out property <string> typed;
+    in property <bool> refused;
+    callback picked(int);
+    callback written(string);
+    says: root.refused ? "That is not a colour. Write # and six figures, such as #7BE0B0." : "Pick a hue, or write its number";
+    YColourDots {
+        label: "Hue";
+        dots: root.hues;
+        chosen(i) => { root.picked(i); }
+    }
+    YInput {
+        width: 180px;
+        placeholder: "#7BE0B0";
+        value <=> root.typed;
+        has-error: root.refused;
+        accepted(text) => { root.written(text); }
+    }
+}
+
+component WallpaperChoice inherits Rectangle {
+    in property <string> label;
+    in property <image> image-source;
+    in property <bool> selected;
+    callback chosen();
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    border-radius: Theme.r-md;
+    background: root.selected ? Theme.accent : Theme.look-control;
+    border-width: focus.has-focus && !focus.pointer-focus ? Theme.focus-ring-width : 0px;
+    border-color: Theme.focus-ring;
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 34px;
+        clip: true;
+        border-radius: Theme.r-sm;
+        background: Theme.look-window;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.image-source;
+            image-fit: cover;
+        }
+    }
+    Text {
+        x: 10px;
+        y: parent.height - 28px;
+        width: parent.width - 20px;
+        height: 24px;
+        text: root.label;
+        color: root.selected ? Theme.text-on-accent : Theme.text-primary;
+        font-size: Theme.fs-micro;
+        font-weight: root.selected ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    focus := FocusScope {
+        property <bool> pointer-focus: false;
+        changed has-focus => { if (!self.has-focus) { self.pointer-focus = false; } }
+        key-pressed(e) => {
+            if ((e.text == "\n" || e.text == " ") && !e.repeat) { root.chosen(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus.pointer-focus = true;
+            focus.focus();
+            root.chosen();
+        }
+    }
+}
+
+export component AppearancePage inherits SettingsFlickable {
+    in-out property <string> wallpaper-path: "";
+    in property <string> display-resolution: "";
+    callback wallpaper-changed(string);
+
+    property <string> custom-wallpaper-input: "";
+    property <bool> asking-for-wallpaper: SettingGuide.asking && SettingGuide.target == 1;
+    property <bool> custom-input-visible: false;
+    changed asking-for-wallpaper => {
+        if (root.asking-for-wallpaper) { root.custom-input-visible = true; }
+    }
+    // Which colour of one's own is being made: "", "accent" or "window".
+    property <string> making: "";
+    property <string> typed: "";
+    property <bool> refused: false;
+    function make(what: string) {
+        root.refused = false;
+        root.typed = what == "accent" ? Appearance.accent-hex : Appearance.window-hex;
+        root.making = root.making == what ? "" : what;
+    }
+    function use-picture() {
+        if (root.custom-wallpaper-input != "") {
+            root.wallpaper-path = root.custom-wallpaper-input;
+            root.wallpaper-changed(root.custom-wallpaper-input);
+        }
+    }
+    init => { Appearance.shown(); }
+
+    // Use inner, zero-offset children for absolute positions. A layout
+    // child's own offset is counted twice by Slint 1.17 (y_indicator).
+    places: {
+        page: 0, port: self.port,
+        wallpaper: {x: wp-layout.absolute-position.x, y: wp-layout.absolute-position.y,
+            w: wp-layout.width, h: wp-layout.height},
+        dark: mode-row.hit, light: mode-row.hit,
+        text-size: size-row.hit, accent: accent-row.hit, themes: looks-hit.box,
+        resolution: resolution-row.hit,
+    };
+    viewport-width: self.width;
+    viewport-height: body.preferred-height;
+
+    body := VerticalLayout {
+        padding-left: root.width < 700px ? Theme.sp-5 : 30px;
+        padding-right: self.padding-left;
+        padding-top: 22px;
+        padding-bottom: Theme.sp-8;
+        spacing: Theme.sp-4;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Appearance";
+                color: Theme.text-primary;
+                font-size: Theme.fs-page;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            YButton {
+                label: "Match my wallpaper";
+                icon-path: Icons.spark;
+                variant: 1;
+                disabled: !Appearance.has-picture;
+                tooltip: Appearance.has-picture ? "Takes two colours from the wallpaper" : "Choose a wallpaper first";
+                clicked => { Appearance.match-wallpaper(); }
+            }
+            YButton {
+                label: "Take back";
+                icon-path: Icons.reply;
+                variant: 1;
+                disabled: !Appearance.can-take-back;
+                tooltip: "One step back";
+                clicked => { Appearance.take-back(); }
+            }
+        }
+
+        // A look's ring is drawn around its picture, so the pictures are as wide as what is below.
+        Rectangle { height: looks.height; looks := Rectangle {
+            x: -4px;
+            width: parent.width + 8px;
+            property <int> columns: self.width < 560px ? 2 : 4;
+            property <length> gap: Theme.sp-2;
+            property <length> cell-w: (self.width - (self.columns - 1) * self.gap) / self.columns;
+            property <length> cell-h: 120px + name-size.preferred-height + Theme.sp-2;
+            height: ceil(Appearance.looks.length / self.columns) * (self.cell-h + self.gap) - self.gap;
+            looks-hit := RowHit { }
+            name-size := Text {
+                visible: false;
+                text: "Ag";
+                font-size: Theme.fs-body;
+                font-weight: 600;
+            }
+            for look[i] in Appearance.looks : LookPicture {
+                x: mod(i, looks.columns) * (looks.cell-w + looks.gap);
+                y: floor(i / looks.columns) * (looks.cell-h + looks.gap);
+                width: looks.cell-w;
+                look: look;
+                chosen => { Appearance.choose-look(look.id); }
+            }
+        } }
+
+        Rectangle {
+            height: choices.height;
+            choices := YGroup {
+                mode-row := SettingLine {
+                    first: true;
+                    title: "Light or dark";
+                    says: Appearance.mode-says;
+                    YSegmented {
+                        label: "Light or dark";
+                        items: ["Light", "Dark", "Automatic"];
+                        selected: Appearance.mode;
+                        chosen(i) => { Appearance.set-mode(i); }
+                    }
+                }
+                accent-row := SettingLine {
+                    title: "Accent";
+                    says: "What is chosen, switches, and the main button";
+                    YColourDots {
+                        label: "Accent";
+                        dots: Appearance.accents;
+                        own: true;
+                        own-colour: Appearance.accent-colour;
+                        own-ink: Appearance.accent-ink;
+                        own-chosen: Appearance.accent-own;
+                        chosen(i) => { Appearance.pick-accent(i); root.typed = Appearance.accent-hex; }
+                        own-pressed => { root.make("accent"); }
+                    }
+                }
+                if root.making == "accent" : OwnColour {
+                    title: "An accent of your own";
+                    hues: Appearance.accent-hues;
+                    typed <=> root.typed;
+                    refused: root.refused;
+                    picked(i) => { root.refused = false; Appearance.pick-accent-hue(i); root.typed = Appearance.accent-hex; }
+                    written(text) => { root.refused = !Appearance.set-accent(text); }
+                }
+                SettingLine {
+                    title: "Window colour";
+                    says: "The tint of every window, the bar and the dock";
+                    YColourDots {
+                        label: "Window colour";
+                        dots: Appearance.windows;
+                        own: true;
+                        own-colour: Appearance.window-colour;
+                        own-ink: Appearance.window-ink;
+                        own-chosen: Appearance.window-own;
+                        chosen(i) => { Appearance.pick-window(i); root.typed = Appearance.window-hex; }
+                        own-pressed => { root.make("window"); }
+                    }
+                }
+                if root.making == "window" : OwnColour {
+                    title: "A window colour of your own";
+                    hues: Appearance.window-hues;
+                    typed <=> root.typed;
+                    refused: root.refused;
+                    picked(i) => { root.refused = false; Appearance.pick-window-hue(i); root.typed = Appearance.window-hex; }
+                    written(text) => { root.refused = !Appearance.set-window(text); }
+                }
+                SettingLine {
+                    title: "See-through";
+                    says: Appearance.can-see-through ? "How much of the wallpaper comes through"
+                        : "Windows are solid on this computer: it has no graphics card to draw them see-through";
+                    if Appearance.can-see-through : YSlider {
+                        width: 220px;
+                        label: "See-through";
+                        max: 20;
+                        value: Appearance.see-through;
+                        value-text: Appearance.see-through == 0 ? "Solid" : Appearance.see-through + "%";
+                        released(v) => { Appearance.set-see-through(v); }
+                    }
+                }
+                SettingLine {
+                    title: "Icons";
+                    YSegmented {
+                        label: "Icons";
+                        items: ["Colour", "One tone", "Accent"];
+                        selected: Appearance.icons;
+                        chosen(i) => { Appearance.set-icons(i); }
+                    }
+                }
+                SettingLine {
+                    title: "Keep my wallpaper";
+                    says: "Off: each look brings the picture it was made with";
+                    YSwitch {
+                        spoken: "Keep my wallpaper";
+                        on: Appearance.keep-wallpaper;
+                        toggled => { Appearance.set-keep-wallpaper(!Appearance.keep-wallpaper); }
+                    }
+                }
+                size-row := SettingLine {
+                    title: "Text size";
+                    YSegmented {
+                        label: "Text size";
+                        items: ["100%", "125%", "150%"];
+                        selected: TextScale.factor >= 1.5 ? 2 : TextScale.factor >= 1.25 ? 1 : 0;
+                        chosen(i) => { Appearance.set-text-size(100 + i * 25); }
+                    }
+                }
+            }
+            // Dark and Light are one control: either question lights the row.
+            for target in [2, 3] : SettingRing {
+                place: target;
+                width: parent.width + 8px;
+                height: mode-row.height + 8px;
+            }
+        }
+
+        Rectangle {
+            background: Theme.look-group;
+            border-radius: Theme.r-md;
+            height: wp-layout.preferred-height;
+
+            wp-layout := VerticalLayout {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                padding: Theme.sp-4;
+            padding-left: Theme.sp-5;
+                spacing: Theme.sp-3;
+
+                Text {
+                    text: "Wallpaper";
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-headline;
+                    font-weight: 600;
+                }
+
+                // Real wallpaper previews, sized to the available pane.
+                wallpaper-grid := Rectangle {
+                    property <int> columns: max(1, floor(self.width / 140px));
+                    // Keep the whole picker in view on short displays.
+                    // The row size is independent of the guide and its answers.
+                    property <int> rows: ceil(9 / self.columns);
+                    property <length> row-size: clamp((root.height - 168px) / self.rows, 74px, 114px);
+                    height: self.rows * self.row-size;
+                    for preset[idx] in [
+                        { id: "lake", label: "Lake", image: @image-url("../wallpapers/previews/lake.png") },
+                        { id: "serenity", label: "Serenity", image: @image-url("../wallpapers/previews/serenity.png") },
+                        { id: "first-light", label: "First light", image: @image-url("../wallpapers/previews/first-light.png") },
+                        { id: "nightfall", label: "Nightfall", image: @image-url("../wallpapers/previews/nightfall.png") },
+                        { id: "aurora", label: "Aurora", image: @image-url("../wallpapers/previews/aurora.png") },
+                        { id: "sunset", label: "Sunset", image: @image-url("../wallpapers/previews/sunset.png") },
+                        { id: "ocean", label: "Ocean", image: @image-url("../wallpapers/previews/ocean.png") },
+                        { id: "nebula", label: "Nebula", image: @image-url("../wallpapers/previews/nebula.png") },
+                        { id: "", label: "Solid color", image: @image-url("") }
+                    ] : WallpaperChoice {
+                        x: mod(idx, wallpaper-grid.columns) * (wallpaper-grid.width / wallpaper-grid.columns);
+                        y: floor(idx / wallpaper-grid.columns) * wallpaper-grid.row-size;
+                        width: wallpaper-grid.width / wallpaper-grid.columns - 12px;
+                        height: wallpaper-grid.row-size - 12px;
+                        label: preset.label;
+                        image-source: preset.image;
+                        selected: root.wallpaper-path == preset.id;
+                        chosen => {
+                            root.wallpaper-path = preset.id;
+                            root.custom-input-visible = false;
+                            root.wallpaper-changed(preset.id);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.sp-3;
+                    YButton {
+                        label: "Custom...";
+                        variant: 1;
+                        size: 0;
+                        clicked => { root.custom-input-visible = !root.custom-input-visible; }
+                    }
+                    // The person's own picture, by its path; a ready one is marked above.
+                    Text {
+                        property <bool> own: root.wallpaper-path != "" && root.wallpaper-path != "lake" && root.wallpaper-path != "serenity" && root.wallpaper-path != "first-light" && root.wallpaper-path != "nightfall" && root.wallpaper-path != "aurora" && root.wallpaper-path != "sunset" && root.wallpaper-path != "ocean" && root.wallpaper-path != "nebula";
+                        text: self.own ? root.wallpaper-path : "";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-micro;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+
+                if root.custom-input-visible : HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    wp-input := YInput {
+                        // Wait for the first layout and scroll after Do it.
+                        // A new press interrupts that phase and keeps focus.
+                        property <bool> prompted: root.asking-for-wallpaper && SettingGuide.phase == 2;
+                        changed prompted => { if (self.prompted) { self.focus(); } }
+                        placeholder: "/path/to/image.png";
+                        value <=> root.custom-wallpaper-input;
+                        accepted => { root.use-picture(); }
+                    }
+                    YButton {
+                        label: "Apply";
+                        variant: 1;
+                        clicked => { root.use-picture(); }
+                    }
+                }
+            }
+            SettingRing { place: 1; width: parent.width + 8px; height: parent.height + 8px; }
+        }
+
+        Rectangle {
+            height: resolution.height;
+            resolution := YGroup {
+                resolution-row := SettingLine {
+                    first: true;
+                    title: "Resolution";
+                    Text {
+                        text: root.display-resolution != "" ? root.display-resolution : "auto";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-body;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

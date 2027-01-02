@@ -30,11 +30,15 @@ macro_rules! index {
 index! {
     0 => "Appearance" {
         1 "shell.set_wallpaper" "Wallpaper" ["wallpaper","desktop wallpaper","background","desktop background","wallpaper picker","background picture","desktop picture","wallpaper picture"] "pick a wallpaper or use Custom for your own picture." "wallpaper-changed";
-        2 "shell.set_dark_style.dark" "Dark" ["dark","dark mode","dark appearance","dark theme"] "choose Dark to switch to dark mode." "toggle-dark-mode";
+        2 "shell.set_dark_style.dark" "Dark" ["dark","dark mode","dark appearance","dark theme"] "choose Dark to switch to dark mode." "set-mode";
         3 "shell.set_dark_style.light" "Light" ["light","light mode","light appearance","light theme"] "choose Light to switch to light mode." "";
-        4 "appearance.text" "Text size" ["text size","font size","bigger text","larger text","bigger fonts","text bigger","font bigger","fonts bigger","type bigger","larger fonts","text smaller","text scale"] "choose a percentage by Text size." "text-scale-changed";
-        5 "appearance.accent" "Accent color" ["accent color","accent colour","accent","highlight color","accent colors","accent colours"] "choose a swatch in Accent color." "choose-accent";
-        6 "appearance.theme" "Theme" ["theme","themes","desktop theme","color scheme","colour scheme"] "choose a theme above Dark and Light." "choose-theme";
+        4 "appearance.text" "Text size" ["text size","font size","bigger text","larger text","bigger fonts","text bigger","font bigger","fonts bigger","type bigger","larger fonts","text smaller","text scale"] "choose a percentage by Text size." "set-text-size";
+        5 "appearance.accent" "Accent" ["accent color","accent colour","accent","highlight color","accent colors","accent colours"] "choose a dot by Accent, or the pencil for a colour of your own." "set-accent pick-accent pick-accent-hue";
+        6 "appearance.theme" "Look" ["theme","themes","looks","desktop theme","color scheme","colour scheme"] "choose one of the eight looks at the top." "choose-look match-wallpaper take-back";
+        102 "appearance.window" "Window colour" ["window colour","window color","window colours","window tint","colour of windows","color of windows"] "choose a dot by Window colour." "set-window pick-window pick-window-hue";
+        103 "appearance.see-through" "See-through" ["see-through","see through","transparency","transparent windows","window transparency","window opacity"] "move the slider by See-through." "set-see-through";
+        104 "appearance.icons" "Icons" ["icon style","icon colours","icon colors","app icons","coloured icons"] "choose Colour, One tone or Accent by Icons." "set-icons";
+        105 "appearance.keep" "Keep my wallpaper" ["keep my wallpaper","keep wallpaper"] "use the switch Keep my wallpaper." "set-keep-wallpaper";
         7 "appearance.resolution" "Resolution" ["resolution","screen resolution","display resolution"] "read the current resolution below Wallpaper." "";
     }
     1 => "AI & Intelligence" {
@@ -238,6 +242,13 @@ mod coverage {
                         | "manual-scroll"
                         | "pressed"
                         | "clicked"
+                        // The page itself: shown, and its own helpers.
+                        | "shown"
+                        | "make"
+                        | "use-picture"
+                        | "picked"
+                        | "written"
+                        | "chosen"
                 ) {
                     continue;
                 }
@@ -269,6 +280,7 @@ mod coverage {
         }
         assert_eq!(seen.len(), PAGES.len());
         for (page, name) in [
+            (0, "components/appearance_page"),
             (1, "add_provider_panel"),
             (1, "components/decision_model"),
             (1, "components/ai_accounts_card"),

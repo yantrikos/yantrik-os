@@ -204,20 +204,12 @@ fn a_proposals_apply_button_is_pointer_only() {
     );
 }
 
-/// The picker showed a teal swatch labelled Cyan and applied the soft blue.
+/// The picker showed a teal swatch labelled Cyan and applied the soft blue. A dot is now drawn from
+/// the colour the shell hands it, and a press hands back its place, so the two cannot differ.
 #[test]
-fn the_accent_swatches_come_from_the_presets_not_from_hex() {
-    let settings = read("crates/yantrik-ui-slint/ui/settings.slint");
-    let list = &settings[settings.find("for accent in [").unwrap()..];
-    let list = &list[..list.find("] : AccentChoice").unwrap()];
-    assert!(
-        !list.contains('#'),
-        "a swatch is a token, not a hex literal:\n{list}"
-    );
-    assert!(
-        list.contains("Soft blue") && !list.contains("Cyan"),
-        "preset 0 is the soft blue"
-    );
+fn the_accent_dots_are_the_shells_colours_and_the_default_is_the_soft_blue() {
+    let page = read("crates/yantrik-ui-slint/ui/components/appearance_page.slint");
+    assert!(page.contains("dots: Appearance.accents;") && page.contains("Appearance.pick-accent(i);"));
     let theme = read("crates/yantrik-design-tokens/slint/theme.slint");
     assert!(
         theme.contains("swatch-0: #74aaf5"),

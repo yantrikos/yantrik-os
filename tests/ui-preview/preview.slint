@@ -249,11 +249,14 @@ export component FilesProbe inherits Window {
     }
 }
 
-import { SettingsScreen, SettingsCategoryItem, RunsOnRow, InUseRow, ThemeCardData, AIProviderData, AIStatusData } from "settings.slint";
+import { SettingsScreen, SettingsCategoryItem, RunsOnRow, InUseRow, AIProviderData, AIStatusData } from "settings.slint";
+import { Appearance, LookPictureData } from "components/appearance_state.slint";
+import { YColourDotData } from "components/y_colour_dots.slint";
+export { Appearance, LookPictureData, YColourDotData }
 import { AiAccountsState, AiAccountRow } from "components/ai_accounts_card.slint";
 import { FreeAiCard } from "components/free_ai_card.slint";
 export { FreeAiState, FreeAiRow, FreeAiValue } from "components/free_ai_card.slint";
-export { RunsOnRow, InUseRow, ThemeCardData, AIProviderData, AIStatusData, AiAccountsState, AiAccountRow }
+export { RunsOnRow, InUseRow, AIProviderData, AIStatusData, AiAccountsState, AiAccountRow }
 // The compositor's lock screen (crates/yantrik-lock), the real component, beside the shell's own.
 export { LockView } from "../../crates/yantrik-lock/ui/lock.slint";
 export component SettingsProbe inherits Window {
@@ -263,9 +266,6 @@ export component SettingsProbe inherits Window {
     in-out property <string> query;
     in property <[SettingsCategoryItem]> categories;
     in-out property <string> action;
-    in-out property <string> accent:"cyan";
-    in property <[ThemeCardData]> themes;
-    in-out property <string> theme:"midnight";
     in-out property <bool> save-error;
     in-out property <bool> dark:true;
     in property <string> wallpaper:"serenity";
@@ -276,11 +276,8 @@ export component SettingsProbe inherits Window {
         width:100%;height:100%;
         active-category<=>root.category;search-query<=>root.query;
         categories:root.categories;settings-search(q)=>{root.search(q);}
-        accent-color:root.accent;dark-mode:root.dark;
-        themes:root.themes;theme-id<=>root.theme;choose-theme(id)=>{root.action="theme:"+id;}
-        choose-accent(a)=>{root.accent=a;root.action="accent:"+a;}
-        toggle-dark-mode=>{root.dark=!root.dark;}
-        wallpaper-path:root.wallpaper;wallpaper-changed(id)=>{root.action="wallpaper:"+id;}
+        wallpaper-path:root.wallpaper;
+        wallpaper-changed(id)=>{root.action="wallpaper:"+id;}
         open-network=>{root.action="network";}
         navigate-to(id)=>{root.action="screen:"+id;}
         save-error:root.save-error;

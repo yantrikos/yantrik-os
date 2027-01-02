@@ -203,7 +203,7 @@ export component DesktopScreen inherits Rectangle {
     in property <bool> agent-mode: false;
 
     // Which desk draws the same facts: "lake" (the photograph, the sentence up and to the left) or
-    // "bridge" (components/desk_bridge.slint). A theme names it (themes/*.toml, `desk`). Agent mode
+    // "bridge" (components/desk_bridge.slint). An older theme drew it. Agent mode
     // has one desk of its own, whatever the theme says.
     in property <string> desk: "lake";
     property <bool> bridge: root.desk == "bridge" && !root.agent-mode;

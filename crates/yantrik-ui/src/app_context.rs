@@ -25,7 +25,7 @@ use crate::system_context;
 use crate::wire::app_framework::{AppState, BackgroundJobManager};
 use crate::wire::entity_bridge::SharedEntityGraph;
 use crate::terminal::TerminalHandle;
-use crate::{App, AccentPreset, ThemeMode, ThemeOverrides, MessageData, UrgeCardData, WhisperCardItem};
+use crate::{App, ThemeOverrides, MessageData, UrgeCardData, WhisperCardItem};
 use yantrik_companion::skills::SkillRegistry;
 
 /// Clipboard operation for file browser copy/cut.
@@ -83,8 +83,6 @@ impl AppContext {
     pub fn init(mut config: CompanionConfig, ui: &App, config_path: Option<PathBuf>) -> Self {
         // Load persisted user settings (theme, tool perm, auto-lock, etc.)
         let user_settings = crate::wire::settings::load();
-        ui.global::<ThemeMode>().set_dark(user_settings.dark_mode);
-        ui.set_settings_dark_mode(user_settings.dark_mode);
         ui.set_settings_tool_permission(user_settings.tool_permission.clone().into());
         ui.set_settings_auto_lock_secs(crate::wire::settings::auto_lock_choice(user_settings.auto_lock_secs));
         // The only place do-not-disturb comes back after a restart. Everything that suppresses a
@@ -96,20 +94,11 @@ impl AppContext {
         crate::aloud_shell::say_why_in_settings(ui.as_weak());
         ui.set_resident_on(user_settings.resident_on);
 
-        // Accent color (persisted)
-        let accent_idx = crate::wire::settings::accent_name_to_index(&user_settings.accent_color);
-        ui.global::<AccentPreset>().set_index(accent_idx);
-        ui.set_settings_accent_color(user_settings.accent_color.into());
-
         // Wallpaper (persisted)
         //
-        // A machine that has never been told otherwise gets a scene rather than a flat wash.
-        // That is a look decision and also a structural one: the translucent surfaces this OS
-        // draws need something with depth behind them, and a smooth gradient gives them
-        // nothing to be in front of.
-        if user_settings.wallpaper.is_empty() {
-            ui.set_wallpaper_path(crate::wire::settings::DEFAULT_WALLPAPER.into());
-        }
+        // A machine that has never been told otherwise gets a scene rather than a flat wash: its
+        // settings say so. Empty is the person's choice of a solid colour.
+        ui.set_wallpaper_path("".into());
         if !user_settings.wallpaper.is_empty() {
             let wp = &user_settings.wallpaper;
             ui.set_wallpaper_path(wp.as_str().into());
@@ -136,9 +125,9 @@ impl AppContext {
             }
         }
 
-        // The saved theme's palette and its files on the machine (wire/theme.rs), then the
-        // community override file on top: a person's own file is the last word.
-        crate::wire::theme::restore(ui);
+        // The saved look and its files on the machine, then the community override file on top: a
+        // person's own file is the last word.
+        crate::appearance::restore(ui);
         // The lock screen's blurred wallpaper, made if it is missing or is for another wallpaper.
         crate::lock_wallpaper::refresh_if_stale(&ui.get_wallpaper_path());
         load_theme_overrides(ui);

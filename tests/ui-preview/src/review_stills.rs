@@ -206,12 +206,7 @@ fn appearance(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std
     let all: Vec<_> = ["Appearance", "AI & Intelligence", "Desktop", "Network", "Accounts", "Privacy & Security", "System", "Skills", "Minds"]
         .iter().enumerate().map(|(i, s)| SettingsCategoryItem { id: i as i32, label: (*s).into(), icon: "".into() }).collect();
     ui.set_categories(ModelRc::new(VecModel::from(all)));
-    ui.set_themes(ModelRc::new(VecModel::from(vec![
-        lock_theme_tests::theme_card(include_str!("../../../crates/yantrik-design-tokens/themes/midnight.toml"), "midnight", "first-light"),
-        lock_theme_tests::theme_card(NIGHTFALL, "dusk", "nightfall"),
-    ])));
-    ui.set_theme("midnight".into());
-    ui.set_accent("cyan".into());
+    lock_theme_tests::fill_looks(&ui.global::<Appearance>(), "silver");
     ui.set_wallpaper("lake".into());
     ui.set_category(0);
     ui.set_dark(false);
