@@ -350,10 +350,9 @@ fn decide_request(args: &serde_json::Value, request_ui: &slint::Weak<App>, kind:
             heard,
         )?;
 
-        // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
+        // The conversation a tainted command's card in plain Bypass is for (#1521).
         if asked.fresh && !heard {
             crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
-            crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
         }
 
         // And in the pane of the agent that asked: the same card, under the same request
@@ -4244,21 +4243,22 @@ mod grant_spends_tests {
 
         // A request asked for agent A, which the person allowed.
         let args = serde_json::json!({"text": "shopping"});
-        let asked = approvals::request(
-            "pi 0.9",
-            Verified { agent: "pi:c-182".into(), ..Verified::default() },
-            approvals::Asked {
-                app: "notes",
-                action: "create_note",
-                grade: "standard",
-                purpose: "Create a note",
-                published: "",
-                target: "",
-                explained: "",
-            },
-            args.clone(),
-        )
-        .unwrap();
+        let asked = approvals::when_there_is_room(|| {
+            approvals::request(
+                "pi 0.9",
+                Verified { agent: "pi:c-182".into(), ..Verified::default() },
+                approvals::Asked {
+                    app: "notes",
+                    action: "create_note",
+                    grade: "standard",
+                    purpose: "Create a note",
+                    published: "",
+                    target: "",
+                    explained: "",
+                },
+                args.clone(),
+            )
+        });
         approvals::grant(&asked.id).unwrap();
         let id = asked.id.as_str();
         let claim = |token: &str| CallingAgent { token: token.into(), pid: Some(me) };
@@ -4293,13 +4293,14 @@ mod grant_spends_tests {
         // (#1348). For any other action it spends as no agent, as before: the Python surfaces do,
         // until #466 (#1640).
         let mail_args = serde_json::json!({"to": "\"a@example.com\""});
-        let mail = approvals::request(
-            "pi 0.9",
-            Verified { agent: "pi:c-182".into(), ..Verified::default() },
-            approvals::Asked { app: "shell", action: "send_mail", grade: "sensitive", purpose: "Send an email", published: "", target: "", explained: "" },
-            mail_args.clone(),
-        )
-        .unwrap();
+        let mail = approvals::when_there_is_room(|| {
+            approvals::request(
+                "pi 0.9",
+                Verified { agent: "pi:c-182".into(), ..Verified::default() },
+                approvals::Asked { app: "shell", action: "send_mail", grade: "sensitive", purpose: "Send an email", published: "", target: "", explained: "" },
+                mail_args.clone(),
+            )
+        });
         approvals::grant(&mail.id).unwrap();
         let err = spend_in_process(&mail.id, "shell", "send_mail", &mail_args, None).unwrap_err();
         assert!(err.contains("not for the agent making this call") && err.contains("agent `pi:c-182`"), "{err}");
@@ -4325,21 +4326,22 @@ mod grant_spends_tests {
 
         // A caller that runs as no agent — the person's own `yos act` — still spends what the
         // person allowed, as before.
-        let person = approvals::request(
-            "yos",
-            Verified::default(),
-            approvals::Asked {
-                app: "notes",
-                action: "create_note",
-                grade: "standard",
-                purpose: "Create a note",
-                published: "",
-                target: "",
-                explained: "",
-            },
-            args.clone(),
-        )
-        .unwrap();
+        let person = approvals::when_there_is_room(|| {
+            approvals::request(
+                "yos",
+                Verified::default(),
+                approvals::Asked {
+                    app: "notes",
+                    action: "create_note",
+                    grade: "standard",
+                    purpose: "Create a note",
+                    published: "",
+                    target: "",
+                    explained: "",
+                },
+                args.clone(),
+            )
+        });
         approvals::grant(&person.id).unwrap();
         spend_in_process(&person.id, "notes", "create_note", &args, None).unwrap();
     }

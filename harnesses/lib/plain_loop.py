@@ -446,6 +446,8 @@ class PlainLoop(Handler):
         self._look_steps = 0
         # Whether the last reply ended because the model had no room for more of it.
         self._ran_out = False
+        # Whether this turn ended in the middle: a reply that was cut, no room, no more steps, round in circles.
+        self.broke_off = False
         # The list a turn in flight is writing to. A turn keeps its own chat: `/new` replaces
         # `self.messages`, and an answer that ends afterwards must land in the list it began with,
         # not in the new chat's.
@@ -570,7 +572,7 @@ class PlainLoop(Handler):
 
     def _answer(self, turn: Turn, messages: List[Dict[str, Any]]) -> None:
         self._context = turn.context
-        self._refused = self._act_now = self._stopped_it = False
+        self._refused = self._act_now = self._stopped_it = self.broke_off = False
         self._looks_ask, self._handed_back, self._look_steps = None, [], 0
         self._copies = 0
         self._written = call_as_text.Written()
@@ -633,6 +635,7 @@ class PlainLoop(Handler):
                 if self._written.asked or self._refused or turn.cancelled.is_set():
                     self._written.forget(messages)
                     said = "(stopped.)" if turn.cancelled.is_set() else redact(self._written.sentence(), self.config.secrets)
+                    self.broke_off = True
                     turn.emit(("\n\n" if turn.said_anything else "") + said)
                     if not turn.cancelled.is_set():
                         messages.append({"role": "assistant", "content": said})
@@ -653,6 +656,7 @@ class PlainLoop(Handler):
                         continue
                 if not push:
                     if self._ran_out and not turn.cancelled.is_set():
+                        self.broke_off = True
                         turn.emit(("\n\n" if turn.said_anything else "") + OUT_OF_ROOM)
                     return
                 pushes += 1
@@ -665,11 +669,13 @@ class PlainLoop(Handler):
             took, here = time.monotonic() - asked, circles.in_chat(messages[self._request_at(messages):])
             circle = rounds.step(here[:-len(calls)], here[-len(calls):], took)
             if self._copies >= MOST_COPIES:
+                self.broke_off = True
                 turn.emit(("\n\n" if turn.said_anything else "") + NOT_WHOLE_ENDS % self._copies)
                 return
             if circle == "end" and not turn.cancelled.is_set():
                 self.log("going round in circles, ended at step %d" % (step + 1))
                 self._tally.note("circles", "end")
+                self.broke_off = True
                 turn.emit(("\n\n" if turn.said_anything else "") + circles.ENDS % rounds.steps)
                 return
             self._note_what_it_made(calls)
@@ -688,6 +694,7 @@ class PlainLoop(Handler):
                 return
             self._trim(messages)
 
+        self.broke_off = True
         turn.emit(("\n\n" if turn.said_anything else "")
                   + "(stopped after %d steps without finishing. Ask again, more narrowly, or "
                     "say /new to start over.)" % self.config.max_steps)
@@ -1256,6 +1263,8 @@ class PlainLoop(Handler):
         # none, and `{}` is not what the model meant. Nothing of it runs.
         if calls and not cut and not finished and not turn.cancelled.is_set():
             cut = "cut off"
+        if not finished:
+            self.broke_off = True       # the connection went without a word: what came may be a part
         self._long_left -= max(0, _about_tokens("".join(thoughts)) - SHORT_THOUGHT)
         self._ran_out = by_length and not cut
         if self.keeps_thoughts and not self._plain and not cut and (calls or self._ran_out):
@@ -1269,6 +1278,7 @@ class PlainLoop(Handler):
             if calls:
                 self.log("a reply %s while it asked for %d tool call(s); none was run" % (cut, len(calls)))
             calls = []
+            self.broke_off = True
             turn.emit(("\n\n" if turn.said_anything else "")
                       + "(the reply was %s, so what it asked for was not done. Ask again.)" % cut)
         return content, calls

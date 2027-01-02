@@ -19,3 +19,7 @@ yantrik-shown-address = { workspace = true }
 # and link checks are not written twice. Every build that uses this crate — the companion and
 # the shell — already compiles yantrik-ml.
 yantrik-ml = { workspace = true }
+
+[dev-dependencies]
+# The lines a test's code logs (tests/telegram_key.rs).
+yantrik-log-catch = { workspace = true }

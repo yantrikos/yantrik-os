@@ -43,6 +43,7 @@ fn guide_walk() {
                 "System",
                 "Skills",
                 "Minds",
+                "Phone",
             ]
             .into_iter()
             .enumerate()

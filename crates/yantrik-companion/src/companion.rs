@@ -601,9 +601,8 @@ pub struct CompanionService {
     // The same model, its uses and incognito, published for callers on other threads.
     decisions: crate::decisions::Decisions,
 
-    // A ceiling on this turn's tools below the configured one: `Safe` while the person is
-    // asking from a phone (design/channels-2026-09-29.md). Set by every message the worker
-    // takes, so what runs after a remote turn keeps it until the next message.
+    // A ceiling on this turn's tools below the configured one. Set by every message the worker takes,
+    // so what runs after a turn keeps it until the next message.
     pub(crate) turn_ceiling: Option<PermissionLevel>,
     /// The next turn's words come from a program on the socket (`set_turn_outside`); taken, so it
     /// applies to that one turn only.

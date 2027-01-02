@@ -84,6 +84,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Config, "ai-accounts.json", "shell, installer"),
     other(Config, "ai-forwarded.json", "shell, installer"),
     other(Config, "picker.json", "shell"),
+    other(Config, "phone.json", "shell (the linked Telegram account; the bot's key is in the vault)"),
     other(Config, "first-run.json", "shell, installer"),
     other(Config, "companion-models.json", "shell"),
     other(Config, "mind-panel.json", "shell"),

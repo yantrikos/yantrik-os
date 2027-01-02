@@ -15,12 +15,8 @@
 //!
 //! # The invariant: a mind must not be able to approve itself
 //!
-//! [`grant`] and [`deny`] are `pub(crate)` and have two callers, both the person: the Slint
-//! callback in `control_approvals.rs` that a person's click reaches, and `channels::card_answer`,
-//! the person's `ALLOW <code>` from their own identity on a channel no mind can write as, for a
-//! card sent to their phone while an agent answered a turn from it (design/channels-2026-09-29.md
-//! — never for what cannot be undone, nor for what runs commands as the person). There is no
-//! `app.act` action on the shell that grants or denies, and `published_actions_cannot_grant` in
+//! [`grant`] and [`deny`] are `pub(crate)` and have one caller, the person: the Slint callback in
+//! `control_approvals.rs` that a person's click reaches. There is no `app.act` action on the shell that grants or denies, and `published_actions_cannot_grant` in
 //! `control_approvals.rs` reads the source of every `control*.rs` file and fails if one appears.
 //! Everything a caller on the socket *can* do — raise a request, poll it, burn a grant — is
 //! `safe`, because none of it decides anything. The decision is the person's.
@@ -1416,6 +1412,21 @@ fn locked() -> std::sync::MutexGuard<'static, Store> {
 
 fn hhmm() -> String {
     crate::app_context::current_time_hhmm()
+}
+
+/// Raise a card in a test. The store is the shell's one, and shows three questions at most: those of tests beside this one are
+/// answered in a moment.
+#[cfg(test)]
+pub(crate) fn when_there_is_room(raise: impl Fn() -> Result<Requested, String>) -> Requested {
+    let until = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        match raise() {
+            Ok(card) => return card,
+            Err(full) if full.contains("already waiting") && Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
+            // Which cards are in the way, by what they ask for.
+            Err(why) => panic!("{why} {:?}", pending().iter().map(|c| format!("{} {}.{}", c.requester, c.app, c.action)).collect::<Vec<_>>()),
+        }
+    }
 }
 
 pub fn request(

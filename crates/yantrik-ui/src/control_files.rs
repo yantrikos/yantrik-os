@@ -20,6 +20,7 @@ use crate::control_files_open as files_open;
 use crate::control_files_show as files_show;
 use crate::control_files_mind as mind;
 use crate::App;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 /// The Files screen id.
 const FILES_SCREEN: i32 = 8;
@@ -447,6 +448,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             "files_list",
             "What a folder holds: how many entries, the first 60 names (folders end in /). Reads              only; no screen moves. With no `path`, the folder you are in (a Mind's cursor, set by              files_go; the Files screen's folder for the person)",
         )
+        .kind(ActionKind::Read)
         .risk("safe")
         .arg(Param::text("path").describe("An absolute directory path or ~/…").optional()),
         move |args| {
@@ -461,6 +463,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             "Look at a folder or file in the home without opening a window. The newest 40 entries, \
              sizes, dates, text previews and picture dimensions. For one text file, the first 40 lines.",
         )
+        .kind(ActionKind::Read)
         .risk("standard")
         .arg(Param::text("path").describe("An absolute path or ~/…")),
         crate::control_files_look::run,
@@ -474,6 +477,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
              and date (`more` when cut). Hidden folders are not entered; the answer says if a bound on entries or \
              time stopped it early. Names only, no contents. Then open a text file with the editor's own `open` and the whole `path`",
         )
+        .kind(ActionKind::Read)
         .risk("safe")
         .arg(Param::text("words").describe("Part of the name, like \"lighthouse trip\""))
         .arg(Param::text("path").describe("Where to look: an absolute directory path or ~/…; the home when omitted").optional()),

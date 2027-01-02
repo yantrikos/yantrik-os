@@ -1372,6 +1372,7 @@ fn what_event(event: &Event) -> String {
         Event::Usage { .. } => "a usage report".to_string(),
         Event::Request { prompt, .. } => format!("a question ({})", clip_text(prompt, 40)),
         Event::Redact { .. } => "a redaction".to_string(),
+        Event::Reads { .. } => "what it read".to_string(),
         Event::Notice { text } => format!("a notice ({})", clip_text(text, 40)),
     }
 }
@@ -1489,6 +1490,8 @@ fn apply(agent: &mut Agent, event: &Event, provenance: Provenance, now: u64) -> 
         // The host applies an erasure itself, through `Agents::redact`, and only once its rule
         // held; one arriving here, from any feeder, is not one.
         Event::Redact { .. } => return Err("a redaction — only the host applies one".to_string()),
+        // For whoever gives the answer out (`phone::chat`); the calls themselves are drawn already.
+        Event::Reads { .. } => {}
         Event::Usage { model, input_tokens, output_tokens, cost_usd } => {
             let usage = &mut agent.usage;
             usage.reported = true;

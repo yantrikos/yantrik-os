@@ -23,6 +23,7 @@ export component YGroupRow inherits Rectangle {
     height: max(Theme.h-nav-row + Theme.sp-2, contents.preferred-height);
     if root.divided : Rectangle {
         x: Theme.sp-3;
+        y: 0px;
         width: max(0px, parent.width - Theme.sp-3 * 2);
         height: 1px;
         background: Theme.look-line;
@@ -60,7 +61,9 @@ export component YGroupRow inherits Rectangle {
             font-size: Theme.fs-caption;
             vertical-alignment: center;
             overflow: elide;
-            max-width: min(220px, root.width * 0.4);
+            // Not a share of the row's width: in a horizontal layout that is a binding loop.
+            min-width: 0px;
+            max-width: 220px;
         }
     }
 }

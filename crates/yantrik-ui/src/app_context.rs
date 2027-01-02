@@ -62,7 +62,6 @@ pub struct AppContext {
     pub browser_filter: Rc<RefCell<String>>,
     pub summary_timer: Rc<RefCell<Option<Timer>>>,
     pub browser_multi_selection: Rc<RefCell<BTreeSet<usize>>>,
-    pub telegram: Option<Arc<crate::telegram::TelegramHandle>>,
     pub terminals: Rc<RefCell<Vec<TerminalHandle>>>,
     pub terminal_active: Rc<RefCell<usize>>,
     pub terminal_split_handle: Rc<RefCell<Option<Rc<RefCell<Option<TerminalHandle>>>>>>,
@@ -314,37 +313,25 @@ impl AppContext {
         let bridge =
             Arc::new(CompanionBridge::start(config, ui.as_weak(), event_bus.clone(), board));
 
-        // Start multi-provider chat system (Discord, Matrix, IRC, Slack, Signal, etc.)
-        // This also handles Telegram if configured, replacing the legacy poller.
-        let _chat_handle = yantrik_companion::chat_bridge::start_chat(
-            &chat_config_snapshot,
-            // AI callback: the person's message to the mind answering, and its reply. The router
-            // asks only about a direct message from one of `chat.people` (`ChatRouter::set_people`).
-            Box::new(move |text: &str, context: &[String], policy: &yantrik_chat::policy::ConversationPolicy, asker: &yantrik_chat::router::Asker, outbox: &yantrik_chat::router::Outbox| {
-                // The mind answering, from the phone, answered later through the outbox; or an
-                // answer to a card on the phone, answered now. See `channels`.
-                crate::channels::from_phone(text, context, policy.max_reply_length, asker, outbox)
-            }),
-            // Brain callback: record events for cross-platform memory
-            Box::new(move |_sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
-                tracing::debug!(
-                    provider,
-                    content_type,
-                    "Chat brain: recording event"
-                );
-                // Brain integration happens via the CompanionBridge's RecordSystemEvent command
-                // The companion worker thread will process this and update brain state
-            }),
-            // Private mode: the channels keep nothing while it is on.
-            Box::new(crate::private_mode::is_on),
-            // An answer to a card on the phone is never kept: its code is not context.
-            Box::new(crate::channels::is_card_answer),
-        );
-        // What the shell sends to a channel unasked (a card on the phone), and which channels the
-        // person trusts with an Allow though their operator can read them.
-        if let Some(handle) = &_chat_handle {
-            crate::channels::configure(handle.outbox(), chat_config_snapshot.chat.phone_approvals.clone());
-        }
+        // The channels (Telegram, Discord, Matrix, IRC, Slack, Signal, ...): those of the config file
+        // now, and the phone's when it is linked in Settings (`phone::door`).
+        crate::phone::door::install(Box::new(move |to_add_one| {
+            yantrik_companion::chat_bridge::start_chat(
+                &chat_config_snapshot,
+                to_add_one,
+                // The person's message to the mind answering, and its reply. The router asks only about
+                // a direct message from the person on that channel (`ChatRouter::set_people`).
+                Box::new(|text: &str, _: &[String], policy: &yantrik_chat::policy::ConversationPolicy, asker: &yantrik_chat::router::Asker, outbox: &yantrik_chat::router::Outbox| {
+                    crate::channels::from_phone(text, policy.max_reply_length, asker, outbox)
+                }),
+                // Brain callback: nothing is recorded yet, but that a message came.
+                Box::new(|_sender_name: &str, _sender_id: &str, provider: &str, content_type: &str| {
+                    tracing::debug!(provider, content_type, "Chat brain: recording event");
+                }),
+                // Private mode: the channels keep nothing while it is on.
+                Box::new(crate::private_mode::is_on),
+            )
+        }));
 
         // Set up UI models
         ui.set_messages(ModelRc::new(VecModel::<MessageData>::default()));
@@ -512,7 +499,6 @@ impl AppContext {
             browser_filter: Rc::new(RefCell::new(String::new())),
             summary_timer: Rc::new(RefCell::new(None)),
             browser_multi_selection: Rc::new(RefCell::new(BTreeSet::new())),
-            telegram: None, // Legacy poller replaced by chat bridge
             terminals: Rc::new(RefCell::new(Vec::new())),
             terminal_active: Rc::new(RefCell::new(0)),
             terminal_split_handle: Rc::new(RefCell::new(None)),

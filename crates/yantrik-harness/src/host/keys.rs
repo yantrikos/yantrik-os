@@ -20,7 +20,7 @@ pub(super) const RETIRED_MOST: usize = 32;
 
 pub(super) const HEARD_NOT_TAKEN: &str =
     "This mind takes only what you type, or say with the talk key held, so what was said was not sent to it.";
-pub(super) const PHONE_NOT_TAKEN: &str = "This mind cannot be asked from a phone, so nothing was sent to it.";
+pub const PHONE_NOT_TAKEN: &str = "This mind cannot be asked from a phone, so nothing was sent to it.";
 pub(super) const NOT_KEPT: &str = "The desktop could not keep how this was asked, so it was not sent. Try again.";
 
 /// What the shell knows about minds and keeps about their tokens. Called with the host locked: it

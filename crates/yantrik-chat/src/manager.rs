@@ -4,6 +4,7 @@
 //! poll() or WebSocket loop and pushes InboundEvents to the router.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,8 +26,8 @@ pub struct ProviderStatus {
 
 /// Manages provider lifecycle: connect, run, reconnect, health.
 pub struct ProviderManager {
-    /// Running provider threads.
-    threads: HashMap<String, JoinHandle<()>>,
+    /// Running provider threads, each with the word that ends it.
+    threads: HashMap<String, (JoinHandle<()>, Arc<AtomicBool>)>,
     /// Shared status map.
     statuses: Arc<Mutex<HashMap<String, ProviderStatus>>>,
     /// Channel to push events to the router.
@@ -59,9 +60,12 @@ impl ProviderManager {
     }
 
     /// Start a provider in its own thread.
-    /// Takes ownership of the provider.
+    /// Takes ownership of the provider. One that runs under the same id is stopped first.
     pub fn start_provider(&mut self, mut provider: Box<dyn ChatProvider>) {
         let id = provider.id().to_string();
+        self.stop_provider(&id);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
         let tx = self.event_tx.clone();
         let statuses = Arc::clone(&self.statuses);
         let router_tx = self.router_event_tx.clone();
@@ -92,12 +96,24 @@ impl ProviderManager {
         let handle = thread::Builder::new()
             .name(format!("chat-{}", id))
             .spawn(move || {
-                provider_loop(&provider_id, &mut *provider, &tx, &statuses, &router_tx);
+                provider_loop(&provider_id, &mut *provider, &tx, &statuses, &router_tx, &stopped);
             })
             .expect("Failed to spawn provider thread");
 
         tracing::info!(provider = %id, "Chat provider thread started");
-        self.threads.insert(id, handle);
+        self.threads.insert(id, (handle, stop));
+    }
+
+    /// Stop one provider, at once as far as anybody can tell: nothing more is sent through it, and
+    /// what its last question to the server still brings is dropped. Its thread ends with that question.
+    pub fn stop_provider(&mut self, id: &str) {
+        let Some((_, stop)) = self.threads.remove(id) else { return };
+        stop.store(true, Ordering::SeqCst);
+        if let Some(channels) = &self.channels {
+            channels.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        }
+        self.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        tracing::info!(provider = %id, "Chat provider stopped");
     }
 
     /// Get current status of all providers.
@@ -117,14 +133,14 @@ impl ProviderManager {
 
     /// Check if a provider thread is still running.
     pub fn is_running(&self, id: &str) -> bool {
-        self.threads.get(id).map(|h| !h.is_finished()).unwrap_or(false)
+        self.threads.get(id).map(|(h, _)| !h.is_finished()).unwrap_or(false)
     }
 
     /// Stop all providers.
     pub fn stop_all(&mut self) {
-        // Signal threads to stop by dropping the event channel
-        // (they'll get a send error and exit)
-        self.threads.clear();
+        for id in self.threads.keys().cloned().collect::<Vec<_>>() {
+            self.stop_provider(&id);
+        }
         tracing::info!("All chat provider threads stopped");
     }
 }
@@ -136,12 +152,14 @@ fn provider_loop(
     tx: &Sender<(String, InboundEvent)>,
     statuses: &Arc<Mutex<HashMap<String, ProviderStatus>>>,
     router_tx: &Option<Sender<RouterEvent>>,
+    stop: &AtomicBool,
 ) {
+    let stopped = || stop.load(Ordering::SeqCst);
     let mut backoff = Duration::from_secs(1);
     let max_backoff = Duration::from_secs(60);
     let mut consecutive_errors: u32 = 0;
 
-    loop {
+    while !stopped() {
         // Connect
         update_health(id, ProviderHealth::Connecting, statuses, router_tx);
         match provider.connect() {
@@ -155,15 +173,19 @@ fn provider_loop(
                 tracing::error!(provider = id, "Connection failed, retrying");
                 update_health(id, ProviderHealth::Error, statuses, router_tx);
                 increment_errors(id, statuses);
-                thread::sleep(backoff);
+                wait(backoff, &stopped);
                 backoff = (backoff * 2).min(max_backoff);
                 continue;
             }
         }
 
         // Poll loop
-        loop {
-            match provider.poll() {
+        while !stopped() {
+            let polled = provider.poll();
+            if stopped() {
+                break;
+            }
+            match polled {
                 Ok(events) => {
                     consecutive_errors = 0;
                     for event in events {
@@ -178,7 +200,7 @@ fn provider_loop(
                 }
                 Err(ChatError::RateLimited(secs)) => {
                     tracing::warn!(provider = id, wait_secs = secs, "Rate limited");
-                    thread::sleep(Duration::from_secs(secs));
+                    wait(Duration::from_secs(secs), &stopped);
                 }
                 Err(ChatError::Network(_)) => {
                     tracing::warn!(provider = id, "Network error, reconnecting");
@@ -203,11 +225,22 @@ fn provider_loop(
 
         // Disconnect before reconnecting
         let _ = provider.disconnect();
+        if stopped() {
+            return;
+        }
         update_health(id, ProviderHealth::Disconnected, statuses, router_tx);
 
         // Backoff before reconnect
-        thread::sleep(backoff);
+        wait(backoff, &stopped);
         backoff = (backoff * 2).min(max_backoff);
+    }
+}
+
+/// Sleep for `how_long`, or until the provider is stopped.
+fn wait(how_long: Duration, stopped: &impl Fn() -> bool) {
+    let until = Instant::now() + how_long;
+    while !stopped() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(200).min(how_long));
     }
 }
 
@@ -244,5 +277,71 @@ fn increment_events(id: &str, statuses: &Arc<Mutex<HashMap<String, ProviderStatu
             status.events_received += 1;
             status.last_event_at = Some(Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use crossbeam_channel::{unbounded, Receiver};
+
+    /// Each question waits for the test, and then brings one message.
+    struct Slow {
+        asked: Sender<()>,
+        answer: Receiver<()>,
+    }
+
+    impl ChatProvider for Slow {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::minimal()
+        }
+        fn connect(&mut self) -> Result<(), ChatError> {
+            Ok(())
+        }
+        fn disconnect(&mut self) -> Result<(), ChatError> {
+            Ok(())
+        }
+        fn health(&self) -> ProviderHealth {
+            ProviderHealth::Connected
+        }
+        fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
+            let _ = self.asked.send(());
+            self.answer.recv().map_err(|_| ChatError::Internal("the test is over".into()))?;
+            let conversation = ConversationRef::direct("fake", "person");
+            let actor = ActorRef { id: "person".into(), display_name: String::new(), is_bot: false };
+            Ok(vec![InboundEvent::Typing(TypingEvent { conversation, actor })])
+        }
+        fn send(&mut self, _: &ConversationRef, _: &OutboundMessage) -> Result<SendReceipt, ChatError> {
+            Err(ChatError::Unsupported)
+        }
+    }
+
+    fn slow() -> (Box<Slow>, Receiver<()>, Sender<()>) {
+        let (asked, was_asked) = unbounded();
+        let (go, answer) = unbounded();
+        (Box::new(Slow { asked, answer }), was_asked, go)
+    }
+
+    #[test]
+    fn what_a_stopped_poller_still_brings_goes_nowhere_and_the_new_one_is_heard() {
+        let (tx, heard) = unbounded();
+        let mut manager = ProviderManager::new(tx, None);
+        let (old, old_asked, old_go) = slow();
+        manager.start_provider(old);
+        old_asked.recv().unwrap();
+        // The same channel under another key: the old one is in the middle of its question.
+        let (new, new_asked, new_go) = slow();
+        manager.start_provider(new);
+        new_asked.recv().unwrap();
+        old_go.send(()).unwrap();
+        assert!(old_asked.recv_timeout(Duration::from_secs(5)).is_err(), "it asks nothing more");
+        assert!(heard.try_recv().is_err(), "and what it brought is dropped");
+        new_go.send(()).unwrap();
+        assert!(heard.recv_timeout(Duration::from_secs(5)).is_ok());
+        manager.stop_provider("fake");
+        assert!(!manager.is_running("fake"));
     }
 }

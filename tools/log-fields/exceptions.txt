@@ -136,7 +136,6 @@ crates/yantrik-ui/src/surfaces.rs | lost track of the adapter | io error on the 
 crates/yantrik-ui/src/system_context.rs | Invalid system config, using defaults | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
 crates/yantrik-ui/src/taint_scope.rs | Taint scopes not saved | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
 crates/yantrik-ui/src/taint_scope.rs | Taint scopes unreadable: every conversation starts tainted | path of one of the desktop's own files or folders (state, config, grants, accounts, sockets)
-crates/yantrik-ui/src/telegram.rs | No private directory for the voice file | io error on the desktop's own files (config, state, receipts, audit, layout): the operating system's text, no person words
 crates/yantrik-ui/src/terminal.rs | PTY reader error | failed run of a desktop program or the operating system: its own text, no person words
 crates/yantrik-ui/src/timer_census.rs | timer census: {line} | a number, flag or fixed word of the desktop itself; no person words
 crates/yantrik-ui/src/toplevel_watch.rs | could not start the thread that follows window focus | failed start of a desktop thread or listener: the operating system's own text, no person words
