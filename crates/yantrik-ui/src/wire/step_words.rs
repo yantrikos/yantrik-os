@@ -96,6 +96,7 @@ fn verb(base: &str, rest: &str) -> Phrase {
         "draw" => ("drew".to_string(), "drawing".to_string()),
         "do" => ("did".to_string(), "doing".to_string()),
         "copy" => ("copied".to_string(), "copying".to_string()),
+        "reply" => ("replied".to_string(), "replying".to_string()),
         _ if base.ends_with('e') && !base.ends_with("ee") => {
             (format!("{base}d"), format!("{}ing", &base[..base.len() - 1]))
         }
@@ -226,10 +227,14 @@ pub fn of_call(name: &str, target: &str, args: &Value, preview: &str) -> Phrase 
     if matches!(lower.as_str(), "ls" | "glob" | "grep" | "list_files" | "search_files" | "find") {
         return verb("look", " through files");
     }
-    if lower.starts_with("calendar") {
+    // `calendar_delete_event`, `email_send`: the app's act under a tool's name.
+    if let Some((app @ ("calendar" | "email"), action)) = lower.split_once('_') {
+        return of_action(&format!("{app}.{action}"), args, preview);
+    }
+    if lower == "calendar" {
         return verb("look", " at your calendar");
     }
-    if lower.starts_with("email") {
+    if lower == "email" {
         return verb("check", " your email");
     }
     // A tool named for an app's action, as some harnesses name them: `files.move`.
@@ -275,11 +280,26 @@ fn of_action(target: &str, args: &Value, preview: &str) -> Phrase {
         ("calendar", "add_event" | "create_event" | "new_event") => verb("add", " an event to your calendar"),
         ("calendar", "delete_event" | "remove_event" | "delete_own_event") => verb("delete", " an event from your calendar"),
         ("calendar", "update_event" | "update_own_event" | "edit_event" | "move_event") => verb("change", " an event in your calendar"),
-        ("calendar", _) => verb("look", " at your calendar"),
+        ("calendar", "take_back_event") => verb("take", " an event back off your calendar"),
+        ("calendar", "take_back_correction") => verb("take", " back a change to an event"),
+        ("calendar", a) if only_looks(a) => verb("look", " at your calendar"),
+        ("calendar", _) => verb("change", " your calendar"),
         ("notes", "new_note" | "create_note" | "add_note" | "write_note") => verb("write", " a note"),
         ("notes", "delete_note" | "remove_note") => verb("delete", " a note"),
-        ("notes", "edit_note" | "update_note" | "append") => verb("edit", " a note"),
-        ("notes", _) => verb("look", " through your notes"),
+        ("notes", "edit_note" | "update_note" | "append" | "set_content" | "set_title" | "text" | "tags" | "notebook" | "tick" | "undo" | "redo" | "save") => verb("edit", " a note"),
+        ("notes", "trash") => verb("move", " a note to the Trash"),
+        ("notes", "restore") => verb("restore", " a note from the Trash"),
+        ("notes", "take_back_note" | "take_back_line") => verb("take", " back what was written in your notes"),
+        ("notes", a) if only_looks(a) => verb("look", " through your notes"),
+        ("notes", _) => verb("change", " your notes"),
+        ("email", "send") => verb("send", " an email"),
+        ("email", "reply" | "reply_all") => verb("reply", " to an email"),
+        ("email", "forward") => verb("forward", " an email"),
+        ("email", "delete") => verb("delete", " an email"),
+        ("email", "archive") => verb("archive", " an email"),
+        ("email", "move" | "auto_file") => verb("move", " an email"),
+        ("email", a) if only_looks(a) => verb("check", " your email"),
+        ("email", _) => verb("change", " something in your email"),
         ("household" | "browser" | "web", a) if a.contains("search") => searching(args, preview),
         ("browser" | "web", "open" | "navigate" | "visit" | "fetch") => verb("open", " the web page"),
         ("terminal", _) | ("shell", "agent_run") => verb("run", " a command"),
@@ -291,6 +311,14 @@ fn of_action(target: &str, args: &Value, preview: &str) -> Phrase {
         ("", _) => verb("use", " an app"),
         (app, action) => generic_action(app, action),
     }
+}
+
+/// Whether an action of Notes, Calendar or Mail only looks. What is not known here is said as a
+/// change: a step that calls a change a look is worse than one that is too careful.
+fn only_looks(action: &str) -> bool {
+    let first = action.split(['_', '-']).next().unwrap_or_default();
+    matches!(first, "" | "read" | "list" | "search" | "query" | "find" | "get" | "show" | "check" | "today" | "open" | "select" | "preview" | "compare" | "copy" | "focus" | "go" | "reload" | "scan")
+        || action == "set_view"
 }
 
 /// An action this table has no sentence for, from its id: `files.move_file` → "Moving file in your
@@ -428,6 +456,29 @@ mod tests {
         assert_eq!(call("os_act", "files.move_file", Value::Null), "Moving file in your files");
         assert_eq!(call("os_act", "clock.frobnicate", Value::Null), "Using Clock");
         assert_eq!(call("files.move", "", Value::Null), "Moving in your files", "a tool named for an app's action");
+    }
+
+    #[test]
+    fn a_change_in_notes_calendar_or_mail_is_never_said_as_a_look() {
+        let asked = |target: &str| of_call("os_act", target, &Value::Null, "").asked();
+        assert_eq!(asked("notes.trash"), "Move a note to the Trash");
+        assert_eq!(asked("notes.restore"), "Restore a note from the Trash");
+        assert_eq!(asked("calendar.take_back_event"), "Take an event back off your calendar");
+        assert_eq!(asked("email.send"), "Send an email");
+        assert_eq!(call("email_send", "", Value::Null), "Sending an email");
+        assert_eq!(call("email_delete", "", Value::Null), "Deleting an email");
+        assert_eq!(call("calendar_delete_event", "", Value::Null), "Deleting an event from your calendar");
+        for act in ["notes.trash", "notes.set_folder", "notes.set_content", "notes.discard_draft", "notes.something_new", "calendar.update_event",
+            "calendar.something_new", "email.flag", "email.mark_read", "email.something_new"] {
+            let said = asked(act);
+            assert!(!["Look", "Check"].iter().any(|w| said.starts_with(w)), "{act}: {said}");
+        }
+        for act in ["notes.read_notes", "notes.search", "notes.open_note", "calendar.show_date", "calendar.list_events", "calendar.set_view", "email.list", "email.read"] {
+            let said = asked(act);
+            assert!(["Look", "Check"].iter().any(|w| said.starts_with(w)), "{act}: {said}");
+        }
+        assert_eq!(call("calendar_today", "", Value::Null), "Looking at your calendar");
+        assert_eq!(call("email_check", "", Value::Null), "Checking your email");
     }
 
     #[test]

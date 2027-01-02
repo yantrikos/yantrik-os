@@ -46,6 +46,8 @@ pub fn action_phrase(id: &str) -> String {
             "delete an event from your calendar",
         ),
         ("calendar.add_event", "add an event to your calendar"),
+        ("calendar.update_event", "change an event in your calendar"),
+        ("notes.trash", "move a note to the Trash"),
         ("email.send", "send an email"),
         ("mail.send", "send an email"),
         ("shell.screenshot_screen", "take a picture of your screen"),
