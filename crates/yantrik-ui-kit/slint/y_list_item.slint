@@ -35,7 +35,7 @@ export component YListItem inherits Rectangle {
 
     property <bool> hovered: ta.has-hover && !root.disabled;
 
-    height: root.two-line ? max(56px, (Theme.fs-body + Theme.fs-caption) * 1.25 + 16px) : max(36px, Theme.fs-body * 1.25 + 12px);
+    height: root.two-line ? max(56px, (Theme.fs-body + Theme.fs-caption) * 1.4 + 16px) : max(36px, Theme.fs-body * 1.4 + 12px);
     background: root.selected ? Theme.look-accent
               : root.hovered ? Theme.hover-fill
               : transparent;
@@ -176,7 +176,7 @@ export component YListItem inherits Rectangle {
 
         if root.badge != "" : Rectangle {
             width: badge-text.preferred-width + 12px;
-            height: max(18px, Theme.fs-micro * 1.25 + 2px);
+            height: max(18px, Theme.fs-micro * 1.4 + 1px);
             y: (parent.height - self.height) / 2;
             border-radius: Theme.r-xs;
             background: root.badge-color.transparentize(85%);

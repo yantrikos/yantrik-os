@@ -716,7 +716,7 @@ export global Theme {
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was
     // 28, 32, 36, 44, 48, 56 and 64 across sixteen apps when each of them drew its own.
     // It grows only when the title and the line under it need it (large text).
-    property <length> header-lines: (root.fs-headline + root.fs-micro) * 1.25 + 6px;
+    property <length> header-lines: (root.fs-headline + root.fs-micro) * 1.4 + 2px;
     out property <length> h-app-header: max(48px, root.header-lines);
     // The bar of an app that has opted into the bar contract (`bar-contract: true`): 52. Apps that
     // have not keep `h-app-header` (48) and every fixed offset that reads it, until their slice.
