@@ -987,20 +987,20 @@ export global Theme {
     out property <color> outline-border:   ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #4a535b : #8a949e;
 
     // ─── Result type colors ───────────────────────────────────────
-    out property <color> color-do:        ThemeMode.dark ? #d4a574 : #8a6030;
-    out property <color> color-find:      ThemeMode.dark ? #38d8cd : #08747e;
-    out property <color> color-ask:       ThemeMode.dark ? #c4a050 : #8a7020;
-    out property <color> color-memory:    ThemeMode.dark ? #a07a50 : #806030;
-    out property <color> color-setting:   ThemeMode.dark ? #a5afbf : #5a6474;
-    out property <color> color-tool:      ThemeMode.dark ? #d4a574 : #8a6030;
-    out property <color> color-clipboard: ThemeMode.dark ? #a5afbf : #5a6474;
-    out property <color> color-context:   ThemeMode.dark ? #38d8cd : #08747e;
-    out property <color> color-recent:    ThemeMode.dark ? #4a5464 : #8a9aa4;
-    out property <color> color-answer:    ThemeMode.dark ? #4ab8f0 : #2080c0;
+    out property <color> color-do:        ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #d4a574 : #8a6030;
+    out property <color> color-find:      ThemeMode.has-look ? ThemeMode.ink-cyan : ThemeMode.dark ? #38d8cd : #08747e;
+    out property <color> color-ask:       ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #c4a050 : #8a7020;
+    out property <color> color-memory:    ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #a07a50 : #806030;
+    out property <color> color-setting:   ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #a5afbf : #5a6474;
+    out property <color> color-tool:      ThemeMode.has-look ? ThemeMode.ink-amber : ThemeMode.dark ? #d4a574 : #8a6030;
+    out property <color> color-clipboard: ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #a5afbf : #5a6474;
+    out property <color> color-context:   ThemeMode.has-look ? ThemeMode.ink-cyan : ThemeMode.dark ? #38d8cd : #08747e;
+    out property <color> color-recent:    ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #4a5464 : #8a9aa4;
+    out property <color> color-answer:    ThemeMode.has-look ? root.accent-ink : ThemeMode.dark ? #4ab8f0 : #2080c0;
 
     // Skeleton shimmer
-    out property <color> color-skeleton:  ThemeMode.dark ? #1a1a28 : #e0e0e4;
-    out property <color> shimmer-peak:    ThemeMode.dark ? #24243a : #d0d0d8;
+    out property <color> color-skeleton:  ThemeMode.has-look ? root.look-control : ThemeMode.dark ? #1a1a28 : #e0e0e4;
+    out property <color> shimmer-peak:    ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #24243a : #d0d0d8;
 
     // Section headers
     out property <length> section-header-height: 28px;
