@@ -90,6 +90,7 @@
 mod args;
 mod call;
 mod context;
+pub mod lock;
 mod no_window;
 mod private;
 #[cfg(test)]

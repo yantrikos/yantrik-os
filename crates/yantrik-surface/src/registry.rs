@@ -48,7 +48,7 @@ pub struct Registry<D: ?Sized = Describer, H: ?Sized = Handler> {
     /// showing, every action is refused in one sentence, and a new action is refused by default
     /// because the rule is the surface's, not the actions'. `None` — every other surface — holds
     /// nothing.
-    state_rule: Option<Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
+    pub(crate) state_rule: Option<Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
     /// Grades [`Registry::regrade`] has moved since the surface was published, by action name.
     ///
     /// Its own lock, and that is the whole point. A handler runs from inside the dispatch and

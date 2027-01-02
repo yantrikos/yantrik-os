@@ -1678,6 +1678,13 @@ def main():
         on_disk = json.loads((repo / "docs" / "schema" / "describe.schema.json").read_text("utf-8"))
         check("the describe schema yos carries is docs/schema/describe.schema.json",
               yos.DESCRIBE_SCHEMA == on_disk, "regenerate one from the other")
+        locked = {"app": "weather", "locked": True, "actions": []}
+        check("locked describes allow only declarations, and ordinary describes still require a view",
+              not yos.schema_errors(locked, on_disk)
+              and all(yos.schema_errors(dict(locked, **{key: value}), on_disk) for key, value in
+                      [("state", {}), ("summary", ""), ("title", ""), ("revision", "0" * 16),
+                       ("locked", False), ("actions", [{}])])
+              and yos.schema_errors({"app": "weather", "actions": []}, on_disk), locked)
         vectors = json.loads((HERE / "surface-vectors.json").read_text("utf-8"))
         act_schema = json.loads((repo / "docs" / "schema" / "act.schema.json").read_text("utf-8"))
         envelopes = vectors.get("envelopes") or {}
@@ -1781,6 +1788,30 @@ def main():
             check("`describe greeter --json` is one JSON document and nothing else",
                   code is None and answer.get("app") == "howdy"
                   and out.strip() == json.dumps(answer), (out, err))
+            saved_call, saved_fd = yos.call, yos._FD_TOKEN
+            calls = []
+            def locked_call(name, method, params=None):
+                calls.append((name, method, params))
+                if params == {"agent_token": "turn-test"}:
+                    return {"app": name, "summary": "forecast", "actions": []}
+                return {"app": "weather", "locked": True, "actions": []}
+            try:
+                yos.call, yos._FD_TOKEN = locked_call, ["turn-test"]
+                out, err, code = run(lambda: yos.cmd_describe(["weather"]))
+                check("a locked phone app is asked again with the turn token beside the arguments",
+                      calls == [("weather", "app.describe", None),
+                                ("weather", "app.describe", {"agent_token": "turn-test"})]
+                      and out.strip() == "forecast" and not err and code is None, (calls, out, err))
+                calls.clear()
+                out, err, code = run(lambda: yos.cmd_describe(["greeter"]))
+                check("a different app claiming to be Weather gets no token",
+                      calls == [("greeter", "app.describe", None)] and out.startswith("The screen is locked."), (calls, out))
+                calls.clear()
+                run(lambda: yos.cmd_describe(["weather", "--no-state"]))
+                check("a signatures-only look carries no token even under the lock",
+                      calls == [("weather", "app.describe", None)], calls)
+            finally:
+                yos.call, yos._FD_TOKEN = saved_call, saved_fd
             diary = FakeService(sockets / "app-diary.sock", lambda _s, asked: (
                 {"app": "diary", "private": True, "actions": [],
                  "summary": "Private mode is on; this app's contents are hidden.",

@@ -4,7 +4,13 @@
   "title": "app.describe result, surface protocol 1",
   "description": "What a control surface answers to app.describe. Normative text: docs/surface-protocol.md. Unknown keys are allowed so a later protocol can add them; a version-1 client ignores what it does not know.",
   "type": "object",
-  "required": ["protocol", "app", "summary", "state", "revision", "actions"],
+  "required": ["app", "actions"],
+  "if": { "required": ["locked"] },
+  "then": {
+    "properties": { "locked": { "const": true }, "app": {}, "actions": {} },
+    "additionalProperties": false
+  },
+  "else": { "required": ["protocol", "summary", "state", "revision"] },
   "properties": {
     "protocol": {
       "description": "The surface protocol version this describe speaks.",

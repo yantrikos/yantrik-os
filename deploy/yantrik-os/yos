@@ -1499,6 +1499,14 @@ def cmd_describe(argv):
         except StartRefused as e:
             die(str(e), e.code)
     view = call(argv[0], "app.describe")
+    # Ordinary describes, listings and grade checks carry no credential. Only the
+    # phone surfaces (#2211) can need one to read under the lock. Use the target
+    # we dialled, never an arbitrary app's claim about its name or its caller.
+    if (view.get("locked") is True and not for_act and "--no-state" not in argv
+            and app_id_of(argv[0]) in ("calendar", "notes", "weather")):
+        params = with_token({})
+        if params:
+            view = call(argv[0], "app.describe", params)
     if "--no-state" in argv:
         # The action signatures and nothing else (#1062): no summary, no `revision`, no state, not
         # even as JSON. The MCP bridge asks for this form when a mind passes an `actions` prefix,
@@ -1515,7 +1523,7 @@ def cmd_describe(argv):
         # pipe it straight to jq; the text below is rendered for a person to read.
         print(json.dumps(view))
         return
-    print(one_line(view.get("summary", "(no summary)")))
+    print("The screen is locked." if view.get("locked") is True else one_line(view.get("summary", "(no summary)")))
     if view.get("private") is True:
         # The private view (#924): the app is there, and nothing of what it holds is shown to
         # anyone while the person has Private mode on. Said once, so a reader stops asking.
@@ -2859,7 +2867,13 @@ DESCRIBE_SCHEMA = {
                    "docs/surface-protocol.md. Unknown keys are allowed so a later protocol can add "
                    "them; a version-1 client ignores what it does not know.",
     "type": "object",
-    "required": ["protocol", "app", "summary", "state", "revision", "actions"],
+    "required": ["app", "actions"],
+    "if": {"required": ["locked"]},
+    "then": {
+        "properties": {"locked": {"const": True}, "app": {}, "actions": {}},
+        "additionalProperties": False,
+    },
+    "else": {"required": ["protocol", "summary", "state", "revision"]},
     "properties": {
         "protocol": {"description": "The surface protocol version this describe speaks.",
                      "const": 1},
@@ -2971,7 +2985,7 @@ def schema_errors(value, schema, root=None, at="$"):
     """What is wrong with `value` against a JSON Schema, as `path: problem` lines.
 
     The subset the protocol's schemas use — type, const, enum, required, properties,
-    additionalProperties, items, pattern, minLength, uniqueItems and local `$ref` — because `yos`
+    if/then/else, additionalProperties, items, pattern, minLength, uniqueItems and local `$ref` — because `yos`
     carries no dependencies. Annotation keywords are ignored, as the standard says they are.
     """
     root = schema if root is None else root
@@ -2981,6 +2995,9 @@ def schema_errors(value, schema, root=None, at="$"):
             node = node[part]
         return schema_errors(value, node, root, at)
     errors = []
+    if "if" in schema:
+        branch = "else" if schema_errors(value, schema["if"], root, at) else "then"
+        errors.extend(schema_errors(value, schema.get(branch, {}), root, at))
     kinds = schema.get("type")
     if kinds is not None:
         kinds = kinds if isinstance(kinds, list) else [kinds]
@@ -3188,6 +3205,12 @@ def check_surface(path, label, services_too=False):
                    median * 1000, len(times), shown,
                    "" if median <= DESCRIBE_BUDGET else
                    " — over the %d ms a caller should wait for a read" % (DESCRIBE_BUDGET * 1000)))
+
+    if "locked" in view:
+        errors = schema_errors(view, DESCRIBE_SCHEMA)
+        report.add("schema", "fail" if errors else "pass",
+                   "\n".join(errors[:12]) if errors else "Locked. Only the app and its actions are visible.")
+        return report
 
     protocol = view.get("protocol")
     if protocol == PROTOCOL and not isinstance(protocol, bool):

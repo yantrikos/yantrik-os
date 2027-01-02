@@ -119,8 +119,24 @@ A socket file outlives a crashed process. A client that finds a file nobody is l
 
 ## 4. `app.describe`
 
-`params` is ignored. The result (schema: [describe.schema.json](schema/describe.schema.json); this
-one is `describe_json`'s own output, from the vectors' `envelopes`):
+An ordinary request takes empty `params`. While the desktop is locked, a window or
+service returns only `app`, its public `actions` with their arguments, and `"locked": true`.
+For example, an app with no actions returns `{"app":"example","actions":[],"locked":true}`.
+There is no revision to compare. Ask again after unlock.
+
+The surface asks the shell for `app.describe` with `{"lock_only":true}`. The shell
+answers with just a boolean `locked` field from its screen rule. When the shell
+cannot answer, a mind account sees the locked response. Local programs such as
+the dock and agenda can still read during startup.
+
+A linked phone turn may supply `agent_token` in `params` as for an act. Only the
+shell's live, locked `reach_of` answer naming that exact app opens the view.
+Private mode still applies. The surface checks again before sending the reply,
+including deferred results. When closed, `app.explain` and `app.act` return a
+`LOCKED:` refusal. If the lock changed during an act, the action may have run.
+
+The ordinary result follows [describe.schema.json](schema/describe.schema.json).
+This example comes from the vectors' `envelopes`.
 
 ```json
 {

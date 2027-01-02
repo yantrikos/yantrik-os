@@ -6,6 +6,38 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn a_mind_without_the_shells_word_sees_only_declarations_on_both_doors() {
+    use serde_json::json;
+    served_test_surface();
+    let _env = crate::env_lock();
+    let peer = Some(PeerCred { pid: 42, uid: 1000, gid: 1000, the_mind: true });
+    let window = ControlRpc {
+        channel: false,
+        service_id: service_id_for("caller-test"),
+        app_id: "caller-test".into(),
+        grant_app: "caller-test".into(),
+        off_window: Arc::new(SharedRegistry::new("caller-test")),
+    };
+    let service = yantrik_surface::Surface::new("weather")
+        .describe(|| panic!("a locked describe must not ask the service for a view"))
+        .action(Action::new("forecast", "Read the forecast"), |_| unreachable!());
+    for door in [&window as &dyn ServiceHandler, &service] {
+        let describe = door.handle_from("app.describe", json!({"locked":false, "lock_only":true}), peer).unwrap();
+        assert_eq!(describe.as_object().unwrap().len(), 3);
+        assert_eq!(describe["locked"], true);
+        assert!(describe["app"].is_string() && !describe["actions"].as_array().unwrap().is_empty());
+        for method in ["app.act", "app.explain"] {
+            let error = door.handle_from(method, json!({"action":"who"}), peer).unwrap_err();
+            assert!(error.message.starts_with("LOCKED:"));
+        }
+    }
+    // The shell alone answers the lock probe. This test registry has no screen rule.
+    let shell = ControlRpc { app_id: "shell".into(), ..window };
+    assert_eq!(shell.handle("app.describe", json!({"lock_only":true})).unwrap(), json!({"locked":true}));
+}
+
 /// Agents catalog: an agent started from a role is held to the role's reach on the real
 /// dispatch — its token names a reach (here through an installed reader, as the shell installs
 /// its own registry), an act on its surfaces runs, one off them is refused in the reach's words

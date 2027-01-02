@@ -100,6 +100,17 @@ impl Surface {
         params: &Value,
         peer: Option<PeerCred>,
     ) -> Option<Result<Value, ServiceError>> {
+        if !matches!(method, "app.describe" | "app.act" | "app.explain") {
+            return None;
+        }
+        Some(crate::lock::answer(
+            self.app_id(), method, params, peer,
+            || Ok(self.registry.locked_description()),
+            || self.dispatch(method, params, peer),
+        ))
+    }
+
+    fn dispatch(&self, method: &str, params: &Value, peer: Option<PeerCred>) -> Result<Value, ServiceError> {
         match method {
             "app.describe" => {
                 // Handlers that care who is asking read `caller()` inside describe as well.
@@ -110,11 +121,10 @@ impl Surface {
                 let mut answer = self.registry.describe_in(private);
                 let to = ReplyTo { pid: peer.map(|p| p.pid), surface: self.registry.app_id() };
                 recheck_private(private, to, &mut answer, || Some(self.registry.published(true)));
-                Some(Ok(answer))
+                Ok(answer)
             }
-            "app.act" => Some(self.act(params, peer, Authority::now())),
-            "app.explain" => Some(self.explain(params)),
-            _ => None,
+            "app.act" => self.act(params, peer, Authority::now()),
+            _ => self.explain(params),
         }
     }
 
