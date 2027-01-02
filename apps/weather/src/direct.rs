@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yantrik_ipc_contracts::weather::codes;
 
-use crate::forecast::{Aqi, Current, Day, Hour, Reading};
+use crate::forecast::{whole, Aqi, Current, Day, Hour, Reading};
 
 /// A provider that has not answered in this long is not going to.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
@@ -77,8 +77,8 @@ pub fn read(json: &serde_json::Value, location_name: &str, use_fahrenheit: bool)
         .unwrap_or_else(|| "--".to_string());
 
     let current = Current {
-        temperature: format!("{:.0}{}", temp, deg_symbol),
-        feels_like: format!("{:.0}{}", apparent, deg_symbol),
+        temperature: format!("{}{}", whole(temp), deg_symbol),
+        feels_like: format!("{}{}", whole(apparent), deg_symbol),
         condition: codes::description(weather_code).into(),
         icon: codes::icon_kind(weather_code, is_day).into(),
         location: location_name.into(),
@@ -118,7 +118,7 @@ pub fn read(json: &serde_json::Value, location_name: &str, use_fahrenheit: bool)
                 hourly.push(Hour {
                     time: if is_current { "Now".into() } else { format!("{}:00", hour) },
                     icon: codes::icon_kind(code, is_day_hour).into(),
-                    temp: format!("{:.0}\u{00B0}", t),
+                    temp: format!("{}\u{00B0}", whole(t)),
                     precip: if chance > 0 { format!("{}%", chance) } else { String::new() },
                     is_current,
                     temp_value: t as f32,
@@ -165,8 +165,8 @@ pub fn read(json: &serde_json::Value, location_name: &str, use_fahrenheit: bool)
             daily.push(Day {
                 day_name: if i == 0 { "Today".to_string() } else { day_of_week(date_str) },
                 icon: codes::icon_kind(code, true).into(),
-                high: format!("{:.0}\u{00B0}", hi),
-                low: format!("{:.0}\u{00B0}", lo),
+                high: format!("{}\u{00B0}", whole(hi)),
+                low: format!("{}\u{00B0}", whole(lo)),
                 precip_chance: if precip > 0.0 { format!("{:.0}mm", precip) } else { "0mm".into() },
                 high_value: hi as f32,
                 low_value: lo as f32,

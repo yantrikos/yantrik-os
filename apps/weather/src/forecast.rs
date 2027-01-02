@@ -174,8 +174,8 @@ pub fn from_forecast(f: Forecast, location_name: &str, fahrenheit: bool) -> Read
     let today = f.daily.first();
     let c = &f.current;
     let current = Current {
-        temperature: format!("{:.0}{deg}", c.temperature),
-        feels_like: format!("{:.0}{deg}", c.feels_like),
+        temperature: format!("{}{deg}", whole(c.temperature)),
+        feels_like: format!("{}{deg}", whole(c.feels_like)),
         condition: c.condition.clone(),
         icon: c.icon.clone(),
         location: location_name.into(),
@@ -193,7 +193,7 @@ pub fn from_forecast(f: Forecast, location_name: &str, fahrenheit: bool) -> Read
         .into(),
         pressure: format!("{:.0} hPa", c.pressure_hpa),
         cloud_cover: format!("{}%", c.cloud_cover),
-        dew_point: format!("{:.0}{deg}", c.dew_point),
+        dew_point: format!("{}{deg}", whole(c.dew_point)),
         sunrise: today.map(|d| d.sunrise.clone()).unwrap_or_default(),
         sunset: today.map(|d| d.sunset.clone()).unwrap_or_default(),
         is_day: c.is_day,
@@ -207,7 +207,7 @@ pub fn from_forecast(f: Forecast, location_name: &str, fahrenheit: bool) -> Read
         .map(|h| Hour {
             time: h.time.clone(),
             icon: h.icon.clone(),
-            temp: format!("{:.0}\u{00B0}", h.temperature),
+            temp: format!("{}\u{00B0}", whole(h.temperature)),
             precip: if h.precipitation_chance > 0 {
                 format!("{}%", h.precipitation_chance)
             } else {
@@ -234,8 +234,8 @@ pub fn from_forecast(f: Forecast, location_name: &str, fahrenheit: bool) -> Read
                 crate::direct::day_of_week(&d.date)
             },
             icon: d.icon.clone(),
-            high: format!("{:.0}\u{00B0}", d.temp_high),
-            low: format!("{:.0}\u{00B0}", d.temp_low),
+            high: format!("{}\u{00B0}", whole(d.temp_high)),
+            low: format!("{}\u{00B0}", whole(d.temp_low)),
             precip_chance: if d.precipitation_chance > 0 {
                 format!("{}%", d.precipitation_chance)
             } else {
@@ -275,6 +275,16 @@ pub fn from_forecast(f: Forecast, location_name: &str, fahrenheit: bool) -> Read
         },
         error: None,
     }
+}
+
+/// A temperature to the whole degree. Just under zero it is 0, never "-0".
+pub fn whole(degrees: f64) -> String {
+    format!("{:.0}", degrees.round() + 0.0)
+}
+
+#[test]
+fn just_under_zero_is_zero() {
+    assert_eq!([-0.4, 0.4, -0.6, 3.5].map(whole), ["0", "0", "-1", "4"]);
 }
 
 #[cfg(test)]
