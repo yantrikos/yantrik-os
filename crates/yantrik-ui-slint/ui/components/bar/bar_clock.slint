@@ -1,4 +1,5 @@
-// BarClock — "Fri 2 Oct · 14:32", centred on the SCREEN, and the door to Today.
+// BarClock — "Fri 2 Oct", the sun on its small arc, "14:32": centred on the SCREEN, and the door to
+// Today. The arc is the desk's day arc in small: midnight to midnight, the sun where the day is.
 //
 // The text comes from Rust once a minute on the minute (`wire/timers.rs`); there is no timer in
 // here. Where it sits is the bar's business: the bar places it at the middle of its own width, not
@@ -8,8 +9,36 @@
 // A click asks for Today. `active` keeps the hover wash on while Today is open.
 import { Theme } from "theme.slint";
 
+component SmallSun inherits Rectangle {
+    in property <int> minute;
+    property <float> day: root.minute / 1440;
+    property <length> foot: root.height / 2 + 6px;
+    width: 50px;
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        stroke: Theme.text-secondary;
+        stroke-width: 1.25px;
+        commands: "M 0 " + (root.foot / 1px) + " Q " + (root.width / 2px) + " " + ((root.foot - 24px) / 1px)
+            + " " + (root.width / 1px) + " " + (root.foot / 1px);
+    }
+    Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        x: root.width * root.day - self.width / 2;
+        y: root.foot - 48px * root.day * (1 - root.day) - self.height / 2;
+        background: Theme.accent-ink;
+    }
+}
+
 export component BarClock inherits Rectangle {
-    in property <string> text: "";
+    in property <string> date: "";
+    in property <string> clock: "";
+    // Minutes since midnight; below zero draws no arc.
+    in property <int> minute: -1;
     in property <bool> active: false;
     callback clicked();
 
@@ -17,7 +46,7 @@ export component BarClock inherits Rectangle {
     property <bool> ring: keys.has-focus && !root.pointer-focus;
 
     height: Theme.bar-chip-h;
-    width: label.preferred-width + 2 * Theme.sp-3;
+    width: row.preferred-width + 2 * Theme.sp-3;
     border-radius: Theme.bar-chip-radius;
     background: area.pressed || root.active ? Theme.hover-fill-strong : area.has-hover ? Theme.hover-fill : transparent;
     animate background { duration: Theme.dur-fast; }
@@ -25,7 +54,7 @@ export component BarClock inherits Rectangle {
     border-color: Theme.focus-ring;
     forward-focus: keys;
     accessible-role: button;
-    accessible-label: "Today, " + root.text;
+    accessible-label: "Today, " + (root.date == "" ? "" : root.date + " · ") + root.clock;
     accessible-expanded: root.active;
 
     keys := FocusScope {
@@ -47,12 +76,24 @@ export component BarClock inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    label := Text {
-        text: root.text;
-        color: Theme.text-primary;
-        font-size: Theme.fs-body;
-        font-weight: Theme.fw-body-strong;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    row := HorizontalLayout {
+        x: Theme.sp-3;
+        width: self.preferred-width;
+        spacing: Theme.sp-3;
+        if root.date != "" : Text {
+            text: root.date;
+            color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            font-weight: Theme.fw-body-strong;
+            vertical-alignment: center;
+        }
+        if root.minute >= 0 : SmallSun { minute: root.minute; }
+        Text {
+            text: root.clock;
+            color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            font-weight: Theme.fw-body-strong;
+            vertical-alignment: center;
+        }
     }
 }

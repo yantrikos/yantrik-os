@@ -3280,6 +3280,7 @@ export component App inherits Window {
             clock-on-desk: !root.agent-mode;
             clock-text: root.clock-text;
             date-text: root.date-text;
+            minute: root.lock-minute;
             today-open: root.today-open;
             // One panel at a time: the others hang from the same bar.
             clock-clicked => {
@@ -3663,7 +3664,7 @@ export component App inherits Window {
                                 spacing: 0px;
                                 Text {
                                     text: m.name;
-                                    color: m.active ? Theme.accent : Theme.text-primary;
+                                    color: m.active ? Theme.accent-ink : Theme.text-primary;
                                     font-size: Theme.fs-caption;
                                     font-weight: m.active ? 600 : 400;
                                 }

@@ -867,9 +867,8 @@ export global Theme {
     out property <length> bar-icon-size: 18px;
     // The attention dot on a bar indicator (a thing here needs a look).
     out property <length> bar-dot: 7px;
-    // The top bar (render 01): an opaque #101417 strip, 36px tall, with a 1px neutral edge under it.
-    // The same two colours as the dock, because they are one family of chrome.
-    out property <color> bar-bg:     root.dock-bar;
+    // The top bar: the window's tint, 36px tall, with a 1px edge under it. The dock stands a tone off.
+    out property <color> bar-bg:     ThemeMode.has-look ? root.look-window.with-alpha(ThemeMode.plate) : root.dock-bar;
     out property <color> bar-border: root.dock-border;
     // The gap between neighbours on the bar's right: indicators, the mode chip, Quick Settings.
     out property <length> bar-gap: 8px;

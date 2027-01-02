@@ -1,4 +1,4 @@
-// StatusBar — the top bar, as in render 01: 36px, opaque, one calm line.
+// StatusBar — the top bar: 36px in the look's window tint, one calm line.
 //
 //   left    the Yantrik mark, then ONE Minds chip ("● Minds · 2 need you")
 //   centre  the clock, centred on the SCREEN
@@ -43,6 +43,8 @@ export component StatusBar inherits Rectangle {
     // "14:32" and "Fri 2 Oct": Rust sets both on the minute.
     in property <string> clock-text: "00:00";
     in property <string> date-text: "";
+    // Minutes since midnight, for the small sun on its arc. Below zero draws none.
+    in property <int> minute: -1;
     in property <bool> today-open: false;
     callback clock-clicked();
 
@@ -98,29 +100,22 @@ export component StatusBar inherits Rectangle {
 
     callback settings-tapped();
 
-    // On the bare desktop the bar has no plate of its own: the photograph runs up to the screen's
-    // edge and darkens under the bar's words (the desktop draws that scrim, Theme.wallpaper-scrim).
-    // With an app window in front, or on any other screen, it is the opaque strip it was.
+    // The bare desktop, with nothing in front of it.
     in property <bool> airy: false;
     // A desk that draws no clock of its own (the Bridge: its horizon is the time) keeps the bar's
     // clock on the bare desktop too.
     in property <bool> clock-on-desk: false;
 
     height: Theme.status-bar-height;
-    // Opaque, except on the bare desktop. The glass this bar once had was a translucent plate: it
-    // turned the top of the desktop into a lid over the wallpaper and let a window's title show
-    // through it. `airy` is not glass: nothing is drawn here at all, and it is never on while a
-    // window is in front.
-    background: root.airy ? Theme.bar-bg.with-alpha(0) : Theme.bar-bg;
-    animate background { duration: Theme.dur-normal; easing: ease-out; }
+    // The look's window tint, with a fine edge, on every screen; the picture comes through as much
+    // as the person lets it (Theme.bar-bg).
+    background: Theme.bar-bg;
 
     Rectangle {
         y: parent.height - Theme.hairline;
         width: 100%;
         height: Theme.hairline;
         background: Theme.bar-border;
-        opacity: root.airy ? 0 : 1;
-        animate opacity { duration: Theme.dur-normal; easing: ease-out; }
     }
 
     // ── Left ──
@@ -244,7 +239,9 @@ export component StatusBar inherits Rectangle {
         visible: !root.airy || root.clock-on-desk;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        text: root.date-text != "" ? root.date-text + " · " + root.clock-text : root.clock-text;
+        date: root.date-text;
+        clock: root.clock-text;
+        minute: root.minute;
         active: root.today-open;
         clicked => { root.clock-clicked(); }
     }
