@@ -116,6 +116,34 @@ export component Probe inherits Window {
     assert!(num(&t, "group-height") > wide);
 }
 
+#[test]
+fn a_long_text_stays_inside_its_field() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { TextScale } from "theme.slint";
+import { YInput } from "y_input.slint";
+export { TextScale }
+export component Probe inherits Window {
+    width: 320px; height: 60px;
+    in property <string> text: "short";
+    forward-focus: field;
+    field := YInput { x: 0px; y: 0px; width: 240px; value: root.text; }
+    out property <length> text-room: field.text-room;
+    out property <length> text-start: field.text-start;
+}"#,
+        "Probe",
+    );
+    for scale in [1.0, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for text in ["short".to_string(), "blurry, watermark, signature, deformed hands. ".repeat(6)] {
+            t.set_property("text", Value::String(text.into())).unwrap();
+            // 240 less both edges, the gap and the clear button.
+            assert_eq!(num(&t, "text-room"), 240.0 - 10.0 - 8.0 - 8.0 - 20.0, "at {scale}");
+            assert!(num(&t, "text-start") <= 0.0);
+        }
+    }
+}
+
 fn large_text_fits_the_header() {
     let t = instance(
         r#"import { Theme, TextScale } from "theme.slint";
