@@ -248,6 +248,20 @@ pub fn send_on(host: &Host, agent: &AgentId, text: &str, asked: Origin) -> Resul
     Ok(())
 }
 
+/// A word from the person's phone to `agent`, the chat it has for that (`phone::chat`). Kept in its pane as
+/// every turn is, and handed on as it comes.
+pub fn send_from_phone(host: &Host, agent: &AgentId, title: &str, text: &str, input: Turn) -> Result<yantrik_harness::Answer, String> {
+    let meta = super::store().read(|s| s.agent(agent).map(|a| a.meta.clone())).unwrap_or_else(|| {
+        let mut meta = super::feed::meta_for(agent);
+        meta.title = title.to_string();
+        meta
+    });
+    let (answer, key) = super::durable::send_visible(host, &meta, input, None, None, text, false)?;
+    super::store().upsert_agent(meta);
+    super::store().open_submission(agent, text, key.as_deref(), false);
+    super::feed::follow(agent.clone(), answer, true).ok_or_else(|| "the answer could not be followed".to_string())
+}
+
 /// Why a role's agent may not be given another turn: its budget's turns are all used. `None` for
 /// an agent with turns left, or with no role.
 pub fn over_budget(a: &super::model::Agent) -> Option<String> {

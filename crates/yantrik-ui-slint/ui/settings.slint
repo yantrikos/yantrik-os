@@ -22,6 +22,7 @@ import { AccountList, ProviderGroup, AddChoice } from "components/minds_panel.sl
 import { InitiativeSettings } from "components/initiative_settings.slint";
 import { FreeAiCard } from "components/free_ai_card.slint";
 import { AiAccountsCard } from "components/ai_accounts_card.slint";
+import { PhoneSettings } from "components/phone_card.slint";
 import { WebSearchSettings } from "components/web_search_card.slint"; import { AskWindowAlwaysList } from "components/ask_window_always.slint";
 export { DecisionPreset, DecisionUse }
 
@@ -639,6 +640,7 @@ export component SettingsScreen inherits Rectangle {
         { icon: Icons.settings, label: "System",             id: 6 },
         { icon: Icons.bolt, label: "Skills",             id: 7 },
         { icon: Icons.companion, label: "Minds",            id: 8 },
+        { icon: Icons.phone, label: "Phone",            id: 9 },
     ];
 
     // Search-filtered categories (set from Rust callback or defaults to all)
@@ -647,7 +649,7 @@ export component SettingsScreen inherits Rectangle {
     pure function category-icon(id: int) -> string {
         id == 0 ? Icons.sun : id == 1 ? Icons.spark : id == 2 ? Icons.apps : id == 3 ? Icons.wifi
         : id == 4 ? Icons.link : id == 5 ? Icons.shield : id == 6 ? Icons.settings
-        : id == 7 ? Icons.bolt : Icons.companion
+        : id == 7 ? Icons.bolt : id == 9 ? Icons.phone : Icons.companion
     }
 
     // NOTE: the list of categories that actually reaches this screen is built in Rust, in
@@ -2988,6 +2990,19 @@ about-row := SettingRow{label:"About this device";description:"Detailed informat
                     confirm-label: "Apply";
                     confirmed => { root.apply-provider(); }
                     cancelled => { root.cancel-provider(); }
+                }
+
+                // ===== CATEGORY 9: PHONE =====
+                if root.active-category == 9 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
+                    width:100%;height:100%;viewport-width:self.width;viewport-height:page9.preferred-height;
+                    page9:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
+                        Text{text:"Phone";color:Theme.text-primary;font-size:Theme.fs-page;font-weight:600;}
+                        Text{text:"Ask Yantrik Mind from your phone, through a Telegram bot of your own.";color:Theme.text-secondary;font-size:Theme.fs-caption;wrap:word-wrap;}
+                        PhoneSettings { }
+                        Rectangle{height:24px;}
+                    }
                 }
 
                 if root.active-category == 7 : SkillStore {

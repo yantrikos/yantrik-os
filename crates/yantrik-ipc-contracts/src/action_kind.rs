@@ -83,12 +83,16 @@ pub const NOT_YET_DECLARED: &[&str] = &[
 /// The kind of `action` of surface `app`, as its `describe` actions publish it: `None` for a surface on
 /// [`NOT_YET_DECLARED`] (left to its grade) and for an action the table does not have. For every other
 /// surface an action with no kind, or a word this OS does not define, is a `change`: fail closed.
+///
+/// One that is on the list may say of single actions that they read, for a request from a phone, which runs
+/// nothing else (#2211). At the desk a read asks nobody by its kind, as an action left to its grade does not.
 pub fn table_kind(app: &str, actions: &[Value], action: &str) -> Option<ActionKind> {
-    if NOT_YET_DECLARED.contains(&app) {
-        return None;
-    }
     let entry = actions.iter().find(|a| a["name"].as_str() == Some(action))?;
-    Some(entry["kind"].as_str().and_then(ActionKind::parse).unwrap_or(ActionKind::Change))
+    let declared = entry["kind"].as_str().and_then(ActionKind::parse);
+    if NOT_YET_DECLARED.contains(&app) {
+        return declared.filter(|kind| *kind == ActionKind::Read);
+    }
+    Some(declared.unwrap_or(ActionKind::Change))
 }
 
 /// The apps of the framework that have declared their kinds, by the name the person calls them: the ones the Ask me
@@ -192,5 +196,8 @@ mod tests {
         assert_eq!(table_kind("notes", &table, "missing"), None);
         assert_eq!(table_kind("an-app-nobody-listed", &[json!({"name": "b"})], "b"), Some(ActionKind::Change), "fail closed");
         assert_eq!(table_kind("weather", &table, "b"), None, "on the list: left to its grade");
+        assert_eq!(table_kind("shell", &table, "a"), Some(ActionKind::Read), "but for a read it declares");
+        assert_eq!(table_kind("shell", &table, "c"), None);
+        assert_eq!(table_kind("shell", &[json!({"name": "d", "kind": "change"})], "d"), None, "and nothing else is taken from it");
     }
 }

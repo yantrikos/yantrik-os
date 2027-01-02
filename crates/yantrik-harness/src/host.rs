@@ -70,7 +70,7 @@ mod keys;
 pub mod model_calls;
 mod leased;
 pub use durable::retry::{RetryControl, RetryOffer};
-pub use keys::{Asked, Bearer, Witness};
+pub use keys::{Asked, Bearer, Witness, PHONE_NOT_TAKEN};
 use keys::Keys;
 mod notice;
 pub mod stop;
@@ -240,7 +240,7 @@ impl Flight {
                     Ok(())
                 }
             },
-            Event::Thinking { .. } | Event::Status { .. } | Event::Usage { .. } | Event::Request { .. } => Ok(()),
+            Event::Thinking { .. } | Event::Status { .. } | Event::Usage { .. } | Event::Request { .. } | Event::Reads { .. } => Ok(()),
             // Taken before a turn's stream is looked at (`Host::event`); never one of its events.
             Event::Notice { .. } => Err("a `notice` is not part of a turn's stream".to_string()),
             // Taken before a turn's stream is looked at (`Host::redact`); never one of its events.
@@ -1410,16 +1410,6 @@ impl Host {
             harness.agents.insert(AgentId::MAIN.to_string(), Agent::new(mint_token()?));
         }
         Ok(AgentId::new(harness_id, AgentId::MAIN))
-    }
-
-    /// Send a turn to a built-in harness by id, whichever mind is active: a caller that decided
-    /// on the built-in is not redirected by a switch made in between. `None` when `harness_id` is
-    /// no built-in.
-    pub fn send_builtin(&self, harness_id: &str, turn: Turn) -> Option<Answer> {
-        if let Some(why) = self.paused() {
-            return Some(failed(why));
-        }
-        self.builtin(harness_id).map(|b| b.send(turn))
     }
 
     /// [`Host::send_to`], but only while the agent still holds the token `held` says it held:

@@ -6,11 +6,51 @@
 use crate::model::*;
 use crate::provider::*;
 
+/// Where the Bot API answers.
+const API: &str = "https://api.telegram.org";
+
+/// What is asked for: new messages. Not edits, which start nothing.
+const WANTED: [&str; 1] = ["message"];
+
+/// Whose messages are read at all. Everybody else's are dropped before anything looks at them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Listen {
+    /// The one chat the bot is for.
+    Only(String),
+    /// Any private chat, while a phone is being linked: what it sent is compared with the code.
+    Private,
+}
+
+impl Listen {
+    fn takes(&self, chat_id: &str, chat: &serde_json::Value) -> bool {
+        match self {
+            Listen::Only(id) => id == chat_id,
+            Listen::Private => chat["type"].as_str() == Some("private"),
+        }
+    }
+}
+
+/// Whether `token` has the shape of a bot's key, so that nothing else ever becomes part of an address.
+pub fn looks_like_a_key(token: &str) -> bool {
+    token.split_once(':').is_some_and(|(id, secret)| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && (30..=64).contains(&secret.len())
+            && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
 /// Telegram Bot API provider.
 pub struct TelegramProvider {
+    api: String,
     bot_token: String,
-    chat_id: String,
+    listen: Listen,
     last_update_id: i64,
+    /// What was written before this poller began is skipped, once.
+    began: bool,
+    /// Say once that somebody wrote before it began ([`TelegramProvider::telling_what_was_missed`]).
+    tells_missed: bool,
+    missed: Option<InboundMessage>,
     health: ProviderHealth,
     /// Long-poll timeout in seconds.
     poll_timeout: u64,
@@ -18,101 +58,141 @@ pub struct TelegramProvider {
 
 impl TelegramProvider {
     pub fn new(bot_token: String, chat_id: String) -> Self {
-        Self {
-            bot_token,
-            chat_id,
-            last_update_id: 0,
-            health: ProviderHealth::Disconnected,
-            poll_timeout: 30,
+        Self::listening(bot_token, Listen::Only(chat_id), 30)
+    }
+
+    /// The bot while a phone is being linked: every private chat is heard, and each question to
+    /// Telegram is short, so that a link that is given up ends soon.
+    pub fn for_linking(bot_token: String) -> Self {
+        Self::listening(bot_token, Listen::Private, 5)
+    }
+
+    fn listening(bot_token: String, listen: Listen, poll_timeout: u64) -> Self {
+        Self { api: API.into(), bot_token, listen, last_update_id: 0, began: false, tells_missed: false, missed: None, health: ProviderHealth::Disconnected, poll_timeout }
+    }
+
+    /// Ask another server than Telegram's: a stand-in on this machine, for tests.
+    pub fn at(mut self, api: &str) -> Self {
+        self.api = api.trim_end_matches('/').into();
+        self
+    }
+
+    /// For a poller that goes on after a pause: one [`MessageContent::Missed`] when the chat it is for wrote
+    /// meanwhile, and nothing when only others did.
+    pub fn telling_what_was_missed(mut self) -> Self {
+        self.tells_missed = true;
+        self
+    }
+
+    /// The updates from `offset` on, without waiting for any.
+    fn waiting(&self, offset: i64) -> Result<Vec<serde_json::Value>, ChatError> {
+        let mut answer = self.api_call("getUpdates", &serde_json::json!({ "offset": offset, "timeout": 0, "allowed_updates": WANTED }))?;
+        Ok(match answer["result"].take() {
+            serde_json::Value::Array(updates) => updates,
+            _ => Vec::new(),
+        })
+    }
+
+    /// Whether the chat it is for is among those who wrote before it began. Telegram gives a hundred at a
+    /// time; past some pages of others nothing is said.
+    fn look_for_missed(&mut self) -> Result<(), ChatError> {
+        let mut offset = 0;
+        for _ in 0..20 {
+            let page = self.waiting(offset)?;
+            let Some(last) = page.last().and_then(|u| u["update_id"].as_i64()) else { break };
+            let theirs = page.iter().filter_map(|u| match parse_telegram_message(&u["message"], &self.listen, u["update_id"].as_i64()?)? {
+                InboundEvent::Message(message) => Some(message),
+                _ => None,
+            });
+            if let Some(message) = theirs.last() {
+                self.missed = Some(InboundMessage { content: MessageContent::Missed, reply_to: None, raw: None, ..message });
+            }
+            offset = last + 1;
+        }
+        Ok(())
+    }
+
+    /// The bot's own name on Telegram (`getMe`), which also says whether the key is good.
+    pub fn bot_name(&self) -> Result<String, ChatError> {
+        let me = self.api_call("getMe", &serde_json::json!({}))?;
+        me["result"]["username"].as_str().map(str::to_string).ok_or_else(|| ChatError::Provider("no name in the answer".into()))
+    }
+
+    /// The one chat this bot is for; while linking there is none.
+    fn chat_id(&self) -> &str {
+        match &self.listen {
+            Listen::Only(id) => id,
+            Listen::Private => "",
         }
     }
 
-    /// Execute a Telegram Bot API method via curl.
-    fn api_call(&self, method: &str, body: &serde_json::Value) -> Result<serde_json::Value, ChatError> {
-        let url = format!("https://api.telegram.org/bot{}/{}", self.bot_token, method);
-        // The URL (it holds the bot token) and the body (it may hold an approval card's code) go
-        // to curl as a config on stdin, never on its command line, which every account on the
-        // machine can read in /proc (security review, 29 Sep 2026).
-        let config = format!("url = \"{}\"\ndata = \"{}\"\n", curl_quote(&url), curl_quote(&body.to_string()));
-        let max_time = if method == "getUpdates" { format!("{}", self.poll_timeout + 5) } else { "10".into() };
+    /// Run `curl` with `args`, and with `config` on its stdin: the address holds the bot's key, and a
+    /// command line can be read by every account on the machine (security review, 29 Sep 2026).
+    fn curl(&self, args: &[&str], config: &str) -> Result<Vec<u8>, ChatError> {
+        use std::io::Write;
+        let failed = |e: std::io::Error| ChatError::Network(format!("curl did not run: {:?}", e.kind()));
         let mut child = std::process::Command::new("curl")
-            .arg("-s")
-            .arg("-X").arg("POST")
-            .arg("-H").arg("Content-Type: application/json")
-            .arg("--connect-timeout").arg("5")
-            .arg("--max-time").arg(max_time)
-            .arg("-K").arg("-")
+            .args(["-s", "--connect-timeout", "5"])
+            .args(args)
+            .args(["-K", "-"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| ChatError::Network(format!("curl failed: {e}")))?;
-        {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().ok_or_else(|| ChatError::Network("curl has no stdin".into()))?;
-            stdin.write_all(config.as_bytes()).map_err(|e| ChatError::Network(format!("curl's config: {e}")))?;
-        }
-        let output = child.wait_with_output().map_err(|e| ChatError::Network(format!("curl failed: {e}")))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.trim().is_empty() {
-            return Err(ChatError::Network("empty response from Telegram".into()));
-        }
-
-        let resp: serde_json::Value = serde_json::from_str(&stdout)
-            .map_err(|e| ChatError::Provider(format!("invalid JSON: {e}")))?;
-
-        if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let desc = resp.get("description").and_then(|v| v.as_str()).unwrap_or("unknown");
-            let code = resp.get("error_code").and_then(|v| v.as_u64()).unwrap_or(0);
-            if code == 429 {
-                let retry = resp.get("parameters")
-                    .and_then(|p| p.get("retry_after"))
-                    .and_then(|r| r.as_u64())
-                    .unwrap_or(5);
-                return Err(ChatError::RateLimited(retry));
-            }
-            return Err(ChatError::Provider(format!("Telegram API: {desc}")));
-        }
-
-        Ok(resp)
+            .map_err(failed)?;
+        let mut stdin = child.stdin.take().ok_or_else(|| ChatError::Network("curl has no stdin".into()))?;
+        stdin.write_all(config.as_bytes()).map_err(failed)?;
+        drop(stdin);
+        Ok(child.wait_with_output().map_err(failed)?.stdout)
     }
 
-    /// Upload and send a voice message (OGG/Opus).
-    fn send_voice_file(&self, ogg_path: &str) -> Result<SendReceipt, ChatError> {
-        let url = format!("https://api.telegram.org/bot{}/sendVoice", self.bot_token);
+    fn address(&self, path: &str) -> String {
+        format!("url = \"{}\"\n", curl_quote(&format!("{}/{path}", self.api)))
+    }
 
-        let output = std::process::Command::new("curl")
-            .arg("-s")
-            .arg("--connect-timeout").arg("5")
-            .arg("--max-time").arg("30")
-            .arg("-F").arg(format!("chat_id={}", self.chat_id))
-            .arg("-F").arg(format!("voice=@{}", ogg_path))
-            .arg(&url)
-            .output()
-            .map_err(|e| ChatError::Network(format!("curl sendVoice: {e}")))?;
+    fn method(&self, method: &str) -> String {
+        self.address(&format!("bot{}/{method}", self.bot_token))
+    }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let resp: serde_json::Value = serde_json::from_str(&stdout)
-            .map_err(|e| ChatError::Provider(format!("invalid JSON: {e}")))?;
-
-        if resp.get("ok").and_then(|v| v.as_bool()) != Some(true) {
-            let desc = resp.get("description").and_then(|v| v.as_str()).unwrap_or("unknown");
-            return Err(ChatError::Provider(format!("sendVoice: {desc}")));
+    /// Send a file as a form, and the message it became.
+    fn send_form(&self, method: &str, fields: &[String]) -> Result<SendReceipt, ChatError> {
+        let mut args = vec!["--max-time", "30"];
+        for field in fields {
+            args.extend(["-F", field.as_str()]);
         }
+        Ok(receipt_of(&answer_of(&self.curl(&args, &self.method(method))?)?))
+    }
 
-        let msg_id = resp.get("result")
-            .and_then(|r| r.get("message_id"))
-            .and_then(|m| m.as_i64())
-            .unwrap_or(0);
+    /// Execute a Telegram Bot API method via curl.
+    fn api_call(&self, method: &str, body: &serde_json::Value) -> Result<serde_json::Value, ChatError> {
+        let config = format!("{}data = \"{}\"\n", self.method(method), curl_quote(&body.to_string()));
+        let max_time = if method == "getUpdates" { self.poll_timeout + 5 } else { 10 }.to_string();
+        answer_of(&self.curl(&["-X", "POST", "-H", "Content-Type: application/json", "--max-time", &max_time], &config)?)
+    }
+}
 
-        Ok(SendReceipt {
-            message: MessageRef {
-                provider: "telegram".into(),
-                id: msg_id.to_string(),
-            },
-            timestamp_ms: chrono::Utc::now().timestamp_millis(),
-        })
+/// Telegram's answer, or what was wrong, in words of ours: its own could repeat what it was sent.
+fn answer_of(stdout: &[u8]) -> Result<serde_json::Value, ChatError> {
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err(ChatError::Network("Telegram did not answer".into()));
+    }
+    let resp: serde_json::Value = serde_json::from_slice(stdout).map_err(|_| ChatError::Provider("the answer could not be read".into()))?;
+    if resp["ok"].as_bool() == Some(true) {
+        return Ok(resp);
+    }
+    Err(match resp["error_code"].as_u64().unwrap_or(0) {
+        429 => ChatError::RateLimited(resp["parameters"]["retry_after"].as_u64().unwrap_or(5)),
+        // An unknown key is "Unauthorized", one that is no key at all "Not Found".
+        401 | 404 => ChatError::Auth("Telegram does not know this key".into()),
+        code => ChatError::Provider(format!("Telegram said no ({code})")),
+    })
+}
+
+fn receipt_of(resp: &serde_json::Value) -> SendReceipt {
+    let id = resp["result"]["message_id"].as_i64().unwrap_or(0);
+    SendReceipt {
+        message: MessageRef { provider: "telegram".into(), id: id.to_string() },
+        timestamp_ms: chrono::Utc::now().timestamp_millis(),
     }
 }
 
@@ -137,8 +217,15 @@ impl ChatProvider for TelegramProvider {
 
     fn connect(&mut self) -> Result<(), ChatError> {
         // Verify token by calling getMe
-        let resp = self.api_call("getMe", &serde_json::json!({}))?;
-        let _ = resp;
+        self.api_call("getMe", &serde_json::json!({}))?;
+        if !self.began {
+            if self.tells_missed {
+                self.look_for_missed()?;
+            }
+            // The last message alone, which lets go of all before it. By Telegram's count, not by a clock.
+            self.last_update_id = self.waiting(-1)?.last().and_then(|u| u["update_id"].as_i64()).unwrap_or(0);
+            self.began = true;
+        }
         tracing::info!("Telegram bot connected");
         self.health = ProviderHealth::Connected;
         Ok(())
@@ -154,10 +241,13 @@ impl ChatProvider for TelegramProvider {
     }
 
     fn poll(&mut self) -> Result<Vec<InboundEvent>, ChatError> {
+        if let Some(missed) = self.missed.take() {
+            return Ok(vec![InboundEvent::Message(missed)]);
+        }
         let body = serde_json::json!({
             "offset": self.last_update_id + 1,
             "timeout": self.poll_timeout,
-            "allowed_updates": ["message", "edited_message", "message_reaction"],
+            "allowed_updates": WANTED,
         });
 
         let resp = self.api_call("getUpdates", &body)?;
@@ -171,20 +261,12 @@ impl ChatProvider for TelegramProvider {
 
         for update in &updates {
             let update_id = update.get("update_id").and_then(|v| v.as_i64()).unwrap_or(0);
-            if update_id > self.last_update_id {
-                self.last_update_id = update_id;
-            }
+            // Not the highest: after a quiet week Telegram may count on from anywhere.
+            self.last_update_id = update_id;
 
             // Handle message
             if let Some(message) = update.get("message") {
-                if let Some(event) = parse_telegram_message(message, &self.chat_id, update_id) {
-                    events.push(event);
-                }
-            }
-
-            // Handle edited message
-            if let Some(edited) = update.get("edited_message") {
-                if let Some(event) = parse_telegram_edit(edited, &self.chat_id, update_id) {
+                if let Some(event) = parse_telegram_message(message, &self.listen, update_id) {
                     events.push(event);
                 }
             }
@@ -195,10 +277,12 @@ impl ChatProvider for TelegramProvider {
 
     fn outbound(&self) -> Option<std::sync::Arc<dyn Outbound>> {
         // Sending is one Bot API call with the token: a second instance does it from any thread.
-        Some(std::sync::Arc::new(Locked(std::sync::Mutex::new(TelegramProvider::new(
-            self.bot_token.clone(),
-            self.chat_id.clone(),
-        )))))
+        let sender = TelegramProvider::listening(self.bot_token.clone(), self.listen.clone(), self.poll_timeout).at(&self.api);
+        Some(std::sync::Arc::new(Locked(std::sync::Mutex::new(sender))))
+    }
+
+    fn pieces(&self, text: &str) -> Vec<String> {
+        super::telegram_text::messages(text)
     }
 
     fn send(
@@ -210,76 +294,28 @@ impl ChatProvider for TelegramProvider {
 
         match &msg.content {
             OutboundContent::Text(text) => {
-                // Truncate to 4096 chars
-                let text = if text.len() > 4096 {
-                    &text[..text.floor_char_boundary(4096)]
-                } else {
-                    text.as_str()
-                };
-
-                // Escape HTML
-                let escaped = text
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-
-                let mut body = serde_json::json!({
-                    "chat_id": chat_id,
-                    "text": escaped,
-                    "parse_mode": "HTML",
-                });
-
-                // Reply to specific message if requested
-                if let Some(ref reply_to) = msg.reply_to {
-                    body["reply_to_message_id"] = serde_json::json!(
-                        reply_to.id.parse::<i64>().unwrap_or(0)
-                    );
+                let mut sent = Err(ChatError::Provider("nothing to send".into()));
+                for (n, piece) in super::telegram_text::messages(text).iter().enumerate() {
+                    // Plain text, and no preview: Telegram would fetch every address in it.
+                    let mut body = serde_json::json!({
+                        "chat_id": chat_id,
+                        "text": piece,
+                        "link_preview_options": { "is_disabled": true },
+                    });
+                    if let (0, Some(reply_to)) = (n, &msg.reply_to) {
+                        body["reply_to_message_id"] = serde_json::json!(reply_to.id.parse::<i64>().unwrap_or(0));
+                    }
+                    sent = Ok(receipt_of(&self.api_call("sendMessage", &body)?));
                 }
-
-                let resp = self.api_call("sendMessage", &body)?;
-                let msg_id = resp.get("result")
-                    .and_then(|r| r.get("message_id"))
-                    .and_then(|m| m.as_i64())
-                    .unwrap_or(0);
-
-                Ok(SendReceipt {
-                    message: MessageRef {
-                        provider: "telegram".into(),
-                        id: msg_id.to_string(),
-                    },
-                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                })
+                sent
             }
             OutboundContent::Voice { path } => {
-                self.send_voice_file(path)
+                self.send_form("sendVoice", &[format!("chat_id={chat_id}"), format!("voice=@{path}")])
             }
             OutboundContent::Image { path, caption } => {
-                let url = format!("https://api.telegram.org/bot{}/sendPhoto", self.bot_token);
-                let mut cmd = std::process::Command::new("curl");
-                cmd.arg("-s")
-                    .arg("--connect-timeout").arg("5")
-                    .arg("--max-time").arg("30")
-                    .arg("-F").arg(format!("chat_id={}", chat_id))
-                    .arg("-F").arg(format!("photo=@{}", path));
-                if let Some(cap) = caption {
-                    cmd.arg("-F").arg(format!("caption={}", cap));
-                }
-                cmd.arg(&url);
-
-                let output = cmd.output()
-                    .map_err(|e| ChatError::Network(format!("curl sendPhoto: {e}")))?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let resp: serde_json::Value = serde_json::from_str(&stdout)
-                    .map_err(|e| ChatError::Provider(format!("invalid JSON: {e}")))?;
-                let msg_id = resp.get("result")
-                    .and_then(|r| r.get("message_id"))
-                    .and_then(|m| m.as_i64())
-                    .unwrap_or(0);
-
-                Ok(SendReceipt {
-                    message: MessageRef { provider: "telegram".into(), id: msg_id.to_string() },
-                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                })
+                let mut fields = vec![format!("chat_id={chat_id}"), format!("photo=@{path}")];
+                fields.extend(caption.as_ref().map(|c| format!("caption={c}")));
+                self.send_form("sendPhoto", &fields)
             }
             OutboundContent::Reaction { target, emoji } => {
                 self.send_reaction(target, emoji)?;
@@ -303,7 +339,7 @@ impl ChatProvider for TelegramProvider {
 
     fn send_reaction(&mut self, target: &MessageRef, emoji: &str) -> Result<(), ChatError> {
         let body = serde_json::json!({
-            "chat_id": self.chat_id,
+            "chat_id": self.chat_id(),
             "message_id": target.id.parse::<i64>().unwrap_or(0),
             "reaction": [{"type": "emoji", "emoji": emoji}],
         });
@@ -322,41 +358,43 @@ impl ChatProvider for TelegramProvider {
             .ok_or_else(|| ChatError::Provider("no file_path in response".into()))?;
 
         // Step 2: Download the file
-        let url = format!(
-            "https://api.telegram.org/file/bot{}/{}",
-            self.bot_token, file_path
-        );
-
-        let output = std::process::Command::new("curl")
-            .arg("-s")
-            .arg("--connect-timeout").arg("5")
-            .arg("--max-time").arg("30")
-            .arg(&url)
-            .output()
-            .map_err(|e| ChatError::Network(format!("curl download: {e}")))?;
-
-        if !output.status.success() {
-            return Err(ChatError::Network(format!("download failed: {}", output.status)));
+        let file = self.curl(&["-f", "--max-time", "30"], &self.address(&format!("file/bot{}/{file_path}", self.bot_token)))?;
+        if file.is_empty() {
+            return Err(ChatError::Network("the file did not come".into()));
         }
-
-        Ok(output.stdout)
+        Ok(file)
     }
 }
+
+/// What a person can send that is not modelled here: heard, so that it can be answered.
+const NOT_READ: &[&str] = &["video", "video_note", "audio", "animation", "contact", "poll", "venue", "dice", "story"];
+
+/// Signs that a message is not what this person wrote just now: changed since, sent through another bot,
+/// or sent in somebody's name. Nobody hears of it.
+const NOT_THEIR_WORDS: &[&str] = &["edit_date", "via_bot", "sender_chat", "sender_business_bot"];
+/// Signs that it was written elsewhere and passed on.
+const PASSED_ON: &[&str] = &["forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_sender_name"];
 
 /// Parse a Telegram message object into an InboundEvent.
 fn parse_telegram_message(
     message: &serde_json::Value,
-    allowed_chat_id: &str,
+    listen: &Listen,
     update_id: i64,
 ) -> Option<InboundEvent> {
     let chat = message.get("chat")?;
     let chat_id = chat.get("id").and_then(|v| v.as_i64())?.to_string();
 
-    // Security: only accept from configured chat
-    if chat_id != allowed_chat_id {
-        tracing::warn!(chat_id, "Ignoring unauthorized Telegram chat");
+    // Security: nobody else is heard, and nothing about them is written down.
+    if !listen.takes(&chat_id, chat) {
+        tracing::debug!("a message from another Telegram chat was dropped");
         return None;
     }
+
+    let has = |signs: &[&str]| signs.iter().any(|sign| message.get(*sign).is_some());
+    if has(NOT_THEIR_WORDS) {
+        return None;
+    }
+    let passed_on = has(PASSED_ON);
 
     let from = message.get("from")?;
     let sender_id = from.get("id").and_then(|v| v.as_i64())?.to_string();
@@ -383,7 +421,9 @@ fn parse_telegram_message(
     let title = chat.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
 
     // Parse content
-    let content = if let Some(voice) = message.get("voice") {
+    let content = if passed_on {
+        MessageContent::Forwarded
+    } else if let Some(voice) = message.get("voice") {
         let file_id = voice.get("file_id").and_then(|v| v.as_str())?;
         let duration = voice.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
         MessageContent::Voice {
@@ -444,8 +484,10 @@ fn parse_telegram_message(
                 filename: None,
             },
         }
+    } else if let Some(kind) = NOT_READ.iter().find(|kind| message.get(**kind).is_some()) {
+        MessageContent::Unsupported { kind: kind.to_string() }
     } else {
-        return None; // Skip unsupported message types
+        return None; // A notice of Telegram's own (a pinned message, a new title): nobody sent it.
     };
 
     // Check if bot was mentioned (in group chats)
@@ -490,49 +532,7 @@ fn parse_telegram_message(
         content,
         reply_to,
         mentions_ai,
-        raw: Some(message.to_string()),
-    }))
-}
-
-/// Parse an edited message into a MessageEdited event.
-fn parse_telegram_edit(
-    edited: &serde_json::Value,
-    allowed_chat_id: &str,
-    update_id: i64,
-) -> Option<InboundEvent> {
-    let chat = edited.get("chat")?;
-    let chat_id = chat.get("id").and_then(|v| v.as_i64())?.to_string();
-    if chat_id != allowed_chat_id {
-        return None;
-    }
-
-    let message_id = edited.get("message_id").and_then(|v| v.as_i64())?;
-    let text = edited.get("text").and_then(|v| v.as_str())?;
-    let timestamp = edited.get("edit_date").and_then(|v| v.as_i64()).unwrap_or(0) * 1000;
-
-    // Unknown or missing is not private: only a chat Telegram calls private is a direct message.
-    let chat_type = chat.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let kind = match chat_type {
-        "private" => ConversationKind::Direct,
-        "channel" => ConversationKind::Channel,
-        _ => ConversationKind::Group,
-    };
-
-    Some(InboundEvent::MessageEdited(MessageEditEvent {
-        event_id: format!("edit_{update_id}"),
-        conversation: ConversationRef {
-            provider: "telegram".into(),
-            kind,
-            id: chat_id,
-            parent_id: None,
-            title: None,
-        },
-        message: MessageRef {
-            provider: "telegram".into(),
-            id: message_id.to_string(),
-        },
-        new_content: MessageContent::Text { text: text.to_string() },
-        timestamp_ms: timestamp,
+        raw: (!passed_on).then(|| message.to_string()),
     }))
 }
 

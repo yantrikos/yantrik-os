@@ -703,12 +703,17 @@ pub fn agent_token_of(params: &serde_json::Value, args: &mut serde_json::Value) 
 const NOT_FROM_A_PHONE: &[(&str, &[&str])] = &[
     ("notes", &["open_note", "reload", "preview", "focus", "set_folder", "open_in_new_window"]),
     ("calendar", &["set_view", "select_day", "show_date", "show_month", "go_to_today"]),
-    ("email", &["select_folder", "open_message"]),
 ];
 
-/// Whether `app.action` is a read for a request from a phone: declared one, and not on that list.
+/// Apps of which nothing at all is read for a phone: what they hold never goes out that way, so a
+/// mind is told at once instead of reading it and being held back.
+const NO_APP_FOR_A_PHONE: &[&str] = &["email"];
+
+/// Whether `app.action` is a read for a request from a phone: declared one, and on neither list.
 pub fn reads_for_a_phone(app: &str, action: &str, kind: Option<ActionKind>) -> bool {
-    kind == Some(ActionKind::Read) && !NOT_FROM_A_PHONE.iter().any(|(a, actions)| a.eq_ignore_ascii_case(app) && actions.contains(&action))
+    kind == Some(ActionKind::Read)
+        && !NO_APP_FOR_A_PHONE.iter().any(|a| a.eq_ignore_ascii_case(app))
+        && !NOT_FROM_A_PHONE.iter().any(|(a, actions)| a.eq_ignore_ascii_case(app) && actions.contains(&action))
 }
 
 /// A restriction on one verified call, separate from the person's mode.
@@ -2188,6 +2193,12 @@ mod tests {
                 assert!(rest[..until].contains(".kind(ActionKind::Read)"), "{app}.{action} is not declared a read, so it needs no place on the list");
                 assert!(!reads_for_a_phone(app, action, Some(ActionKind::Read)));
             }
+        }
+        for app in NO_APP_FOR_A_PHONE {
+            assert!(apps.join(app).join("src").is_dir(), "{app} is an app");
+        }
+        for action in ["open_message", "open_message_id", "select_folder", "a_read_of_tomorrow"] {
+            assert!(!reads_for_a_phone("email", action, Some(ActionKind::Read)) && !reads_for_a_phone("Email", action, Some(ActionKind::Read)), "{action}");
         }
         assert!(reads_for_a_phone("notes", "read_notes", Some(ActionKind::Read)));
         assert!(!reads_for_a_phone("notes", "read_notes", None) && !reads_for_a_phone("notes", "read_notes", Some(ActionKind::Change)));

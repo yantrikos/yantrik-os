@@ -44,8 +44,9 @@ pub const SAID_SHELL_SHOWS: &[&str] = &["show_screen", "show_web_page"];
 /// secrets in it are for `codes`, as everywhere. Not the snippets (people keep keys there), and not mail, which is no file of theirs.
 pub const OWN_APPS: &[&str] = &["notes", "editor", "documents", "spreadsheet", "presentation", "image-viewer"];
 
-/// The other reads of the same: a file looked at or opened for the person, and what the mind remembers of them.
-pub const OWN_READS: &[&str] = &["shell.files_look", "shell.files_open", "memory_recall", "memory_beliefs", "memory_explain"];
+/// The other reads of the same: a file looked at or opened for the person, the names of their files (`yos-mcp` leaves no mark for those, a
+/// mind asked from a phone names them, #2211), and what the mind remembers of them.
+pub const OWN_READS: &[&str] = &["shell.files_look", "shell.files_open", "shell.files_list", "shell.files_find", "memory_recall", "memory_beliefs", "memory_explain"];
 
 /// How long a read keeps the voice quiet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

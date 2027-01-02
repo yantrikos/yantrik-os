@@ -59,6 +59,6 @@ mod tests {
         match saved{Ok(())=>assert!(fs::read_to_string(f.file()).unwrap().contains("theme: dark")),Err(_)=>assert!(!f.file().exists())}
     }
     #[test] fn searches_control_keywords_and_handles_empty_or_unknown_queries(){
-        assert_eq!(search_categories(" wallpaper "),vec![0]);assert_eq!(search_categories("Wi-Fi"),vec![3]);assert_eq!(search_categories("idle lock"),vec![5]);assert_eq!(search_categories(" API model "),vec![1]);assert_eq!(search_categories(""),(0..9).collect::<Vec<_>>());assert!(search_categories("no-such-control").is_empty());
+        assert_eq!(search_categories(" wallpaper "),vec![0]);assert_eq!(search_categories("Wi-Fi"),vec![3]);assert_eq!(search_categories("idle lock"),vec![5]);assert_eq!(search_categories(" API model "),vec![1]);assert_eq!(search_categories(""),(0..10).collect::<Vec<_>>());assert!(search_categories("no-such-control").is_empty());
     }
 }

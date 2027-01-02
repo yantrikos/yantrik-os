@@ -2156,8 +2156,9 @@ impl Watch {
                 if let Some(at) = turn.ended {
                     let before = self.ended.insert(id.clone(), (turn.n, at));
                     // A turn with no prompt is the shell's own account of something outside any
-                    // turn, and a turn the person stopped needs no telling.
-                    if self.primed && before != Some((turn.n, at)) && !turn.prompt.is_empty() && !stopped(turn) {
+                    // turn, and a turn the person stopped needs no telling. What a phone asked is told there,
+                    // and here only when the answer waits here (`phone::chat::Answer::waits_here`).
+                    if self.primed && before != Some((turn.n, at)) && !turn.prompt.is_empty() && !stopped(turn) && !crate::phone::chat::is_one(&a.meta) {
                         out.push(Notice::Finished {
                             agent: id.clone(),
                             mind: a.meta.mind.clone(),

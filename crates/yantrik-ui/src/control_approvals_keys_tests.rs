@@ -10,19 +10,11 @@ use crate::talk_request::tests::Desk;
 /// The card a call with `token` raises, as `request_approval` makes it, and the person's Allow.
 fn allowed(token: &str, heard: bool, args: &Value) -> String {
     let _token = AgentTokenScope::enter(Some(token.to_string()));
-    let raise = || {
+    let id = approvals::when_there_is_room(|| {
         let asked = approvals::Asked { app: "notes", action: "create_note", grade: "standard", purpose: "", published: "Create a note", target: "", explained: "" };
         approvals::request_moving("test", who_is_asking("test"), asked, args.clone(), None, heard)
-    };
-    // The store is the shell's one, and shows three questions at most: those of tests beside this one are answered in a moment.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let id = loop {
-        match raise() {
-            Ok(card) => break card.id,
-            Err(full) if full.contains("already waiting") && std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(why) => panic!("{why}"),
-        }
-    };
+    })
+    .id;
     approvals::grant(&id).unwrap();
     id
 }

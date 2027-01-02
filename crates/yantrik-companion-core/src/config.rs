@@ -1119,7 +1119,8 @@ pub struct ChatConfig {
     pub people: Vec<ChannelPerson>,
     /// Channels whose operator can read what is sent (Telegram, Slack, Discord, WhatsApp's Cloud
     /// API) on which the person still answers approval cards from the phone. End-to-end channels
-    /// (Signal, the paired app) always may; these only when named.
+    /// (Signal, the paired app) always may; these only when named. Not read yet: cards on the
+    /// phone are the second step of #2211.
     #[serde(default)]
     pub phone_approvals: Vec<String>,
     /// Webhook listen port for WhatsApp (Meta requires a public endpoint).

@@ -12,6 +12,7 @@ use std::thread;
 use rusqlite::Connection;
 
 use yantrik_chat::manager::ProviderManager;
+use yantrik_chat::provider::ChatProvider;
 use yantrik_chat::router::{AiCallback, BrainCallback, ChatRouter, RouterEvent};
 
 use crate::config::CompanionConfig;
@@ -19,14 +20,22 @@ use crate::config::CompanionConfig;
 /// Handle to the running chat system. Drop to stop all providers.
 pub struct ChatHandle {
     _router_thread: Option<thread::JoinHandle<()>>,
-    _manager: ProviderManager,
-    outbox: yantrik_chat::router::Outbox,
+    manager: ProviderManager,
+    people: yantrik_chat::router::People,
 }
 
 impl ChatHandle {
-    /// What sends to a conversation on a channel at any time.
-    pub fn outbox(&self) -> yantrik_chat::router::Outbox {
-        self.outbox.clone()
+    /// From now on `provider` serves `person` and nobody else. One that served that channel before,
+    /// from the config file too, is stopped.
+    pub fn serve(&mut self, provider: Box<dyn ChatProvider>, person: &str) {
+        self.people.only(provider.id(), Some(person));
+        self.manager.start_provider(provider);
+    }
+
+    /// Nobody is served on this channel any more, and nothing is sent through it.
+    pub fn end(&mut self, provider: &str) {
+        self.people.only(provider, None);
+        self.manager.stop_provider(provider);
     }
 }
 
@@ -35,13 +44,13 @@ impl ChatHandle {
 /// `ai_callback`: Called when a message needs an AI response.
 /// `brain_callback`: Called for every non-muted message (brain feeding).
 ///
-/// Returns `None` if no providers are enabled.
+/// Returns `None` if no providers are enabled and nobody is `waiting` to add one (`ChatHandle::serve`).
 pub fn start_chat(
     config: &CompanionConfig,
+    waiting: bool,
     ai_callback: AiCallback,
     brain_callback: BrainCallback,
     paused: Box<dyn Fn() -> bool + Send + Sync>,
-    unkept: Box<dyn Fn(&str) -> bool + Send + Sync>,
 ) -> Option<ChatHandle> {
     // Check master switch + legacy providers
     let chat = &config.chat;
@@ -52,7 +61,7 @@ pub fn start_chat(
         || (tg.enabled && tg.bot_token.is_some() && tg.chat_id.is_some())
         || (wa.enabled && wa.phone_number_id.is_some() && wa.access_token.is_some());
 
-    if !any_enabled {
+    if !any_enabled && !waiting {
         tracing::debug!("Chat: no providers enabled, skipping");
         return None;
     }
@@ -85,8 +94,6 @@ pub fn start_chat(
     router.set_brain_callback(brain_callback);
     // Nothing is kept while the person is private.
     router.set_paused(paused);
-    // Nor any answer to an approval card.
-    router.set_unkept(unkept);
 
     // Who the person is: the named people, and the Telegram chat the bot was set up with (a
     // private chat's id is its person's). Nobody else is ever answered.
@@ -98,7 +105,7 @@ pub fn start_chat(
         .filter(|p| {
             let irc = p.provider.trim().eq_ignore_ascii_case("irc");
             if irc {
-                tracing::warn!(id = %p.id, "Chat: an IRC nick cannot name the person; ignored in chat.people");
+                tracing::warn!("Chat: an IRC nick cannot name the person; ignored in chat.people");
             }
             !irc
         })
@@ -109,7 +116,7 @@ pub fn start_chat(
             people.push(("telegram".to_string(), chat_id.to_string()));
         }
     }
-    if people.is_empty() {
+    if people.is_empty() && !waiting {
         tracing::warn!("Chat: no one is named as the person on any channel (chat.people); channels will answer no one");
     }
     router.set_people(people);
@@ -214,14 +221,13 @@ pub fn start_chat(
         }
     }
 
-    if started == 0 {
+    if started == 0 && !waiting {
         tracing::debug!("Chat: no providers could start (missing credentials?)");
         return None;
     }
 
     // Start router thread
-    // Taken before the router moves to its thread: what the shell sends unasked goes through it.
-    let outbox = router.outbox();
+    let people = router.outbox().people;
     let router_handle = thread::Builder::new()
         .name("chat-router".into())
         .spawn(move || {
@@ -265,7 +271,7 @@ pub fn start_chat(
 
     Some(ChatHandle {
         _router_thread: Some(router_handle),
-        _manager: manager,
-        outbox,
+        manager,
+        people,
     })
 }

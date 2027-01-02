@@ -120,6 +120,10 @@ pub enum MessageContent {
     Sticker {
         media: MediaRef,
     },
+    /// Passed on from somebody else. What it holds is not kept: the person did not write it.
+    Forwarded,
+    /// No message: the sender wrote while nobody listened, and what it was is skipped.
+    Missed,
     /// Platform-specific content we don't model.
     Unsupported {
         kind: String,
@@ -148,6 +152,8 @@ impl MessageContent {
             Self::File { .. } => "file",
             Self::Location { .. } => "location",
             Self::Sticker { .. } => "sticker",
+            Self::Forwarded => "forwarded",
+            Self::Missed => "missed",
             Self::Unsupported { .. } => "unsupported",
         }
     }

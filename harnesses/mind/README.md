@@ -56,6 +56,9 @@ why: a Telegram line, a mail or GitHub account of its own, Home Assistant, Immic
 not one of the desktop's accounts, another server in `mcp.json`, or a reminder or goal the engine
 still owes (it alone can deliver those; the choice is made again at each start).
 
+- **From the person's phone** (`away.py`, #2211): a chat of its own. It has the tools that look and `memory_recall`, is told to
+  answer shortly, and tells the desktop at the end what it read; the desktop decides what goes out. A turn at the desk is
+  the same bytes as without it.
 - **Voice**: `voice.txt`, only what this version does (design ARCH9, section 7), then the shared
   everyday and files lines, then how to use memory. The prompt is the same bytes every turn; the
   machine's state now goes with the message.

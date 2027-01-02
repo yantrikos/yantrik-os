@@ -11349,6 +11349,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "ureq 2.12.1",
+ "yantrik-log-catch",
  "yantrik-ml",
  "yantrik-shown-address",
 ]

@@ -8,6 +8,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use yantrik_aloud::marks::kind_of;
+use yantrik_aloud::Kind;
+
 /// A mark is a name, never a paragraph, and a conversation's marks are a handful at most.
 const NAME_CHARS: usize = 80;
 const KEPT: usize = 64;
@@ -29,6 +32,11 @@ fn add_to(list: &mut Vec<String>, name: &str) {
 }
 
 impl Marks {
+    /// A list that is full says nothing of what came after the last name kept.
+    fn full(&self) -> bool {
+        self.read.len() >= KEPT || self.outside.len() >= KEPT
+    }
+
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.read.is_empty() && self.outside.is_empty()
@@ -49,20 +57,48 @@ impl Marks {
     }
 }
 
+/// An agent's marks, and whether one of them was of what is never said (`yantrik_aloud::marks`).
+#[derive(Default)]
+struct Kept {
+    marks: Marks,
+    unsaid: bool,
+}
+
 /// The marks of the agents of their own, by the agent's id (`<mind>:<conversation>`).
 #[derive(Default)]
 pub struct Held {
-    by_agent: BTreeMap<String, Marks>,
+    by_agent: BTreeMap<String, Kept>,
     order: VecDeque<String>,
 }
 
 impl Held {
     pub fn of(&self, agent: &str) -> Marks {
-        self.by_agent.get(agent).cloned().unwrap_or_default()
+        self.by_agent.get(agent).map(|k| k.marks.clone()).unwrap_or_default()
     }
 
-    /// Add to `agent`'s marks, whatever `change` adds; the agent is kept if it was not.
-    pub fn with(&mut self, agent: &str, change: impl FnOnce(&mut Marks)) -> Marks {
+    /// Add what another conversation holds. What kind of read each was is told by its name alone.
+    pub fn add(&mut self, agent: &str, more: &Marks) {
+        let kept = self.kept(agent);
+        kept.marks.add_all(more);
+        kept.unsaid |= more.read.iter().chain(&more.outside).any(|name| kind_of(name) != Kind::Said);
+    }
+
+    /// The agent read `read`, of `kind` (decided where it was read), and `outside`, which is of the same read.
+    pub fn note(&mut self, agent: &str, read: Option<&str>, outside: Option<&str>, kind: Kind) {
+        let kept = self.kept(agent);
+        read.into_iter().for_each(|name| kept.marks.add_read(name));
+        outside.into_iter().for_each(|name| kept.marks.add_outside(name));
+        kept.unsaid |= kind != Kind::Said;
+    }
+
+    /// Whether all that `agent` has read may be said elsewhere than on this screen. Not of an agent
+    /// nothing is kept of (never begun, or let go to make room), and not where a list is full.
+    pub fn may_leave(&self, agent: &str) -> bool {
+        self.by_agent.get(agent).is_some_and(|k| !k.unsaid && !k.marks.full())
+    }
+
+    /// `agent`'s record, which begins here if there was none.
+    fn kept(&mut self, agent: &str) -> &mut Kept {
         if !self.by_agent.contains_key(agent) {
             self.order.push_back(agent.to_string());
             while self.order.len() > AGENTS_KEPT {
@@ -71,9 +107,12 @@ impl Held {
                 }
             }
         }
-        let marks = self.by_agent.entry(agent.to_string()).or_default();
-        change(marks);
-        marks.clone()
+        self.by_agent.entry(agent.to_string()).or_default()
+    }
+
+    /// From here on what `agent` reads is kept: with no record, [`Held::may_leave`] says no.
+    pub fn begin(&mut self, agent: &str) {
+        self.kept(agent);
     }
 }
 
@@ -112,8 +151,8 @@ mod tests {
     #[test]
     fn an_agents_marks_are_its_own() {
         let mut held = Held::default();
-        held.with("pi:c-1", |m| m.add_outside("web_fetch"));
-        held.with("pi:c-2", |m| m.add_read("os_describe"));
+        held.add("pi:c-1", &marks(&[], &["web_fetch"]));
+        held.add("pi:c-2", &marks(&["os_describe"], &[]));
         assert_eq!(held.of("pi:c-1"), marks(&[], &["web_fetch"]));
         assert_eq!(held.of("pi:c-2"), marks(&["os_describe"], &[]));
         assert!(held.of("pi:c-3").is_empty(), "an agent nobody marked holds nothing");
@@ -123,8 +162,33 @@ mod tests {
     fn the_oldest_agent_is_let_go_first() {
         let mut held = Held::default();
         for i in 0..(AGENTS_KEPT + 3) {
-            held.with(&format!("pi:c-{i}"), |m| m.add_read("a"));
+            held.add(&format!("pi:c-{i}"), &marks(&["calendar.list"], &[]));
         }
         assert!(held.of("pi:c-0").is_empty() && !held.of(&format!("pi:c-{}", AGENTS_KEPT + 2)).is_empty());
+        assert!(!held.may_leave("pi:c-0") && held.may_leave(&format!("pi:c-{}", AGENTS_KEPT + 2)), "what nothing is known of stays here");
+    }
+
+    #[test]
+    fn what_was_read_leaves_only_when_all_of_it_is_known_and_said() {
+        let mut held = Held::default();
+        assert!(!held.may_leave("mind:c-1"), "nobody began a record");
+        held.begin("mind:c-1");
+        assert!(held.may_leave("mind:c-1"), "nothing was read");
+        held.note("mind:c-1", Some("calendar.events_between"), Some("calendar.events_between"), Kind::Said);
+        held.note("mind:c-1", Some("os_describe"), Some("os_describe"), Kind::Said);
+        assert!(held.may_leave("mind:c-1"), "a look at the weather");
+        for more in [marks(&["email.search"], &[]), marks(&["a_tool_of_tomorrow"], &[]), marks(&[], &["browser.read"]), marks(&["os_describe"], &[])] {
+            let mut other = Held::default();
+            other.begin("mind:c-2");
+            other.add("mind:c-2", &more);
+            other.note("mind:c-2", Some("calendar.list"), None, Kind::Said);
+            assert!(!other.may_leave("mind:c-2"), "{more:?}, for good");
+        }
+        held.note("mind:c-1", Some("os_describe"), None, Kind::WholeChat);
+        assert!(!held.may_leave("mind:c-1"), "the same name, and another app");
+        let mut full = Held::default();
+        full.begin("mind:c-3");
+        (0..KEPT).for_each(|i| full.note("mind:c-3", Some(&format!("notes.read_{i}")), None, Kind::Said));
+        assert!(!full.may_leave("mind:c-3"), "what came after the last name kept is not known");
     }
 }

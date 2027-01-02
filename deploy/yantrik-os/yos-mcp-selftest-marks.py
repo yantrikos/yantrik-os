@@ -301,6 +301,16 @@ for why, err in (("REACH", "yos: REACH: shell.agent_run is outside the Reviewer'
     check("a refusal that begins %s still leaves no mark" % why, seen == [], (seen, text))
     check("and still says what it said", ("REACH" in why and "REACH" in text) or ("GRANT" in why and "GRANT" in text) or "not running" in text, text)
 
+# Turned away by the desktop before any handler: from the person's phone, or while the screen is locked (#2211). Nothing was read.
+PHONE = "PHONE: email.open_message was asked from the person's phone, where a mind may only read. Nothing was run and nobody was asked."
+LOCK = "LOCKED: the desktop is waiting for the person to sign in"
+for why, app, err in (("the phone", "email", "yos: email.app.act refused: " + PHONE), ("the lock", "shell", "yos: shell.app.act refused: " + LOCK)):
+    seen, text = marks(app, "open_message", fails=True, error=err)
+    check("a refusal for %s leaves no mark and says why" % why, seen == [] and text.startswith("REFUSED \u2014 nothing was run.") and err[-40:] in text, (seen, text))
+for words in (PHONE + " The day holds: Therapy 9:00", LOCK + ": Therapy 9:00", "PHONE: call the clinic 9:00"):
+    seen, text = marks("calendar", "update_event", {"title": "Dentist"}, fails=True, error="yos: calendar.app.act refused: " + words)
+    check("an app's words that begin like it mark", seen == ["calendar.update_event"], (seen, text))
+
 # 7h. Every act on the list answers with what it was done and nothing of another thing. SHAPES gives each the result its app
 # really answers with, read from the source named beside it, and a word of another thing is put in every field the app fills
 # from outside the call: a summary line, the state, a title, a path, a notice. None may reach the mind (marks 3, 5).
