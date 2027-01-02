@@ -2998,8 +2998,8 @@ about-row := SettingRow{label:"About this device";description:"Detailed informat
                     manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page9.preferred-height;
                     page9:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
-                        Text{text:"Phone";color:Theme.text-primary;font-size:28px;font-weight:600;}
-                        Text{text:"Ask Yantrik Mind from your phone, through a Telegram bot of your own.";color:Theme.text-secondary;font-size:13px;wrap:word-wrap;}
+                        Text{text:"Phone";color:Theme.text-primary;font-size:Theme.fs-page;font-weight:600;}
+                        Text{text:"Ask Yantrik Mind from your phone, through a Telegram bot of your own.";color:Theme.text-secondary;font-size:Theme.fs-caption;wrap:word-wrap;}
                         PhoneSettings { }
                         Rectangle{height:24px;}
                     }
