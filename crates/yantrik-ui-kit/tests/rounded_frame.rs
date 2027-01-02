@@ -89,7 +89,7 @@ fn floating_clip_rim_and_resize_strip_follow_the_configure() {
         app.set_global_property("WindowChrome", name, Value::Bool(value))
             .unwrap()
     };
-    const FLOATING_RADIUS: i32 = 8;
+    const FLOATING_RADIUS: i32 = 12;
     let check = |radius: i32, grip: i32| {
         assert_eq!(
             app.get_property("radius").unwrap(),
