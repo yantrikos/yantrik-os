@@ -6,13 +6,15 @@
 // The art direction (GPT-6 Astra, 20 Oct 2026): the screenshot is the material, and everything
 // else helps you recognise it, place it in time or choose it. So a card is its window's picture,
 // edge to edge, in its own shape, with no frame or title bar of ours round it; the ground is an
-// opaque navy, so nothing of the desktop competes; the accent blue marks only the selection, and
+// opaque, so nothing of the desktop competes; the accent marks only the selection, and
 // the gold of the emblem stays out of it.
 //
 // The software renderer draws `opacity` through an extra layer the size of the element, so it is
 // 1 everywhere but the one card fading out in front (or in at the back) and the caption's icon.
-// Deeper cards are darkened by a navy veil, which is a plain blend, not a layer.
-import { Theme } from "theme.slint";
+// Deeper cards are covered by a veil of the ground, which is a plain blend, not a layer.
+import { Theme, ThemeMode } from "theme.slint";
+import { Icons } from "icon.slint";
+export { ThemeMode }
 import { AppTile } from "app_tile.slint";
 import { YKeyHint } from "y_keycap.slint";
 export { AppInitial } from "app_tile.slint";
@@ -30,7 +32,7 @@ export struct Card {
     y: length,
     w: length,
     h: length,
-    // How much of the ground's navy is laid over it, for its depth (0 = none).
+    // How much of the ground is laid over it, for its depth (0 = none).
     dim: float,
     // Its opacity: 1 except for a card fading in or out at either end of the stack.
     fade: float,
@@ -119,7 +121,7 @@ export component SwitcherView inherits Window {
             width: parent.width + 4px * root.scale;
             height: parent.height + 2px * root.scale;
             border-radius: 14px * root.scale;
-            background: Theme.bg-deep.darker(60%);
+            background: ThemeMode.dark ? Theme.bg-deep.darker(60%) : Theme.bg-deep.darker(30%);
         }
         // A faint halo: a ring, never a translucent fill.
         if card.front: Rectangle {
@@ -168,24 +170,25 @@ export component SwitcherView inherits Window {
                     alignment: center;
                     AppTile {
                         app-id: card.icon-id;
+                        glyph: Icons.app-or-window(card.icon-id);
                         size: round(min(card.w, card.h) * 0.22 / 1px) * 1px;
                     }
                 }
                 Text {
                     text: card.name;
                     color: Theme.text-secondary;
-                    font-size: 14px * root.scale * card.w / (640px * root.scale);
+                    font-size: max(12px * root.scale, 14px * card.w / 640px);
                     horizontal-alignment: center;
                     overflow: elide;
                 }
                 if card.note != "": Text {
                     text: card.note;
                     color: Theme.text-dim;
-                    font-size: 12px * root.scale * card.w / (640px * root.scale);
+                    font-size: 12px * root.scale;
                     horizontal-alignment: center;
                 }
             }
-            // Deeper, darker: the ground's own navy over the card (a picture's is in its panes).
+            // Deeper, darker: the ground's own colour over the card (a picture's is in its panes).
             if card.dim > 0.005 && !card.has-picture: Rectangle {
                 background: Theme.bg-deep.with-alpha(card.dim);
             }
@@ -273,6 +276,7 @@ export component SwitcherView inherits Window {
         AppTile {
             size: 40px * root.scale;
             app-id: root.caption-icon;
+            glyph: Icons.app-or-window(root.caption-icon);
         }
     }
     Text {
@@ -324,7 +328,7 @@ export component SwitcherView inherits Window {
         background: Theme.accent;
         Text {
             text: root.open-label;
-            color: Theme.bg-deep;
+            color: Theme.text-on-accent;
             font-size: Theme.fs-headline * root.scale;
             font-weight: 600;
             horizontal-alignment: center;
