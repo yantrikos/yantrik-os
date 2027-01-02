@@ -607,6 +607,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         age_text: "Expires in 2 min, then declined".into(),
         decided_at: "".into(),
         session: false,
+        ..Default::default()
     };
     wg.set_items(model(vec![
         item("prompt", "t2", "move the duplicates into Trash"),

@@ -13,6 +13,9 @@ png = "0.18"
 tracing = "0.1"
 # ...and checks a picture's size with the helper it shares with yantrik-lock.
 yantrik-ui-kit = { path = "../../crates/yantrik-ui-kit" }
+yantrik-ipc-transport = { path = "../../crates/yantrik-ipc-transport" }
+# ...and installer_cities.rs its time zones.
+chrono = "0.4"
 
 [build-dependencies]
 slint-build = "=1.17.1"

@@ -212,6 +212,8 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn s
     ui.set_canvas_width(W as f32);
     ui.set_canvas_height(H as f32);
     ui.set_actual_desktop(true);
+    // The tint the shell measures over this wallpaper.
+    ui.global::<ThemeMode>().set_desk_veil(0.24);
     ui.show()?;
     window.set_size(slint::PhysicalSize::new(W, H));
     let state = ui.global::<BenchState>();

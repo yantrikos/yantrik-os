@@ -122,6 +122,7 @@ pub(crate) fn delete_card() -> ApprovalRequest {
         age_text: "Expires in 2 min, then declined".into(),
         decided_at: "".into(),
         session: false,
+        ..Default::default()
     }
 }
 

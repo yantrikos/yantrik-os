@@ -38,6 +38,7 @@ fn account(id: &str, name: &str, local: bool, sharing: &str) -> AiAccountRow {
         offers_share: !local,
         lane_model: if local { format!("{id}/qwen3:8b").into() } else { "".into() },
         is_lane: false,
+        ..Default::default()
     }
 }
 
