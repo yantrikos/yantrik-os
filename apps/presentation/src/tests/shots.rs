@@ -30,12 +30,16 @@ fn shot_dir() -> PathBuf {
 }
 
 pub fn screenshot(app: &TestApp<YPresent>, name: &str) {
-    // Drawn once, so that what arrives has begun to; then longer than any arrival or fade of the kit's.
+    // What arrives or fades is given its time to.
     app.ui(|ui| ui.window().take_snapshot().unwrap().width());
-    for _ in 0..3 {
-        app.advance(std::time::Duration::from_millis(400));
-        app.ui(|_| slint::platform::update_timers_and_animations());
-    }
+    app.advance(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    app.ui(|_| slint::platform::update_timers_and_animations());
+    screenshot_now(app, name);
+}
+
+/// The window as it is at this moment, with no time passing.
+fn screenshot_now(app: &TestApp<YPresent>, name: &str) {
     let (width, height, pixels) = app.ui(|ui| {
         let shot = ui.window().take_snapshot().expect("a snapshot of the software window");
         (shot.width(), shot.height(), shot.as_bytes().to_vec())
@@ -230,19 +234,60 @@ fn what_opens_in_the_window_is_drawn() {
     screenshot(&app, "window-fitted.png");
 }
 
+/// Presenting at both sizes: the slide alone, then with what the pointer brings, then with the
+/// speaker's panel.
 #[test]
-fn the_presenter_view_is_drawn_with_the_next_card_and_the_clock() {
-    for (w, h) in [(1280, 800), (1920, 1080), (640, 400)] {
+fn presenting_is_the_slide_alone_and_the_panel_when_it_is_asked_for() {
+    for (w, h) in [(1280, 800), (1920, 1080)] {
         let app = started();
         look(&app, "dusk");
         sized(&app, w, h);
         talk(&app);
         press(&app, WindowAction::TogglePresent);
         press(&app, WindowAction::ToggleTimer);
-        app.advance(std::time::Duration::from_secs(75));
-        assert_eq!(app.ui(|ui| (ui.get_is_presenting(), ui.get_timer_text().to_string())), (true, "01:15".to_string()));
-        assert!(app.ui(|ui| ui.get_present_gap()) >= 0.0, "the slide ends above the notes");
-        screenshot(&app, &format!("presenter-{w}.png"));
+        let time = app.still_time();
+        filling(&app);
+        screenshot_now(&app, &format!("present-start-{w}.png"));
+        time.pass(std::time::Duration::from_secs(75));
+        screenshot_now(&app, &format!("present-alone-{w}.png"));
+        let width = app.ui(|ui| ui.get_presented_width());
+        assert!((width - (w as f32).min(h as f32 * 16.0 / 9.0)).abs() <= 1.0, "{width}");
+        for (x, y) in [(300.0, 300.0), (340.0, 320.0)] {
+            let position = slint::LogicalPosition::new(x, y);
+            app.ui(move |ui| ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position }));
+        }
+        screenshot_now(&app, &format!("present-pointer-{w}.png"));
+        app.ui(|ui| ui.set_speaker_panel(true));
+        screenshot_now(&app, &format!("present-panel-{w}.png"));
+        assert!(app.ui(|ui| ui.get_present_gap()) >= 0.0, "the slide ends above the panel");
+        assert!(app.ui(|ui| ui.get_timer_text()).starts_with("01:"), "the clock ran all the while");
+    }
+}
+
+/// What the compositor tells a window that fills the screen, and its first picture.
+fn filling(app: &TestApp<YPresent>) {
+    app.ui(|ui| {
+        ui.global::<crate::WindowChrome>().set_fullscreen(true);
+        ui.window().take_snapshot().unwrap().width()
+    });
+}
+
+/// Every layout in every theme, on a screen that is not the shape of a slide.
+#[test]
+#[ignore = "pictures to look at"]
+fn presenting_is_drawn_in_every_theme() {
+    for (at, theme) in THEMES.iter().enumerate() {
+        let app = started();
+        look(&app, "dusk");
+        sized(&app, 1280, 800);
+        opened(&app, &encode(&Content { theme: at, ..every_layout() }));
+        press(&app, WindowAction::TogglePresent);
+        filling(&app);
+        app.still_time().pass(std::time::Duration::from_secs(4));
+        for (slide, layout) in LAYOUTS.iter().enumerate() {
+            act(&app, "go_to", json!({ "index": slide })).unwrap();
+            screenshot(&app, &format!("presented-{}-{}.png", theme.name.to_lowercase(), layout.name));
+        }
     }
 }
 

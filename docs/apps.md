@@ -46,7 +46,8 @@ Decks of slides, made by a person or a mind, and presented.
 - The text of a slide is made smaller until it fits; a slide with too much on it says so.
 - Slides are moved by dragging them in the list, or with Alt and the arrows.
 - Speaker notes, with *Write notes* asking your mind for a first version.
-- Presenting fills the screen: the slide, your notes, the next slide and a clock. Esc ends it.
+- Presenting fills the screen with the slide alone. N opens your notes, the next slide and a clock
+  under it, and puts them away again; Esc ends it.
 - Save, Save as, and exports to Markdown and to an outline.
 - A control surface, `presentation` (alias `slides`); see [`app-control.md`](app-control.md).
 

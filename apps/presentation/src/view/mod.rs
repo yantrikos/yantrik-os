@@ -103,6 +103,12 @@ pub fn wire(cx: &Cx<YPresent>, ui: &PresentationApp) {
 
     // Present, and the clock.
     ui.on_toggle_present(button(cx, ui, WindowAction::TogglePresent));
+    let weak = ui.as_weak();
+    ui.on_pointer_wanted(move |shown| {
+        if let Some(ui) = weak.upgrade() {
+            yantrik_app::chrome::show_pointer(ui.window(), shown);
+        }
+    });
     ui.on_toggle_timer(button(cx, ui, WindowAction::ToggleTimer));
     ui.on_reset_timer(button(cx, ui, WindowAction::ResetTimer));
 

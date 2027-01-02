@@ -47,7 +47,7 @@ pub mod shutdown;
 mod windows;
 
 pub use call::Call;
-pub use frames::AtRest;
+pub use frames::{AtRest, StillTime};
 
 use shared::{AppClock, SharedJobs, SharedLane, SharedTimers};
 

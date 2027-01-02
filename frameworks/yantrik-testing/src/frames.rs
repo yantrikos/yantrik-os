@@ -106,6 +106,16 @@ impl<A: App> TestApp<A> {
         }
     }
 
+    /// Slint's time held still until what this gives is dropped, and moved on by it: for a test of
+    /// something that shows for a moment, which a slow drawing would otherwise outlast. Slint has
+    /// one clock for the process, so one test at a time holds it this way; the next waits. Taken
+    /// twice by one test, it waits for itself.
+    pub fn still_time(&self) -> StillTime<'_, A> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        StillTime { app: self, display: display_clock::hold(), _turn: turn }
+    }
+
     /// Everything owed drawn, and an animation already in flight (a theme's fade, a popover
     /// opening) given [`SETTLE_FOR`] of real time to end: `true` once a window asks for nothing.
     pub fn settle_frames(&self) -> bool {
@@ -183,3 +193,20 @@ impl<A: App> TestApp<A> {
     }
 }
 
+
+/// Slint's time, standing still (`TestApp::still_time`).
+pub struct StillTime<'a, A: App> {
+    app: &'a TestApp<A>,
+    // Before the turn: the clock runs again, and then the next test may hold it.
+    display: Hold,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl<A: App> StillTime<'_, A> {
+    /// `by` passes, for Slint's timers and animations and for the app's own.
+    pub fn pass(&self, by: Duration) {
+        self.app.advance(by);
+        self.display.step(by);
+        self.app.with(|_| slint::platform::update_timers_and_animations());
+    }
+}

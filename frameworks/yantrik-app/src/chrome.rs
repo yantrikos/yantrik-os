@@ -101,6 +101,13 @@ pub fn fill_screen(window: &slint::Window, fill: bool) {
     }
 }
 
+/// Show the pointer over the window, or hide it. Slint's own `mouse-cursor: none` is read only when
+/// the pointer moves, so a pointer that is to go away while it rests is hidden here. It shows
+/// again as soon as Slint gives it another shape.
+pub fn show_pointer(window: &slint::Window, shown: bool) {
+    let _ = window.with_winit_window(|w| w.set_cursor_visible(shown));
+}
+
 /// Ask the window to close, through the app's own close request.
 pub fn close(window: &slint::Window) {
     let _ = window.dispatch_event(slint::platform::WindowEvent::CloseRequested);
