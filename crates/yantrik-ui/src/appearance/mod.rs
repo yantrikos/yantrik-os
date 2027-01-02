@@ -239,7 +239,7 @@ fn tell_the_switcher(line: String) {
         return;
     }
     if let Err(why) = crate::lock_wallpaper::keep_look(&line) {
-        tracing::warn!(%why, "the look could not be written for the window switcher");
+        tracing::warn!(kind = yantrik_ipc_transport::service_kind(&why.to_string()), "the look could not be written for the window switcher");
     }
 }
 
