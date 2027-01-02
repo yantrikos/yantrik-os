@@ -161,6 +161,28 @@ Files: found");
     assert_eq!(current(&app), 2, "out of the text, the arrows are the deck's again");
 }
 
+#[test]
+fn the_wheel_scrolls_the_list_and_stops_at_its_ends() {
+    let app = four();
+    for n in 0..20 {
+        act(&app, "add_slide", json!({ "title": format!("s{n}") })).unwrap();
+    }
+    act(&app, "go_to", json!({ "index": 0 })).unwrap();
+    drawn(&app);
+    let position = LogicalPosition::new(110.0, 150.0);
+    let press_here = || {
+        let button = PointerEventButton::Left;
+        send(&app, WindowEvent::PointerPressed { position, button });
+        send(&app, WindowEvent::PointerReleased { position, button });
+        current(&app)
+    };
+    send(&app, WindowEvent::PointerMoved { position });
+    send(&app, WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -94.0 * 3.0 });
+    assert_eq!(press_here(), 3, "three rows down, the fourth slide is under the pointer");
+    send(&app, WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 9_000.0 });
+    assert_eq!(press_here(), 0);
+}
+
 // ── Save as ──────────────────────────────────────────────────────────
 
 #[test]
