@@ -1,0 +1,21 @@
+id = "berry"
+name = "Berry"
+description = "Plum with rose"
+dark = true
+accent = "cyan"
+wallpaper = "nebula"
+overrides = true
+
+[palette]
+bg_deep = "#34143A"
+bg_surface = "#4C2352"
+bg_card = "#55285C"
+bg_elevated = "#613068"
+line = "#804F87"
+text_primary = "#FFFFFF"
+text_secondary = "#EED1F1"
+text_dim = "#EED1F1"
+accent = "#FF8FB8"
+on_accent = "#36102B"
+amber = "#d4a574"
+cyan = "#38d8cd"

@@ -47,6 +47,9 @@ pub const WALLPAPER_PRESETS: &[&str] = &[
 pub struct UserSettings {
     pub dark_mode: bool,
     pub accent_color: String,
+    /// #rrggbb, or empty for the selected look's own colours.
+    pub window_color: String,
+    pub accent_override: String,
     pub tool_permission: String,
     pub auto_lock_secs: i32,
     pub dnd_mode: bool,
@@ -118,6 +121,8 @@ impl Default for UserSettings {
         Self {
             dark_mode: true,
             accent_color: "cyan".into(),
+            window_color: String::new(),
+            accent_override: String::new(),
             tool_permission: "sensitive".into(),
             auto_lock_secs: 300,
             dnd_mode: false,
@@ -195,6 +200,14 @@ pub fn set_place(place: Place) {
     save(&settings);
 }
 
+pub fn look_colours() -> (String, String) {
+    if let Some(st) = LIVE.get().and_then(|s| s.lock().ok()) {
+        return (st.window_color.clone(), st.accent_override.clone());
+    }
+    let st = load();
+    (st.window_color, st.accent_override)
+}
+
 /// The id of the theme last chosen.
 pub fn theme_id() -> String {
     match LIVE.get().and_then(|s| s.lock().ok()) {
@@ -216,6 +229,8 @@ pub fn theme_chosen() -> bool {
 pub fn record_theme(theme: &crate::wire::theme::Theme) -> Result<(), String> {
     let apply = |settings: &mut UserSettings| {
         settings.theme = theme.id.clone();
+        settings.window_color.clear();
+        settings.accent_override.clear();
         settings.theme_chosen = true;
         settings.dark_mode = theme.dark;
         settings.accent_color = theme.accent.clone();
@@ -529,6 +544,10 @@ pub fn load() -> UserSettings {
 /// is lit, the accent drawn and the next save all saying so.
 fn offered_choices(mut settings: UserSettings) -> UserSettings {
     settings.accent_color = offered_accent(&settings.accent_color).to_string();
+    // Migrate the look only. A wallpaper may be a personal photo or any former preset.
+    if let Some(t) = crate::wire::theme::find(&settings.theme) {
+        settings.theme.clone_from(&t.id);
+    }
     settings
 }
 

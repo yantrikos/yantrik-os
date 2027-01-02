@@ -9,12 +9,15 @@
 
 use std::path::PathBuf;
 
+pub mod looks;
+
 /// The two theme choices the shell exposes. Fields mirror the shell's `UserSettings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeSettings {
     pub dark: bool,
     /// Index into `AccentPreset`: 0 soft blue, 2 violet, 4 pink (see `ACCENTS`).
     pub accent_index: i32,
+    pub look: looks::Look,
 }
 
 impl Default for ThemeSettings {
@@ -22,6 +25,7 @@ impl Default for ThemeSettings {
         Self {
             dark: true,
             accent_index: 0,
+            look: looks::Look::resolve(looks::DEFAULT, true, "", ""),
         }
     }
 }
@@ -77,6 +81,7 @@ pub fn load() -> ThemeSettings {
 
 fn parse(text: &str) -> ThemeSettings {
     let mut t = ThemeSettings::default();
+    let (mut id, mut window, mut accent) = (looks::DEFAULT, "", "");
     for line in text.lines() {
         let line = line.trim();
         let Some((key, value)) = line.split_once(':') else {
@@ -84,11 +89,15 @@ fn parse(text: &str) -> ThemeSettings {
         };
         let value = value.trim().trim_matches('"').trim_matches('\'');
         match key.trim() {
+            "theme" => id = value,
+            "window_color" => window = value,
+            "accent_override" => accent = value,
             "dark_mode" => t.dark = value != "false",
             "accent_color" => t.accent_index = accent_name_to_index(value),
             _ => {}
         }
     }
+    t.look = looks::Look::resolve(id, t.dark, window, accent);
     t
 }
 
@@ -104,7 +113,8 @@ mod tests {
             t,
             ThemeSettings {
                 dark: false,
-                accent_index: 2
+                accent_index: 2,
+                look: looks::Look::resolve("silver", false, "", ""),
             }
         );
     }

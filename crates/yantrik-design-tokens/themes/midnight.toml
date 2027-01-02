@@ -1,0 +1,21 @@
+id = "midnight"
+name = "Midnight"
+description = "Deep blue with sky"
+dark = true
+accent = "cyan"
+wallpaper = "first-light"
+overrides = true
+
+[palette]
+bg_deep = "#101D3C"
+bg_surface = "#1B2C55"
+bg_card = "#1F3360"
+bg_elevated = "#2C4379"
+line = "#405580"
+text_primary = "#FFFFFF"
+text_secondary = "#C2D2F0"
+text_dim = "#C2D2F0"
+accent = "#6FC3FF"
+on_accent = "#061D31"
+amber = "#d4a574"
+cyan = "#38d8cd"

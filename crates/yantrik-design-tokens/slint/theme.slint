@@ -20,6 +20,18 @@ import "fonts/JetBrainsMono-Medium.ttf";
 
 export global ThemeMode {
     in-out property <bool> dark: true;
+    // Process-local inputs. One resolver supplies both the shell and each app.
+    in-out property <bool> has-look: false;
+    in-out property <color> look-window;
+    in-out property <color> look-side;
+    in-out property <color> look-group;
+    in-out property <color> look-control;
+    in-out property <color> look-line;
+    in-out property <color> look-text;
+    in-out property <color> look-second-text;
+    in-out property <color> look-accent;
+    in-out property <color> look-on-accent;
+    in-out property <color> look-accent-ink;
 }
 
 // Accent color presets — index selects which accent palette is active.
@@ -209,16 +221,32 @@ export global TextScale {
 // working and lands on the matching level. Light is pale mineral paper with navy ink, not dark
 // turned inside out.
 export global Theme {
+    // Stable kit roles. Unwired previews continue to use the stock light/dark pair.
+    out property <color> look-window: root.bg-deep;
+    out property <color> look-side: root.bg-surface;
+    out property <color> look-group: root.bg-card;
+    out property <color> look-control: root.bg-elevated;
+    out property <color> look-line: ThemeMode.has-look ? ThemeMode.look-line : root.separator;
+    out property <color> look-text: root.text-primary;
+    out property <color> look-second-text: root.text-secondary;
+    out property <color> look-accent: root.accent;
+    out property <color> look-on-accent: root.text-on-accent;
+    out property <color> accent-ink: ThemeMode.has-look ? ThemeMode.look-accent-ink : root.accent;
+
     // ─── Surface hierarchy (4-tier depth) ─────────────────────────
     // base → default → raised → floating
     // Each tier a clear step in luminance for depth without blur.
     out property <color> bg-deep:     ThemeOverrides.enabled ? ThemeOverrides.bg-deep-override
+        : ThemeMode.has-look ? ThemeMode.look-window
         : (ThemeMode.dark ? #0b121c : #f4f6f9);
     out property <color> bg-surface:  ThemeOverrides.enabled ? ThemeOverrides.bg-surface-override
+        : ThemeMode.has-look ? ThemeMode.look-side
         : (ThemeMode.dark ? #111b28 : #eaeff5);
     out property <color> bg-card:     ThemeOverrides.enabled ? ThemeOverrides.bg-card-override
+        : ThemeMode.has-look ? ThemeMode.look-group
         : (ThemeMode.dark ? #172333 : #ffffff);
     out property <color> bg-elevated: ThemeOverrides.enabled ? ThemeOverrides.bg-elevated-override
+        : ThemeMode.has-look ? ThemeMode.look-control
         : (ThemeMode.dark ? #1c293b : #ffffff);
     out property <color> bg-input:    ThemeMode.dark ? #0e1724 : #f8fafc;
     // A selected row's fill (with its 2px leading rule): a step above a card, so the row is
@@ -386,7 +414,7 @@ export global Theme {
     out property <color> holo-edge:       ThemeMode.dark ? #2060a030 : #2060a018;
 
     // ─── Accent palette (resolved from AccentPreset) ──────────────
-    out property <color> accent:             AccentPreset.accent;
+    out property <color> accent:             ThemeMode.has-look ? ThemeMode.look-accent : AccentPreset.accent;
     out property <color> accent-light:       AccentPreset.accent-light;
     out property <color> accent-dim:         AccentPreset.accent-dim;
     out property <color> accent-glow:        AccentPreset.accent-glow;
@@ -439,7 +467,7 @@ export global Theme {
     // (nightfall.toml's #0a0d17) through bg-deep and is 7:1 or better on every preset. The
     // light accents are dark (#2b64a8, #7338b4) and carry white at 5.4:1 or better. A test holds
     // both, against every preset and every theme file (crates/yantrik-ui-kit/src/colour_roles.rs).
-    out property <color> text-on-accent: ThemeMode.dark ? Theme.bg-deep : #ffffff;
+    out property <color> text-on-accent: ThemeMode.has-look ? ThemeMode.look-on-accent : ThemeMode.dark ? Theme.bg-deep : #ffffff;
     out property <color> accent-button-hover: ThemeMode.dark ? Theme.accent-light : Theme.accent.darker(8%);
     out property <color> accent-button-pressed: ThemeMode.dark ? Theme.accent-dim : Theme.accent.darker(16%);
     // The primary button: high-contrast neutral, not the accent (art direction, 20 Oct 2026,
@@ -466,10 +494,13 @@ export global Theme {
     // Primary near-white, secondary a clear light grey, dim for metadata — every one readable
     // on bg-card, which is where text mostly sits (ratios in the note above Theme).
     out property <color> text-primary:   ThemeOverrides.enabled ? ThemeOverrides.text-primary-override
+        : ThemeMode.has-look ? ThemeMode.look-text
         : (ThemeMode.dark ? #edf2f8 : #172437);
     out property <color> text-secondary: ThemeOverrides.enabled ? ThemeOverrides.text-secondary-override
+        : ThemeMode.has-look ? ThemeMode.look-second-text
         : (ThemeMode.dark ? #b0bdce : #495b72);
     out property <color> text-dim:       ThemeOverrides.enabled ? ThemeOverrides.text-dim-override
+        : ThemeMode.has-look ? ThemeMode.look-second-text
         : (ThemeMode.dark ? #8d9eb3 : #607189);
 
     // ─── Borders & overlays ───────────────────────────────────────
@@ -536,7 +567,7 @@ export global Theme {
     // ─── Typography scale ─────────────────────────────────────────
     // 6 named roles: display, heading, body, label, caption, micro
     // The outline of a floating app, shared by the clip, rim and input region.
-    out property <length> window-radius: 8px;
+    out property <length> window-radius: 12px;
     // Legacy aliases (kept for backward compatibility)
     out property <length> font-page-title: 20px;
     out property <length> font-body: 14px;
@@ -654,8 +685,8 @@ export global Theme {
     // tall an 8px corner makes a button a lozenge, and a row of them reads soft. macOS turns
     // 5 to 6 on a control and 10 on a window; Windows 4 and 8.
     out property <length> r-sm: 5px;
-    out property <length> r-md: 6px;
-    out property <length> r-lg: 10px;
+    out property <length> r-md: 7px;
+    out property <length> r-lg: 12px;
     out property <length> r-xl: 16px;
     // Legacy aliases (kept for backward compatibility)
     out property <length> radius-bubble: root.r-xl;

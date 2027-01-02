@@ -1,0 +1,22 @@
+id = "graphite"
+name = "Graphite"
+description = "Charcoal with white"
+dark = true
+accent = "cyan"
+wallpaper = "nightfall"
+desk = "bridge"
+overrides = true
+
+[palette]
+bg_deep = "#1B1C20"
+bg_surface = "#282A30"
+bg_card = "#2F3138"
+bg_elevated = "#3D4049"
+line = "#535661"
+text_primary = "#FFFFFF"
+text_secondary = "#C9CDD7"
+text_dim = "#C9CDD7"
+accent = "#F2F3F5"
+on_accent = "#1B1C20"
+amber = "#d4a574"
+cyan = "#38d8cd"

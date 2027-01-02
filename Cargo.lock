@@ -11202,6 +11202,7 @@ dependencies = [
  "softbuffer",
  "thiserror 2.0.18",
  "tokio",
+ "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
  "yantrik-file-follow",
