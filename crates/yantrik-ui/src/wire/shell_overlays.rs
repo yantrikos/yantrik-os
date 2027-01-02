@@ -348,6 +348,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     }
     // Follow the actual inset, including opening, dragging and leaving chat mode.
     ui.on_chat_inset_changed(|width| {
+        super::dock::chat::panel_changed(width);
         crate::mind_view_show::chat_visible(width > 0.);
         if width > 0. {
             crate::voice::shortcut::chat_inset(width.ceil() as i32);
