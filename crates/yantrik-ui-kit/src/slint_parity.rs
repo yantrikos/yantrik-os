@@ -119,6 +119,11 @@ export component Probe inherits Window {
 fn large_text_fits_the_header() {
     let t = instance(
         r#"import { Theme, TextScale } from "theme.slint";
+import { AppHeader } from "app_header.slint";
+import { Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YListItem } from "y_list_item.slint";
+import { YStatusPill } from "y_status_pill.slint";
 export { TextScale }
 export component Probe inherits Window {
     title := Text { visible: false; text: "Agj"; font-size: Theme.fs-headline; font-weight: 600; }
@@ -126,6 +131,15 @@ export component Probe inherits Window {
     out property <length> bar: Theme.h-app-header;
     out property <length> terminal-bar: Theme.h-app-header-terminal;
     out property <length> lines: title.preferred-height + 1px + second.preferred-height;
+    header := AppHeader { visible: false; width: 1000px; title: "Downloads"; }
+    button := YButton { visible: false; label: "Add URL"; icon-path: Icons.plus; size: 0; }
+    item := YListItem { visible: false; two-line: true; }
+    pill := YStatusPill { visible: false; text: "Running"; }
+    body := Text { visible: false; text: "Agj"; font-size: Theme.fs-body; }
+    caption := Text { visible: false; text: "Agj"; font-size: Theme.fs-caption; }
+    out property <length> action-room: header.m-action-cost - Theme.sp-1 - button.preferred-width;
+    out property <length> item-room: item.height - body.preferred-height - 2px - caption.preferred-height;
+    out property <length> pill-room: pill.height - second.preferred-height;
 }"#,
         "Probe",
     );
@@ -135,6 +149,9 @@ export component Probe inherits Window {
         t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
         for bar in ["bar", "terminal-bar"] {
             assert!(num(&t, "lines") <= num(&t, bar), "two lines do not fit the {bar} at {scale}");
+        }
+        for room in ["action-room", "item-room", "pill-room"] {
+            assert!(num(&t, room) >= 0.0, "the words do not fit at {scale}: {room} {}", num(&t, room));
         }
     }
 }
