@@ -210,9 +210,9 @@ export component AppScaffold inherits Rectangle {
         }
     }
 
-    // A drawer covers the body only, under a navy scrim; outside it dismisses.
+    // A drawer covers the body only, under a scrim; outside it dismisses.
     if root.sidebar-drawer || root.inspector-drawer : Rectangle {
-        background: Theme.behind-tint;
+        background: Theme.drawer-scrim;
         // Takes every click on the covered body (nothing under it is reached) and closes the drawer.
         TouchArea { clicked => { root.close-drawers(); } }
     }

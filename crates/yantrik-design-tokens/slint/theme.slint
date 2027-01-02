@@ -386,6 +386,8 @@ export global Theme {
     // A window behind recedes: its header is muted and its body sits under this navy tint.
     out property <color> behind-header:       ThemeMode.has-look ? root.look-window : ThemeMode.dark ? #0b1524 : #e9eef5;
     out property <color> behind-tint:         ThemeMode.has-look ? transparent : ThemeMode.dark ? #020b1c70 : #14253b1f;
+    // Over what an open drawer covers. A window behind may go without a tint; this may not.
+    out property <color> drawer-scrim:        ThemeMode.dark ? #02050c70 : #14181f38;
     out property <color> edge-window-active:  ThemeMode.has-look ? root.look-second-text : ThemeMode.dark ? #ffffff66 : #14253b8c;
     out property <color> edge-floating:       ThemeMode.has-look ? root.look-line : ThemeMode.dark ? #ffffff2e : #14253b3d;
 
