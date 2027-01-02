@@ -798,8 +798,11 @@ export component Probe inherits Window {
     );
     assert_eq!((num(&t, "body-size"), num(&t, "title-size")), (30.0, 58.0));
     assert!(!flag(&t, "too-full"));
+    // The lines are a list, and a window makes its lists when something happens to it.
+    let made = || t.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(1.0, 1.0) });
     // More to say: the lines are made smaller and the title moves up, and it fits.
     t.set_property("lines", Value::Number(10.0)).unwrap();
+    made();
     assert!(num(&t, "body-size") < 30.0 && num(&t, "title-size") < 58.0);
     assert!(!flag(&t, "too-full"));
     // Far too much: every layout says so, at every size, and stops at 18.
@@ -808,6 +811,7 @@ export component Probe inherits Window {
         t.set_property("lines", Value::Number(lines)).unwrap();
         for layout in 0..6 {
             t.set_property("kind", Value::Number(layout as f64)).unwrap();
+            made();
             for w in [960.0, 152.0, 1440.0] {
                 t.set_property("page-width", Value::Number(w)).unwrap();
                 assert!((num(&t, "h") - w * 9.0 / 16.0).abs() < 0.01);

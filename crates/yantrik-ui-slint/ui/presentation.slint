@@ -387,6 +387,8 @@ export component PresentationScreen inherits Rectangle {
                                     vertical-alignment: top;
                                     accessible-label: "Speaker notes";
                                     edited => { root.notes-edited(self.text); }
+                                    // As on the slide: the first press in a text selects nothing.
+                                    changed has-focus => { if (self.has-focus) { self.clear-selection(); } }
                                     // The line being written stays in view.
                                     cursor-position-changed(at) => {
                                         if (at.y + notes-view.viewport-y < 0px) { notes-view.viewport-y = -at.y; }

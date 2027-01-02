@@ -67,7 +67,7 @@ export component SlidePresenter inherits Rectangle {
     foot := Rectangle {
         y: root.height - self.height;
         width: parent.width;
-        height: clamp(root.height * 0.27, 176px, 264px);
+        height: round(clamp(root.height * 0.27, 176px, 264px) / 1px) * 1px;
         background: Theme.look-side;
 
         HorizontalLayout {
@@ -100,7 +100,7 @@ export component SlidePresenter inherits Rectangle {
 
             VerticalLayout {
                 horizontal-stretch: 0;
-                width: (foot.height - 24px - 20px - Theme.sp-2) * 16 / 9;
+                width: round((foot.height - 24px - 20px - Theme.sp-2) * 16 / 9px) * 1px;
                 spacing: Theme.sp-2;
                 Text { height: 20px; text: root.next-title == "" ? "Next slide" : "Next: " + root.next-title; color: Theme.look-second-text; font-size: Theme.fs-caption; font-weight: 600; overflow: elide; }
                 Rectangle {

@@ -29,8 +29,9 @@ fn shot_dir() -> PathBuf {
     dir
 }
 
-fn screenshot(app: &TestApp<YPresent>, name: &str) {
-    // Longer than any arrival or fade of the kit's.
+pub fn screenshot(app: &TestApp<YPresent>, name: &str) {
+    // Drawn once, so that what arrives has begun to; then longer than any arrival or fade of the kit's.
+    app.ui(|ui| ui.window().take_snapshot().unwrap().width());
     for _ in 0..3 {
         app.advance(std::time::Duration::from_millis(400));
         app.ui(|_| slint::platform::update_timers_and_animations());
@@ -107,7 +108,9 @@ fn the_window_is_drawn_in_two_looks_and_two_sizes() {
     }
 }
 
+/// Thirty pictures for a person to look at: run with `--ignored`.
 #[test]
+#[ignore = "pictures to look at, and a minute of drawing"]
 fn the_six_slides_are_drawn_in_every_theme() {
     for (at, theme) in THEMES.iter().enumerate() {
         let app = page(include_str!("six.ydeck"));
@@ -166,7 +169,6 @@ fn a_long_title_sixty_slides_and_a_slide_too_full_are_drawn() {
         for at in [40, 41] {
             act(&app, "go_to", json!({ "index": at })).unwrap();
             settle(&app);
-            app.ui(|ui| ui.window().take_snapshot().unwrap().width());
             screenshot(&app, &format!("window-long-{w}-{at}.png"));
         }
     }
@@ -183,6 +185,49 @@ fn the_menus_hang_under_their_buttons() {
         app.ui(move |ui| ui.set_open_menu(menu));
         screenshot(&app, &format!("menu-{name}.png"));
     }
+}
+
+fn clicked(app: &TestApp<YPresent>, x: f32, y: f32) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        app.ui(move |ui| ui.window().dispatch_event(event));
+    }
+    settle(app);
+}
+
+/// What opens over or beside the slide: More, the search, a path that has to be typed, the text
+/// while it is typed, and the slide alone.
+#[test]
+fn what_opens_in_the_window_is_drawn() {
+    let app = started();
+    look(&app, "dusk");
+    sized(&app, 1280, 800);
+    opened(&app, &encode(&every_layout()));
+    act(&app, "go_to", json!({ "index": 4 })).unwrap();
+    screenshot(&app, "window-cards.png");
+    clicked(&app, 1096.0, 24.0);
+    screenshot(&app, "menu-more.png");
+    press(&app, WindowAction::Escape);
+    clicked(&app, 640.0, 760.0);
+
+    // A press in the cards is a press in their text.
+    clicked(&app, 500.0, 330.0);
+    screenshot(&app, "window-typing.png");
+    clicked(&app, 240.0, 400.0);
+
+    app.ui(|ui| ui.set_show_search(true));
+    app.run(crate::command::Command::UseAsk(Arc::new(|_| crate::files::picker::Choice::Unavailable("none".into()))));
+    press(&app, WindowAction::SaveAs);
+    press(&app, WindowAction::SearchNext);
+    screenshot(&app, "window-questions.png");
+    press(&app, WindowAction::Escape);
+    app.ui(|ui| ui.set_fitted(true));
+    screenshot(&app, "window-fitted.png");
 }
 
 #[test]

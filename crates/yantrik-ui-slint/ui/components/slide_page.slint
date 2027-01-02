@@ -136,7 +136,12 @@ component FitText inherits Rectangle {
         wrap: word-wrap;
         accessible-label: root.hint;
         edited => { root.changed(self.text); }
-        changed has-focus => { root.typing = self.has-focus; }
+        changed has-focus => {
+            root.typing = self.has-focus;
+            // The first press in a text selects all that is before it, and the next letter would
+            // take its place.
+            if (self.has-focus) { self.clear-selection(); }
+        }
     }
     if root.editable && root.content == "" && !root.typing : Text {
         width: 100%;
@@ -283,6 +288,7 @@ export component SlidePage inherits Rectangle {
     // ── The lines' size, from the page's own measure ──
     property <int> count: root.kind == 2 ? max(root.split, root.points.length - root.split) : root.points.length;
     property <length> column: root.kind == 2 ? 394px : root.room;
+    property <length> lines-large: 30px;
     property <bool> has-lines: root.lined && root.points.length > 0;
     // The heads stand in a column of their own, as wide as the widest; where that would leave too
     // little for the text, each head stands over its line.
@@ -290,9 +296,9 @@ export component SlidePage inherits Rectangle {
         visible: false;
         x: 0px;
         y: 0px;
-        for p in root.has-lines ? root.points : [] : Text { text: p.head; font-size: 30px; font-weight: 600; }
+        for p in root.has-lines ? root.points : [] : Text { text: p.head; font-size: root.lines-large; font-weight: 600; }
     }
-    property <float> heads-wide: heads.preferred-width / 30px;
+    property <float> heads-wide: heads.preferred-width / root.lines-large;
     property <bool> stacked: root.heads-wide * 24px > root.column * 0.4;
     pure function head-room(size: length) -> length { return root.heads-wide > 0 ? root.heads-wide * size + 0.75 * size : 0px; }
     property <length> large: root.kind == 5 ? 44px : 58px;
@@ -325,6 +331,10 @@ export component SlidePage inherits Rectangle {
     property <int> across: root.cards == 4 ? 2 : max(1, root.cards);
     property <length> card-w: (root.room - (root.across - 1) * 20px) / root.across;
     property <length> card-h: root.cards == 4 ? 150px : 250px;
+    property <length> head-large: 27px;
+    property <length> head-small: 20px;
+    property <length> text-large: 22px;
+    property <length> text-small: 18px;
     property <length> card-in: root.card-w - 48px;
     cards-big := HorizontalLayout {
         visible: false;
@@ -332,8 +342,8 @@ export component SlidePage inherits Rectangle {
         y: 0px;
         for p[i] in root.cards > 0 ? root.points : [] : VerticalLayout {
             alignment: start;
-            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: 27px; font-weight: 600; wrap: word-wrap; }
-            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: 22px; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: root.head-large; font-weight: 600; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: root.text-large; wrap: word-wrap; }
         }
     }
     cards-small := HorizontalLayout {
@@ -342,8 +352,8 @@ export component SlidePage inherits Rectangle {
         y: 0px;
         for p[i] in root.cards > 0 ? root.points : [] : VerticalLayout {
             alignment: start;
-            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: 20px; font-weight: 600; wrap: word-wrap; }
-            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: 18px; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 && p.head != "" ? self.preferred-height : 0px; text: p.head; font-size: root.head-small; font-weight: 600; wrap: word-wrap; }
+            Text { width: root.card-in; height: i < 4 ? self.preferred-height : 0px; text: p.text; font-size: root.text-small; wrap: word-wrap; }
         }
     }
     property <length> card-room: root.card-h - 62px;
@@ -354,7 +364,7 @@ export component SlidePage inherits Rectangle {
         || (root.has-lines && root.line-size == 18px && root.small-tall > root.body-tall)
         || (root.kind == 4 && (root.points.length > 4 || (!root.cards-large && cards-small.preferred-height > root.card-room)));
     out property <length> title-size: headline.fitted * root.zoom;
-    out property <length> body-size: (root.has-lines ? root.line-size : root.cards > 0 ? (root.cards-large ? 22px : 18px) : copy.fitted) * root.zoom;
+    out property <length> body-size: (root.has-lines ? root.line-size : root.cards > 0 ? (root.cards-large ? root.text-large : root.text-small) : copy.fitted) * root.zoom;
     /// The person is in the slide's text.
     out property <bool> typing: headline.typing || copy.typing;
     property <bool> editing: root.editable && copy.typing;
@@ -501,8 +511,8 @@ export component SlidePage inherits Rectangle {
             height: max(1px, 4px * root.zoom);
             background: root.light.accent-color;
         }
-        property <length> head-size: root.cards-large ? 27px : 20px;
-        property <length> text-size: root.cards-large ? 22px : 18px;
+        property <length> head-size: root.cards-large ? root.head-large : root.head-small;
+        property <length> text-size: root.cards-large ? root.text-large : root.text-small;
         head-tall := Text { visible: false; width: root.card-in; text: p.head; font-size: parent.head-size; font-weight: 600; wrap: word-wrap; }
         property <length> text-y: 38px + (p.head == "" ? 0px : head-tall.preferred-height + 6px);
         Text {

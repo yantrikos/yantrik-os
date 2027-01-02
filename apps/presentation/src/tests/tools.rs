@@ -29,7 +29,8 @@ fn four() -> TestApp<YPresent> {
 }
 
 fn drawn(app: &TestApp<YPresent>) {
-    for _ in 0..2 {
+    for _ in 0..6 {
+        app.advance(std::time::Duration::from_millis(20));
         app.ui(|ui| ui.window().take_snapshot().unwrap().width());
         app.ui(|_| slint::platform::update_timers_and_animations());
     }
@@ -125,6 +126,7 @@ fn the_selected_slide_is_brought_into_the_list() {
     }
     act(&app, "go_to", json!({ "index": 33 })).unwrap();
     drawn(&app);
+    super::shots::screenshot(&app, "list-at-its-foot.png");
     // The last slide is at the foot of the list, and a press there keeps it.
     let position = LogicalPosition::new(110.0, 740.0);
     let button = PointerEventButton::Left;
@@ -134,11 +136,37 @@ fn the_selected_slide_is_brought_into_the_list() {
     assert_eq!(current(&app), 33);
 }
 
+/// The designed lines are not a picture of the text: a press in them is a press in the text, and
+/// what is typed goes where the press was.
+#[test]
+fn a_press_in_the_points_puts_the_cursor_in_the_text_and_leaving_it_draws_them_again() {
+    let app = four();
+    act(&app, "set_slide", json!({ "index": 1, "body": "Mail: in order
+Files: found" })).unwrap();
+    act(&app, "go_to", json!({ "index": 1 })).unwrap();
+    drawn(&app);
+    let press_at = |x: f32, y: f32| {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        send(&app, WindowEvent::PointerMoved { position });
+        send(&app, WindowEvent::PointerPressed { position, button });
+        send(&app, WindowEvent::PointerReleased { position, button });
+    };
+    // Far to the right of the first line: its end.
+    press_at(1000.0, 340.0);
+    key(&app, &[], "!");
+    assert_eq!(app.model(|m| m.deck().current_slide().body.clone()), "Mail: in order!
+Files: found");
+    key(&app, &[], Key::Escape);
+    key(&app, &[], Key::DownArrow);
+    assert_eq!(current(&app), 2, "out of the text, the arrows are the deck's again");
+}
+
 // ── Save as ──────────────────────────────────────────────────────────
 
 #[test]
 fn save_as_asks_where_and_the_deck_lives_there_from_then_on() {
     let (app, first) = with_file("save-as", &["One"]);
+    app.ui(|ui| ui.window().set_size(slint::PhysicalSize::new(1280, 800)));
     let there = scratch("save-as-there").join("copy");
     let asked = pick(&app, Choice::Chosen(there.clone()));
     key(&app, &[Key::Control, Key::Shift], "S");
