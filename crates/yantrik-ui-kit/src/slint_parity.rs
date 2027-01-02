@@ -116,6 +116,34 @@ export component Probe inherits Window {
     assert!(num(&t, "group-height") > wide);
 }
 
+#[test]
+fn a_long_text_stays_inside_its_field() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { TextScale } from "theme.slint";
+import { YInput } from "y_input.slint";
+export { TextScale }
+export component Probe inherits Window {
+    width: 320px; height: 60px;
+    in property <string> text: "short";
+    forward-focus: field;
+    field := YInput { x: 0px; y: 0px; width: 240px; value: root.text; }
+    out property <length> text-room: field.text-room;
+    out property <length> text-start: field.text-start;
+}"#,
+        "Probe",
+    );
+    for scale in [1.0, 1.5] {
+        t.set_global_property("TextScale", "factor", Value::Number(scale)).unwrap();
+        for text in ["short".to_string(), "blurry, watermark, signature, deformed hands. ".repeat(6)] {
+            t.set_property("text", Value::String(text.into())).unwrap();
+            // 240 less both edges, the gap and the clear button.
+            assert_eq!(num(&t, "text-room"), 240.0 - 10.0 - 8.0 - 8.0 - 20.0, "at {scale}");
+            assert!(num(&t, "text-start") <= 0.0);
+        }
+    }
+}
+
 fn large_text_fits_the_header() {
     let t = instance(
         r#"import { Theme, TextScale } from "theme.slint";
@@ -819,5 +847,26 @@ export component Probe inherits Window {
                 assert!((num(&t, "body-size") - 18.0 * w / 960.0).abs() < 0.01, "layout {layout} at {w}: {}", num(&t, "body-size"));
             }
         }
+    }
+}
+
+#[test]
+fn the_presented_slide_ends_above_the_speakers_notes() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { PresentationScreen } from "../../yantrik-ui-slint/ui/presentation.slint";
+export component Probe inherits Window {
+    width: 960px; height: 540px;
+    in property <length> w: 960px;
+    in property <length> h: 540px;
+    screen := PresentationScreen { width: root.w; height: root.h; is-presenting: true; }
+    out property <length> gap: screen.present-gap;
+}"#,
+        "Probe",
+    );
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (996.0, 572.0), (640.0, 900.0)] {
+        t.set_property("w", Value::Number(w)).unwrap();
+        t.set_property("h", Value::Number(h)).unwrap();
+        assert!(num(&t, "gap") >= 0.0, "the notes cover the slide in a window of {w} by {h}");
     }
 }
