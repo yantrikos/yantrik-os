@@ -181,7 +181,7 @@ export component DocumentEditorScreen inherits Rectangle {
             subtitle: root.doc-file-path != "" ? root.doc-file-path : "Not saved yet — Save gives it a home";
             modified: root.doc-is-modified;
             leading-actions: [
-                { id: "save", icon: Icons.save, label: "Save", emphasis: 2, active: root.doc-is-modified },
+                { id: "save", icon: Icons.save, label: "Save", emphasis: 1 },
                 { id: "undo", icon: Icons.rotate-ccw },
                 { id: "redo", icon: Icons.rotate-cw },
             ];
