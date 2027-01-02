@@ -1,7 +1,8 @@
 //! The only information that can change without an input or surface event.
 //! Never retain a rendered frame or the entry, even when the eye was open.
-use chrono::{NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDateTime, NaiveTime, Timelike};
 use std::time::Duration;
+use yantrik_ui_kit::lock_shared::day_line;
 
 #[derive(PartialEq, Eq, Debug)]
 pub(super) struct Reading {
@@ -18,7 +19,7 @@ impl Reading {
     fn at(local: NaiveDateTime, battery: Option<(i32, bool)>) -> Self {
         Self {
             minute: (local.hour() * 60 + local.minute()) as i32,
-            date: local.format("%A, %B %-d").to_string(),
+            date: day_line(local.weekday().num_days_from_sunday(), local.day(), local.month0()),
             battery,
         }
     }
@@ -49,6 +50,7 @@ mod tests {
         let at = |s: &str, battery| Reading::at(s.parse().unwrap(), battery);
         let base = at("2026-12-17T23:59:00", None);
         assert_eq!(base.minute, 1439);
+        assert_eq!(base.date, "Thursday 17 December", "as the bar writes it");
         assert_eq!(base, at("2026-12-17T23:59:59", None));
         assert_ne!(base, at("2026-12-18T23:59:00", None));
         let midnight = at("2026-12-18T00:00:00", None);
